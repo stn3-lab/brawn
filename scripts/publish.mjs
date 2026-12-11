@@ -37,9 +37,11 @@ const IGNORED_NAMES = new Set([".DS_Store", "node_modules", ".git"]);
 // Stale build artifacts must never ship from the source checkout or remain in
 // an installed target.
 const STALE_UI_ARTIFACTS = ["dashboard.html", "cockpit-widget.js"];
-const STALE_UI_ARTIFACT_SET = new Set(STALE_UI_ARTIFACTS);
+const STALE_UI_ARTIFACT_PATHS = new Set(
+  STALE_UI_ARTIFACTS.map((artifact) => `dist/ui/${artifact}`),
+);
 const STALE_RUNTIME_FILES = ["dist/wait-jobs.mjs"];
-const STALE_RUNTIME_FILE_SET = new Set(STALE_RUNTIME_FILES.map((file) => path.basename(file)));
+const STALE_RUNTIME_FILE_PATHS = new Set(STALE_RUNTIME_FILES);
 // Build-time handoff only: the runtime reads its compile-time constants, so
 // this file must never reach the published plugin.
 const BUILD_HANDOFF_FILE = ".build-info.json";
@@ -208,11 +210,12 @@ function copyTree(source, destination) {
     force: true,
     filter: (entry) => {
       const name = path.basename(entry);
+      const relative = path.relative(REPO_ROOT, entry).replaceAll(path.sep, "/");
       return (
         !IGNORED_NAMES.has(name) &&
         name !== BUILD_HANDOFF_FILE &&
-        !STALE_UI_ARTIFACT_SET.has(name) &&
-        !STALE_RUNTIME_FILE_SET.has(name) &&
+        !STALE_UI_ARTIFACT_PATHS.has(relative) &&
+        !STALE_RUNTIME_FILE_PATHS.has(relative) &&
         !TEST_ARTIFACT.test(name)
       );
     },

@@ -264,7 +264,7 @@ test("package brand exports", () => {
   assert.equal(pkg.name, PACKAGE_ID);
   assert.ok(pkg.description.includes(PACKAGE_ID));
   assert.equal(pkg.version, PACKAGE_VERSION);
-  assert.equal(pkg.engines.node, ">=20.0.0");
+  assert.equal(pkg.engines.node, "^20.19.0 || >=22.12.0");
   const uiPkg = loadJson("ui/package.json");
   assert.equal(uiPkg.name, PACKAGE_ID);
 });

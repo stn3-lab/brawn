@@ -5,7 +5,7 @@ architecture, configuration, guard rails, telemetry contract, and build/release 
 GeminIron (`com.stn3.geminiron`), an Antigravity plugin that delegates workspace execution to local
 coding agents.
 
-The plugin is a TypeScript/Node.js **>= 20** stdio MCP server (`geminiron_bridge`) bundled into
+The plugin is a TypeScript/Node.js **>= 18** runtime stdio MCP server (`geminiron_bridge`) bundled into
 self-contained single-file artifacts. It has no runtime `node_modules` and no native addon: `dist/*.mjs`
 is produced by esbuild with the Node built-ins as its only externals, and `dist/ui/side-panel.html`
 is one statically inlined HTML file (the small set of frontend packages — `@modelcontextprotocol/ext-apps`,
@@ -39,7 +39,7 @@ progress in the always-visible **Agent Flow** side panel, scoped to the current 
 
 ## Architecture
 
-- `src/` + `dist/`: self-contained TypeScript/Node.js (>= 20) stdio MCP server
+- `src/` + `dist/`: self-contained TypeScript/Node.js (>= 18 runtime) stdio MCP server
   (`geminiron_bridge`), bundled to `dist/server.mjs` (Node built-ins only). `src/` is layered by
   domain — `mcp/` (JSON-RPC server), `jobs/` (dispatch, executors, git), `telemetry/` (usage, stream
   parsing), `wake/` (completion notifier, waiter, attention), `guard/` (hook guard), `cockpit/`
@@ -447,10 +447,12 @@ fast run without rebuilding (it requires an existing `dist/` for the E2E tests),
 (so suites that mutate `process.env`, call `process.chdir()`, spawn child processes, or install
 signal handlers stay isolated). Test and hook timeouts default to 30 seconds so unit-test hangs
 fail fast; the packaging E2E publish tests opt into a 180-second per-test budget, which exceeds
-the 120–180-second child-process timeouts they wrap. The supported minimum is Node.js 20; Node
-22.5+ is recommended for native `node:sqlite`. On Node 20–22.4 the conversation store falls back to
-the `sqlite3` CLI when installed and otherwise degrades gracefully. Tests that need `node:sqlite` skip
-themselves when it is unavailable, so the Node 20 CI jobs on Ubuntu and Windows verify that path.
+the 120–180-second child-process timeouts they wrap. The plugin runtime supports Node.js 18 and
+newer; development and build tooling (including Knip) requires Node.js `^20.19.0 || >=22.12.0`.
+Node 22.5+ is recommended for native `node:sqlite`. On Node 18–22.4 the conversation store falls
+back to the `sqlite3` CLI when installed and otherwise degrades gracefully. Tests that need
+`node:sqlite` skip themselves when it is unavailable, so the Node 20 CI jobs on Ubuntu and Windows
+verify that path.
 
 Tests are organised by *module*, not by development phase or version:
 
@@ -496,8 +498,9 @@ not drop required attribution. Publishing and release packaging promote it to
 
 ### CI and releases
 
-`.github/workflows/ci.yml` runs the gate on macOS, Linux, and Windows with Node 22, plus Node 20
-compatibility jobs on Ubuntu and Windows. `.github/workflows/release.yml` triggers on `v*` tags,
+`.github/workflows/ci.yml` runs the gate on macOS, Linux, and Windows with Node 22 (>= 22.12),
+plus Node 20 (>= 20.19) compatibility jobs on Ubuntu and Windows.
+`.github/workflows/release.yml` triggers on `v*` tags,
 verifies across all three operating systems, builds both archives through
 `scripts/package-release.mjs --tag`, smoke-tests extraction with `tar -xzf`/`unzip -t` on POSIX and
 `Expand-Archive` on Windows, then publishes a GitHub Release with the archives and
@@ -507,8 +510,9 @@ verifies across all three operating systems, builds both archives through
 `dist/` and `release/` are build outputs and stay untracked by Git; run `npm run build:all` (or
 `npm run publish:local`) to regenerate them.
 
-Node.js **>= 20** is required; **>= 22.5** is recommended for native `node:sqlite`. If `node` is not
-on `PATH`, use Antigravity's built-in Node. Each
+Runtime Node.js **>= 18** is required. Development and build commands (including Knip) require
+**^20.19.0 || >=22.12.0**; **>= 22.5** is recommended for native `node:sqlite`. If `node` is not on
+`PATH`, use Antigravity's built-in Node. Each
 `dist/*.mjs` entrypoint is a self-contained single-file bundle that runs with no `node_modules` and no
 native addon, and `dist/ui/side-panel.html` is one statically inlined HTML file whose few frontend
 dependencies were baked in by esbuild at build time.

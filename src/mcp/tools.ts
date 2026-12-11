@@ -339,7 +339,7 @@ export const TOOL_DEFINITIONS: Dict[] = [
         surface: {
           type: "string",
           enum: ["inline", "side_panel"],
-          default: "inline",
+          default: "side_panel",
           description: "Which surface issued the action; echoed back so refreshes keep their surface.",
         },
       },

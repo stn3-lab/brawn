@@ -199,7 +199,7 @@ test("fails open on empty input", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Node waiter whitelist
+// Raw log blocking and platform path handling
 // ---------------------------------------------------------------------------
 
 test("denies direct Windows backslash source edits outside the artifact brain", () => {
@@ -226,7 +226,7 @@ test("allows Windows drive-letter brain artifacts with different casing", () => 
   );
 });
 
-test("denies node script that is not the waiter and reads a log", () => {
+test("denies node script that reads a raw executor log", () => {
   assertDenied(payload("run_command", { CommandLine: "node tools/cat.js jobs/x/stderr.log" }));
 });
 

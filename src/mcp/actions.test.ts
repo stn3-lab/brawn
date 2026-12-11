@@ -508,7 +508,6 @@ test("app job action refresh returns dashboard state", async () => {
     const resp = response(
       await callTool(srv, "app_job_action", {
         action: "refresh",
-        surface: "side_panel",
         batch_id: "batch-refresh",
         selected_job_id: job.job_id,
       }),
@@ -522,6 +521,9 @@ test("app job action refresh returns dashboard state", async () => {
     const summary = JSON.parse(resp.result.content[0].text);
     assert.equal(summary.action, "refresh");
     assert.equal(summary.surface, "side_panel");
+
+    const direct = manager.appJobAction({ action: "refresh", batchId: "batch-refresh" });
+    assert.equal((direct._structured as Dict).surface, "side_panel");
   } finally {
     cleanup(stateDir, projectDir);
   }

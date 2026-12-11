@@ -26,7 +26,7 @@ GeminIron 是一个 Antigravity 插件，把读代码、改代码和跑测试交
 | --- | --- |
 | Antigravity | 加载本插件的宿主应用。 |
 | Git | 源码安装和隔离 worktree 都需要。 |
-| Node.js | **推荐 ≥ 22.5**（内置 `node:sqlite`）。**Node 20–22.4 也受支持**：会话存储会使用已安装的 `sqlite3` CLI，否则优雅降级。 |
+| Node.js | 运行时：**≥ 18**。开发/构建（`npm ci`、Knip）：**^20.19.0 或 ≥ 22.12.0**。**推荐 ≥ 22.5**（内置 `node:sqlite`）；Node 18–22.4 会使用已安装的 `sqlite3` CLI，否则优雅降级。 |
 | 本地编码 CLI | `dsh`、`claude`、`codex` 至少安装一个并位于 `PATH`，按此顺序自动探测。 |
 
 如果你使用 `nvm`、`fnm` 或 `volta`，请确保版本管理器在 GUI 应用能读到的 shell 配置中初始化 ——

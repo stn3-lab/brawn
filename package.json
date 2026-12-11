@@ -5,7 +5,7 @@
   "type": "module",
   "description": "GeminIron (com.stn3.geminiron) Antigravity MCP server and Node runtime.",
   "engines": {
-    "node": ">=20.0.0"
+    "node": "^20.19.0 || >=22.12.0"
   },
   "scripts": {
     "build": "node scripts/build.mjs",

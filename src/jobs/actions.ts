@@ -45,7 +45,7 @@ import { extractDshResult } from "./dsh";
 // ---------------------------------------------------------------------------
 
 export function appJobAction(host: JobManagerHost, options: AppJobActionOptions): Dict {
-  const surface = options.surface === "side_panel" ? "side_panel" : "inline";
+  const surface = options.surface === "inline" ? "inline" : "side_panel";
   const action = options.action;
   const jobIdOpt = options.jobId ?? options.job_id ?? null;
   const projectRootOpt = options.projectRoot ?? options.project_root ?? null;

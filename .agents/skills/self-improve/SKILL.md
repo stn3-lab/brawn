@@ -7,7 +7,7 @@ description: >-
 
 # Self-Improving the GeminIron Plugin
 
-The GeminIron source repository is the Git checkout that contains this plugin (`plugin.json`, `src/`, `ui/`, `tests/`, `scripts/publish.mjs`), and it is published to `~/.gemini/config/plugins/geminiron` via `npm run publish:local` (override with `GEMINIRON_PLUGIN_DIR`). The runtime is TypeScript/Node.js **>= 18** (use Antigravity's built-in Node if `node` is not on `PATH`); each `dist/*.mjs` entrypoint is a self-contained single-file bundle that needs no `node_modules` or native addon at runtime, and `dist/ui/side-panel.html` is one statically inlined HTML file (its few frontend dependencies are bundled by esbuild at build time). Strict delegation is enforced by default, so all plugin edits — including small fixes — go to a `dsh` job rather than direct AGY edits.
+The GeminIron source repository is the Git checkout that contains this plugin (`plugin.json`, `src/`, `ui/`, `tests/`, `scripts/publish.mjs`), and it is published to `~/.gemini/config/plugins/geminiron` via `npm run publish:local` (override with `GEMINIRON_PLUGIN_DIR`). The runtime is TypeScript/Node.js **>= 18** (use Antigravity's built-in Node if `node` is not on `PATH`); development and build commands require Node **^20.19.0 || >=22.12.0**. Each `dist/*.mjs` entrypoint is a self-contained single-file bundle that needs no `node_modules` or native addon at runtime, and `dist/ui/side-panel.html` is one statically inlined HTML file (its few frontend dependencies are bundled by esbuild at build time). Strict delegation is enforced by default, so all plugin edits — including small fixes — go to a `dsh` job rather than direct AGY edits.
 
 ## Steps
 

@@ -28,7 +28,7 @@ keep control of the work without paying to re-read every file in your most expen
 | --- | --- |
 | Antigravity | The host app that loads the plugin. |
 | Git | Required for source installs and isolated worktrees. |
-| Node.js | **≥ 22.5 recommended** for built-in `node:sqlite`. **Node 20–22.4 is supported**: the conversation store uses the `sqlite3` CLI when installed and otherwise degrades gracefully. |
+| Node.js | Runtime: **≥ 18**. Development/build (`npm ci`, Knip): **^20.19.0 or ≥ 22.12.0**. **≥ 22.5 recommended** for built-in `node:sqlite`; Node 18–22.4 uses the `sqlite3` CLI when installed and otherwise degrades gracefully. |
 | A local coding CLI | At least one of `dsh`, `claude`, or `codex` on `PATH`, auto-detected in that order. |
 
 If you use `nvm`, `fnm`, or `volta`, make sure the Node version manager initializes in a shell profile

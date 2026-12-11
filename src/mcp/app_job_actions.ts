@@ -397,7 +397,7 @@ export async function runAppJobAction(
     confirmCleanup: args.confirm_cleanup === true || args.confirmCleanup === true,
     diffMaxLines: Number(args.diff_max_lines ?? 250),
     logTailLines: Number(args.log_tail_lines ?? 80),
-    surface: args.surface ?? "inline",
+    surface: args.surface ?? "side_panel",
     projectRoot: unbound ? ALL_PROJECTS_ROOT : args.project_root ?? null,
     batchId: args.batch_id ?? null,
     selectedJobId: args.selected_job_id ?? null,
