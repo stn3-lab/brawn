@@ -838,7 +838,17 @@ const stepPayload = (step) => ({
 });
 export function createFixtureResponder(customPayload = null) {
   const runtimeState = { granularity: "balanced", settings: {}, dismissed: new Set(), defaultExecutor: "dsh", executors: null };
-  return function handleTool(scenario, surface, toolName, args = {}) {
+  return function handleTool(scenario, surface, rawToolName, args = {}) {
+    const toolName =
+      rawToolName === "cockpit_state"
+        ? "app_job_action"
+        : rawToolName === "job_action"
+          ? "app_job_action"
+          : rawToolName === "trajectory_action"
+            ? "app_trajectory_action"
+            : rawToolName === "context_monitor_action"
+              ? "app_context_monitor_action"
+              : rawToolName;
     if (scenario === "custom_json" && customPayload) {
       if (toolName === "app_context_monitor_action" && customPayload.context) return ok(customPayload, { ok: true });
       if (customPayload.dashboard && customPayload.topology) return ok(customPayload, { ok: true });

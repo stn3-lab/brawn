@@ -385,8 +385,12 @@ function validateSidecarManifest(files, label) {
     fail(`${label} ${SIDECAR_MANIFEST} is not valid JSON: ${error.message}`);
   }
   if (manifest.command !== "node") fail(`${label} ${SIDECAR_MANIFEST} command must be node`);
-  if (!Array.isArray(manifest.args) || !manifest.args.includes("../../dist/daemon.mjs")) {
-    fail(`${label} ${SIDECAR_MANIFEST} args must launch ../../dist/daemon.mjs`);
+  if (
+    !Array.isArray(manifest.args) ||
+    manifest.args.length !== 1 ||
+    manifest.args[0] !== "../../dist/daemon.mjs"
+  ) {
+    fail(`${label} ${SIDECAR_MANIFEST} args must be exactly ["../../dist/daemon.mjs"]`);
   }
   if (manifest.has_web_ui !== true) fail(`${label} ${SIDECAR_MANIFEST} must enable has_web_ui`);
   const views = manifest.ui_config?.views;

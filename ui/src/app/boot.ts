@@ -6,6 +6,7 @@
 import { installRootEventHandlers } from "./actions";
 import { registerPainter } from "./render";
 import {
+  applyWorkspaceProjectRoot,
   installCockpitVisibilityRefresh,
   refreshTelemetryAndDashboard,
   scheduleCockpitPolling,
@@ -54,7 +55,8 @@ export async function boot(): Promise<void> {
   state.connected = true;
   state.hostCapabilities = client.capabilities;
   adoptHostConversation();
-  client.onWorkspaceChange(() => {
+  client.onWorkspaceChange((projectRoot) => {
+    applyWorkspaceProjectRoot(projectRoot);
     adoptHostConversation();
     syncEventStream();
     void refreshTelemetryAndDashboard();

@@ -2,19 +2,19 @@
 // These functions are transport-agnostic: tools, app endpoints, and the
 // JSON-RPC layer all shape their responses through them.
 
-import { ALL_PROJECTS_ROOT, JobManager } from "../jobs/jobs";
-import { ContextMonitor } from "./context_monitor";
+import { ALL_PROJECTS_ROOT, JobManager } from "../../../src/jobs/jobs";
+import { ContextMonitor } from "../../../src/cockpit/context_monitor";
 import {
   conversationJobCounts,
   recentSessionsFor,
-} from "./bridge/session_view";
-import { normalizeConversationId } from "../shared/conversation_id";
-import { UNBOUND_CONVERSATION_SENTINEL } from "../shared/panel_session";
+} from "../../../src/cockpit/bridge/session_view";
+import { normalizeConversationId } from "../../../src/shared/conversation_id";
+import { UNBOUND_CONVERSATION_SENTINEL } from "../../../src/shared/panel_session";
 import {
   listPendingCompletions,
   pendingCompletionSummary,
   pruneStalePendingCompletions,
-} from "../wake/pending_completions";
+} from "../../../src/wake/pending_completions";
 
 export type Dict = Record<string, any>;
 

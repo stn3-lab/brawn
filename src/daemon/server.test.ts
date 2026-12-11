@@ -600,9 +600,10 @@ test("settings read, write, and publish a settings event", async () => {
     body: JSON.stringify({ settings: { language: "zh", context_warn_pct: 55 } }),
   });
   assert.equal(updated.status, 200);
-  const settings = await json(updated);
-  assert.equal(settings.language, "zh");
-  assert.equal(settings.context_warn_pct, 55);
+  const settings = (await json(updated)) as Dict;
+  assert.equal(settings.ok, true);
+  assert.equal((settings.settings as Dict).language, "zh");
+  assert.equal((settings.settings as Dict).context_warn_pct, 55);
   const event = eventData(subscription.chunks()).find(
     (entry) => entry.type === "settings",
   );
@@ -610,12 +611,51 @@ test("settings read, write, and publish a settings event", async () => {
   assert.equal((event.data as Dict).language, "zh");
   subscription.req.emit("close");
 
+  const reset = await fetch(`${fixture.base}/api/settings`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ reset: true }),
+  });
+  assert.equal(reset.status, 200);
+  const resetPayload = (await json(reset)) as Dict;
+  assert.equal(resetPayload.ok, true);
+  assert.ok(resetPayload.settings, "reset returns the restored settings object");
+
   const invalid = await fetch(`${fixture.base}/api/settings`, {
     method: "POST",
     headers: auth({ "Content-Type": "application/json" }),
     body: "[]",
   });
   assert.equal(invalid.status, 400);
+});
+
+test("unbound cockpit never borrows another conversation's brain state", async () => {
+  const calls: string[] = [];
+  const originalBrain = fixture.adapter.getBrainState;
+  const originalCurrent = fixture.manager.currentConversationId;
+  fixture.adapter.getBrainState = async (conversationId) => {
+    calls.push(conversationId);
+    return {
+      conversation_id: conversationId,
+      brain_active: true,
+      source: "hook",
+      reason: "brain_active",
+      updated_at: new Date().toISOString(),
+    };
+  };
+  (fixture.manager as unknown as { currentConversationId: () => string }).currentConversationId =
+    () => "foreign-conversation";
+  try {
+    const payload = (await json(
+      await fetch(`${fixture.base}/api/state/cockpit`, { headers: auth() }),
+    )) as Dict;
+    assert.equal(calls.length, 0, "unbound reads must not probe another conversation");
+    assert.notEqual((payload.brain as Dict).source, "ls_rpc");
+  } finally {
+    fixture.adapter.getBrainState = originalBrain;
+    (fixture.manager as unknown as { currentConversationId: () => string | null }).currentConversationId =
+      originalCurrent;
+  }
 });
 
 test("hook events delegate to the adapter and publish brain plus pending events", async () => {

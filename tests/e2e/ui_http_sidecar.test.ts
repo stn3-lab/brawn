@@ -134,3 +134,31 @@ test("SSE stream delivers scoped live task events", async () => {
   assert.match(stream, /job-live/);
   assert.match(stream, /"conversation_id":"conv-sse"/);
 });
+
+test("HTTP contract covers settings reset, tasks, telemetry, and pending actions", async () => {
+  const reset = await fetch(`${base}/api/settings`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ reset: true }),
+  });
+  assert.equal(reset.status, 200);
+  const resetPayload = (await reset.json()) as Record<string, unknown>;
+  assert.equal(resetPayload.ok, true);
+  assert.ok(resetPayload.settings, "reset must return the restored settings object");
+
+  const tasks = await fetch(`${base}/api/tasks`, { headers: authHeaders() });
+  assert.equal(tasks.status, 200);
+  assert.equal(((await tasks.json()) as Record<string, unknown>).ok, true);
+
+  const trajectory = await fetch(`${base}/api/trajectory`, { headers: authHeaders() });
+  assert.equal(trajectory.status, 200);
+  const stats = await fetch(`${base}/api/stats`, { headers: authHeaders() });
+  assert.equal(stats.status, 200);
+
+  const pending = await fetch(`${base}/api/actions/report-pending`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ conversation_id: "conv-contract" }),
+  });
+  assert.equal(pending.status, 200);
+});

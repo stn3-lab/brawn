@@ -37,5 +37,7 @@ export class GenericHostAdapter implements HostAdapter {
 
   async flushSidebarTitles(): Promise<void> {}
 
+  async clearSidebarTitles(_conversationIds?: readonly string[]): Promise<void> {}
+
   dispose(): void {}
 }

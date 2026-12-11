@@ -5,7 +5,7 @@
 
 import assert from "node:assert/strict";
 
-import { CockpitService } from "../../src/cockpit/service";
+import { CockpitService } from "./cockpit/service";
 import type { ContextMonitor } from "../../src/cockpit/context_monitor";
 import type { JobManager } from "../../src/jobs/jobs";
 import { TOOL_DEFINITIONS } from "../../src/mcp/tools";

@@ -1,18 +1,18 @@
 // `app_job_action`: the side-panel/dashboard action multiplexer.
 
-import { buildCockpitState } from "./cockpit_bridge";
-import { getDoctorSnapshotAsync } from "./doctor";
-import { ALL_PROJECTS_ROOT } from "../jobs/types";
-import { probeEnvironmentCapabilitiesAsync } from "../jobs/capabilities";
-import { dismissAttention } from "../wake/attention";
-import { resetUnifiedSettings } from "../shared/settings";
-import { reportPendingCompletions } from "../wake/notifier";
+import { buildCockpitState } from "../../../src/cockpit/cockpit_bridge";
+import { getDoctorSnapshotAsync } from "../../../src/cockpit/doctor";
+import { ALL_PROJECTS_ROOT } from "../../../src/jobs/types";
+import { probeEnvironmentCapabilitiesAsync } from "../../../src/jobs/capabilities";
+import { dismissAttention } from "../../../src/wake/attention";
+import { resetUnifiedSettings } from "../../../src/shared/settings";
+import { reportPendingCompletions } from "../../../src/wake/notifier";
 import {
   confirmPendingCompletions,
   holdPendingCompletions,
   pendingCompletionSummary,
-} from "../wake/pending_completions";
-import { UNBOUND_CONVERSATION_SENTINEL } from "../shared/panel_session";
+} from "../../../src/wake/pending_completions";
+import { UNBOUND_CONVERSATION_SENTINEL } from "../../../src/shared/panel_session";
 import {
   errorMessage,
   isRecord,

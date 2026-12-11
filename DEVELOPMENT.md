@@ -8,8 +8,8 @@ coding agents.
 The plugin is a TypeScript/Node.js **^20.19.0 || >=22.12.0** runtime bundled into self-contained
 single-file artifacts. It has no runtime `node_modules` and no native addon: `dist/*.mjs` is produced by
 esbuild with the Node built-ins as its only externals, and `dist/ui/side-panel.html` is one statically
-inlined HTML file (the small set of frontend packages — `@modelcontextprotocol/ext-apps`, `zod`,
-`thinking-orbs` — are bundled and inlined by esbuild at build time, never loaded at runtime).
+inlined HTML file (the small frontend package `thinking-orbs` is bundled and inlined by
+esbuild at build time, never loaded at runtime).
 
 `dist/daemon.mjs` is the single-instance Daemon that owns jobs, worktrees, logs, settings, the HTTP/SSE
 API, and the static side panel. `dist/server.mjs` is the MCP bridge: a thin official-SDK stdio server
@@ -417,8 +417,8 @@ npm run package:release                    # verify, then pack .tar.gz, .zip, an
 
 `npm --prefix ui run analyze` runs the normal UI build with esbuild `metafile: true` and prints
 `dist/ui/side-panel.html`'s exact byte breakdown: the inline `<script>`/`<style>` totals plus the top
-bundled modules and totals grouped by third-party dependency (`@modelcontextprotocol/ext-apps`,
-`zod`, `thinking-orbs`, …), our own `src/` directory (`src/app/`, `src/cockpit/`, …) and inline CSS.
+bundled modules and totals grouped by third-party dependency (`thinking-orbs`, …), our own
+`src/` directory (`src/app/`, `src/cockpit/`, …) and inline CSS.
 Use it before changing the size budget.
 
 `ui/build.mjs` enforces two different ceilings on purpose:
@@ -462,9 +462,9 @@ fast run without rebuilding (it requires an existing `dist/` for the E2E tests),
 (so suites that mutate `process.env`, call `process.chdir()`, spawn child processes, or install
 signal handlers stay isolated). Test and hook timeouts default to 30 seconds so unit-test hangs
 fail fast; the packaging E2E publish tests opt into a 180-second per-test budget, which exceeds
-the 120–180-second child-process timeouts they wrap. The plugin runtime supports Node.js 18 and
-newer; development and build tooling (including Knip) requires Node.js `^20.19.0 || >=22.12.0`.
-Node 22.5+ is recommended for native `node:sqlite`. On Node 18–22.4 the conversation store falls
+the 120–180-second child-process timeouts they wrap. Runtime and development/build tooling
+(including Knip) both require Node.js `^20.19.0 || >=22.12.0`.
+Node 22.5+ is recommended for native `node:sqlite`. On Node 20–22.4 the conversation store falls
 back to the `sqlite3` CLI when installed and otherwise degrades gracefully. Tests that need
 `node:sqlite` skip themselves when it is unavailable, so the Node 20 CI jobs on Ubuntu and Windows
 verify that path.

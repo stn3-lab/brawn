@@ -394,6 +394,23 @@ export class AgyHostAdapter implements HostAdapter {
     await Promise.all(ids.map((id) => this.flushTitle(id)));
   }
 
+  async clearSidebarTitles(conversationIds: readonly string[] = []): Promise<void> {
+    if (this.disposed) return;
+    const ids = new Set<string>(conversationIds);
+    for (const [id, entry] of this.titles) {
+      if (entry.lastAppliedPrefix !== "") ids.add(id);
+    }
+    await Promise.all(
+      [...ids].map((id) =>
+        this.applyTitleState(id, this.titleEntry(id), {
+          runningCount: 0,
+          failedCount: 0,
+          needsAttention: false,
+        }),
+      ),
+    );
+  }
+
   async getBrainState(
     conversationId: string,
   ): Promise<BrainStateSnapshot | null> {

@@ -32,7 +32,6 @@ const RUNTIME_ENTRIES = new Set([...RUNTIME_FILES, ...RUNTIME_DIRS]);
 // plugin root so the installed layout mirrors a release archive.
 const NOTICE_FILE = "THIRD_PARTY_LICENSES.txt";
 const REQUIRED_BUNDLES = [
-  "sidecars/cockpit/sidecar.json",
   "dist/server.mjs",
   "dist/daemon.mjs",
   "dist/hook-guard.mjs",
@@ -359,8 +358,12 @@ function validateSidecarManifest(target) {
     fail(`${SIDECAR_MANIFEST} is not valid JSON: ${error.message}`);
   }
   if (manifest.command !== "node") fail(`${SIDECAR_MANIFEST} command must be node`);
-  if (!Array.isArray(manifest.args) || !manifest.args.includes("../../dist/daemon.mjs")) {
-    fail(`${SIDECAR_MANIFEST} args must launch ../../dist/daemon.mjs`);
+  if (
+    !Array.isArray(manifest.args) ||
+    manifest.args.length !== 1 ||
+    manifest.args[0] !== "../../dist/daemon.mjs"
+  ) {
+    fail(`${SIDECAR_MANIFEST} args must be exactly ["../../dist/daemon.mjs"]`);
   }
   if (manifest.has_web_ui !== true) fail(`${SIDECAR_MANIFEST} must enable has_web_ui`);
   const views = manifest.ui_config?.views;
@@ -425,7 +428,7 @@ async function main() {
   if (buildUi) console.log("[publish] --build-ui is now the default; rebuilding the UI bundle and Node entrypoints.");
 
   if (skipTests) {
-    console.log("[publish] Building Node entrypoints and MCP App frontend (tests skipped)...");
+    console.log("[publish] Building Node entrypoints and UI bundle (tests skipped)...");
     runNpm(["run", "build:all"]);
   } else {
     console.log("[publish] Typechecking, building, and running unit tests...");

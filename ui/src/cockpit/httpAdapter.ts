@@ -226,7 +226,7 @@ export class HttpCockpitAdapter implements CockpitAdapter {
   async updateSettings(
     patch: Record<string, unknown>,
   ): Promise<CockpitSettingsSaveResult> {
-    const summary = await this.host.client.settings(patch);
+    const summary = asRecord(await this.host.client.settings(patch));
     const normalized = snapshotFrom(summary);
     if (normalized) {
       this.host.applyCockpitState?.(normalized, this.host.sessionRequestToken?.());
@@ -234,19 +234,20 @@ export class HttpCockpitAdapter implements CockpitAdapter {
     void Promise.resolve(this.host.refresh()).catch(() => undefined);
     const settings =
       normalized?.settings ??
-      normalizeSettingsPatch(asRecord(summary.settings ?? patch));
+      normalizeSettingsPatch(asRecord(summary.settings ?? summary));
     return { settings, state: normalized };
   }
 
   async resetSettings(): Promise<CockpitSettingsSaveResult> {
-    const summary = await this.host.client.resetSettings();
+    const summary = asRecord(await this.host.client.resetSettings());
     const normalized = snapshotFrom(summary);
     if (normalized) {
       this.host.applyCockpitState?.(normalized, this.host.sessionRequestToken?.());
     }
     void Promise.resolve(this.host.refresh()).catch(() => undefined);
     const settings =
-      normalized?.settings ?? normalizeSettingsPatch(asRecord(summary.settings));
+      normalized?.settings ??
+      normalizeSettingsPatch(asRecord(summary.settings ?? summary));
     return { settings, state: normalized };
   }
 

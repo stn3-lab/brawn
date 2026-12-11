@@ -4,8 +4,8 @@
 import {
   listPendingCompletions,
   pendingCompletionSummary,
-} from "../wake/pending_completions";
-import { normalizeConversationId } from "../shared/conversation_id";
+} from "../../../src/wake/pending_completions";
+import { normalizeConversationId } from "../../../src/shared/conversation_id";
 import type { Dict, ToolCallContext, ToolHost } from "./panel_payloads";
 
 /** Route one model-facing tool call to its handler. */

@@ -1,12 +1,12 @@
 // App-only tool handlers: dashboard state, context monitor, and trajectory.
 
-import { ALL_PROJECTS_ROOT } from "../jobs/types";
-import { resetUnifiedSettings } from "../shared/settings";
-import { UNBOUND_CONVERSATION_SENTINEL } from "../shared/panel_session";
+import { ALL_PROJECTS_ROOT } from "../../../src/jobs/types";
+import { resetUnifiedSettings } from "../../../src/shared/settings";
+import { UNBOUND_CONVERSATION_SENTINEL } from "../../../src/shared/panel_session";
 import {
   conversationJobCounts,
   recentSessionsFor,
-} from "./bridge/session_view";
+} from "../../../src/cockpit/bridge/session_view";
 import {
   contextMonitorPayload,
   isRecord,

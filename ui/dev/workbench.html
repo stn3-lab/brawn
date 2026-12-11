@@ -93,7 +93,6 @@
         <option value="post_compact">刚完成 /compact (31K 轻装态)</option>
         <option value="heavy_alerts">重上下文告警 (425K + 冷启动)</option>
         <option value="empty_standby">全空初始态</option>
-        <option value="live_local">本机真实快照 (只读磁盘)</option>
         <option value="custom_json" hidden>自定义 JSON 数据集</option>
       </select>
     </label>
@@ -217,16 +216,7 @@
     }
 
     async function handleToolCall(name, args) {
-      const scenario = scenarioEl.value;
-      if (scenario === "live_local") {
-        const res = await fetch("/api/live-tool", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, arguments: args }),
-        });
-        return await res.json();
-      }
-      return responder(scenario, surfaceEl.value, name, args);
+      return responder(scenarioEl.value, surfaceEl.value, name, args);
     }
 
     window.addEventListener("message", async (event) => {

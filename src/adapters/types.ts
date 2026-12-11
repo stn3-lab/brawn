@@ -74,5 +74,8 @@ export interface HostAdapter {
   /** Apply pending sidebar decorations before shutdown. */
   flushSidebarTitles?(): Promise<void>;
 
+  /** Remove every managed status prefix this adapter applied. */
+  clearSidebarTitles?(conversationIds?: readonly string[]): Promise<void>;
+
   dispose(): Promise<void> | void;
 }

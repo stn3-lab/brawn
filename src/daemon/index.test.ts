@@ -5,8 +5,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { GenericHostAdapter } from "../adapters/generic_adapter";
+import type { HostAdapter } from "../adapters/types";
 import { startDaemon } from "./index";
 import { readDaemonMetadata } from "./lifecycle";
+import type { HubTargetResolution } from "../wake/ls_hub";
 
 function tmp(prefix = "geminiron-daemon-index-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -182,6 +184,125 @@ test("shutdown flushes sidebar titles before disposing the adapter", async () =>
     await started.daemon.close();
     assert.deepEqual(calls, ["flush", "dispose"]);
   } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("terminal jobs trigger HostAdapter wake delivery from the Daemon notifier", async () => {
+  const dir = tmp();
+  const delivered: Array<{ conversationId: string; message: string }> = [];
+  const hub = {
+    httpPort: 43123,
+    csrfToken: "test-csrf",
+    pid: 4242,
+    httpsPort: null,
+    lsVersion: "test",
+    hubFile: null,
+    projectId: null,
+    workspace: null,
+  };
+  const resolution: HubTargetResolution = {
+    hub,
+    hubs: [hub],
+    target: hub,
+    reason: "single_live",
+    ownerPid: null,
+    lockedByLiveHub: false,
+    liveHubCount: 1,
+    detail: null,
+  };
+  const started = await startDaemon({
+    dataDir: dir,
+    mode: "standalone",
+    port: 0,
+    token: "wake-test-token",
+    env: {},
+    adapter: new GenericHostAdapter(),
+    notifier: {
+      intervalMs: 20,
+      idleGraceSec: 0,
+      verifyDelivery: false,
+      resolveTarget: () => resolution,
+      deliver: async (conversationId, message) => {
+        delivered.push({ conversationId, message });
+        return { ok: true, detail: "test" };
+      },
+    },
+  });
+  assert.equal(started.status, "started");
+  if (started.status !== "started") return;
+  const daemon = started.daemon;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    daemon.manager._save_meta({
+      job_id: "wake-job-1",
+      executor: "codex",
+      role: "implementer",
+      status: "completed",
+      exit_code: 0,
+      task_title: "Wake me",
+      effective_cwd: dir,
+      project_root: dir,
+      origin_conversation_id: "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa",
+      created_at: now - 10,
+      finished_at: now - 5,
+    });
+    const deadline = Date.now() + 5_000;
+    while (delivered.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.ok(delivered.length > 0, "terminal job must trigger a wake delivery");
+    assert.equal(delivered[0]?.conversationId, "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa");
+    assert.match(delivered[0]?.message ?? "", /Wake me/);
+  } finally {
+    await daemon.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("disabling sidebar titles clears applied prefixes and flushes on shutdown", async () => {
+  const dir = tmp();
+  let clears = 0;
+  const adapter: HostAdapter = new GenericHostAdapter();
+  adapter.updateSidebarTitle = async () => undefined;
+  adapter.clearSidebarTitles = async () => {
+    clears += 1;
+  };
+  adapter.flushSidebarTitles = async () => undefined;
+  adapter.dispose = () => undefined;
+  const started = await startDaemon({
+    dataDir: dir,
+    mode: "standalone",
+    port: 0,
+    token: "sidebar-test-token",
+    env: {},
+    adapter,
+    notifier: { intervalMs: 60_000 },
+  });
+  assert.equal(started.status, "started");
+  if (started.status !== "started") return;
+  const daemon = started.daemon;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    daemon.manager._save_meta({
+      job_id: "sidebar-job",
+      executor: "codex",
+      role: "implementer",
+      status: "running",
+      effective_cwd: dir,
+      origin_conversation_id: "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb",
+      created_at: now,
+    });
+    // Let the bridge seed its status map before toggling the setting.
+    await new Promise((resolve) => setTimeout(resolve, 1_150));
+    daemon.manager.updateSettings({ sidebar_title_status: false });
+    const deadline = Date.now() + 4_000;
+    while (clears === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(clears > 0, "disabling titles must clear tracked prefixes");
+  } finally {
+    await daemon.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

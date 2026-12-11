@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 
 import { createFixtureResponder } from "../ui/dev/fixtures.mjs";
 
@@ -73,38 +73,6 @@ function injectSurfaceMeta(html, surface) {
   return tag + html;
 }
 
-let liveServerPromise = null;
-let liveServerBuiltMtime = 0;
-async function getLiveServer() {
-  const srcMtime = latestMtimeMs(path.join(rootDir, "src"));
-  const serverBundle = path.join(rootDir, "dist", "daemon.mjs");
-  const bundleMtime = fs.existsSync(serverBundle) ? fs.statSync(serverBundle).mtimeMs : 0;
-  if (liveServerPromise && bundleMtime >= srcMtime && liveServerBuiltMtime >= srcMtime) {
-    return liveServerPromise;
-  }
-  const promise = (async () => {
-    if (!fs.existsSync(serverBundle) || bundleMtime < srcMtime) {
-      const res = spawnSync(process.execPath, [path.join(rootDir, "scripts", "build.mjs")], {
-        cwd: rootDir,
-        stdio: "inherit",
-      });
-      if (res.status !== 0) throw new Error("scripts/build.mjs failed");
-    }
-    const cacheBust = `?t=${Date.now()}`;
-    const mod = await import(`${pathToFileURL(serverBundle).href}${cacheBust}`);
-    liveServerBuiltMtime = Math.max(srcMtime, fs.statSync(serverBundle).mtimeMs);
-    const manager = new mod.JobManager(mod.resolveStateDir(), { readOnly: true });
-    return new mod.CockpitService(manager);
-  })().catch((err) => {
-    if (liveServerPromise === promise) {
-      liveServerPromise = null;
-    }
-    throw err;
-  });
-  liveServerPromise = promise;
-  return promise;
-}
-
 export function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -144,72 +112,6 @@ export function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
       }
     });
   });
-}
-
-export function isSameLoopbackOrigin(req, expectedPort) {
-  const origin = req.headers.origin;
-  if (typeof origin !== "string" || !origin) return false;
-  try {
-    const parsed = new URL(origin);
-    const isLoopback = parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost" || parsed.hostname === "[::1]";
-    if (!isLoopback || parsed.protocol !== "http:") return false;
-    if (expectedPort && Number(parsed.port || 80) !== Number(expectedPort)) return false;
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function isAllowedReadOnlyTool(toolName, args = {}) {
-  const action = String(args?.action || "");
-  if (toolName === "app_get_dashboard_state") return true;
-  if (
-    toolName === "app_trajectory_action" &&
-    ["refresh", "step_detail", "executor_detail"].includes(action)
-  ) {
-    return true;
-  }
-  if (toolName === "app_context_monitor_action" && action === "refresh") return true;
-  if (toolName === "app_job_action" && ["get_cockpit_state", "get_details", "refresh"].includes(action)) {
-    return true;
-  }
-  return false;
-}
-
-export async function dispatchPureReadLiveTool(mcp, toolName, args = {}) {
-  const action = String(args?.action || "");
-  // Route `app_job_action(action: "refresh")` to pure-read `getDashboardState`
-  // so live workbench browsing can never call `saveActiveContext()`.
-  if (toolName === "app_job_action" && action === "refresh") {
-    const state = mcp.manager.getDashboardState({
-      limit: Number(args.limit ?? 40),
-      selectedJobId: args.selected_job_id ?? args.job_id ?? null,
-      batchId: args.batch_id ?? null,
-      projectRoot: args.project_root ?? null,
-    });
-    state.surface = args.surface === "side_panel" ? "side_panel" : "inline";
-    const summary = {
-      action: "refresh",
-      surface: state.surface,
-      active_project: state.active_project ?? null,
-      focus_batch_id: state.focus_batch_id ?? null,
-      jobs: state.summary?.total ?? 0,
-      running: state.summary?.running ?? 0,
-    };
-    return {
-      content: [{ type: "text", text: JSON.stringify(summary) }],
-      structuredContent: state,
-      isError: false,
-    };
-  }
-  const raw = await mcp.callTool(toolName, args);
-  return raw && typeof raw === "object" && raw._structured !== undefined
-    ? {
-        content: [{ type: "text", text: JSON.stringify(raw._content ?? {}) }],
-        structuredContent: raw._structured,
-        isError: false,
-      }
-    : { content: [{ type: "text", text: JSON.stringify(raw ?? {}) }], isError: false };
 }
 
 const fixtureResponder = createFixtureResponder();
@@ -263,42 +165,43 @@ function fixtureTool(scenario, url, method, body) {
   const args = Object.fromEntries(parsed.searchParams.entries());
   if (body && typeof body === "object") Object.assign(args, body);
   if (pathname === "/api/state/cockpit") {
-    return fixtureResponder(scenario, "side_panel", "app_job_action", {
+    return fixtureResponder(scenario, "side_panel", "job_action", {
       ...args,
       action: "get_cockpit_state",
     });
   }
   if (pathname === "/api/trajectory") {
-    return fixtureResponder(scenario, "side_panel", "app_trajectory_action", {
+    return fixtureResponder(scenario, "side_panel", "trajectory_action", {
       ...args,
       action: "refresh",
     });
   }
   if (pathname === "/api/trajectory/step") {
-    return fixtureResponder(scenario, "side_panel", "app_trajectory_action", {
+    return fixtureResponder(scenario, "side_panel", "trajectory_action", {
       ...args,
       action: "step_detail",
     });
   }
   if (pathname === "/api/trajectory/executor") {
-    return fixtureResponder(scenario, "side_panel", "app_trajectory_action", {
+    return fixtureResponder(scenario, "side_panel", "trajectory_action", {
       ...args,
       action: "executor_detail",
     });
   }
   if (pathname === "/api/stats") {
-    return fixtureResponder(scenario, "side_panel", "app_trajectory_action", {
+    return fixtureResponder(scenario, "side_panel", "trajectory_action", {
       ...args,
       action: "refresh",
       limit: 1,
     });
   }
   if (pathname === "/api/settings") {
-    return fixtureResponder(scenario, "side_panel", "app_job_action", {
+    const cockpit = fixtureResponder(scenario, "side_panel", "job_action", {
       ...args,
-      action: body?.reset ? "reset_settings" : "update_settings",
-      settings: body?.settings ?? body,
+      action: "get_cockpit_state",
     });
+    const settings = cockpit?.structuredContent?.settings ?? {};
+    return { structuredContent: { ok: true, settings } };
   }
   const taskMatch = /^\/api\/tasks\/([^/]+)(?:\/([a-z-]+))?$/.exec(pathname);
   if (taskMatch) {
@@ -308,7 +211,7 @@ function fixtureTool(scenario, url, method, body) {
         : taskMatch[2] === "cleanup"
           ? "cleanup_worktree"
           : taskMatch[2] ?? "get_details";
-    return fixtureResponder(scenario, "side_panel", "app_job_action", {
+    return fixtureResponder(scenario, "side_panel", "job_action", {
       ...args,
       action,
       job_id: decodeURIComponent(taskMatch[1]),
@@ -317,7 +220,7 @@ function fixtureTool(scenario, url, method, body) {
   const actionMatch = /^\/api\/actions\/([a-z-]+)$/.exec(pathname);
   if (actionMatch) {
     const action = actionMatch[1].replaceAll("-", "_");
-    return fixtureResponder(scenario, "side_panel", "app_job_action", {
+    return fixtureResponder(scenario, "side_panel", "job_action", {
       ...args,
       ...(body ?? {}),
       action,
@@ -336,7 +239,6 @@ function parsePort() {
 }
 
 export function createWorkbenchServer(options = {}) {
-  const getServer = options.getLiveServer ?? getLiveServer;
   const ensureBundle = options.ensureBundle ?? ensureFreshUiBundle;
   let boundPort = null;
 
@@ -406,51 +308,11 @@ export function createWorkbenchServer(options = {}) {
           res.end(JSON.stringify({ ok: true, mode: "standalone" }));
           return;
         }
-        let result;
-        if (scenario === "live_local") {
-          const urlPath = String(body.url || "/");
-          const parsed = new URL(urlPath, "http://127.0.0.1");
-          const args = Object.fromEntries(parsed.searchParams.entries());
-          let toolName = "app_job_action";
-          let action = "get_cockpit_state";
-          if (parsed.pathname === "/api/trajectory" || parsed.pathname === "/api/stats") {
-            toolName = "app_trajectory_action";
-            action = "refresh";
-          } else if (parsed.pathname === "/api/settings") {
-            action = "update_settings";
-            Object.assign(args, body.body ?? {});
-          } else if (body.body && typeof body.body === "object") {
-            Object.assign(args, body.body);
-          }
-          const mcp = await getServer();
-          result = await dispatchPureReadLiveTool(mcp, toolName, { ...args, action });
-        } else {
-          result = fixtureTool(scenario, String(body.url || "/"), String(body.method || "GET"), body.body);
-        }
+        const result = fixtureTool(scenario, String(body.url || "/"), String(body.method || "GET"), body.body);
+
         const payload = result?.structuredContent ?? result?.content?.[0]?.text ?? result;
         res.writeHead(result?.isError ? 500 : 200, { "Content-Type": "application/json; charset=utf-8" });
         res.end(typeof payload === "string" ? payload : JSON.stringify(payload));
-        return;
-      }
-      if (url.pathname === "/api/live-tool" && req.method === "POST") {
-        const activePort = boundPort ?? (typeof server.address() === "object" ? server.address()?.port : null);
-        if (!isSameLoopbackOrigin(req, activePort)) {
-          res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
-          res.end(JSON.stringify({ content: [{ type: "text", text: "Forbidden origin" }], isError: true }));
-          return;
-        }
-        const body = await readJsonBody(req);
-        const toolName = String(body.name || "");
-        const args = body.arguments && typeof body.arguments === "object" ? body.arguments : {};
-        if (!isAllowedReadOnlyTool(toolName, args)) {
-          res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
-          res.end(JSON.stringify({ content: [{ type: "text", text: "live_local 模式仅允许纯只读查询操作" }], isError: true }));
-          return;
-        }
-        const mcp = await getServer();
-        const payload = await dispatchPureReadLiveTool(mcp, toolName, args);
-        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify(payload));
         return;
       }
       res.writeHead(404, { "Content-Type": "application/json; charset=utf-8" });

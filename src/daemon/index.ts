@@ -22,9 +22,13 @@ import {
 } from "./lifecycle";
 import { createDaemonServer, type DaemonServer } from "./server";
 import type { DaemonMetadata, DaemonMode } from "./types";
+import {
+  startNotifier,
+  type NotifierHandle,
+  type NotifierOptions,
+} from "../wake/notifier";
 
 export { JobManager } from "../jobs/jobs";
-export { CockpitService } from "../cockpit/service";
 export { resolveStateDir } from "../shared/constants";
 
 export interface StartDaemonOptions {
@@ -40,6 +44,8 @@ export interface StartDaemonOptions {
   preloadPath?: string | null;
   handoff?: DaemonMetadata | null;
   startedAt?: number;
+  /** Test/embedding seam for the terminal-job wake watcher. */
+  notifier?: NotifierOptions & { intervalMs?: number };
 }
 
 export interface RunningDaemon {
@@ -115,6 +121,7 @@ function startEventBridge(
       return true;
     }
   };
+  let titlesWereEnabled = titlesEnabled();
 
   const scan = (): void => {
     let metas;
@@ -140,8 +147,13 @@ function startEventBridge(
       }
       statuses.set(jobId, status);
     }
+    const enabled = titlesEnabled();
+    if (titlesWereEnabled && !enabled) {
+      void adapter.clearSidebarTitles?.([...counts.keys()]).catch(() => undefined);
+    }
+    titlesWereEnabled = enabled;
     for (const [conversationId, bucket] of counts) {
-      if (!seeded || !titlesEnabled()) break;
+      if (!seeded || !enabled) break;
       void adapter
         .updateSidebarTitle(conversationId, {
           runningCount: bucket.running,
@@ -227,12 +239,15 @@ export async function startDaemon(
 
   manager.startRetentionSweeper();
   let stopBridge: (() => void) | null = null;
+  let notifier: NotifierHandle | null = null;
   let closed = false;
   let meta: DaemonMetadata | null = null;
 
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    notifier?.stop();
+    notifier = null;
     stopBridge?.();
     stopBridge = null;
     await server.stop();
@@ -248,6 +263,8 @@ export async function startDaemon(
           });
         }
         await adapter.flushSidebarTitles?.();
+      } else {
+        await adapter.clearSidebarTitles?.([...states.keys()]);
       }
     } catch {
       // Sidebar decoration is cosmetic; shutdown must still complete.
@@ -262,6 +279,18 @@ export async function startDaemon(
   try {
     const bound = await server.start(port);
     stopBridge = startEventBridge(manager, adapter, server);
+    if (!deferred) {
+      notifier = startNotifier({
+        stateDir: dataDir,
+        appDataDir: manager.appDataDir,
+        daemonDir: path.join(manager.appDataDir, "daemon"),
+        presenceDir: path.join(manager.appDataDir, "presence"),
+        env,
+        pluginRoot: manager.pluginRoot,
+        log: (line) => process.stderr.write(`${line}\n`),
+        ...options.notifier,
+      });
+    }
     if (!deferred) {
       meta = {
         pid: process.pid,

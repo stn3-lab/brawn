@@ -1,7 +1,7 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 
-import { HttpDaemonClient } from "./httpClient";
+import { fileUriToPath, HttpDaemonClient } from "./httpClient";
 
 interface Call {
   path: string;
@@ -94,4 +94,145 @@ test("standalone failures surface the daemon error detail", async () => {
     () => client.taskAction("cancel", "missing"),
     /task not found/,
   );
+});
+
+test("workspace file URIs reconcile the active project root", () => {
+  const bridge: { emit: ((uris: string[]) => void) | null } = { emit: null };
+  const client = new HttpDaemonClient({
+    sidecar: {
+      fetch: (async () => response({})) as typeof fetch,
+      conversationId: "conv-a",
+      onWorkspaceChange: (handler) => {
+        bridge.emit = handler;
+        return () => {
+          bridge.emit = null;
+        };
+      },
+    },
+  });
+  const roots: string[] = [];
+  client.onWorkspaceChange((root) => roots.push(root));
+  bridge.emit?.(["file:///workspace/acme%20pay"]);
+  assert.equal(client.projectRoot, "/workspace/acme pay");
+  assert.deepEqual(roots, ["/workspace/acme pay"]);
+  bridge.emit?.(["file:///C:/work/repo"]);
+  assert.equal(client.projectRoot, "C:/work/repo");
+  assert.equal(fileUriToPath("https://example.com/repo"), null);
+});
+
+class FakeEventSource {
+  static instances: FakeEventSource[] = [];
+  closed = false;
+  onopen: ((event: Event) => void) | null = null;
+  onerror: ((event: Event) => void) | null = null;
+  private listeners = new Map<string, (event: MessageEvent) => void>();
+  constructor(readonly url: string) {
+    FakeEventSource.instances.push(this);
+  }
+  addEventListener(type: string, listener: EventListener): void {
+    this.listeners.set(type, listener as (event: MessageEvent) => void);
+  }
+  close(): void {
+    this.closed = true;
+  }
+  emitOpen(): void {
+    this.onopen?.(new Event("open"));
+  }
+  emitError(): void {
+    this.onerror?.(new Event("error"));
+  }
+  emit(type: string, data: unknown): void {
+    this.listeners.get(type)?.({ data: JSON.stringify(data) } as MessageEvent);
+  }
+}
+
+test("SSE opens, delivers events, backs off on error, and always closes", async () => {
+  FakeEventSource.instances = [];
+  const client = new HttpDaemonClient({
+    sidecar: null,
+    fetchImpl: fakeFetch([], []),
+    eventSourceFactory: (url) => new FakeEventSource(url) as unknown as EventSource,
+    reconnectBaseMs: 5,
+  });
+  await client.connect();
+  const events: string[] = [];
+  let opened = 0;
+  let errors = 0;
+  const stream = client.subscribeEvents(
+    { conversationId: "conv-a", projectRoot: "/work/a" },
+    {
+      onEvent: (event) => events.push(event.type),
+      onOpen: () => {
+        opened += 1;
+      },
+      onError: () => {
+        errors += 1;
+      },
+    },
+  );
+  const first = FakeEventSource.instances[0];
+  assert.ok(first.url.includes("/api/events?conversation_id=conv-a&project_root=%2Fwork%2Fa"));
+  first.emitOpen();
+  first.emit("task", { type: "task", conversation_id: "conv-a", data: { job_id: "j1" } });
+  assert.equal(opened, 1);
+  assert.deepEqual(events, ["task"]);
+
+  first.emitError();
+  assert.equal(first.closed, true);
+  assert.equal(errors, 1);
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(FakeEventSource.instances.length, 2, "error reconnects after bounded backoff");
+
+  const second = FakeEventSource.instances[1];
+  stream.close();
+  assert.equal(second.closed, true, "teardown always closes the active source");
+
+  const switched = client.subscribeEvents({ conversationId: "conv-b" }, {
+    onEvent: () => undefined,
+  });
+  const third = FakeEventSource.instances[2];
+  switched.close();
+  assert.equal(third.closed, true);
+});
+
+test("task, trajectory, and pending actions map to their REST endpoints", async () => {
+  const calls: Call[] = [];
+  const client = new HttpDaemonClient({
+    sidecar: null,
+    fetchImpl: fakeFetch(calls, [
+      { ok: true },
+      { ok: true, details: { job_id: "job-1" } },
+      { ok: true },
+      { ok: true },
+      { ok: true },
+      { steps: [] },
+      { job_id: "job-1" },
+      { ok: true },
+    ]),
+  });
+  await client.connect();
+  await client.taskDetails("job-1", { log_tail_lines: 12 });
+  assert.equal(calls[1]?.path, "/api/tasks/job-1/details?log_tail_lines=12");
+  await client.taskAction("cancel", "job-1");
+  assert.equal(calls[2]?.path, "/api/tasks/job-1/cancel");
+  await client.taskAction("cleanup_worktree", "job-1");
+  assert.equal(calls[3]?.path, "/api/tasks/job-1/cleanup");
+  await client.taskActionList("report-pending", { pending_ids: ["a", "b"] });
+  assert.equal(calls[4]?.path, "/api/actions/report-pending");
+  await client.trajectoryStep({ action: "step_detail", conversation_id: "c-1", step_index: 2 });
+  assert.equal(calls[5]?.path, "/api/trajectory/step?conversation_id=c-1&step_index=2");
+  await client.trajectoryExecutor({ action: "executor_detail", job_id: "job-1" });
+  assert.equal(calls[6]?.path, "/api/trajectory/executor?job_id=job-1");
+  await client.resetSettings();
+  assert.equal(calls[7]?.path, "/api/settings");
+  assert.equal(calls[7]?.init.method, "POST");
+  assert.equal(calls[7]?.init.body, JSON.stringify({ reset: true }));
+});
+
+test("standalone host-only actions degrade without throwing", async () => {
+  const client = new HttpDaemonClient({ sidecar: null, fetchImpl: fakeFetch([]) });
+  const result = await client.sendInstruction("continue");
+  assert.deepEqual(result, { delivered: false, copied: false });
+  assert.equal(await client.toggleAuxPane({ tabType: "fileView" }), false);
+  await client.setTabTitle("Agent Flow");
 });

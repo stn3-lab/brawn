@@ -61,6 +61,8 @@ export interface EventStream {
   key: string;
 }
 
+export type EventSourceFactory = (url: string) => EventSource;
+
 export interface EventFilter {
   conversationId?: string | null;
   projectRoot?: string | null;
@@ -96,6 +98,9 @@ export interface SendInstructionResult {
 export interface HttpDaemonClientOptions {
   fetchImpl?: typeof fetch;
   sidecar?: SidecarApi | null;
+  eventSourceFactory?: EventSourceFactory;
+  /** Base delay for bounded SSE reconnect backoff (tests use a small value). */
+  reconnectBaseMs?: number;
 }
 
 type Json = Record<string, unknown>;
@@ -106,6 +111,21 @@ function asSidecar(): SidecarApi | null {
   if (typeof window === "undefined") return null;
   const candidate = window.sidecar;
   return candidate && typeof candidate.fetch === "function" ? candidate : null;
+}
+
+/** Convert a `file://` workspace URI into the local path the Daemon scopes by. */
+export function fileUriToPath(uri: string): string | null {
+  if (typeof uri !== "string" || !uri.startsWith("file://")) return null;
+  try {
+    const parsed = new URL(uri);
+    let pathname = decodeURIComponent(parsed.pathname);
+    // Windows file URIs arrive as /C:/work/repo.
+    if (/^\/[A-Za-z]:\//.test(pathname)) pathname = pathname.slice(1);
+    const trimmed = pathname.replace(/\/+$/, "");
+    return trimmed || null;
+  } catch {
+    return null;
+  }
 }
 
 function queryString(params: Record<string, unknown>): string {
@@ -154,15 +174,25 @@ export class HttpDaemonClient implements TelemetrySource {
   readonly capabilities: UiCapabilities;
   private readonly sidecar: SidecarApi | null;
   private readonly fetchImpl: typeof fetch;
+  private readonly eventSourceFactory: EventSourceFactory | null;
+  private readonly reconnectBaseMs: number;
   private workspaceUnsubscribe: (() => void) | null = null;
-  private workspaceHandlers = new Set<() => void>();
+  private workspaceHandlers = new Set<(projectRoot: string) => void>();
+  private readonly activeStreams = new Set<EventStream>();
   private conversation = "";
+  private workspaceRoot = "";
   private ready = false;
 
   constructor(options: HttpDaemonClientOptions = {}) {
     this.sidecar = options.sidecar === undefined ? asSidecar() : options.sidecar;
     this.mode = this.sidecar ? "sidecar" : "standalone";
     this.fetchImpl = options.fetchImpl ?? (typeof fetch === "function" ? fetch.bind(globalThis) : fetch);
+    this.eventSourceFactory =
+      options.eventSourceFactory ??
+      (typeof EventSource === "function"
+        ? (url: string) => new EventSource(url)
+        : null);
+    this.reconnectBaseMs = Math.max(1, options.reconnectBaseMs ?? 1_000);
     this.capabilities = {
       serverTools: true,
       // The instruction action always has a fallback: copy the prompt.
@@ -185,6 +215,10 @@ export class HttpDaemonClient implements TelemetrySource {
     this.conversation = typeof conversationId === "string" ? conversationId.trim() : "";
   }
 
+  get projectRoot(): string {
+    return this.workspaceRoot;
+  }
+
   /** Establish the HttpOnly session cookie before opening the SSE stream. */
   async connect(): Promise<void> {
     const response = await this.request("/api/auth/session", {
@@ -198,20 +232,24 @@ export class HttpDaemonClient implements TelemetrySource {
     this.ready = true;
   }
 
-  onWorkspaceChange(handler: () => void): void {
+  onWorkspaceChange(handler: (projectRoot: string) => void): void {
     this.workspaceHandlers.add(handler);
     if (this.workspaceUnsubscribe || !this.sidecar?.onWorkspaceChange) return;
     try {
-      const unsubscribe = this.sidecar.onWorkspaceChange(() => {
-        // The host owns the active conversation: re-read it instead of
-        // interpreting workspace URIs as conversation ids.
+      const unsubscribe = this.sidecar.onWorkspaceChange((uris) => {
+        const roots = (Array.isArray(uris) ? uris : [])
+          .map((uri) => fileUriToPath(uri))
+          .filter((root): root is string => Boolean(root));
+        if (roots.length > 0) this.workspaceRoot = roots[0];
+        // The host owns the active conversation: re-read it after a workspace
+        // switch instead of interpreting URIs as conversation ids.
         const live = this.sidecar?.conversationId;
         if (typeof live === "string" && live.trim()) {
           this.conversation = live.trim();
         }
         for (const callback of [...this.workspaceHandlers]) {
           try {
-            callback();
+            callback(this.workspaceRoot);
           } catch {
             // One listener must not break the others.
           }
@@ -223,11 +261,13 @@ export class HttpDaemonClient implements TelemetrySource {
     }
   }
 
-  offWorkspaceChange(handler: () => void): void {
+  offWorkspaceChange(handler: (projectRoot: string) => void): void {
     this.workspaceHandlers.delete(handler);
   }
 
   disconnect(): void {
+    for (const stream of [...this.activeStreams]) stream.close();
+    this.activeStreams.clear();
     this.workspaceUnsubscribe?.();
     this.workspaceUnsubscribe = null;
     this.workspaceHandlers.clear();
@@ -296,32 +336,78 @@ export class HttpDaemonClient implements TelemetrySource {
   /** Subscribe to the scoped Daemon stream; cookies authenticate the stream. */
   subscribeEvents(filter: EventFilter, handlers: EventStreamHandlers): EventStream {
     const key = `${filter.conversationId ?? ""}|${filter.projectRoot ?? ""}`;
-    if (typeof EventSource === "undefined") {
-      return { close: () => undefined, key };
-    }
-    const source = new EventSource(
-      `/api/events${queryString({
-        conversation_id: filter.conversationId,
-        project_root: filter.projectRoot,
-      })}`,
-    );
-    const dispatch = (event: MessageEvent): void => {
-      try {
-        const parsed = JSON.parse(String(event.data)) as DaemonEvent;
-        handlers.onEvent(parsed);
-      } catch {
-        // A malformed frame must not tear the stream down.
+    const factory = this.eventSourceFactory;
+    let closed = false;
+    let source: EventSource | null = null;
+    let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let attempt = 0;
+
+    const scheduleReconnect = (): void => {
+      if (closed || reconnectTimer !== undefined) return;
+      const delay = Math.min(30_000, this.reconnectBaseMs * 2 ** attempt);
+      attempt += 1;
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = undefined;
+        void connect();
+      }, delay);
+    };
+
+    const connect = async (): Promise<void> => {
+      if (closed || !factory) return;
+      if (attempt > 0) {
+        // The session cookie may have expired while the tab was hidden.
+        try {
+          await this.connect();
+        } catch {
+          scheduleReconnect();
+          return;
+        }
       }
+      if (closed) return;
+      const next = factory(
+        `/api/events${queryString({
+          conversation_id: filter.conversationId,
+          project_root: filter.projectRoot,
+        })}`,
+      );
+      source = next;
+      const dispatch = (event: MessageEvent): void => {
+        try {
+          handlers.onEvent(JSON.parse(String(event.data)) as DaemonEvent);
+        } catch {
+          // A malformed frame must not tear the stream down.
+        }
+      };
+      for (const type of ["task", "pending", "brain", "settings", "snapshot"]) {
+        next.addEventListener(type, dispatch as EventListener);
+      }
+      next.onopen = () => {
+        if (closed) return;
+        attempt = 0;
+        handlers.onOpen?.();
+      };
+      next.onerror = () => {
+        next.close();
+        if (closed) return;
+        handlers.onError?.();
+        scheduleReconnect();
+      };
     };
-    for (const type of ["task", "pending", "brain", "settings", "snapshot"]) {
-      source.addEventListener(type, dispatch as EventListener);
-    }
-    source.onopen = () => handlers.onOpen?.();
-    source.onerror = () => handlers.onError?.();
-    return {
+
+    void connect();
+    const stream: EventStream = {
       key,
-      close: () => source.close(),
+      close: () => {
+        closed = true;
+        if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
+        reconnectTimer = undefined;
+        source?.close();
+        source = null;
+        this.activeStreams.delete(stream);
+      },
     };
+    this.activeStreams.add(stream);
+    return stream;
   }
 
   /** Host-only instruction: send in the sidecar, copy in a browser. */

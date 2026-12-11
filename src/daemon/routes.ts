@@ -602,7 +602,7 @@ async function handleSettings(ctx: RouteContext): Promise<void> {
   }
   const settings = deps.manager.getSettings();
   publish(deps, "settings", settings);
-  sendJson(res, 200, settings);
+  sendJson(res, 200, { ok: true, settings });
 }
 
 async function handleActions(ctx: RouteContext, pathname: string): Promise<void> {
@@ -1009,8 +1009,8 @@ export async function handleDaemonRequest(
       selectedJobId: asString(url.searchParams.get("selected_job_id")) || null,
       unbound,
     };
-    const brainConversation = requested || deps.manager.currentConversationId();
-    if (brainConversation) {
+    const brainConversation = requested;
+    if (!unbound && brainConversation) {
       try {
         const brain = await deps.adapter.getBrainState(brainConversation);
         options.rpcBrainActive = brain ? brain.brain_active : null;

@@ -311,37 +311,6 @@ function withPendingLock<T>(stateDir: string, fn: () => T): T {
   }
 }
 
-// ---------------------------------------------------------------------------
-// Change notifications (sidebar title lifecycle plumbing)
-// ---------------------------------------------------------------------------
-
-export type PendingCompletionsChangeListener = (
-  stateDir: string,
-  conversationIds: readonly string[],
-) => void;
-
-const changeListeners = new Set<PendingCompletionsChangeListener>();
-
-/** Subscribe to pending-inbox lifecycle transitions (added / reported / dismissed). */
-export function onPendingCompletionsChanged(
-  listener: PendingCompletionsChangeListener,
-): () => void {
-  changeListeners.add(listener);
-  return () => changeListeners.delete(listener);
-}
-
-function notifyPendingChange(stateDir: string, conversationIds: readonly string[]): void {
-  const ids = [...new Set(conversationIds.map((id) => asString(id).trim()).filter(Boolean))];
-  if (ids.length === 0) return;
-  for (const listener of changeListeners) {
-    try {
-      listener(stateDir, ids);
-    } catch {
-      // A cosmetic listener must never break inbox mutation.
-    }
-  }
-}
-
 /** Add a completion once; an existing unconfirmed entry is refreshed in place. */
 export function addPendingCompletion(
   stateDir: string,
@@ -390,7 +359,6 @@ export function addPendingCompletion(
       changed: true,
     };
   });
-  if (result.changed) notifyPendingChange(stateDir, [result.stored.conversation_id]);
   return result.stored;
 }
 
@@ -735,12 +703,6 @@ export function patchPendingCompletions(
     if (mutated) writePendingCompletions(stateDir, items);
     return changed;
   });
-  if (updated.length > 0) {
-    notifyPendingChange(
-      stateDir,
-      updated.map((item) => item.conversation_id),
-    );
-  }
   return updated;
 }
 
@@ -828,12 +790,6 @@ export function confirmPendingCompletions(
     }
     return cleared;
   });
-  if (confirmed.length > 0) {
-    notifyPendingChange(
-      stateDir,
-      confirmed.map((item) => item.conversation_id),
-    );
-  }
   return confirmed;
 }
 

@@ -4,9 +4,9 @@
 // of its own: the Daemon exposes them over HTTP and the test harness calls the
 // same methods directly.
 
-import { buildCockpitState } from "./cockpit_bridge";
-import { ContextMonitor } from "./context_monitor";
-import { JobManager } from "../jobs/jobs";
+import { buildCockpitState } from "../../../src/cockpit/cockpit_bridge";
+import { ContextMonitor } from "../../../src/cockpit/context_monitor";
+import { JobManager } from "../../../src/jobs/jobs";
 import { dispatchModelTool as dispatchModelAction } from "./panel_model_actions";
 import { dispatchAppTool as dispatchPanelAction } from "./panel_actions";
 import {

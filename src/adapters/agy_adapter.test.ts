@@ -182,6 +182,43 @@ test("sidebar title applies running, attention, and idle prefixes once per trans
   }
 });
 
+test("sidebar title clears every applied prefix when status is disabled", async () => {
+  const titles: string[] = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (url.endsWith("GetConversation")) {
+      return response({
+        conversation: {
+          annotations: { title: "Base title", pinned: true },
+          state: { summary: "ignored" },
+        },
+      });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      annotations?: { title?: string };
+    };
+    titles.push(String(body.annotations?.title ?? ""));
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9002",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    fetchImpl,
+    titleDebounceMs: 5,
+  });
+  try {
+    await adapter.updateSidebarTitle("c-1", { runningCount: 1, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    await adapter.clearSidebarTitles();
+    assert.deepEqual(titles, ["⚡ Base title", "Base title"]);
+    await adapter.clearSidebarTitles();
+    assert.deepEqual(titles, ["⚡ Base title", "Base title"], "already clean is a no-op");
+  } finally {
+    adapter.dispose();
+  }
+});
+
 test("sidebar title debounces rapid updates into the latest state", async () => {
   let updates = 0;
   const fetchImpl: FetchLike = async (url) => {

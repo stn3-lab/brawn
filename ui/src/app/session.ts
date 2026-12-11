@@ -158,6 +158,20 @@ function updateTabTitle(next: CockpitState): void {
  *
  * This is local state only: every later read names the exact id.
  */
+/** Reconcile the host workspace root even when a session was already shown. */
+export function applyWorkspaceProjectRoot(projectRoot: string): void {
+  const root = typeof projectRoot === "string" ? projectRoot.trim() : "";
+  if (!root || root === state.sessionProjectRoot) return;
+  state.sessionProjectRoot = root;
+  state.activeProject = {
+    projectRoot: root,
+    projectName: root.split(/[\\/]/).filter(Boolean).pop() ?? state.activeProject.projectName,
+  };
+  state.sessionGeneration += 1;
+  state.cockpitState = null;
+  syncEventStream();
+}
+
 export function focusPanelSession(
   conversationId: string | null,
   projectRoot?: string | null,
@@ -315,6 +329,17 @@ export function scheduleRealtimeRefresh(): void {
 
 let eventStream: { close: () => void; key: string } | null = null;
 
+/** Close the live stream while the tab is hidden (zero idle connections). */
+export function pauseEventStream(): void {
+  eventStream?.close();
+  eventStream = null;
+}
+
+/** Open or refresh the stream after a hidden -> visible transition. */
+export function resumeEventStream(): void {
+  syncEventStream();
+}
+
 /** (Re)open the SSE stream when the active conversation or project changes. */
 export function syncEventStream(): void {
   if (!state.connected) return;
@@ -330,6 +355,11 @@ export function syncEventStream(): void {
     onOpen: () => scheduleRealtimeRefresh(),
     onError: () => undefined,
   });
+}
+
+/** Test/inspection seam for the currently open stream scope. */
+export function activeEventStreamKey(): string | null {
+  return eventStream?.key ?? null;
 }
 
 /** Open the initial stream after the session cookie exists. */
@@ -350,10 +380,14 @@ export function installCockpitVisibilityRefresh(): void {
   if (typeof document === "undefined" || cockpitVisibilityInstalled) return;
   cockpitVisibilityInstalled = true;
   document.addEventListener("visibilitychange", () => {
-    if (document.hidden || !state.autoRefresh) return;
+    if (document.hidden) {
+      pauseEventStream();
+      return;
+    }
+    if (!state.autoRefresh) return;
     schedulePolling();
     scheduleCockpitPolling();
-    syncEventStream();
+    resumeEventStream();
     if (state.connected) void refreshTelemetryAndDashboard();
   });
 }
