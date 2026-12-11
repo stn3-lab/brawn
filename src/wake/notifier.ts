@@ -448,8 +448,8 @@ export function buildNotification(
     lines.push(`worktree: ${branches.join(", ")}`);
   }
   lines.push(
-    "下一步：上面的 summary 通常够用，直接继续下一阶段；只有缺关键细节时才调用一次 get_task_details。" +
-      "不要再 schedule / wait_or_poll 轮询。",
+    "下一步：上面的 summary 通常够用，直接继续下一阶段；只有缺关键细节时才调用一次 inspect_task。" +
+      "不要再 schedule 轮询。",
   );
   return clip(lines.join("\n"), maxChars);
 }

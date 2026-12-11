@@ -1,7 +1,8 @@
 import { beforeAll, test } from "vitest";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PLUGIN_ROOT } from "../../tests/helpers/pluginRoot";
@@ -91,8 +92,8 @@ function assertAllowed(
 
 test("denies read_file of stdout log", () => {
   const output = assertDenied(payload("read_file", { Path: JOBS_LOG }));
-  assert.ok(String(output.reason).includes("get_task_details"));
-  assert.ok(String(output.reason).includes("open the side panel"));
+  assert.ok(String(output.reason).includes("inspect_task"));
+  assert.ok(String(output.reason).includes("side panel"));
   assert.ok(String(output.reason).includes("GeminIron"));
 });
 
@@ -231,12 +232,12 @@ test("denies node script that reads a raw executor log", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Schedule-polling guard and wait_or_poll de-duplication
+// Schedule-polling guard and running-task inspection de-duplication
 //
 // A schedule wake-up replays the whole conversation, so using the built-in
-// timer as a poll loop dominated Gemini quota usage in real sessions. The guard
-// rejects polling-intent prompts only, and limits wait_or_poll to one call per
-// job set per window.
+// timer as a poll loop dominates Gemini quota usage in real sessions. The guard
+// rejects polling-intent prompts only, and limits repeated inspection of a
+// still-running task.
 // ---------------------------------------------------------------------------
 
 function pollStatePath(): string {
@@ -269,20 +270,20 @@ function lockPayload(tool: string, args: Record<string, unknown>): Record<string
   };
 }
 
-function waitOrPollCall(jobIds: string[]): Record<string, unknown> {
+function inspectCall(taskId: string): Record<string, unknown> {
   return lockPayload("call_mcp_tool", {
     ServerName: "geminiron_geminiron_bridge",
-    ToolName: "wait_or_poll",
-    Arguments: JSON.stringify({ job_ids: jobIds, wait_seconds: 15 }),
+    ToolName: "inspect_task",
+    Arguments: JSON.stringify({ task_id: taskId, log_tail_lines: 20 }),
   });
 }
 
-test("denies schedule prompt that polls a job via wait_or_poll", () => {
+test("denies a schedule prompt that polls a running task", () => {
   const env = stateWithRunningJob();
   const output = assertDenied(
     payload("schedule", {
       DurationSeconds: "150",
-      Prompt: "Check review job claude-010423-064c21 via wait_or_poll and publish.",
+      Prompt: "Check review job claude-010423-064c21 via inspect_task and publish.",
     }),
     env,
   );
@@ -312,7 +313,7 @@ test("recognises dsh job ids in schedule and details guards", () => {
   );
   const stateDir = env.PLUGIN_DATA;
   writeJobMeta(stateDir, dshJobId, "running");
-  assertAllowed(detailsCall(dshJobId), {
+  assertAllowed(inspectCall(dshJobId), {
     PLUGIN_DATA: stateDir,
     GEMINIRON_POLL_GUARD_STATE: pollStatePath(),
   });
@@ -331,12 +332,12 @@ test("denies schedule prompt that polls or watches a job by plain wording", () =
   }
 });
 
-test("denies schedule prompt that calls get_task_details", () => {
+test("denies schedule prompt that calls inspect_task", () => {
   const env = stateWithRunningJob();
   assertDenied(
     payload("schedule", {
       DurationSeconds: 60,
-      Prompt: "Check status of geminiron job claude-013720-579cee via get_task_details.",
+      Prompt: "Check status of geminiron job claude-013720-579cee via inspect_task.",
     }),
     env,
   );
@@ -360,7 +361,7 @@ test("allows schedule prompt for a genuine timed reminder", () => {
 test("schedule guard survives a differently shaped prompt field", () => {
   const env = stateWithRunningJob();
   assertDenied(
-    lockPayload("Schedule", { durationSeconds: 90, prompt: "Poll claude-101010-abcdef via wait_or_poll" }),
+    lockPayload("Schedule", { durationSeconds: 90, prompt: "Poll claude-101010-abcdef via inspect_task" }),
     env,
   );
 });
@@ -376,52 +377,6 @@ test("schedule polling is allowed when nothing is running", () => {
     }),
     { PLUGIN_DATA: stateDir },
   );
-});
-
-test("allows the first wait_or_poll call for a job set", () => {
-  const state = pollStatePath();
-  assertAllowed(waitOrPollCall(["claude-101010-abcdef"]), { GEMINIRON_POLL_GUARD_STATE: state });
-});
-
-test("denies the second wait_or_poll call for the same job set", () => {
-  const state = pollStatePath();
-  const env = { GEMINIRON_POLL_GUARD_STATE: state };
-  assertAllowed(waitOrPollCall(["claude-101010-abcdef"]), env);
-  const output = assertDenied(waitOrPollCall(["claude-101010-abcdef"]), env);
-  assert.ok(String(output.reason).includes("completion notifier"));
-});
-
-test("wait_or_poll signature is order and case insensitive", () => {
-  const state = pollStatePath();
-  const env = { GEMINIRON_POLL_GUARD_STATE: state };
-  assertAllowed(waitOrPollCall(["claude-101010-abcdef", "codex-202020-fedcba"]), env);
-  assertDenied(waitOrPollCall(["CODEX-202020-FEDCBA", "claude-101010-abcdef"]), env);
-});
-
-test("wait_or_poll for a different job set is allowed", () => {
-  const state = pollStatePath();
-  const env = { GEMINIRON_POLL_GUARD_STATE: state };
-  assertAllowed(waitOrPollCall(["claude-101010-abcdef"]), env);
-  assertAllowed(waitOrPollCall(["codex-303030-abcdef"]), env);
-});
-
-test("wait_or_poll guard honours its disable switch", () => {
-  const state = pollStatePath();
-  const env = { GEMINIRON_POLL_GUARD_STATE: state, GEMINIRON_POLL_GUARD_DISABLE: "1" };
-  assertAllowed(waitOrPollCall(["claude-101010-abcdef"]), env);
-  assertAllowed(waitOrPollCall(["claude-101010-abcdef"]), env);
-});
-
-test("other MCP tools are not treated as wait_or_poll", () => {
-  const state = pollStatePath();
-  const env = { GEMINIRON_POLL_GUARD_STATE: state };
-  const dispatch = lockPayload("call_mcp_tool", {
-    ServerName: "geminiron_geminiron_bridge",
-    ToolName: "dispatch_task",
-    Arguments: JSON.stringify({ executor: "codex", prompt: "do work" }),
-  });
-  assertAllowed(dispatch, env);
-  assertAllowed(dispatch, env);
 });
 
 function readBinding(stateDir: string): string | null {
@@ -479,13 +434,7 @@ function readStopState(stateDir: string, conversationId: string): Record<string,
   }
 }
 
-function detailsCall(jobId: string): Record<string, any> {
-  return lockPayload("call_mcp_tool", {
-    ServerName: "geminiron_geminiron_bridge",
-    ToolName: "get_task_details",
-    Arguments: JSON.stringify({ job_id: jobId, log_tail_lines: 20 }),
-  });
-}
+
 
 function writeJobMeta(stateDir: string, jobId: string, status: string): void {
   const dir = path.join(stateDir, "jobs", jobId);
@@ -493,61 +442,46 @@ function writeJobMeta(stateDir: string, jobId: string, status: string): void {
   fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ job_id: jobId, status }));
 }
 
-test("repeated get_task_details on a running job is throttled", () => {
+test("repeated inspect_task on a running task is throttled", () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-detail-"));
   const env = { PLUGIN_DATA: stateDir, GEMINIRON_POLL_GUARD_STATE: pollStatePath() };
   const jobId = "codex-101010-aa11";
   writeJobMeta(stateDir, jobId, "running");
 
-  assertAllowed(detailsCall(jobId), env);
-  const second = assertDenied(detailsCall(jobId), env);
+  assertAllowed(inspectCall(jobId), env);
+  const second = assertDenied(inspectCall(jobId), env);
   assert.match(String(second.reason), /still running/);
 });
 
-test("get_task_details on a finished job is never throttled", () => {
+test("inspect_task on a finished task is never throttled", () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-detail-"));
   const env = { PLUGIN_DATA: stateDir, GEMINIRON_POLL_GUARD_STATE: pollStatePath() };
   const jobId = "codex-101010-bb22";
   writeJobMeta(stateDir, jobId, "completed");
 
-  assertAllowed(detailsCall(jobId), env);
-  assertAllowed(detailsCall(jobId), env);
+  assertAllowed(inspectCall(jobId), env);
+  assertAllowed(inspectCall(jobId), env);
 });
 
 /**
  * AGY double-encodes MCP arguments: `ToolName` arrives as the JSON string
- * literal `"get_task_details"`. Comparing the raw text against a bare tool name
+ * literal `"inspect_task"`. Comparing the raw text against a bare tool name
  * never matched, so the throttle silently did nothing in production.
  */
-test("get_task_details throttle recognises a JSON-quoted ToolName", () => {
+test("inspect_task throttle recognises a JSON-quoted ToolName", () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-detail-"));
   const env = { PLUGIN_DATA: stateDir, GEMINIRON_POLL_GUARD_STATE: pollStatePath() };
   const jobId = "codex-101010-cc33";
   writeJobMeta(stateDir, jobId, "running");
   const quoted = lockPayload("call_mcp_tool", {
     ServerName: '"geminiron_geminiron_bridge"',
-    ToolName: '"get_task_details"',
-    Arguments: JSON.stringify({ job_id: jobId, log_tail_lines: 20 }),
+    ToolName: '"inspect_task"',
+    Arguments: JSON.stringify({ task_id: jobId, log_tail_lines: 20 }),
   });
 
   assertAllowed(quoted, env);
   const denied = assertDenied(quoted, env);
   assert.match(String(denied.reason), /still running/);
-});
-
-test("quoted wait_or_poll ToolName is also throttled", () => {
-  const running = stateWithRunningJob();
-  const env: Record<string, string> = {
-    ...running,
-    GEMINIRON_POLL_GUARD_STATE: pollStatePath(),
-  };
-  const call = lockPayload("call_mcp_tool", {
-    ServerName: '"geminiron_geminiron_bridge"',
-    ToolName: '"wait_or_poll"',
-    Arguments: JSON.stringify({ job_ids: ["claude-010423-064c21"] }),
-  });
-  assertAllowed(call, env);
-  assertDenied(call, env);
 });
 
 test("Stop hook records AGY's own fullyIdle verdict per conversation", () => {
@@ -663,7 +597,7 @@ test("only a human PreInvocation updates panel_active_session; Stop/tool calls n
     {
       ...lockPayload("call_mcp_tool", {
         ServerName: "geminiron_geminiron_bridge",
-        ToolName: "open_side_panel",
+        ToolName: "list_tasks",
         Arguments: JSON.stringify({ conversation_id: bound }),
       }),
       conversationId: fresh,
@@ -815,14 +749,14 @@ test("PreToolUse injects authoritative conversation_id into a wrapped dispatch",
   });
 });
 
-test("PreToolUse overwrites a mismatched conversation_id on dispatch, resume, and open", () => {
+test("PreToolUse overwrites a mismatched conversation_id on dispatch, resume, and list", () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
-  for (const toolName of ["dispatch_task", "resume_task", "open_side_panel"]) {
+  for (const toolName of ["dispatch_task", "resume_task", "list_tasks"]) {
     const output = assertAllowed(
       geminironWrapper(
         toolName,
-        { conversation_id: FOREIGN_CONVERSATION, prompt: "continue", job_id: "job-1" },
+        { conversation_id: FOREIGN_CONVERSATION, prompt: "continue", task_id: "job-1" },
         AUTHORITATIVE_CONVERSATION,
       ),
       env,
@@ -834,7 +768,7 @@ test("PreToolUse overwrites a mismatched conversation_id on dispatch, resume, an
       toolName,
     );
     assert.equal(output.overwrite.Arguments.prompt, "continue", toolName);
-    assert.equal(output.overwrite.Arguments.job_id, "job-1", toolName);
+    assert.equal(output.overwrite.Arguments.task_id, "job-1", toolName);
   }
 });
 
@@ -871,7 +805,7 @@ test("PreToolUse injects a top-level conversation_id for a direct MCP dispatch",
   });
 });
 
-test("app_* polls never overwrite the conversation binding", () => {
+test("list_tasks never overwrites the conversation binding", () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
   assertAllowed(
@@ -882,8 +816,8 @@ test("app_* polls never overwrite the conversation binding", () => {
 
   const output = assertAllowed(
     geminironWrapper(
-      "app_job_action",
-      { action: "refresh", conversation_id: FOREIGN_CONVERSATION },
+      "list_tasks",
+      { conversation_id: FOREIGN_CONVERSATION },
       FOREIGN_CONVERSATION,
     ),
     env,
@@ -892,7 +826,7 @@ test("app_* polls never overwrite the conversation binding", () => {
   assert.equal(
     readBinding(stateDir),
     AUTHORITATIVE_CONVERSATION,
-    "an app_* poll must not move the wake-routing binding",
+    "a read-only task list must not move the wake-routing binding",
   );
 });
 
@@ -941,7 +875,7 @@ test("PreToolUse leaves malformed string Arguments untouched", () => {
   assert.deepEqual(output, { decision: "allow" });
 });
 
-test("open_side_panel gets conversation_id without moving wake routing", () => {
+test("list_tasks gets conversation_id without moving wake routing", () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
   assertAllowed(
@@ -952,7 +886,7 @@ test("open_side_panel gets conversation_id without moving wake routing", () => {
 
   const output = assertAllowed(
     geminironWrapper(
-      "open_side_panel",
+      "list_tasks",
       { project_root: "/srv/work/example-project" },
       FOREIGN_CONVERSATION,
     ),
@@ -966,7 +900,7 @@ test("open_side_panel gets conversation_id without moving wake routing", () => {
   assert.equal(
     readBinding(stateDir),
     AUTHORITATIVE_CONVERSATION,
-    "opening a panel must not move the wake-routing binding",
+    "listing tasks must not move the wake-routing binding",
   );
 });
 
@@ -976,12 +910,169 @@ test("resume_task without conversation_id is bound to the calling conversation",
   const output = assertAllowed(
     geminironWrapper(
       "resume_task",
-      { job_id: "claude-010203-abcdef", prompt: "continue" },
+      { task_id: "claude-010203-abcdef", prompt: "continue" },
       AUTHORITATIVE_CONVERSATION,
     ),
     env,
   );
   assert.equal(output.overwrite?.Arguments?.conversation_id, AUTHORITATIVE_CONVERSATION);
-  assert.equal(output.overwrite.Arguments.job_id, "claude-010203-abcdef");
+  assert.equal(output.overwrite.Arguments.task_id, "claude-010203-abcdef");
   assert.equal(output.overwrite.Arguments.prompt, "continue");
+});
+
+/* ------------------------------------------------------------------ *
+ * Lifecycle hooks push to the Daemon and fail open when it is absent
+ * ------------------------------------------------------------------ */
+
+interface HookRun {
+  status: number | null;
+  output: Record<string, any>;
+  stderr: string;
+}
+
+function runHookAsync(
+  rawInput: string,
+  envOverrides: Record<string, string>,
+): Promise<HookRun> {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...envOverrides };
+  return new Promise((resolve) => {
+    const child = execFile(
+      process.execPath,
+      [GUARD],
+      { encoding: "utf8", timeout: 20_000, env },
+      (error, stdout, stderr) => {
+        let output: Record<string, any>;
+        try {
+          output = JSON.parse(stdout || "{}");
+        } catch {
+          output = { _unparsable: stdout };
+        }
+        resolve({ status: error ? (error.code as number) ?? null : 0, output, stderr });
+      },
+    );
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(rawInput);
+  });
+}
+
+async function withHookDaemon<T>(
+  stateDir: string,
+  fn: (requests: Array<{ auth: string; body: Record<string, any> }>) => Promise<T>,
+): Promise<T> {
+  const requests: Array<{ auth: string; body: Record<string, any> }> = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      requests.push({
+        auth: String(req.headers.authorization ?? ""),
+        body: raw ? JSON.parse(raw) : {},
+      });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  fs.writeFileSync(
+    path.join(stateDir, "daemon.json"),
+    JSON.stringify({
+      pid: process.pid,
+      port,
+      token: "hook-token",
+      mode: "standalone",
+      version: "0.2.0-beta",
+      started_at: new Date().toISOString(),
+      host_adapter: "generic",
+    }),
+  );
+  try {
+    return await fn(requests);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+test("Stop and PreInvocation push bounded events to the Daemon", async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-hook-push-"));
+  const conversationId = "cccccccc-3333-4333-8333-333333333333";
+  try {
+    await withHookDaemon(stateDir, async (requests) => {
+      const stop = await runHookAsync(
+        JSON.stringify({
+          hookEventName: "Stop",
+          conversationId,
+          fullyIdle: true,
+          terminationReason: "NO_TOOL_CALL",
+        }),
+        { PLUGIN_DATA: stateDir },
+      );
+      assert.equal(stop.status, 0, stop.stderr);
+      assert.deepEqual(stop.output, {});
+
+      const pre = await runHookAsync(
+        JSON.stringify({
+          hookEventName: "PreInvocation",
+          conversationId,
+          prompt: "continue the implementation",
+        }),
+        { PLUGIN_DATA: stateDir },
+      );
+      assert.equal(pre.status, 0, pre.stderr);
+      assert.deepEqual(pre.output, {});
+
+      assert.equal(requests.length, 2);
+      assert.equal(requests[0].auth, "Bearer hook-token");
+      assert.equal(requests[0].body.event, "stop");
+      assert.equal(requests[0].body.conversationId, conversationId);
+      assert.equal(requests[1].body.event, "pre_invocation");
+      assert.equal(requests[1].body.conversationId, conversationId);
+    });
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("lifecycle hooks fall back silently when the Daemon is offline", async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-hook-offline-"));
+  const conversationId = "dddddddd-4444-4444-8444-444444444444";
+  try {
+    // A metadata file pointing at a closed port must not delay or fail the hook.
+    fs.writeFileSync(
+      path.join(stateDir, "daemon.json"),
+      JSON.stringify({
+        pid: process.pid,
+        port: 1,
+        token: "offline-token",
+        mode: "standalone",
+        version: "0.2.0-beta",
+        started_at: new Date().toISOString(),
+        host_adapter: "generic",
+      }),
+    );
+    const started = Date.now();
+    const result = await runHookAsync(
+      JSON.stringify({
+        hookEventName: "Stop",
+        conversationId,
+        fullyIdle: true,
+        terminationReason: "NO_TOOL_CALL",
+      }),
+      { PLUGIN_DATA: stateDir },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.output, {});
+    assert.ok(Date.now() - started < 5_000);
+    const idle = JSON.parse(
+      fs.readFileSync(
+        path.join(stateDir, "conversation_state", `${conversationId}.json`),
+        "utf8",
+      ),
+    );
+    assert.equal(idle.fully_idle, true);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
 });

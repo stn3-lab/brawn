@@ -301,8 +301,8 @@ export function attentionForJobs(
       continue;
     }
     const latestFailure = failureCodeFor(latest);
-    // Main Brain owns explicit resolution. `manage_job(action: "resolve")`
-    // persists `resolved_by_brain` on the terminal attempt; that verdict wins
+    // Main Brain owns explicit resolution. `resolve_task` persists
+    // `resolved_by_brain` on the terminal attempt; that verdict wins
     // over every deterministic rule below.
     const brainResolved = ordered.some((job) => job.resolved_by_brain === true);
     if (brainResolved && latestFailure !== null) {

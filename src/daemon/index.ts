@@ -23,6 +23,10 @@ import {
 import { createDaemonServer, type DaemonServer } from "./server";
 import type { DaemonMetadata, DaemonMode } from "./types";
 
+export { JobManager } from "../jobs/jobs";
+export { CockpitService } from "../cockpit/service";
+export { resolveStateDir } from "../shared/constants";
+
 export interface StartDaemonOptions {
   env?: Record<string, string | undefined>;
   dataDir?: string;

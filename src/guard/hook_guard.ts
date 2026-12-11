@@ -17,6 +17,7 @@ import {
   resolveBindingScope,
 } from "../wake/conversation_binding";
 import { pidAlive } from "../wake/ls_hub";
+import { readDaemonMetadata } from "../daemon/lifecycle";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   normalizeBooleanSetting,
@@ -60,7 +61,7 @@ const RUNNING_STATUS_SET = new Set(["running", "queued", "pending", "starting", 
 // poll timer, which dominated quota usage, so polling-intent prompts are
 // rejected while jobs are running; genuine reminders still pass.
 const POLL_PROMPT_RE =
-  /wait_or_poll|wait-or-poll|get_task_details|dashboard_state|app_job_action|\b(?:dsh|claude|codex|gemini|job)-\d{6}-[0-9a-f]{4,}\b|\bpoll(?:ing)?\b|\b(?:check|checking|watch|watch(?:ing)?|monitor|monitoring)\b[^.\n]{0,80}\b(?:job|jobs|batch|batches|worktree|worktrees)\b|\bonce\s+(?:it\s+)?(?:is\s+)?(?:completed|finished|done)\b/i;
+  /inspect_task|list_tasks|dashboard_state|\b(?:dsh|claude|codex|gemini|job)-\d{6}-[0-9a-f]{4,}\b|\bpoll(?:ing)?\b|\b(?:check|checking|watch|watch(?:ing)?|monitor|monitoring)\b[^.\n]{0,80}\b(?:job|jobs|batch|batches|worktree|worktrees)\b|\bonce\s+(?:it\s+)?(?:is\s+)?(?:completed|finished|done)\b/i;
 const SCHEDULE_PROMPT_KEYS = ["Prompt", "prompt", "Message", "message", "Text", "text"];
 const JOB_ID_RE = /\b(?:dsh|claude|codex|gemini|job)-\d{6}-[0-9a-f]{4,}\b/g;
 // Stateless variant: a /g regex used with `.test()` leaks `lastIndex` between
@@ -68,14 +69,9 @@ const JOB_ID_RE = /\b(?:dsh|claude|codex|gemini|job)-\d{6}-[0-9a-f]{4,}\b/g;
 const JOB_ID_EXACT_RE = /^(?:dsh|claude|codex|gemini|job)-\d{6}-[0-9a-f]{4,}$/;
 const RUNNING_STATUSES = new Set(["running", "queued", "pending", "starting", "in_progress"]);
 
-// At most one wait_or_poll per job set per window; a second call is a loop.
-// This is a circuit breaker for the burning case only (a model stuck in a
-// poll loop); a single legitimate wait still passes.
-const POLL_WINDOW_SEC = 900;
-const MAX_POLLS_PER_SIGNATURE = 1;
-// `get_task_details` is legitimate once per finished job, but a tight loop on a
-// still-running job just replays the conversation. Allow the first check, then
-// require a cooldown while that job is still running.
+// `inspect_task` is legitimate once per finished task, but a tight loop on a
+// still-running task just replays the conversation. Allow the first check, then
+// require a cooldown while that task is still running.
 const DETAIL_REPEAT_COOLDOWN_SEC = 180;
 
 const PATH_KEYS = [
@@ -136,13 +132,13 @@ const CONVERSATION_ID_RE = CONVERSATION_UUID_RE;
 // that reads the binding); recording on every unrelated tool call let a second
 // open conversation steal the wake-up target.
 const GEMINIRON_TOOL_RE =
-  /^(?:dispatch_task|dispatch_tasks|wait_or_poll|get_task_details|resume_task|merge_worktree|open_side_panel|manage_job|set_delegation_granularity)$/;
+  /^(?:dispatch_task|resume_task|inspect_task|list_tasks|merge_task|cancel_task)$/;
 
 // Read-only status/detail polls must never move the panel tracker. Only real
 // orchestration/open actions may adopt an explicit conversation id, so a model
 // (or wrapped UI call) polling status cannot overwrite the live hook focus.
 const PANEL_RECORD_TOOL_RE =
-  /^(?:dispatch_task|dispatch_tasks|resume_task|merge_worktree|manage_job|set_delegation_granularity|open_side_panel)$/;
+  /^(?:dispatch_task|resume_task|merge_task|cancel_task)$/;
 
 /**
  * Resolve the GeminIron tool name for an MCP wrapper or a direct tool call.
@@ -161,20 +157,18 @@ function panelToolName(tool: string, args: Dict): string {
   return typeof nested === "string" ? plainString(nested) : "";
 }
 
-const PANEL_OPEN_TOOL_RE = /^open_side_panel$/;
-
 // Tools that create/resume a job and therefore need a fresh dispatch origin.
 // `call_mcp_tool` wrappers are unwrapped by `panelToolName` first.
-const DISPATCH_ORIGIN_TOOL_RE = /^(?:dispatch_task|dispatch_tasks|resume_task)$/;
+const DISPATCH_ORIGIN_TOOL_RE = /^(?:dispatch_task|resume_task)$/;
 
 // Orchestration tools may refresh the conversation/window binding. Passive
 // `app_*` polls and pure panel opens must never move wake routing.
 const ORCHESTRATION_TOOL_RE =
-  /^(?:dispatch_task|dispatch_tasks|resume_task|manage_job|merge_worktree)$/;
+  /^(?:dispatch_task|resume_task|merge_task|cancel_task)$/;
 
 // Tools that receive the hook's authoritative `conversation_id` rewrite.
 const CONVERSATION_INJECT_TOOL_RE =
-  /^(?:dispatch_task|dispatch_tasks|resume_task|open_side_panel)$/;
+  /^(?:dispatch_task|resume_task|list_tasks)$/;
 
 function isGeminironInvocation(tool: string, args: Dict): boolean {
   if (MCP_CALL_TOOLS.has(tool)) {
@@ -543,8 +537,8 @@ function logReason(): string {
   return (
     "Blocked raw executor log read. Do not read GeminIron " +
     "jobs/<id>/stdout.log or stderr.log directly in AGY: it floods the " +
-    "context window. Use get_task_details(job_id=..., log_tail_lines=...) " +
-    "for a bounded tail, or open the side panel to watch live progress."
+    "context window. Use inspect_task(task_id=..., log_tail_lines=...) " +
+    "for a bounded tail, or open the GeminIron side panel to watch live progress."
   );
 }
 
@@ -670,7 +664,7 @@ function firstStr(mapping: Dict, keys: string[]): string | null {
 /**
  * Unwrap a value AGY double-encoded as a JSON string literal.
  *
- * MCP calls arrive as `ToolName: "\"get_task_details\""` / `ServerName:
+ * MCP calls arrive as `ToolName: "\"inspect_task\""` / `ServerName:
  * "\"geminiron_geminiron_bridge\""`, i.e. the inner argument is a quoted JSON
  * string. Comparing the raw text against a tool name therefore never matched,
  * which silently disabled every MCP-level guard.
@@ -846,8 +840,8 @@ function scheduleReason(sample: string): string {
     "loop costs far more tokens than the work it watches. Jobs you dispatch " +
     "through GeminIron now wake this conversation by themselves when they " +
     "reach a terminal state. End the turn now; do not schedule, poll, or wait " +
-    "for progress. For a live view use `open_side_panel` (the GeminIron " +
-    "canvas refreshes itself and costs no model tokens)."
+    "for progress. For a live view open the GeminIron side panel (it " +
+    "refreshes itself and costs no model tokens)."
   );
 }
 
@@ -896,57 +890,13 @@ function hasRunningJobs(stateDir: string): boolean {
   return false;
 }
 
-/** True when this MCP call is GeminIron's own `wait_or_poll` tool. */
-function isWaitOrPoll(args: Dict): boolean {
+/** True when this MCP call is GeminIron's own `inspect_task` tool. */
+function isInspectTask(args: Dict): boolean {
   const nested = firstPyTruthy(args.ToolName, args.toolName, args.tool_name, args.name);
   const candidates = [nested, args.Tool, args.tool].filter(
     (value): value is string => typeof value === "string",
   );
-  return candidates.some((value) => /(^|[^a-z0-9])wait_or_poll$/i.test(plainString(value)));
-}
-
-/** True when this MCP call is GeminIron's own `get_task_details` tool. */
-function isGetTaskDetails(args: Dict): boolean {
-  const nested = firstPyTruthy(args.ToolName, args.toolName, args.tool_name, args.name);
-  const candidates = [nested, args.Tool, args.tool].filter(
-    (value): value is string => typeof value === "string",
-  );
-  return candidates.some((value) => /(^|[^a-z0-9])get_task_details$/i.test(plainString(value)));
-}
-
-function pollSignature(args: Dict): string {
-  const raw = firstPyTruthy(
-    args.Arguments,
-    args.arguments,
-    args.Params,
-    args.params,
-    args.Input,
-    args.input,
-  );
-  let body: Dict = {};
-  if (typeof raw === "string") {
-    try {
-      const parsed = JSON.parse(raw);
-      body = isDict(parsed) ? parsed : {};
-    } catch {
-      body = {};
-    }
-  } else if (isDict(raw)) {
-    body = raw;
-  }
-  const ids = firstPyTruthy(body.job_ids, body.jobIds, args.job_ids, args.jobIds);
-  const list = Array.isArray(ids)
-    ? ids.map((value) => String(value).trim().toLowerCase()).filter(Boolean)
-    : [];
-  list.sort();
-  if (list.length > 0) {
-    return `jobs:${list.join(",")}`;
-  }
-  // Fall back to job ids anywhere in the serialized arguments so a differently
-  // shaped payload still deduplicates on the same target set.
-  const text = `${JSON.stringify(args)}`.toLowerCase();
-  const found = text.match(JOB_ID_RE);
-  return found && found.length > 0 ? `jobs:${[...new Set(found)].sort().join(",")}` : "";
+  return candidates.some((value) => /(^|[^a-z0-9])inspect_task$/i.test(plainString(value)));
 }
 
 function pollStatePath(env: Record<string, string | undefined>): string {
@@ -966,7 +916,7 @@ function loadPollLog(target: string, nowSec: number): Dict {
         if (
           isDict(value) &&
           typeof value.at === "number" &&
-          nowSec - value.at < POLL_WINDOW_SEC
+          nowSec - value.at < 900
         ) {
           pruned[key] = value;
         }
@@ -979,41 +929,8 @@ function loadPollLog(target: string, nowSec: number): Dict {
   return {};
 }
 
-function checkWaitOrPoll(args: Dict, env: Record<string, string | undefined>): Dict | null {
-  if (!pollGuardEnabled(env)) {
-    return null;
-  }
-  const signature = pollSignature(args);
-  const nowSec = Math.floor(Date.now() / 1000);
-  const target = pollStatePath(env);
-  const seen = loadPollLog(target, nowSec);
-  const key = signature || `jobs:*:${nowSec}`;
-  const record = isDict(seen[key]) ? seen[key] : {};
-  const count = typeof record.count === "number" ? Number(record.count) : 0;
-  if (count >= MAX_POLLS_PER_SIGNATURE) {
-    return deny(
-      "Blocked repeated `wait_or_poll` for the same job set. `wait_or_poll` only " +
-        "blocks 15-30 seconds, so polling it in a loop repeats the whole " +
-        "conversation and burns quota without making progress. End the turn and " +
-        "let the completion notifier wake you once when the jobs finish. Use " +
-        "`open_side_panel` to watch live progress without model calls."
-    );
-  }
-  seen[key] = { count: count + 1, at: nowSec };
-  try {
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    // Best-effort bookkeeping: a write failure must never block a tool call.
-    const tmp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(seen)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, target);
-  } catch {
-    // Ignore: the guard still fails open.
-  }
-  return null;
-}
-
-/** Extract the single job id a `get_task_details` call is asking about. */
-function detailJobId(args: Dict): string | null {
+/** Extract the single task id an `inspect_task` call is asking about. */
+function inspectTaskId(args: Dict): string | null {
   const raw = firstPyTruthy(
     args.Arguments,
     args.arguments,
@@ -1033,7 +950,7 @@ function detailJobId(args: Dict): string | null {
   } else if (isDict(raw)) {
     body = raw;
   }
-  for (const candidate of [body.job_id, body.jobId, args.job_id, args.jobId]) {
+  for (const candidate of [body.task_id, body.taskId, args.task_id, args.taskId]) {
     if (typeof candidate === "string" && JOB_ID_EXACT_RE.test(candidate.trim().toLowerCase())) {
       return candidate.trim().toLowerCase();
     }
@@ -1057,11 +974,11 @@ function jobStatus(stateDir: string, jobId: string): string | null {
  * that is always allowed. The waste is re-reading a running job every few
  * seconds; the side panel shows the same data without any model tokens.
  */
-function checkGetTaskDetails(args: Dict, env: Record<string, string | undefined>): Dict | null {
+function checkInspectTask(args: Dict, env: Record<string, string | undefined>): Dict | null {
   if (!pollGuardEnabled(env)) {
     return null;
   }
-  const jobId = detailJobId(args);
+  const jobId = inspectTaskId(args);
   if (!jobId) {
     return null;
   }
@@ -1078,10 +995,10 @@ function checkGetTaskDetails(args: Dict, env: Record<string, string | undefined>
   const lastAt = typeof record.at === "number" ? Number(record.at) : 0;
   if (lastAt > 0 && nowSec - lastAt < DETAIL_REPEAT_COOLDOWN_SEC) {
     return deny(
-      `Blocked a repeated \`get_task_details\` for ${jobId} while it is still running. ` +
+      `Blocked a repeated \`inspect_task\` for ${jobId} while it is still running. ` +
         "Its status and tail do not change between model turns, and each call replays " +
         "the whole conversation. End this turn and let the completion notifier wake you; " +
-        "use `open_side_panel` if you want live progress without spending tokens."
+        "use the GeminIron side panel if you want live progress without spending tokens."
     );
   }
   seen[key] = { count: (typeof record.count === "number" ? Number(record.count) : 0) + 1, at: nowSec };
@@ -1130,7 +1047,7 @@ export function processPreInvocation(
     // sessions from being hidden by a stale (>2h) `active_conversation.json`.
     recordHumanPrompt(payload, env);
     // A human prompt supersedes an earlier completion wake: clear its
-    // 5-minute marker so this turn's `open_side_panel` is not misclassified.
+    // 5-minute marker so this turn's panel state is not misclassified.
     clearWakeActivity(resolveStateDir(env), hookConversationId(payload));
   } else {
     recordWakeActivity(resolveStateDir(env), hookConversationId(payload));
@@ -1158,15 +1075,11 @@ export function decide(payload: Dict, env: Record<string, string | undefined> = 
     return null;
   }
   recordConversation(payload, env, tool, args);
-  // An explicit `conversation_id` argument is fresher than the hook payload and
-  // lets the panel pin the session the caller named. MCP wrappers nest the real
-  // arguments under `Arguments` as a JSON string.
+  // An explicit `conversation_id` argument is fresher than the hook payload.
+  // MCP wrappers nest the real arguments under `Arguments` as a JSON string.
   //
   // NOTE: tool calls are model activity, never human prompts, so they must not
-  // write `panel_active_session.json` at all. `panel_open_intent.json` below is
-  // what binds a model-initiated `open_side_panel` to its owning conversation;
-  // explicit conversation_id opens bind that calling panel directly in the
-  // server without moving any other session's tracker.
+  // write `panel_active_session.json`.
   const explicitArgs = invocationArguments(tool, args);
   const explicitConversation = firstPyTruthy(
     explicitArgs.conversation_id,
@@ -1176,41 +1089,6 @@ export function decide(payload: Dict, env: Record<string, string | undefined> = 
     explicitArgs.session_id,
     explicitArgs.sessionId,
   );
-  // `open_side_panel`: remember exactly which conversation is
-  // about to open the panel. Aux-pane MCP calls carry no `_meta.cascadeId`, and
-  // passive tab clicks emit no event, so this intent is the only reliable
-  // binding for a model-initiated open. Written only for the open tools and
-  // never for read-only `app_*` polls.
-  if (PANEL_OPEN_TOOL_RE.test(panelToolName(tool, args))) {
-    const hookConversation = hookConversationId(payload);
-    // The hook payload is authoritative; an explicit argument that names a
-    // different conversation is about to be overwritten below.
-    const intentConversation =
-      hookConversation ||
-      (typeof explicitConversation === "string" && explicitConversation.trim());
-    if (intentConversation) {
-      const intentProject =
-        (typeof explicitArgs.project_root === "string" && explicitArgs.project_root) ||
-        (typeof explicitArgs.projectRoot === "string" && explicitArgs.projectRoot) ||
-        (typeof explicitArgs.cwd === "string" && explicitArgs.cwd) ||
-        hookProjectRoot(payload);
-      const identity = resolveBindingScope({
-        env,
-        conversationId: intentConversation,
-        ppid: process.ppid,
-      });
-      recordPanelOpenIntent(resolveStateDir(env), {
-        conversationId: intentConversation,
-        projectRoot: intentProject,
-        batchId:
-          (typeof explicitArgs.batch_id === "string" && explicitArgs.batch_id) ||
-          (typeof explicitArgs.batchId === "string" && explicitArgs.batchId) ||
-          null,
-        scopeKey: identity.scopeKey,
-        ownerPpid: process.ppid,
-      });
-    }
-  }
   if (SCHEDULE_TOOLS.has(tool)) {
     // The schedule guard is part of the poll guard: disabling polling also
     // allows `schedule` timers (its own running-jobs check still applies when
@@ -1220,11 +1098,8 @@ export function decide(payload: Dict, env: Record<string, string | undefined> = 
     }
     return checkSchedule(args, resolveStateDir(env));
   }
-  if (MCP_CALL_TOOLS.has(tool) && isWaitOrPoll(args)) {
-    return checkWaitOrPoll(args, env);
-  }
-  if (MCP_CALL_TOOLS.has(tool) && isGetTaskDetails(args)) {
-    return checkGetTaskDetails(args, env);
+  if (tool === "inspect_task" || (MCP_CALL_TOOLS.has(tool) && isInspectTask(args))) {
+    return checkInspectTask(args, env);
   }
   if (RUN_TOOLS.has(tool)) {
     return checkCommand(args, env);
@@ -1338,6 +1213,10 @@ export function evaluateHook(
       decide(safePayload, env);
       return {};
     }
+    if (isSessionStartHook(safePayload)) {
+      recordBrainLifecycle(safePayload, "running", env);
+      return {};
+    }
     const result = decide(safePayload, env);
     return result ?? { decision: "allow" };
   } catch {
@@ -1345,8 +1224,69 @@ export function evaluateHook(
   }
 }
 
-export function main(): number {
+/** Lifecycle event names accepted by the Daemon's hook-event endpoint. */
+export type HostHookEventName = "stop" | "pre_invocation" | "session_start" | "tool_use";
+
+/** True when this payload is Antigravity's `SessionStart` lifecycle hook. */
+export function isSessionStartHook(payload: Dict): boolean {
+  const name = firstPyTruthy(payload.hookEventName, payload.hook_event_name, payload.hookEvent);
+  return typeof name === "string" && /^session[_-]?start$/i.test(name.trim());
+}
+
+function hostHookEventName(payload: Dict): HostHookEventName | null {
+  if (isStopHook(payload)) return "stop";
+  if (isPreInvocationHook(payload)) return "pre_invocation";
+  if (isSessionStartHook(payload)) return "session_start";
+  return null;
+}
+
+/**
+ * Push one lifecycle event to the Daemon, with a hard 400ms ceiling.
+ *
+ * Hooks must never block or fail a host turn: a missing Daemon metadata file or
+ * any transport error returns false immediately, leaving the local state write
+ * as the only observable side effect.
+ */
+export async function pushHookEvent(
+  payload: Dict,
+  env: Record<string, string | undefined> = process.env,
+): Promise<boolean> {
+  const event = hostHookEventName(payload);
+  if (event === null) return false;
+  const metadata = readDaemonMetadata(resolveStateDir(env));
+  if (metadata === null) return false;
+  try {
+    const signal =
+      typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(400)
+        : undefined;
+    const response = await fetch(
+      `http://127.0.0.1:${metadata.port}/api/host/hook-event`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${metadata.token}`,
+        },
+        body: JSON.stringify({
+          event,
+          conversationId: hookConversationId(payload) || undefined,
+          projectRoot: hookProjectRoot(payload) || undefined,
+          payload,
+          timestamp: Math.floor(Date.now() / 1000),
+        }),
+        signal,
+      },
+    );
+    return response.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function main(): Promise<number> {
   let output: Dict;
+  let lifecyclePayload: Dict | null = null;
   try {
     const raw = fs.readFileSync(0, "utf8");
     let payload: unknown;
@@ -1363,11 +1303,17 @@ export function main(): number {
       recordBrainLifecycle(payload, "idle");
       // Stop is lifecycle-only: it must never write the human-prompt tracker.
       output = {};
+      lifecyclePayload = payload;
     } else if (isDict(payload) && isPreInvocationHook(payload)) {
       // PreInvocation answers `{}` as well: it is an observation hook, not a
       // PreToolUse decision, and any decision value would be rejected.
       processPreInvocation(payload, process.env);
       output = {};
+      lifecyclePayload = payload;
+    } else if (isDict(payload) && isSessionStartHook(payload)) {
+      recordBrainLifecycle(payload, "running");
+      output = {};
+      lifecyclePayload = payload;
     } else {
       output = evaluateHook(payload);
     }
@@ -1377,6 +1323,9 @@ export function main(): number {
     output = { decision: "allow" };
   }
   process.stdout.write(`${JSON.stringify(output)}\n`);
+  if (lifecyclePayload !== null) {
+    await pushHookEvent(lifecyclePayload);
+  }
   return 0;
 }
 
@@ -1389,5 +1338,12 @@ function isEntrypoint(expectedName: string): boolean {
 }
 
 if (isEntrypoint("hook-guard.mjs") || isEntrypoint("hook_guard.mjs")) {
-  process.exitCode = main();
+  main()
+    .then((code) => {
+      process.exitCode = code;
+    })
+    .catch(() => {
+      // A hook must never fail the host turn.
+      process.exitCode = 0;
+    });
 }

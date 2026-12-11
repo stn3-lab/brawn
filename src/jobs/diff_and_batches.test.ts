@@ -14,8 +14,8 @@ import {
   attentionForJobs,
 } from "../cockpit/cockpit_bridge";
 import { ContextMonitor } from "../cockpit/context_monitor";
-import * as server from "../mcp/server";
-import { MCPServer } from "../mcp/server";
+import * as server from "../../tests/helpers/cockpitHarness";
+import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import * as dsh from "./dsh";
 import { classifyDshEvents } from "./dsh";
 import * as pending from "../wake/pending_completions";
@@ -501,7 +501,7 @@ test("a reviewer may still be resolved explicitly via depends_on or manage_job(r
     assert.equal(explicitEntry.resolved_by, "downstream");
 
     // Brain verdict path still works too.
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
     const resolved = await srv.handleRequest({
       jsonrpc: "2.0",
       id: 1,
@@ -625,7 +625,7 @@ test("manage_job(resolve) persists the brain verdict and clears attention", asyn
       changed_files_count: 0,
       exit_code: 2,
     });
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
 
     const before = attention(fixture).get("write-fail")!;
     assert.equal(before.active, true);
@@ -683,7 +683,7 @@ test("manage_job(resolve) refuses a running or already-completed job", async () 
   try {
     seedJob(fixture, { job_id: "live", status: "running", finished_at: null, exit_code: null });
     seedJob(fixture, { job_id: "done", status: "completed" });
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
 
     for (const jobId of ["live", "done"]) {
       const response = await srv.handleRequest({
@@ -707,10 +707,10 @@ test("manage_job(resolve) refuses a running or already-completed job", async () 
   }
 });
 
-test("manage_job exposes `resolve` in its schema and its reason argument", async () => {
+test("bridge schemas expose the task actions used by the cockpit", async () => {
   const stateDir = tmp();
   try {
-    const srv = new MCPServer(new jobs.JobManager(stateDir));
+    const srv = new CockpitHarness(new jobs.JobManager(stateDir));
     const listed = await srv.handleRequest({
       jsonrpc: "2.0",
       id: 1,
@@ -718,14 +718,21 @@ test("manage_job exposes `resolve` in its schema and its reason argument", async
       params: {},
     });
     const tools = (listed?.result?.tools ?? []) as Dict[];
-    const manage = tools.find((tool) => tool.name === "manage_job")!;
-    assert.deepEqual(manage.inputSchema.properties.action.enum, [
-      "list",
-      "cancel",
-      "cleanup_worktree",
-      "resolve",
-    ]);
-    assert.equal(manage.inputSchema.properties.reason.type, "string");
+    const names = new Set(tools.map((tool) => tool.name));
+    for (const name of [
+      "dispatch_task",
+      "resume_task",
+      "inspect_task",
+      "list_tasks",
+      "merge_task",
+      "cancel_task",
+    ]) {
+      assert.ok(names.has(name), `missing ${name}`);
+    }
+    const inspect = tools.find((tool) => tool.name === "inspect_task")!;
+    assert.equal(inspect.inputSchema.properties.task_id.type, "string");
+    const cancel = tools.find((tool) => tool.name === "cancel_task")!;
+    assert.equal(cancel.inputSchema.properties.cleanup_worktree.default, false);
   } finally {
     cleanup(stateDir);
   }
@@ -829,7 +836,7 @@ function pendingItem(id: string, conversationId: string, createdAt = 1000): pend
 }
 
 async function callTool(
-  srv: server.MCPServer,
+  srv: server.CockpitHarness,
   name: string,
   args: Dict = {},
 ): Promise<Dict> {

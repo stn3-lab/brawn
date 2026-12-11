@@ -11,8 +11,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { classifyDshEvents } from "../jobs/dsh";
 import * as git_ops from "../jobs/git_ops";
 import * as notifier from "./notifier";
-import * as server from "../mcp/server";
-import { MCPServer } from "../mcp/server";
+import * as server from "../../tests/helpers/cockpitHarness";
+import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import * as wake from "./wake_anchor";
 import { callTool, initRepo } from "../../tests/helpers/serverHarness";
 
@@ -395,7 +395,7 @@ function pendingItem(id: string, conversationId: string, createdAt = 1000): pend
 }
 
 async function callTool(
-  srv: server.MCPServer,
+  srv: server.CockpitHarness,
   name: string,
   args: Dict = {},
 ): Promise<Dict> {
@@ -505,7 +505,7 @@ test("M3/M5 confirm and server dismissal reject an unscoped wipe", async () => {
     // that runs the tests out of the manager; otherwise an "unscoped" dismiss
     // silently adopts that host conversation and hides the guard under test.
     const manager = new jobs.JobManager(stateDir, { env: {} });
-    const srv = new server.MCPServer(manager);
+    const srv = new server.CockpitHarness(manager);
     const response = await callTool(srv, "app_job_action", {
       action: "dismiss_pending",
     });

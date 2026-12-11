@@ -26,5 +26,9 @@
     "knip": "^6.54.0",
     "typescript": "^7.0.2",
     "vitest": "^3.2.4"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.6.7"
   }
 }

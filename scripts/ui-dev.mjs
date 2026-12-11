@@ -75,7 +75,7 @@ let liveServerPromise = null;
 let liveServerBuiltMtime = 0;
 async function getLiveServer() {
   const srcMtime = latestMtimeMs(path.join(rootDir, "src"));
-  const serverBundle = path.join(rootDir, "dist", "server.mjs");
+  const serverBundle = path.join(rootDir, "dist", "daemon.mjs");
   const bundleMtime = fs.existsSync(serverBundle) ? fs.statSync(serverBundle).mtimeMs : 0;
   if (liveServerPromise && bundleMtime >= srcMtime && liveServerBuiltMtime >= srcMtime) {
     return liveServerPromise;
@@ -92,7 +92,7 @@ async function getLiveServer() {
     const mod = await import(`${pathToFileURL(serverBundle).href}${cacheBust}`);
     liveServerBuiltMtime = Math.max(srcMtime, fs.statSync(serverBundle).mtimeMs);
     const manager = new mod.JobManager(mod.resolveStateDir(), { readOnly: true });
-    return new mod.MCPServer(manager);
+    return new mod.CockpitService(manager);
   })().catch((err) => {
     if (liveServerPromise === promise) {
       liveServerPromise = null;

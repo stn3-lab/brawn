@@ -17,8 +17,28 @@ GeminIron 是一个 Antigravity 插件，把读代码、改代码和跑测试交
 - **复用你信任的 CLI。** GeminIron 按 `dsh` → `claude` → `codex` 的顺序自动探测，不限定底层模型；
   需要时也可以明确指定执行器。
 - **看清改了什么。** 每个任务都返回结果摘要和 diff；让实现者和审查者使用不同引擎，独立审查最有价值。
-- **一个实时驾驶舱。** 通过 `open_side_panel` 打开 **Agent Flow** 侧边栏，任务图、Brain Orb 和
-  **Context & Usage** 遥测在任务运行期间始终可见。
+- **一个实时驾驶舱。** **Agent Flow** 侧边栏展示任务图、Brain Orb 和 **Context & Usage** 遥测，
+  任务运行期间始终可见。
+
+## 架构
+
+GeminIron 在本机运行一个 **Daemon**（`dist/daemon.mjs`），统一管理任务、worktree、日志、设置以及
+HTTP/SSE API。MCP 桥（`dist/server.mjs`）是一个很薄的官方 SDK stdio 服务：它通过回环 HTTP 发现
+Daemon、携带 Bearer token，并把调用转发过去。重启桥进程不会影响正在运行的任务。
+
+面向模型的契约只有六个扁平工具：
+
+| 工具 | 用途 |
+| --- | --- |
+| `dispatch_task` | 在 `dsh`、`claude` 或 `codex` 上启动任务。 |
+| `resume_task` | 带着执行器会话继续任务。 |
+| `inspect_task` | 读取有界的状态、diff 和日志尾部。 |
+| `list_tasks` | 按会话、项目、批次或状态列出任务。 |
+| `merge_task` | 把 worktree 任务的改动合回仓库。 |
+| `cancel_task` | 取消任务，可选择删除其 worktree。 |
+
+任务寻址统一使用 `task_id`。桥不提供轮询工具、app 专用多路复用工具，也不提供 MCP App HTML
+资源；侧边栏由 Daemon 提供。
 
 ## 环境要求
 
@@ -26,7 +46,7 @@ GeminIron 是一个 Antigravity 插件，把读代码、改代码和跑测试交
 | --- | --- |
 | Antigravity | 加载本插件的宿主应用。 |
 | Git | 源码安装和隔离 worktree 都需要。 |
-| Node.js | 运行时：**≥ 18**。开发/构建（`npm ci`、Knip）：**^20.19.0 或 ≥ 22.12.0**。**推荐 ≥ 22.5**（内置 `node:sqlite`）；Node 18–22.4 会使用已安装的 `sqlite3` CLI，否则优雅降级。 |
+| Node.js | 运行时与开发/构建（`npm ci`、Knip）：**^20.19.0 或 ≥ 22.12.0**。**推荐 ≥ 22.5**（内置 `node:sqlite`）；Node 18–22.4 会使用已安装的 `sqlite3` CLI，否则优雅降级。 |
 | 本地编码 CLI | `dsh`、`claude`、`codex` 至少安装一个并位于 `PATH`，按此顺序自动探测。 |
 
 如果你使用 `nvm`、`fnm` 或 `volta`，请确保版本管理器在 GUI 应用能读到的 shell 配置中初始化 ——
@@ -143,7 +163,7 @@ npm run publish:local
 - **理解代码库** —— “动任何代码之前，先梳理认证逻辑在哪里。” 一个只读探索任务会返回路径、约束和风险。
 - **获得第二意见** —— “让 Claude 审查 Codex 刚写的东西。” 审查者与实现者使用不同引擎。
 
-GeminIron 通过 `open_side_panel` 在 Antigravity 的侧边栏中打开。
+GeminIron 在 Antigravity 的 **Agent Flow** 侧边栏中打开，并绑定到当前工作区。
 
 ## 隐私与安全
 

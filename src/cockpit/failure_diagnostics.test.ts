@@ -17,7 +17,7 @@ import {
 import { JobManager } from "../jobs/jobs";
 import { runNotifierTick } from "../wake/notifier";
 import { readPendingCompletions } from "../wake/pending_completions";
-import { MCPServer } from "../mcp/server";
+import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import {
   readConfig,
   readUnifiedSettings,

@@ -19,8 +19,29 @@ keep control of the work without paying to re-read every file in your most expen
   no opinion about the model behind them. Ask for a specific executor when you want one.
 - **Review what changed.** Every job returns an outcome and a diff, and independent review is
   strongest when the reviewer runs on a different engine than the implementer.
-- **One live cockpit.** The **Agent Flow** side panel opens with `open_side_panel` and keeps the task
-  graph, Brain Orb, and **Context & Usage** telemetry visible while work runs.
+- **One live cockpit.** The **Agent Flow** side panel keeps the task graph, Brain Orb, and
+  **Context & Usage** telemetry visible while work runs.
+
+## Architecture
+
+GeminIron runs one local **Daemon** (`dist/daemon.mjs`) that owns jobs, worktrees, logs, settings, and
+the HTTP/SSE API. The MCP bridge (`dist/server.mjs`) is a thin official-SDK stdio server: it discovers
+the Daemon over loopback HTTP, attaches a bearer token, and forwards calls. Restarting the bridge
+never disturbs running work.
+
+The model-facing contract is exactly six flat tools:
+
+| Tool | Purpose |
+| --- | --- |
+| `dispatch_task` | Start a task on `dsh`, `claude`, or `codex`. |
+| `resume_task` | Continue a task with its executor session. |
+| `inspect_task` | Read bounded status, diff, and log tails. |
+| `list_tasks` | List tasks by conversation, project, batch, or status. |
+| `merge_task` | Apply a worktree task's changes back to the repository. |
+| `cancel_task` | Cancel a task and optionally remove its worktree. |
+
+Task-addressing calls use `task_id`. The bridge has no polling tool, no app-only multiplexer, and no
+MCP App HTML resources; the side panel is served by the Daemon.
 
 ## Prerequisites
 
@@ -28,7 +49,7 @@ keep control of the work without paying to re-read every file in your most expen
 | --- | --- |
 | Antigravity | The host app that loads the plugin. |
 | Git | Required for source installs and isolated worktrees. |
-| Node.js | Runtime: **≥ 18**. Development/build (`npm ci`, Knip): **^20.19.0 or ≥ 22.12.0**. **≥ 22.5 recommended** for built-in `node:sqlite`; Node 18–22.4 uses the `sqlite3` CLI when installed and otherwise degrades gracefully. |
+| Node.js | Runtime and development/build (`npm ci`, Knip): **^20.19.0 or ≥ 22.12.0**. **≥ 22.5 recommended** for built-in `node:sqlite`; Node 18–22.4 uses the `sqlite3` CLI when installed and otherwise degrades gracefully. |
 | A local coding CLI | At least one of `dsh`, `claude`, or `codex` on `PATH`, auto-detected in that order. |
 
 If you use `nvm`, `fnm`, or `volta`, make sure the Node version manager initializes in a shell profile
@@ -149,7 +170,7 @@ npm run publish:local
 - **Get a second opinion** — "Have Claude review what Codex just wrote." The reviewer runs on a
   different engine than the implementer.
 
-GeminIron opens in Antigravity's side panel through `open_side_panel`.
+GeminIron opens in Antigravity's **Agent Flow** side panel and binds it to the current workspace.
 
 ## Privacy and security
 

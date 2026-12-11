@@ -655,7 +655,7 @@ export function pruneStalePendingCompletions(
 }
 
 /**
- * Auto-confirm the pending completion for one job. Used by `get_task_details`
+ * Auto-confirm the pending completion for one job. Used by `inspect_task`
  * and `resume_task`: once the user/brain inspects or resumes that job, the
  * inbox entry is no longer actionable and must not linger as a zombie or keep
  * the sidebar's 🔔 prefix alive.

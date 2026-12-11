@@ -30,7 +30,7 @@ import {
 } from "./cockpitView";
 import { getDiffSummary } from "../../../src/jobs/git_ops";
 import { JobManager } from "../../../src/jobs/jobs";
-import { TOOL_DEFINITIONS } from "../../../src/mcp/server";
+import { TOOL_DEFINITIONS } from "../../../src/mcp/tools";
 
 (() => {
 // Regression coverage for the unified cockpit payload normalizer.
@@ -1051,8 +1051,8 @@ test("#8 stderr hint only appears by default for failed jobs", () => {
   }
 });
 
-test("#8 get_task_details schema documents include_logs default false", () => {
-  const tool = TOOL_DEFINITIONS.find((entry) => entry.name === "get_task_details");
+test("#8 inspect_task schema documents include_logs default false", () => {
+  const tool = TOOL_DEFINITIONS.find((entry) => entry.name === "inspect_task");
   assert.ok(tool);
   const props = (tool as Record<string, any>).inputSchema.properties;
   assert.equal(props.include_logs.type, "boolean");

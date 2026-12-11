@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { JobManager } from "../../src/jobs/jobs";
-import { MCPServer } from "../../src/mcp/server";
+import { CockpitHarness } from "../helpers/cockpitHarness";
 import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
 import { normalizeTrajectoryPayload } from "../../ui/src/trajectoryContract";
 
@@ -245,7 +245,7 @@ test("workbench live_local endpoint enforces loopback origin, size limits, and z
   const initialTree = snapshotTree(stateDir);
 
   const manager = new JobManager(stateDir, { env: {}, readOnly: true });
-  const mcp = new MCPServer(manager);
+  const mcp = new CockpitHarness(manager);
 
   const uiDevUrl = pathToFileURL(path.resolve("scripts/ui-dev.mjs")).href;
   const { createWorkbenchServer } = await import(uiDevUrl);

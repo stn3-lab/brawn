@@ -32,7 +32,7 @@ import {
 } from "./cockpit_bridge";
 import { dismissAttention } from "../wake/attention";
 import { JobManager } from "../jobs/jobs";
-import { MCPServer } from "../mcp/server";
+import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,
@@ -47,7 +47,7 @@ import { readPendingCompletions } from "../wake/pending_completions";
 /// <reference lib="dom" />
 // Context monitor, cockpit bridge, settings, and attention integration coverage.
 //
-// MCPServer cases assert the monitor-owned payload/settings contract the server
+// CockpitHarness cases assert the monitor-owned payload/settings contract the server
 // exposes.
 
 type Dict = Record<string, any>;

@@ -3,11 +3,11 @@
 // JSON-RPC layer all shape their responses through them.
 
 import { ALL_PROJECTS_ROOT, JobManager } from "../jobs/jobs";
-import { ContextMonitor } from "../cockpit/context_monitor";
+import { ContextMonitor } from "./context_monitor";
 import {
   conversationJobCounts,
   recentSessionsFor,
-} from "../cockpit/bridge/session_view";
+} from "./bridge/session_view";
 import { normalizeConversationId } from "../shared/conversation_id";
 import {
   freshPanelOpenIntent,
@@ -19,8 +19,8 @@ import {
   pendingCompletionSummary,
   pruneStalePendingCompletions,
 } from "../wake/pending_completions";
-import { syncAllSidebarTitles } from "../cockpit/sidebar_title";
-import { SIDE_PANEL_URI } from "./resources";
+import { syncAllSidebarTitles } from "./sidebar_title";
+import { SIDE_PANEL_URI } from "./ui_bundle";
 
 export type Dict = Record<string, any>;
 

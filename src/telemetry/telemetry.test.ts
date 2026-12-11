@@ -14,7 +14,8 @@ import {
   normalizeMaxTurns,
 } from "./limits";
 import * as jobs from "../jobs/jobs";
-import * as server from "../mcp/server";
+import * as server from "../../tests/helpers/cockpitHarness";
+import { SIDE_PANEL_URI } from "../cockpit/service";
 type Dict = Record<string, any>;
 
 function jsonl(...events: Dict[]): string {
@@ -1079,7 +1080,7 @@ test("open side panel with empty args", async () => {
   const projectDir = tmpDir();
   try {
     const manager = new jobs.JobManager(stateDir);
-    const srv = new server.MCPServer(manager);
+    const srv = new server.CockpitHarness(manager);
     writeJobWithMeta(manager, { job_id: "s-1", batch_id: "s" });
     const resp = await srv.handleRequest({
       jsonrpc: "2.0",
@@ -1091,7 +1092,7 @@ test("open side panel with empty args", async () => {
     assert.equal(resp.result.isError, false);
     const content = JSON.parse(resp.result.content[0].text);
     assert.equal(content.surface, "side_panel");
-    assert.equal(content.dashboard, server.SIDE_PANEL_URI);
+    assert.equal(content.dashboard, SIDE_PANEL_URI);
     assert.equal(resp.result.structuredContent.surface, "side_panel");
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
@@ -1099,44 +1100,13 @@ test("open side panel with empty args", async () => {
   }
 });
 
-test("side panel resource injects surface meta", async () => {
-  const stateDir = tmpDir();
-  const uiDir = tmpDir();
-  const saved = process.env.GEMINIRON_DASHBOARD_HTML;
-  try {
-    const htmlPath = path.join(uiDir, "side-panel.html");
-    fs.writeFileSync(htmlPath, "<html><head><title>x</title></head><body></body></html>", "utf8");
-    process.env.GEMINIRON_DASHBOARD_HTML = htmlPath;
-    const srv = new server.MCPServer(new jobs.JobManager(stateDir));
-    const side = await srv.handleRequest({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "resources/read",
-      params: { uri: server.SIDE_PANEL_URI },
-    });
-    assert.ok(side !== null);
-    const sideText = side.result.contents[0].text;
-    assert.ok(sideText.includes('<head><meta name="agent-flow-surface" content="side_panel">'));
-    const listing = await srv.handleRequest({ jsonrpc: "2.0", id: 3, method: "resources/list" });
-    assert.ok(listing !== null);
-    const uris = new Set(listing.result.resources.map((resource: Dict) => resource.uri));
-    assert.deepEqual(uris, new Set([server.SIDE_PANEL_URI]));
-  } finally {
-    if (saved === undefined) {
-      delete process.env.GEMINIRON_DASHBOARD_HTML;
-    } else {
-      process.env.GEMINIRON_DASHBOARD_HTML = saved;
-    }
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(uiDir, { recursive: true, force: true });
-  }
-});
+
 
 test("app job action echoes surface", async () => {
   const stateDir = tmpDir();
   try {
     const manager = new jobs.JobManager(stateDir);
-    const srv = new server.MCPServer(manager);
+    const srv = new server.CockpitHarness(manager);
     writeJobWithMeta(manager, { job_id: "s-2" });
     const resp = await srv.handleRequest({
       jsonrpc: "2.0",

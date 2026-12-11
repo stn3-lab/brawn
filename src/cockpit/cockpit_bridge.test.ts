@@ -29,7 +29,7 @@ import {
   probeEnvironmentCapabilities,
   probeEnvironmentCapabilitiesAsync,
 } from "../jobs/capabilities";
-import { MCPServer } from "../mcp/server";
+import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,

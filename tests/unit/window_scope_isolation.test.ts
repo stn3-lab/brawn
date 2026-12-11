@@ -10,7 +10,7 @@ import * as path from "node:path";
 
 import { ContextMonitor } from "../../src/cockpit/context_monitor";
 import { JobManager } from "../../src/jobs/jobs";
-import { MCPServer } from "../../src/mcp/server";
+import { CockpitHarness } from "../helpers/cockpitHarness";
 import { sleepCommand } from "../helpers/fakeCli";
 import { callTool, content, cleanup, tmp, waitFor, writeJob } from "../helpers/serverHarness";
 
@@ -113,19 +113,19 @@ function writeTranscript(
   );
 }
 
-async function call(server: MCPServer, name: string, args: Dict = {}): Promise<Dict> {
+async function call(server: CockpitHarness, name: string, args: Dict = {}): Promise<Dict> {
   const response = await callTool(server, name, args);
   assert.equal(response.result.isError, false, JSON.stringify(response.result));
   const structured = response.result.structuredContent;
   return (structured ?? content(response)) as Dict;
 }
 
-async function open(server: MCPServer, args: Dict = {}): Promise<Dict> {
+async function open(server: CockpitHarness, args: Dict = {}): Promise<Dict> {
   return call(server, "open_side_panel", args);
 }
 
 async function callWithMeta(
-  server: MCPServer,
+  server: CockpitHarness,
   name: string,
   args: Dict,
   meta: Dict,
@@ -152,7 +152,7 @@ test("dispatch_task uses the explicit conversation even with a stale startup id 
   // Startup env says `douyin`, but the user is in the `dance` chat.
   const fixture = setup({ ANTIGRAVITY_CONVERSATION_ID: CONV_DOUYIN });
   try {
-    const srv = new MCPServer(fixture.managerA, fixture.monitor);
+    const srv = new CockpitHarness(fixture.managerA, fixture.monitor);
     const dance = await call(srv, "dispatch_task", {
       prompt: "dance work",
       cwd: fixture.projectA,
@@ -185,7 +185,7 @@ test("dispatch_task uses the explicit conversation even with a stale startup id 
 test("dispatch_task fails closed without an explicit conversation_id", async () => {
   const fixture = setup({ ANTIGRAVITY_CONVERSATION_ID: CONV_DOUYIN });
   try {
-    const srv = new MCPServer(fixture.managerA, fixture.monitor);
+    const srv = new CockpitHarness(fixture.managerA, fixture.monitor);
     const jobsBefore = fs.readdirSync(fixture.managerA.jobsDir).sort();
     const worktreesBefore = fs.readdirSync(fixture.managerA.worktreesDir).sort();
 
@@ -266,7 +266,7 @@ test("resume_task inherits the parent origin or accepts an explicit conversation
       created_at: NOW_SEC - 120,
       finished_at: NOW_SEC - 60,
     });
-    const srv = new MCPServer(fixture.managerA, fixture.monitor);
+    const srv = new CockpitHarness(fixture.managerA, fixture.monitor);
     const jobsBefore = fs.readdirSync(fixture.managerA.jobsDir).sort();
 
     for (const malformed of ["auto", "../bad"]) {
@@ -334,7 +334,7 @@ test("an unbound panel never inherits global active_context or latest/by_project
       }),
     );
 
-    const srvB = new MCPServer(fixture.managerB, fixture.monitor);
+    const srvB = new CockpitHarness(fixture.managerB, fixture.monitor);
     const opened = await open(srvB, {});
     assert.equal(opened.session.unbound, true);
     assert.equal(opened.session.conversation_id, null);
@@ -355,7 +355,7 @@ test("bare open_side_panel stays unbound with frame-1 recent_sessions and binds 
   const fixture = setup();
   try {
     writeTranscript(fixture, CONV_CHAT_B, "Chat B", 10_000);
-    const srv = new MCPServer(fixture.managerA, fixture.monitor);
+    const srv = new CockpitHarness(fixture.managerA, fixture.monitor);
 
     const opened = await open(srv, {});
     assert.equal(opened.session.unbound, true);
@@ -428,7 +428,7 @@ test("unbound context/trajectory reads never fall through to an unprojected conv
     // A recent, unprojected transcript is exactly the fallback that used to
     // leak into an unbound panel when the sentinel missed.
     writeTranscript(fixture, CONV_DANCE, "Unprojected chat");
-    const srv = new MCPServer(fixture.managerA, fixture.monitor);
+    const srv = new CockpitHarness(fixture.managerA, fixture.monitor);
 
     const context = await call(srv, "app_context_monitor_action", {
       action: "refresh",
@@ -452,8 +452,8 @@ test("two MCP windows keep completely independent in-memory panel_open state", a
   try {
     writeTranscript(fixture, CONV_DANCE, "Dance", 60_000);
     writeTranscript(fixture, CONV_DOUYIN, "Douyin", 30_000);
-    const srvA = new MCPServer(fixture.managerA, fixture.monitor);
-    const srvB = new MCPServer(fixture.managerB, fixture.monitor);
+    const srvA = new CockpitHarness(fixture.managerA, fixture.monitor);
+    const srvB = new CockpitHarness(fixture.managerB, fixture.monitor);
 
     const a = await open(srvA, {
       conversation_id: CONV_DANCE,
@@ -497,7 +497,7 @@ test("a null-origin running job with this window's LS pid and project is still s
       "",
       "still running",
     );
-    const srvA = new MCPServer(fixture.managerA, fixture.monitor);
+    const srvA = new CockpitHarness(fixture.managerA, fixture.monitor);
     const fromA = await call(srvA, "app_job_action", {
       action: "get_cockpit_state",
       scope: "session",
@@ -510,7 +510,7 @@ test("a null-origin running job with this window's LS pid and project is still s
       "the running legacy job belongs to this window",
     );
 
-    const srvB = new MCPServer(fixture.managerB, fixture.monitor);
+    const srvB = new CockpitHarness(fixture.managerB, fixture.monitor);
     const fromB = await call(srvB, "app_job_action", {
       action: "get_cockpit_state",
       scope: "session",

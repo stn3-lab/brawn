@@ -11,8 +11,8 @@
 //      `buildCliCommand`, `missingExecutorMessage`, `extractExecutorResult`).
 //   3. `src/jobs/types.ts`               - extend `VALID_EXECUTORS` (the wire
 //      contract and the validation set used by dispatch/tools).
-//   4. `src/mcp/tool_schemas.ts`         - extend the `executor` /
-//      `default_executor` JSON-Schema enums so MCP clients can select it.
+//   4. `src/mcp/tools.ts`                - extend the `executor` Zod enum so
+//      MCP clients can select it.
 //
 // Capability probing (`src/jobs/capabilities.ts`) and any dashboard counters
 // that name an executor are optional follow-ups, not part of the contract.

@@ -1,462 +1,235 @@
-// MCP tool catalog and top-level tool-call routing.
+// The six model-facing tools exposed by the GeminIron MCP bridge.
+//
+// Every handler forwards to the local Daemon over loopback HTTP. No tool owns
+// domain state here, so the bridge can restart independently of running jobs.
 
-import {
-  DISPATCH_PROPERTIES,
-  DISPATCH_REQUIRED,
-  LOOP_PROPERTIES,
-  RESUME_CONVERSATION_ID_DESCRIPTION,
-  UNIFIED_SETTINGS_SCHEMA_PROPERTIES,
-} from "./tool_schemas";
-import { SIDE_PANEL_META } from "./resources";
-import {
-  resolvePanelSession,
-  type Dict,
-  type ToolCallContext,
-  type ToolHost,
-} from "./payloads";
-import { dispatchModelTool } from "./model_actions";
-import { dispatchAppTool } from "./app_actions";
+import { randomUUID } from "node:crypto";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
 
-/** Model-facing tools handled by `dispatchModelTool`. */
-export const MODEL_TOOL_NAMES = new Set([
+import { DaemonClient, DaemonHttpError, DaemonUnavailableError } from "./daemon_client";
+
+export const TOOL_NAMES = [
   "dispatch_task",
-  "wait_or_poll",
   "resume_task",
-  "get_task_details",
-  "merge_worktree",
-  "manage_job",
-  "open_side_panel",
-]);
+  "inspect_task",
+  "list_tasks",
+  "merge_task",
+  "cancel_task",
+] as const;
 
-/** App-only tools handled by `dispatchAppTool`. */
-export const APP_TOOL_NAMES = new Set([
-  "app_get_dashboard_state",
-  "app_job_action",
-  "app_context_monitor_action",
-  "app_trajectory_action",
-]);
+export type ToolName = (typeof TOOL_NAMES)[number];
 
-export const TOOL_DEFINITIONS: Dict[] = [
-  {
-    name: "dispatch_task",
-    description:
-      "Asynchronously dispatch a codebase exploration, implementation, testing, or code-review task " +
-      "to a local DeepSeek Harness (`dsh`, default), Claude Code, or Codex CLI executor. " +
-      "Returns immediately with a job_id so long tasks never block or timeout.",
-    inputSchema: {
-      type: "object",
-      properties: { ...DISPATCH_PROPERTIES, ...LOOP_PROPERTIES },
-      required: [...DISPATCH_REQUIRED],
-    },
-  },
-  {
-    name: "wait_or_poll",
-    description:
-      "Wait up to 30 seconds for one or more dispatched jobs and return compact status, " +
-      "concise summary, changed files, and diffstat.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        job_ids: {
-          type: "array",
-          items: { type: "string" },
-          description: "List of job IDs to check.",
-        },
-        wait_seconds: {
-          type: "integer",
-          default: 20,
-          description: "Max seconds to block waiting for any running job to finish (0..30).",
-        },
-      },
-      required: ["job_ids"],
-    },
-  },
-  {
-    name: "resume_task",
-    description:
-      "Continue a completed or failed job using its recorded session_id/thread_id so the local " +
-      "executor keeps full prior context without re-explaining background.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        job_id: { type: "string", description: "Previous job_id to continue." },
-        prompt: { type: "string", description: "Follow-up instruction or fix request." },
-        conversation_id: {
-          type: "string",
-          description: RESUME_CONVERSATION_ID_DESCRIPTION,
-        },
-        timeout_sec: {
-          type: "integer",
-          default: 14400,
-          minimum: 30,
-          maximum: 86400,
-          description: "Hard wall-clock timeout in seconds (30..86400; default 4 hours).",
-        },
-        idle_timeout_sec: {
-          type: "integer",
-          default: 1080,
-          minimum: 0,
-          maximum: 7200,
-          description:
-            "Idle-output timeout in seconds (default 1080 / 18 minutes; 60..7200, or 0 to " +
-            "disable). Terminates the job when stdout/stderr stop growing for this long.",
-        },
-        ...LOOP_PROPERTIES,
-      },
-      required: ["job_id", "prompt"],
-    },
-  },
-  {
-    name: "get_task_details",
-    description:
-      "Inspect bounded structured details for a job: status, exit code, telemetry, loop health, " +
-      "objective diff scope, and the last message. `include_logs` (default false) or an explicit " +
-      "`log_tail_lines > 0` opts into capped log tails (600 chars/line, ~8KB stdout / ~4KB stderr).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        job_id: { type: "string" },
-        include_diff: { type: "boolean", default: false },
-        diff_max_lines: { type: "integer", default: 250 },
-        include_logs: {
-          type: "boolean",
-          default: false,
-          description: "Include bounded stdout/stderr tails (default false to keep the payload small).",
-        },
-        log_tail_lines: {
-          type: "integer",
-          default: 0,
-          description: "Explicit >0 also enables bounded log tails (capped per line and in total).",
-        },
-      },
-      required: ["job_id"],
-    },
-  },
-  {
-    name: "merge_worktree",
-    description:
-      "Check and apply changes from a finished worktree job cleanly back onto the target repository " +
-      "without altering git commit history.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        job_id: { type: "string" },
-        cleanup: {
-          type: "boolean",
-          default: false,
-          description: "If true and apply succeeds, remove the temporary worktree and branch.",
-        },
-      },
-      required: ["job_id"],
-    },
-  },
-  {
-    name: "manage_job",
-    description:
-      "List recent jobs, cancel a running job, clean up a job's temporary worktree, or resolve a " +
-      "terminal failure. `resolve` is Main-Brain-only: it marks a failed/timed-out job as resolved " +
-      "in job metadata so the cockpit stops raising its attention (no manual user dismiss button).",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: ["list", "cancel", "cleanup_worktree", "resolve"],
-        },
-        job_id: { type: "string" },
-        reason: {
-          type: "string",
-          description:
-            "Only for action='resolve': why the failure is considered handled. Persisted on the job.",
-        },
-        limit: { type: "integer", default: 20 },
-      },
-      required: ["action"],
-    },
-  },
-  {
-    name: "open_side_panel",
-    description:
-      "Open the unified GeminIron side panel (aux pane) focused on a project or batch. This is " +
-      "the single Side Panel cockpit, combining the scheduling topology with live Context & Usage " +
-      "telemetry: conversations, component breakdown, alerts, per-turn cache, and historical " +
-      "cost/usage windows. Every argument is optional, so the side pane's `+` menu can launch it " +
-      "with `{}`.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        project_root: {
-          type: "string",
-          description: "Absolute path of the project to focus, or '__all__' for all projects.",
-        },
-        cwd: {
-          type: "string",
-          description: "Alias for project_root; absolute path of the current workspace root.",
-        },
-        batch_id: {
-          type: "string",
-          description: "Optional scheduler batch to focus; '__all__' shows every batch.",
-        },
-        job_id: { type: "string", description: "Optional job to select." },
-        conversation_id: {
-          type: "string",
-          description:
-            "The calling conversation's own id (from <user_information>). Always pass it so this window's panel binds its exact session.",
-        },
-        limit: { type: "integer", default: 40 },
-      },
-    },
-    _meta: SIDE_PANEL_META,
-  },
-  {
-    name: "app_get_dashboard_state",
-    description: "App-only dashboard data endpoint for the GeminIron UI.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        limit: { type: "integer", default: 40, description: "Maximum number of jobs to return." },
-        selected_job_id: { type: "string", description: "Optional job ID to include details for." },
-        batch_id: { type: "string", description: "Optional scheduler batch ID filter." },
-        project_root: {
-          type: "string",
-          description: "Absolute path of the project to focus, or '__all__' for all projects.",
-        },
-        scope: {
-          type: "string",
-          enum: ["session", "project"],
-          description:
-            "Session scope shows every task from one conversation across batches; project keeps legacy batch behaviour.",
-        },
-        conversation_id: {
-          type: "string",
-          description: "Conversation to scope to when scope='session'.",
-        },
-      },
-    },
-    _meta: { ui: { visibility: ["model", "app"] } },
-  },
-  {
-    name: "app_job_action",
-    description:
-      "App-only dashboard action endpoint for unified cockpit state, 0-token granularity changes, " +
-      "job details, cancellation, and worktree operations.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: [
-            "refresh",
-            "cancel",
-            "cleanup_worktree",
-            "merge_worktree",
-            "get_details",
-            "set_granularity",
-            "get_cockpit_state",
-            "update_monitor_settings",
-            "update_settings",
-            "reset_settings",
-            "probe_executors",
-            "dismiss_attention",
-            "cleanup_storage",
-            "report_pending",
-            "dismiss_pending",
-            "hold_pending",
-          ],
-        },
-        job_id: { type: "string" },
-        confirm_cleanup: {
-          type: "boolean",
-          description:
-            "Required for cleanup_storage. Confirms disk cleanup; unmerged isolated worktrees are always preserved.",
-        },
-        pending_id: {
-          type: "string",
-          description:
-            "Pending completion id (usually the job id) for report_pending/dismiss_pending/hold_pending; omit to act on the whole current session.",
-        },
-        pending_ids: {
-          type: "array",
-          items: { type: "string" },
-          description:
-            "Exact pending completion ids to report/dismiss/hold. Omit to act on the whole current session.",
-        },
-        granularity: {
-          type: "string",
-          enum: ["coarse", "balanced", "fine"],
-          description: "Task-splitting granularity for set_granularity (0 Gemini tokens).",
-        },
-        window: {
-          type: "string",
-          enum: ["5h", "since_reset", "today", "7d", "all"],
-          description: "Context usage window for get_cockpit_state or update_monitor_settings.",
-        },
-        conversation_id: {
-          type: "string",
-          description:
-            "Exact conversation to scope get_cockpit_state to. Omit only for a manually opened panel, which stays unbound.",
-        },
-        scope: {
-          type: "string",
-          enum: ["session", "project"],
-          description:
-            "Scope for cockpit/dashboard state. Side panel defaults to the current session.",
-        },
-        reset: {
-          type: "boolean",
-          default: false,
-          description:
-            "When true, update_settings restores every non-env-locked default instead of saving a patch.",
-        },
-        include_diff: { type: "boolean", default: true },
-        cleanup: { type: "boolean", default: false },
-        diff_max_lines: { type: "integer", default: 250 },
-        log_tail_lines: { type: "integer", default: 80 },
-        project_root: {
-          type: "string",
-          description: "Project scope for refresh; '__all__' for all projects.",
-        },
-        batch_id: { type: "string" },
-        selected_job_id: { type: "string" },
-        settings: {
-          type: "object",
-          description:
-            "Partial unified settings patch for update_settings/update_monitor_settings, " +
-            "including developer_tools_enabled.",
-          properties: UNIFIED_SETTINGS_SCHEMA_PROPERTIES,
-          additionalProperties: true,
-        },
-        node_id: {
-          type: "string",
-          description: "Optional folded topology node id for dismiss_attention.",
-        },
-        force_refresh: {
-          type: "boolean",
-          default: true,
-          description: "Bypass the capability cache for probe_executors.",
-        },
-        limit: { type: "integer", default: 40 },
-        surface: {
-          type: "string",
-          enum: ["inline", "side_panel"],
-          default: "side_panel",
-          description: "Which surface issued the action; echoed back so refreshes keep their surface.",
-        },
-      },
-      required: ["action"],
-    },
-    _meta: { ui: { visibility: ["model", "app"] } },
-  },
-  {
-    name: "app_context_monitor_action",
-    description:
-      "App-only Context & Usage telemetry endpoint for the unified GeminIron side panel: " +
-      "refresh and save settings with an optional conversation/window focus. It has no " +
-      "side-panel entrypoint of its own; the panel always opens through open_side_panel.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: ["refresh", "update_settings", "reset_settings"],
-          description:
-            "refresh returns a fresh payload; update_settings persists then returns one; " +
-            "reset_settings restores every non-env-locked default.",
-        },
-        conversation_id: { type: "string" },
-        window: {
-          type: "string",
-          enum: ["5h", "since_reset", "today", "7d", "all"],
-        },
-        project_root: { type: "string" },
-        reset: {
-          type: "boolean",
-          default: false,
-          description: "When true, restore every non-env-locked default instead of saving a patch.",
-        },
-        settings: {
-          type: "object",
-          description: "Partial settings patch for update_settings, including developer_tools_enabled.",
-          properties: UNIFIED_SETTINGS_SCHEMA_PROPERTIES,
-          additionalProperties: true,
-        },
-      },
-      required: ["action"],
-    },
-    // Antigravity only registers tools whose visibility includes "model" in its
-    // per-server registry, so an app-only tool is reported as disabled when the
-    // UI calls it via app.callServerTool. Keep "model" alongside "app" so the
-    // schema is materialized and the endpoint stays reachable from the app.
-    _meta: { ui: { visibility: ["model", "app"] } },
-  },
-  {
-    name: "app_trajectory_action",
-    description:
-      "App-only Trajectory and Statistics endpoint for the GeminIron side panel. " +
-      "refresh returns the turn/step ledger plus whole-conversation stats read from the " +
-      "AGY transcript; step_detail returns one row's text, thinking, tool args and result " +
-      "on demand so the list payload stays small.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        action: {
-          type: "string",
-          enum: ["refresh", "step_detail", "executor_detail"],
-          description:
-            "refresh returns the paged ledger, stats and executor jobs; step_detail returns one row; " +
-            "executor_detail returns one job's stdout/stderr.",
-        },
-        conversation_id: { type: "string" },
-        project_root: { type: "string" },
-        limit: {
-          type: "integer",
-          minimum: 1,
-          maximum: 800,
-          default: 160,
-        },
-        before_step: {
-          type: "integer",
-          description: "Return rows older than this step_index; used by load-earlier paging.",
-        },
-        step_index: {
-          type: "integer",
-          description: "Required for action=step_detail.",
-        },
-        job_id: {
-          type: "string",
-          description: "Required for action=executor_detail.",
-        },
-      },
-      required: ["action"],
-    },
-    _meta: { ui: { visibility: ["model", "app"] } },
-  },
+/** Stable per-bridge conversation id for hosts that do not inject one. */
+export const connectionSessionId = `mcp-${randomUUID()}`;
+
+const CONVERSATION_DESCRIPTION =
+  "Conversation id. Antigravity's PreToolUse hook injects the authoritative value; " +
+  "other hosts may omit it and the bridge uses its connection-scoped id.";
+const TASK_ID_DESCRIPTION = "Task id returned by dispatch_task.";
+const EXECUTORS = ["dsh", "claude", "codex"] as const;
+const ROLES = ["explorer", "implementer", "reviewer", "tester"] as const;
+const PHASES = ["explore", "plan", "execute", "review", "verify", "other"] as const;
+const dispatchShape = {
+  prompt: z.string().describe("Task instruction for the executor."),
+  cwd: z.string().optional().describe("Absolute project working directory."),
+  conversation_id: z.string().optional().describe(CONVERSATION_DESCRIPTION),
+  session_id: z.string().optional().describe("Host session id when conversation_id is omitted."),
+  executor: z.enum(EXECUTORS).default("dsh").describe("Executor CLI."),
+  role: z.enum(ROLES).default("implementer").describe("Task role."),
+  mode: z.enum(["read_only", "workspace_write"]).optional().describe("Filesystem permission mode."),
+  model: z.string().optional().describe("Executor model override."),
+  use_worktree: z.boolean().default(false).describe("Run in an isolated git worktree."),
+  allowed_paths: z.array(z.string()).optional().describe("Paths the executor may modify."),
+  task_title: z.string().optional().describe("Short human-readable title."),
+  batch_id: z.string().optional().describe("Scheduling batch id."),
+  phase: z.enum(PHASES).optional().describe("Workflow phase for the cockpit topology."),
+  depends_on: z.array(z.string()).optional().describe("Task ids that must finish first."),
+  assignment_reason: z.string().optional().describe("Why this executor/role was chosen."),
+  timeout_sec: z.number().int().default(14400).describe("Hard wall-clock timeout in seconds."),
+  idle_timeout_sec: z.number().int().default(1080).describe("Idle-output timeout in seconds; 0 disables."),
+  max_consecutive_errors: z.number().int().optional().describe("Abort after this many errors."),
+  max_turns: z.number().int().optional().describe("Maximum executor turns."),
+} as const;
+const resumeShape = {
+  task_id: z.string().describe(TASK_ID_DESCRIPTION),
+  prompt: z.string().describe("Follow-up instruction for the same session."),
+  conversation_id: z.string().optional().describe(CONVERSATION_DESCRIPTION),
+  session_id: z.string().optional().describe("Host session id when conversation_id is omitted."),
+  allowed_paths: z.array(z.string()).optional().describe("Paths the executor may modify."),
+  timeout_sec: z.number().int().default(14400).describe("Hard timeout in seconds."),
+  idle_timeout_sec: z.number().int().default(1080).describe("Idle-output timeout in seconds."),
+  max_consecutive_errors: z.number().int().optional().describe("Abort after this many errors."),
+  max_turns: z.number().int().optional().describe("Maximum executor turns."),
+} as const;
+const inspectShape = {
+  task_id: z.string().describe(TASK_ID_DESCRIPTION),
+  include_diff: z.boolean().default(false).describe("Include the task's bounded diff."),
+  diff_max_lines: z.number().int().default(250).describe("Maximum diff lines."),
+  include_logs: z.boolean().default(false).describe("Include bounded stdout/stderr tails."),
+  log_tail_lines: z.number().int().default(0).describe("Log tail line count; >0 enables logs."),
+} as const;
+const listShape = {
+  conversation_id: z.string().optional().describe(CONVERSATION_DESCRIPTION),
+  session_id: z.string().optional().describe("Host session id when conversation_id is omitted."),
+  project_root: z.string().optional().describe("Filter by project root."),
+  batch_id: z.string().optional().describe("Filter by scheduling batch."),
+  status: z
+    .enum(["queued", "running", "completed", "failed", "canceled", "timed_out", "interrupted"])
+    .optional()
+    .describe("Filter by status."),
+  limit: z.number().int().default(50).describe("Maximum tasks to return."),
+} as const;
+const mergeShape = {
+  task_id: z.string().describe(TASK_ID_DESCRIPTION),
+  cleanup: z.boolean().default(false).describe("Remove the worktree and branch after merging."),
+} as const;
+
+const cancelShape = {
+  task_id: z.string().describe(TASK_ID_DESCRIPTION),
+  cleanup_worktree: z.boolean().default(false).describe("Remove the temporary worktree."),
+} as const;
+
+export interface ToolSpec {
+  name: ToolName;
+  description: string;
+  shape: z.ZodRawShape;
+}
+
+/** Single source of truth for names, descriptions, and JSON schemas. */
+function spec(name: ToolName, description: string, shape: z.ZodRawShape): ToolSpec {
+  return { name, description, shape };
+}
+
+export const TOOL_SPECS: ToolSpec[] = [
+  spec("dispatch_task", "Dispatch a coding task asynchronously to a local executor (dsh, claude, or codex). Returns immediately with a task id; the Daemon owns the job and the host is woken when it reaches a terminal state.", dispatchShape),
+  spec("resume_task", "Continue an existing task with its recorded executor session so the follow-up keeps prior context.", resumeShape),
+  spec("inspect_task", "Read bounded details for one task: status, exit code, telemetry, loop health, optional diff, and optional log tails.", inspectShape),
+  spec("list_tasks", "List tasks for a conversation, project, batch, or status. Read-only.", listShape),
+  spec("merge_task", "Apply a finished worktree task's changes back onto its target repository without rewriting git history.", mergeShape),
+  spec("cancel_task", "Cancel a running task and optionally remove its worktree.", cancelShape),
 ];
 
-/** Resolve once per call so every handler sees the same panel binding. */
-function toolCallContext(args: Dict, meta: Dict): ToolCallContext {
-  const { explicit: explicitConversationId, host: hostMetaConversationId } =
-    resolvePanelSession(args, meta);
+export const TOOL_DEFINITIONS = TOOL_SPECS.map((spec) => {
+  const schema = z.toJSONSchema(z.object(spec.shape)) as Record<string, unknown>;
+  delete schema.$schema;
+  return { name: spec.name, description: spec.description, inputSchema: schema };
+});
+
+/** Effective conversation id for a call, with a per-bridge fallback. */
+export function resolveConversationId(
+  args: { conversation_id?: string; session_id?: string },
+  fallback: string = connectionSessionId,
+  env: Record<string, string | undefined> = process.env,
+): string {
+  const explicit = [args.conversation_id, args.session_id, env.ANTIGRAVITY_CONVERSATION_ID]
+    .map((value) => (typeof value === "string" ? value.trim() : ""))
+    .find((value) => value.length > 0);
+  return explicit ?? fallback;
+}
+
+function textResult(payload: Record<string, unknown>) {
   return {
-    explicitConversationId,
-    hostConversationId: hostMetaConversationId,
-    requestedConversationId: explicitConversationId ?? hostMetaConversationId,
+    content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+    structuredContent: payload,
   };
 }
 
-/** Dispatch one tool call to the model or app handler family. */
-export async function callTool(
-  host: ToolHost,
-  name: string,
-  args: Dict,
-  meta: Dict = {},
-): Promise<any> {
-  const context = toolCallContext(args, meta);
-  if (MODEL_TOOL_NAMES.has(name)) {
-    return dispatchModelTool(host, name, args, context);
-  }
-  if (APP_TOOL_NAMES.has(name)) {
-    return dispatchAppTool(host, name, args, context);
-  }
-  throw new Error(`Unknown tool: ${name}`);
+function errorResult(error: unknown) {
+  const message =
+    error instanceof DaemonHttpError || error instanceof DaemonUnavailableError
+      ? error.message
+      : error instanceof Error
+        ? error.message
+        : String(error);
+  return {
+    content: [{ type: "text" as const, text: `GeminIron error: ${message}` }],
+    isError: true,
+  };
+}
+
+function taskPath(taskId: string, action: string): string {
+  return `/api/tasks/${encodeURIComponent(taskId)}/${action}`;
+}
+
+export interface RegisterToolsOptions {
+  sessionId?: string;
+  env?: Record<string, string | undefined>;
+}
+
+/** Register the six model-facing tools on an MCP SDK server. */
+export function registerTools(
+  server: McpServer,
+  client: DaemonClient,
+  options: RegisterToolsOptions = {},
+): void {
+  const sessionId = options.sessionId ?? connectionSessionId;
+  const env = options.env ?? process.env;
+  const conversationFor = (args: { conversation_id?: string; session_id?: string }) =>
+    resolveConversationId(args, sessionId, env);
+  const register = (
+    name: ToolName,
+    spec: ToolSpec,
+    handler: (args: any) => Promise<any>,
+    annotations?: { readOnlyHint?: boolean },
+  ) =>
+    server.registerTool(
+      name,
+      { description: spec.description, inputSchema: spec.shape, annotations },
+      handler,
+    );
+
+  register("dispatch_task", TOOL_SPECS[0], async (args) => {
+    try {
+      return textResult(await client.post("/api/tasks", { ...args, conversation_id: conversationFor(args) }));
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+  register("resume_task", TOOL_SPECS[1], async (args) => {
+    try {
+      return textResult(
+        await client.post(taskPath(args.task_id, "resume"), { ...args, conversation_id: conversationFor(args) }),
+      );
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+  register("inspect_task", TOOL_SPECS[2], async (args) => {
+    try {
+      return textResult(
+        await client.get(`/api/tasks/${encodeURIComponent(args.task_id)}/details`, {
+          include_diff: args.include_diff ? "true" : undefined,
+          diff_max_lines: args.diff_max_lines,
+          include_logs: args.include_logs ? "true" : undefined,
+          log_tail_lines: args.log_tail_lines,
+        }),
+      );
+    } catch (error) {
+      return errorResult(error);
+    }
+  }, { readOnlyHint: true });
+  register("list_tasks", TOOL_SPECS[3], async (args) => {
+    try {
+      return textResult(await client.get("/api/tasks", { ...args, conversation_id: conversationFor(args) }));
+    } catch (error) {
+      return errorResult(error);
+    }
+  }, { readOnlyHint: true });
+  register("merge_task", TOOL_SPECS[4], async (args) => {
+    try {
+      return textResult(await client.post(taskPath(args.task_id, "merge"), { cleanup: args.cleanup === true }));
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+  register("cancel_task", TOOL_SPECS[5], async (args) => {
+    try {
+      return textResult(
+        await client.post(taskPath(args.task_id, "cancel"), { cleanup_worktree: args.cleanup_worktree === true }),
+      );
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
 }

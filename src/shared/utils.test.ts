@@ -36,7 +36,7 @@ import {
 } from "../cockpit/context_monitor";
 import { dismissAttention } from "../wake/attention";
 import { JobManager } from "../jobs/jobs";
-import { MCPServer } from "../mcp/server";
+import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,
@@ -619,7 +619,7 @@ test("M1 dismiss_attention accepts an explicit polled conversation that differs 
       JSON.stringify({ conversation_id: "hook-binding-conv", at: NOW_SEC }),
       "utf8",
     );
-    const server = new MCPServer(fixture.manager, fixture.monitor);
+    const server = new CockpitHarness(fixture.manager, fixture.monitor);
     const result = await server.callTool("app_job_action", {
       action: "dismiss_attention",
       job_id: "polled-dismiss",

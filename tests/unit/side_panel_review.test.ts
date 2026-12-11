@@ -6,19 +6,9 @@ import * as path from "node:path";
 
 import { ContextMonitor } from "../../src/cockpit/context_monitor";
 import { JobManager } from "../../src/jobs/jobs";
-import { MCPServer } from "../../src/mcp/server";
-import {
-  SIDE_PANEL_META,
-  SIDE_PANEL_URI,
-  resourceDefinitions,
-} from "../../src/mcp/resources";
+import { CockpitHarness } from "../helpers/cockpitHarness";
+import { SIDE_PANEL_META, SIDE_PANEL_URI } from "../../src/cockpit/service";
 import { TOOL_DEFINITIONS } from "../../src/mcp/tools";
-import {
-  freshPanelOpenIntent,
-  recordPanelActiveSession,
-  recordPanelOpenIntent,
-} from "../../src/shared/panel_session";
-import { writeConversationBinding } from "../../src/wake/conversation_binding";
 import { SIDE_SETTINGS_ICON } from "../../ui/src/sidePanelIcons";
 import { EN, ZH } from "../../ui/src/i18n";
 
@@ -125,7 +115,7 @@ function seedJob(fixture: Fixture, id: string, conversationId: string): void {
 }
 
 async function openPanel(
-  srv: MCPServer,
+  srv: CockpitHarness,
   args: Record<string, unknown> = {},
   meta: Record<string, unknown> = {},
 ): Promise<Record<string, any>> {
@@ -144,19 +134,10 @@ test("side panel branding is GeminIron while compat identifiers stay intact", ()
     "GeminIron",
   );
   assert.equal(SIDE_PANEL_URI, "ui://geminiron/side-panel.html");
-  const resources = resourceDefinitions();
-  assert.equal(resources.length, 1);
-  assert.equal(resources[0].name, "GeminIron Side Panel");
-  for (const resource of resources) {
-    assert.doesNotMatch(
-      `${resource.name} ${resource.description}`,
-      /Agent Flow/,
-    );
-  }
   for (const tool of TOOL_DEFINITIONS) {
     assert.doesNotMatch(String(tool.description ?? ""), /Agent Flow/);
   }
-  const resourcesSource = fs.readFileSync("src/mcp/resources.ts", "utf8");
+  const resourcesSource = fs.readFileSync("src/cockpit/ui_bundle.ts", "utf8");
   const surfaceSource = fs.readFileSync("ui/src/app/normalize.ts", "utf8");
   const adapter = fs.readFileSync("ui/src/cockpit/sidePanelAdapter.ts", "utf8");
   assert.match(resourcesSource, /agent-flow-surface/);
@@ -228,155 +209,5 @@ test("StatsView repaints immediately when the conversation or project is cleared
       /this\.render\(\);\s*void this\.refresh\(\);/,
       `${startMarker} must clear, repaint, then refresh asynchronously`,
     );
-  }
-});
-
-test("panel_open_intent is isolated per LS scope within the same project", () => {
-  const stateDir = tmp();
-  try {
-    recordPanelOpenIntent(stateDir, {
-      conversationId: CONV_A,
-      projectRoot: "/tmp/shared-project",
-      now: 1000,
-      scopeKey: "ls:111:6111",
-      ownerPpid: 111,
-    });
-    recordPanelOpenIntent(stateDir, {
-      conversationId: CONV_B,
-      projectRoot: "/tmp/shared-project",
-      now: 1000,
-      scopeKey: "ls:222:6222",
-      ownerPpid: 222,
-    });
-    assert.equal(
-      freshPanelOpenIntent(stateDir, {
-        now: 1001,
-        projectRoot: "/tmp/shared-project",
-        scopeKey: "ls:111:6111",
-        ownerPpid: 111,
-        consume: false,
-      })?.conversation_id,
-      CONV_A,
-    );
-    assert.equal(
-      freshPanelOpenIntent(stateDir, {
-        now: 1001,
-        projectRoot: "/tmp/shared-project",
-        scopeKey: "ls:222:6222",
-        ownerPpid: 222,
-        consume: false,
-      })?.conversation_id,
-      CONV_B,
-    );
-    assert.equal(
-      freshPanelOpenIntent(stateDir, {
-        now: 1001,
-        projectRoot: "/tmp/shared-project",
-        scopeKey: "ls:333:6333",
-        ownerPpid: 333,
-        consume: false,
-      }),
-      null,
-      "a third pane in the same project must not steal either intent",
-    );
-  } finally {
-    cleanup(stateDir);
-  }
-});
-
-test("panel_open_intent is scope-first, ppid only when scope is absent", () => {
-  const stateDir = tmp();
-  try {
-    recordPanelOpenIntent(stateDir, {
-      conversationId: CONV_A,
-      projectRoot: "/tmp/shared-project",
-      now: 2000,
-      scopeKey: "ls:111:6111",
-      ownerPpid: 555,
-    });
-    // Same scope, different ppid: still this window's intent.
-    assert.equal(
-      freshPanelOpenIntent(stateDir, {
-        now: 2001,
-        projectRoot: "/tmp/shared-project",
-        scopeKey: "ls:111:6111",
-        ownerPpid: 999,
-        consume: false,
-      })?.conversation_id,
-      CONV_A,
-    );
-    // Shared ppid but a different scope must NOT match.
-    assert.equal(
-      freshPanelOpenIntent(stateDir, {
-        now: 2001,
-        projectRoot: "/tmp/shared-project",
-        scopeKey: "ls:222:6222",
-        ownerPpid: 555,
-        consume: false,
-      }),
-      null,
-    );
-  } finally {
-    cleanup(stateDir);
-  }
-});
-
-test("unbound poll without project_root rejects a different scope sharing ppid", async () => {
-  const fixture = setup({ ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:6111" });
-  try {
-    seedJob(fixture, "job-b", CONV_B);
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
-    await openPanel(srv, {});
-    recordPanelActiveSession(fixture.state, {
-      conversationId: CONV_B,
-      projectRoot: fixture.project,
-      source: "hook",
-      now: Date.now() / 1000 + 1,
-      scopeKey: "ls:999:6999",
-      ownerPpid: process.ppid,
-    });
-    const response = await srv.handleRequest({
-      jsonrpc: "2.0",
-      id: 11,
-      method: "tools/call",
-      params: {
-        name: "app_job_action",
-        arguments: {
-          action: "refresh",
-          surface: "side_panel",
-          scope: "session",
-        },
-      },
-    });
-    const poll = (response as any).result.structuredContent as Record<string, any>;
-    assert.equal(poll.session.unbound, true);
-    assert.equal(poll.session.conversation_id, null);
-    assert.deepEqual(poll.dashboard?.jobs ?? poll.jobs ?? [], []);
-  } finally {
-    cleanup(fixture.base);
-  }
-});
-
-test("open_side_panel returns the bound title and recent_sessions", async () => {
-  const fixture = setup();
-  try {
-    writeTranscript(fixture, CONV_A, "Alpha planning session");
-    seedJob(fixture, "job-a", CONV_A);
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
-    const payload = await openPanel(
-      srv,
-      { project_root: fixture.project, scope: "session" },
-      { cascadeId: CONV_A },
-    );
-    assert.match(String(payload.session.title), /Alpha/);
-    assert.ok(Array.isArray(payload.session.recent_sessions));
-    const listed = payload.session.recent_sessions.find(
-      (entry: any) => entry.conversation_id === CONV_A,
-    );
-    assert.ok(listed, "the bound conversation must be in recent_sessions");
-    assert.ok(listed.job_count >= 1);
-    assert.equal(listed.active, true);
-  } finally {
-    cleanup(fixture.base);
   }
 });

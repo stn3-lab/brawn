@@ -8,7 +8,8 @@ import * as path from "node:path";
 import { JobManager } from "../../src/jobs/jobs";
 import { ContextMonitor } from "../../src/cockpit/context_monitor";
 import { buildCockpitState } from "../../src/cockpit/cockpit_bridge";
-import { MCPServer, TOOL_DEFINITIONS, startManagedSidebarTitleReconciler } from "../../src/mcp/server";
+import { CockpitHarness } from "../helpers/cockpitHarness";
+import { startManagedSidebarTitleReconciler } from "../../src/cockpit/sidebar_title";
 import { DEFAULT_UNIFIED_SETTINGS, configPath, readConfig, readUnifiedSettings, resetUnifiedSettings, resolveDefaultExecutor, updateUnifiedSettings } from "../../src/shared/settings";
 import { resetSidebarTitleRuntime } from "../../src/cockpit/sidebar_title";
 import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
@@ -449,11 +450,11 @@ function hookPayload(tool: string, args: Dict): Dict {
   return { toolCall: { id: "toolu_01", name: tool, args }, hookEventName: "PreToolUse" };
 }
 
-function waitOrPollPayload(jobIds: string[]): Dict {
+function inspectPayload(taskIds: string[]): Dict {
   return hookPayload("call_mcp_tool", {
     ServerName: "geminiron_geminiron_bridge",
-    ToolName: "wait_or_poll",
-    Arguments: JSON.stringify({ job_ids: jobIds }),
+    ToolName: "inspect_task",
+    Arguments: JSON.stringify({ task_id: taskIds[0] }),
   });
 }
 
@@ -513,9 +514,15 @@ test("poll_guard_enabled hot-reloads and normalizes GEMINIRON_POLL_GUARD_DISABLE
   const state = tmp();
   const pollState = path.join(state, "polls.json");
   const baseEnv = { GEMINIRON_STATE_DIR: state, GEMINIRON_POLL_GUARD_STATE: pollState };
-  const raw = JSON.stringify(waitOrPollPayload(["claude-101010-abcdef"]));
+  const taskId = "claude-101010-abcdef";
+  fs.mkdirSync(path.join(state, "jobs", taskId), { recursive: true });
+  fs.writeFileSync(
+    path.join(state, "jobs", taskId, "meta.json"),
+    JSON.stringify({ job_id: taskId, status: "running" }),
+  );
+  const raw = JSON.stringify(inspectPayload([taskId]));
 
-  // Default true → second poll for the same job set is blocked.
+  // Default true → second inspect for the same running task is blocked.
   fs.writeFileSync(pollState, "{}");
   assert.equal(runHook(raw, baseEnv).output.decision, "allow");
   assert.equal(runHook(raw, baseEnv).output.decision, "deny");
@@ -711,7 +718,7 @@ test("sidebar_title_status applies immediately through the MCP server", async ()
         },
       }),
     );
-    const server = new MCPServer(fixture.manager, fixture.monitor);
+    const server = new CockpitHarness(fixture.manager, fixture.monitor);
 
     // MCP tool: OFF must immediately strip the managed prefix.
     const off = await server.callTool("app_job_action", {
@@ -1015,7 +1022,7 @@ test("reset_settings via MCP restores defaults, keeps unrelated keys, and honour
     sidebar_title_status: false,
     keep_me: 7,
   });
-  const server = new MCPServer(fixture.manager, fixture.monitor);
+  const server = new CockpitHarness(fixture.manager, fixture.monitor);
   const result = await server.callTool("app_job_action", { action: "reset_settings" });
   assert.equal(result._content.ok, true);
   assert.equal(result._content.reset, true);
@@ -1050,34 +1057,7 @@ test("reset_settings via MCP restores defaults, keeps unrelated keys, and honour
   assert.equal(viaSettingsFlag._content.settings.language, "auto");
 });
 
-test("MCP schemas expose every setting plus reset", () => {
-  const jobTool = TOOL_DEFINITIONS.find((tool) => tool.name === "app_job_action");
-  assert.ok(jobTool);
-  const props = jobTool.inputSchema.properties;
-  for (const key of [
-    "default_executor",
-    "delegation_granularity",
-    "strict_delegate",
-    "poll_guard_enabled",
-    "context_warn_pct",
-    "context_critical_pct",
-    "ttl_warning_enabled",
-    "ttl_warning_minutes",
-    "language",
-    "developer_tools_enabled",
-    "sidebar_title_status",
-    "reset",
-  ]) {
-    assert.ok(props.settings.properties[key], `settings schema missing ${key}`);
-  }
-  assert.ok(jobTool.inputSchema.properties.reset, "top-level reset flag missing");
-  assert.ok(jobTool.inputSchema.properties.action.enum.includes("reset_settings"));
 
-  const monitorTool = TOOL_DEFINITIONS.find((tool) => tool.name === "app_context_monitor_action");
-  assert.ok(monitorTool);
-  assert.ok(monitorTool.inputSchema.properties.action.enum.includes("reset_settings"));
-  assert.ok(monitorTool.inputSchema.properties.reset);
-});
 
 test("built side-panel bundle stays strictly under the 10 MiB platform limit", () => {
   const bundle = path.join(ROOT, "dist", "ui", "side-panel.html");

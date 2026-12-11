@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { execFile, spawnSync } from "node:child_process";
 
 import * as jobs from "../../src/jobs/jobs";
-import * as server from "../../src/mcp/server";
+import { CockpitHarness } from "./cockpitHarness";
 import { safeRealpath } from "../../src/shared/utils";
 import { writeFile } from "./fakeCli";
 
@@ -84,7 +84,7 @@ export function content(result: Dict | null): Dict {
   return JSON.parse(response(result).result.content[0].text);
 }
 
-export async function callTool(srv: server.MCPServer, name: string, args: Dict = {}): Promise<Dict> {
+export async function callTool(srv: CockpitHarness, name: string, args: Dict = {}): Promise<Dict> {
   return response(
     await srv.handleRequest({
       jsonrpc: "2.0",

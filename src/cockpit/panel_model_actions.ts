@@ -16,7 +16,7 @@ import {
   type Dict,
   type ToolCallContext,
   type ToolHost,
-} from "./payloads";
+} from "./panel_payloads";
 
 /** Route one model-facing tool call to its handler. */
 export async function dispatchModelTool(
@@ -73,10 +73,6 @@ export async function dispatchModelTool(
     }
     return result;
   }
-  if (name === "wait_or_poll") {
-    const jobs = await host.manager.waitOrPoll(args.job_ids, args.wait_seconds ?? 20);
-    return { jobs };
-  }
   if (name === "resume_task") {
     const rawResumeConversation =
       typeof args.conversation_id === "string" ? args.conversation_id.trim() : "";
@@ -106,20 +102,6 @@ export async function dispatchModelTool(
       // resume inherits the parent job's `origin_conversation_id`.
       originConversationId: resumeConversationId,
     });
-  }
-  if (name === "get_task_details") {
-    return host.manager.get_task_details(args.job_id, {
-      includeDiff: Boolean(args.include_diff ?? false),
-      diffMaxLines: Number(args.diff_max_lines ?? 250),
-      includeLogs: Boolean(args.include_logs ?? false),
-      logTailLines:
-        args.log_tail_lines !== undefined && args.log_tail_lines !== null
-          ? Number(args.log_tail_lines)
-          : undefined,
-    });
-  }
-  if (name === "merge_worktree") {
-    return host.manager.mergeWorktree(args.job_id, Boolean(args.cleanup ?? false));
   }
   if (name === "manage_job") {
     return host.manager.manageJob(

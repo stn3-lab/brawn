@@ -29,7 +29,7 @@ import {
   windowLimitFor,
 } from "./context_monitor";
 import { JobManager } from "../jobs/jobs";
-import { MCPServer } from "../mcp/server";
+import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,

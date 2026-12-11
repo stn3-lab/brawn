@@ -12,8 +12,12 @@ description: >-
 GeminIron is the execution backbone: AGY is the product lead, planner, dispatcher, and reviewer. **All**
 code/UI/test/config edits — including small fixes — are delegated to an executor; AGY never reads source
 files into its high-base context window. Heavy, parallel, quota-offload, and cross-engine review work
-all go through `dispatch_task`. The resident constraints live in `rules/AGENTS.md`; this skill is the
-staged operating procedure and parameter reference.
+all go through the six-tool contract. The resident constraints live in `rules/AGENTS.md`; this skill is
+the staged operating procedure and parameter reference.
+
+The MCP bridge is a thin stdio server in front of one local Daemon. It exposes exactly
+`dispatch_task`, `resume_task`, `inspect_task`, `list_tasks`, `merge_task`, and `cancel_task`. Every
+task-addressing call uses `task_id`; there is no polling tool and no app-only tool multiplexer.
 
 **Default executor is `dsh` (DeepSeek Harness).** `dispatch_task` defaults `executor` to `"dsh"` when it
 is omitted, so normal delegation needs no executor argument. Override the default with
@@ -33,12 +37,10 @@ is omitted, so normal delegation needs no executor argument. Override the defaul
 2. Dispatch a read-only explorer:
    - `dispatch_task(conversation_id="<your id from <user_information>>", role="explorer", cwd="<repo>", prompt="...", task_title="<用户语言标题>", batch_id="<feature>", phase="explore", depends_on=[], assignment_reason="Read-only codebase mapping")` — `executor` is omitted and defaults to `dsh`.
    - Ask for relevant paths, current behavior, constraints, and risks under 400 words.
-3. Call `open_side_panel(conversation_id="<your id from <user_information>>", project_root="<current project root>", batch_id="<feature>")` so **Agent Flow**
-   switches to and isolates the current project while the user watches progress in the always-visible side
-   panel. This is the **default** surface; every argument is optional, so `{}` works from the side pane `+`
-   menu and refreshes stay in Side Panel mode via `app_job_action(surface="side_panel")`. Use the
-   workspace/project root, not a subdirectory; pass `project_root="__all__"` only for an explicit
-   cross-project view.
+3. Open the **Agent Flow** side panel from Antigravity so the user can watch the batch. The panel is the
+   primary surface and scopes itself to the current workspace root; it is not an MCP tool and needs no
+   model call. Use the project root, not a subdirectory; switch to the cross-project view only when the
+   user explicitly asks for it.
 4. End the turn immediately. GeminIron wakes this conversation itself when the job finishes; there is
    nothing to wait on, schedule, or poll. Keep talking to the user in the meantime if they ask something —
    a completion never pre-empts an active answer.
@@ -68,7 +70,7 @@ Every dispatch must include:
 - `task_title` in the user's language.
 - A stable `batch_id` for the feature.
 - `phase` (`explore`, `plan`, `execute`, `review`, `verify`, `other`).
-- `depends_on` for prerequisite job IDs.
+- `depends_on` for prerequisite task IDs.
 - `assignment_reason` for executor/role selection.
 
 Also:
@@ -83,57 +85,59 @@ Also:
   turns, or 15M tokens) never kill the job.
 - Pass `allowed_paths=["server", "tests"]` when the task must stay inside a file domain; out-of-scope
   changes are reported in `verification.diff_scope.outside_allowed_paths` as information.
-- Every job payload includes objective evidence: `telemetry` (tokens, cache hit rate, turns, errors,
+- Every task payload includes objective evidence: `telemetry` (tokens, cache hit rate, turns, errors,
   cost), `loop_health`/`loop_warning_reason`, `status`/`exit_code`/`last_message`, and `verification`
   (`diff_scope`, optional cross-engine `review`). There is no mandatory pass/fail gate and no checklist
-  synthesized from logs. The dashboard payload adds batch `health_summary` and project-wide `project_health_summary`.
-- Call `open_side_panel(conversation_id="<your id from <user_information>>", project_root="<current project root>", batch_id="<feature>", job_id="<job>")` when
-  the batch starts and whenever state changes, so the always-visible side panel never shows another
-  project's jobs.
-- The `hooks.json` PreToolUse guard always denies raw executor log reads. Direct edits to code/config files
-  are **denied by default** (strict delegation) outside `~/.gemini/antigravity/brain/`; opt out with
+  synthesized from logs. The dashboard payload adds batch `health_summary` and project-wide
+  `project_health_summary`.
+- `hooks.json` always denies raw executor log reads. Direct edits to code/config files are **denied by
+  default** (strict delegation) outside `~/.gemini/antigravity/brain/`; opt out with
   `GEMINIRON_STRICT_DELEGATE=0` (`false`/`off`/`no`), and `GEMINIRON_DIRECT_EDIT_EMERGENCY=1` (alias
   `AGY_DIRECT_EDIT_EMERGENCY=1`) is the emergency bypass.
 
 ## Phase 3: Go Idle and Translate
 
 1. After every `dispatch_task`, **end the turn**. The dispatch response carries `end_your_turn: true`;
-   GeminIron's notifier watches the job with pure filesystem reads and injects one short message into this
-   conversation when it reaches a terminal state. Five parallel jobs in one batch still produce a single
-   wake-up.
-2. Do not use `schedule` + `wait_or_poll` polling loops, never read raw `jobs/<id>/stdout.log` /
-   `stderr.log`, and never read large source files directly. If the user asks for progress, call
-   `get_task_details(job_id=..., log_tail_lines=...)` once. The PreToolUse guard blocks `schedule` poll
-   prompts while jobs run and a second `wait_or_poll` for the same job set within 15 minutes.
+   GeminIron's notifier watches the task with pure filesystem reads and injects one short message into
+   this conversation when it reaches a terminal state. Five parallel tasks in one batch still produce a
+   single wake-up.
+2. Do not schedule or poll, never read raw `jobs/<id>/stdout.log` / `stderr.log`, and never read large
+   source files directly. If the user asks for progress, call
+   `inspect_task(task_id=..., log_tail_lines=...)` once. The PreToolUse guard blocks `schedule` poll
+   prompts while tasks run and repeated `inspect_task` calls on the same running task.
 3. Translate state into product language using the dashboard fields (`activity_label`, `stage_progress`,
    `idle_sec`, `timeout_reason`, `loop_health`).
-4. While jobs run you are free to answer questions, refine the plan, or dispatch independent work. Tell the
-   user what is happening and what decision is needed, never the raw command, log, job ID, or worktree
-   mechanics.
+4. While tasks run you are free to answer questions, refine the plan, or dispatch independent work. Tell
+   the user what is happening and what decision is needed, never the raw command, log, task ID, or
+   worktree mechanics.
 
 ## Phase 4: Review and Iterate
 
-1. Read the objective evidence on the completed job: `status` + `exit_code`, the executor's own test/build
+1. Read the objective evidence on the completed task: `status` + `exit_code`, the executor's own test/build
    report in `last_message`, `telemetry`, `loop_health`, `verification.diff_scope` (especially
    `outside_allowed_paths`), and `verification.review`; check `health_summary` at the batch level.
-2. If a fix or more verification is needed, use `resume_task(job_id=..., prompt="...")`; it inherits
+2. Find related work with `list_tasks(batch_id=..., status="completed")` when the conversation has several
+   parallel tasks.
+3. If a fix or more verification is needed, use `resume_task(task_id=..., prompt="...")`; it inherits
    `batch_id`, `task_title`, `phase`, and the loop/budget limits. Override `phase="verify"` or `"review"`
    when the follow-up changes stage.
-3. Optionally dispatch an independent read-only review to a **different engine** than the implementer
+4. Optionally dispatch an independent read-only review to a **different engine** than the implementer
    (`dsh` ↔ `codex`/`claude`):
-   - `dispatch_task(conversation_id="<your id from <user_information>>", executor="codex", role="reviewer", cwd="<effective_cwd>", prompt="Review uncommitted changes for bugs, edge cases, and missing tests.", task_title="<用户语言标题>", batch_id="<feature>", phase="review", depends_on=["<implementation job>"], assignment_reason="Independent cross-engine review")`
+   - `dispatch_task(conversation_id="<your id from <user_information>>", executor="codex", role="reviewer", cwd="<effective_cwd>", prompt="Review uncommitted changes for bugs, edge cases, and missing tests.", task_title="<用户语言标题>", batch_id="<feature>", phase="review", depends_on=["<implementation task_id>"], assignment_reason="Independent cross-engine review")`
    - A `dsh` implementer is best reviewed by `claude` or `codex`; a `claude`/`codex` implementer can be
-     reviewed by `dsh`. The implementation job's `verification.review` then tracks the reviewer
+     reviewed by `dsh`. The implementation task's `verification.review` then tracks the reviewer
      (`pending` → `approved` / `changes_requested`) and `cross_reviewed` flags a different-engine review.
-4. Keep review findings and decisions product-level; only include technical detail if the user asks.
+5. Keep review findings and decisions product-level; only include technical detail if the user asks.
 
 ## Phase 5: Merge, Verify, and Publish
 
-1. For worktree jobs, call `merge_worktree(job_id=..., cleanup=true)` after review.
-2. Use `get_task_details(..., include_diff=true)` only when a specific hunk must be inspected.
-3. For delegated work, let the executor complete the final verification run and report its result.
-4. Report the product outcome, directly observed verification result, changed files in user terms, and any
-   remaining risk. Do not expose raw `job_id`s or execution logs unless asked.
+1. For worktree tasks, call `merge_task(task_id=..., cleanup=true)` after review.
+2. Use `inspect_task(task_id=..., include_diff=true)` only when a specific hunk must be inspected.
+3. Cancel abandoned work with `cancel_task(task_id=..., cleanup_worktree=true)`; never leave a stale
+   worktree or a running executor behind.
+4. For delegated work, let the executor complete the final verification run and report its result.
+5. Report the product outcome, directly observed verification result, changed files in user terms, and any
+   remaining risk. Do not expose raw `task_id`s or execution logs unless asked.
 
 ## Emergency Exception
 

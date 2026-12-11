@@ -8,7 +8,9 @@ import { createHash } from "node:crypto";
 import { gunzipSync, inflateRawSync } from "node:zlib";
 import * as context_monitor from "../../src/cockpit/context_monitor";
 import * as jobs from "../../src/jobs/jobs";
-import * as server from "../../src/mcp/server";
+import { CockpitHarness } from "../helpers/cockpitHarness";
+import { SERVER_NAME, SERVER_VERSION, resolveStateDir } from "../../src/shared/constants";
+import { SIDE_PANEL_META, SIDE_PANEL_URI, loadDashboardHtml } from "../../src/cockpit/service";
 import { evaluateHook } from "../../src/guard/hook_guard";
 import { PACKAGE_ID } from "../../src/shared/constants";
 
@@ -279,7 +281,7 @@ test("single-source version stays consistent across manifests and bundles", () =
   const uiPkg = loadJson("ui/package.json");
   assert.equal(plugin.version, pkg.version);
   assert.equal(uiPkg.version, pkg.version);
-  assert.equal(server.SERVER_VERSION, pkg.version);
+  assert.equal(SERVER_VERSION, pkg.version);
 
   const shell = fs.readFileSync(path.join(PLUGIN_DIR, "ui", "src", "app", "shell.ts"), "utf8");
   assert.match(shell, /__GEMINIRON_APP_VERSION__/);
@@ -300,36 +302,21 @@ test("single-source version stays consistent across manifests and bundles", () =
 });
 
 test("server name and uris", () => {
-  assert.equal(server.SERVER_NAME, "geminiron");
-  assert.equal(server.SERVER_VERSION, PACKAGE_VERSION);
-  assert.ok(!("DASHBOARD_URI" in server));
-  assert.equal(server.SIDE_PANEL_URI, "ui://geminiron/side-panel.html");
-  assert.ok(!("CONTEXT_MONITOR_URI" in server));
-  assert.ok(!("CONTEXT_MONITOR_META" in server));
+  assert.equal(SERVER_NAME, "geminiron");
+  assert.equal(SERVER_VERSION, PACKAGE_VERSION);
+  assert.equal(SIDE_PANEL_URI, "ui://geminiron/side-panel.html");
 });
 
 test("single unified side panel title", () => {
   assert.equal(
-    server.SIDE_PANEL_META["com.google.antigravity/ui"].entrypoints[0].title,
+    SIDE_PANEL_META["com.google.antigravity/ui"].entrypoints[0].title,
     "GeminIron",
   );
-  assert.equal(server.SIDE_PANEL_META["com.google.antigravity/ui"].entrypoints.length, 1);
-  assert.equal(server.SIDE_PANEL_META["com.google.antigravity/ui"].entrypoints[0].type, "aux_pane");
+  assert.equal(SIDE_PANEL_META["com.google.antigravity/ui"].entrypoints.length, 1);
+  assert.equal(SIDE_PANEL_META["com.google.antigravity/ui"].entrypoints[0].type, "aux_pane");
 });
 
-test("resources list exposes only the side panel uri", async () => {
-  const stateDir = tmp();
-  try {
-    const srv = new server.MCPServer(new jobs.JobManager(stateDir));
-    const resp = await srv.handleRequest({ jsonrpc: "2.0", id: 1, method: "resources/list" });
-    assert.ok(resp !== null);
-    const uris = new Set(resp.result.resources.map((resource: Dict) => resource.uri));
-    assert.deepEqual(uris, new Set([server.SIDE_PANEL_URI]));
-    assert.ok([...uris].every((uri) => String(uri).startsWith("ui://geminiron/")));
-  } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-  }
-});
+
 
 test("built bundle has no legacy branding and no external imports", () => {
   const bundle = path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html");
@@ -603,7 +590,7 @@ test("state dir honours GEMINIRON_STATE_DIR", () => {
   try {
     withEnv(
       { PLUGIN_DATA: "${PLUGIN_DATA}", GEMINIRON_STATE_DIR: dir },
-      () => assert.equal(server.resolveStateDir(), fs.realpathSync(dir)),
+      () => assert.equal(resolveStateDir(), fs.realpathSync(dir)),
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -616,7 +603,7 @@ test("PLUGIN_DATA wins over GEMINIRON_STATE_DIR", () => {
   try {
     withEnv(
       { PLUGIN_DATA: primary, GEMINIRON_STATE_DIR: secondary },
-      () => assert.equal(server.resolveStateDir(), fs.realpathSync(primary)),
+      () => assert.equal(resolveStateDir(), fs.realpathSync(primary)),
     );
   } finally {
     fs.rmSync(primary, { recursive: true, force: true });
@@ -632,7 +619,7 @@ test("side-panel html honours GEMINIRON_DASHBOARD_HTML", () => {
     withEnv(
       { GEMINIRON_DASHBOARD_HTML: bundle },
       () => {
-        const html = server.loadDashboardHtml();
+        const html = loadDashboardHtml();
         assert.ok(html.includes("override bundle"));
         assert.ok(html.includes('content="side_panel"'));
       },
@@ -903,7 +890,7 @@ test("publish script syncs lean runtime and node server works", () => {
       { encoding: "utf8", timeout: 30000 },
     );
     assert.equal(smoke.status, 0, smoke.stderr);
-    assert.equal(smoke.stdout.trim(), "11");
+    assert.equal(smoke.stdout.trim(), "6");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1475,7 +1462,7 @@ test("shipped docs and skills reference only the unified side panel", () => {
   }
   const readme = surfaces[0];
   const development = fs.readFileSync(path.join(PLUGIN_DIR, "DEVELOPMENT.md"), "utf8");
-  assert.match(readme, /open_side_panel/);
+  assert.match(readme, /side panel/i);
   assert.match(readme, /Context & Usage/);
   // The README stays product-facing; the telemetry contract (usage windows and
   // payload fields) is specified in DEVELOPMENT.md.
@@ -1496,5 +1483,5 @@ test("hook guard denies raw executor log reads", () => {
     tool_input: { CommandLine: "cat ~/.gemini/antigravity/plugin_data/geminiron/jobs/x/stdout.log" },
   });
   assert.equal(denied.decision, "deny");
-  assert.ok(String(denied.reason).includes("get_task_details"));
+  assert.ok(String(denied.reason).includes("inspect_task"));
 });

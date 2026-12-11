@@ -101,7 +101,7 @@ test("skill carries the staged detail the resident prompt intentionally omits", 
   assert.match(SKILL, /use_worktree/);
   assert.match(SKILL, /allowed_paths/);
   assert.match(SKILL, /max_consecutive_errors/);
-  assert.match(SKILL, /merge_worktree/);
+  assert.match(SKILL, /merge_task/);
 });
 
 // ---------------------------------------------------------------------------
@@ -115,7 +115,7 @@ const REQUIRED_INVARIANTS: Array<{ name: string; pattern: RegExp }> = [
   { name: "claude/codex as explicit alternatives", pattern: /claude/i },
   { name: "codex as explicit alternative", pattern: /codex/i },
   { name: "end the turn after dispatch", pattern: /end the turn/i },
-  { name: "side panel is the default surface", pattern: /open_side_panel/ },
+  { name: "side panel is the default surface", pattern: /side panel/i },
   { name: "objective evidence review", pattern: /diff_scope|telemetry|verification/i },
   { name: "cross-engine review", pattern: /different engine|cross-engine/i },
 ];
@@ -144,7 +144,7 @@ test("required dispatch metadata is stated in both prompts", () => {
 
 test("prompts forbid the polling and raw-log anti-patterns", () => {
   for (const [label, text] of PROMPTS) {
-    assert.match(text, /wait_or_poll/, `${label} must name the wait_or_poll escape hatch`);
+    assert.match(text, /inspect_task/, `${label} must name the inspect_task escape hatch`);
     assert.match(text, /stdout\.log|raw (?:executor )?log/i, `${label} must forbid raw log reads`);
     assert.match(text, /poll/i, `${label} must forbid polling`);
   }
@@ -285,7 +285,7 @@ test("the key dispatch parameters the prompts teach are real schema fields", () 
   for (const param of dispatchParams) {
     assert.ok(properties.has(param), `dispatch_task schema must expose ${param}`);
   }
-  for (const param of ["job_id", "prompt", "timeout_sec", "idle_timeout_sec"]) {
+  for (const param of ["task_id", "prompt", "timeout_sec", "idle_timeout_sec"]) {
     assert.ok(resumeProperties.has(param), `resume_task schema must expose ${param}`);
   }
 

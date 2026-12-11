@@ -26,7 +26,7 @@ import {
   parseText,
   summarizeActivity,
 } from "./stream_parser";
-import * as server from "../mcp/server";
+import * as server from "../../tests/helpers/cockpitHarness";
 import { ContextMonitor } from "../cockpit/context_monitor";
 import * as pending from "../wake/pending_completions";
 import { safeRealpath } from "../shared/utils";

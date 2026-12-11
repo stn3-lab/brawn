@@ -23,7 +23,7 @@ import {
 } from "../cockpit/context_monitor";
 import { dismissAttention } from "../wake/attention";
 import { JobManager } from "../jobs/jobs";
-import { MCPServer } from "../mcp/server";
+import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,
@@ -426,7 +426,7 @@ test("developer_tools_enabled defaults to false and persists through app_job_act
       false,
     );
 
-    const server = new MCPServer(fixture.manager, fixture.monitor);
+    const server = new CockpitHarness(fixture.manager, fixture.monitor);
     const response = await server.handleRequest({
       jsonrpc: "2.0",
       id: 1,

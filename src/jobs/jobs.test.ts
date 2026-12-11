@@ -12,8 +12,8 @@ import * as jobs from "./jobs";
 import * as dsh from "./dsh";
 import * as git_ops from "./git_ops";
 import * as stream_parser from "../telemetry/stream_parser";
-import * as server from "../mcp/server";
-import { MCPServer } from "../mcp/server";
+import * as server from "../../tests/helpers/cockpitHarness";
+import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import { ContextMonitor } from "../cockpit/context_monitor";
 import * as pending from "../wake/pending_completions";
 import { safeRealpath } from "../shared/utils";
@@ -147,7 +147,7 @@ function content(result: Dict | null): Dict {
   return JSON.parse(response(result).result.content[0].text);
 }
 
-async function callTool(srv: server.MCPServer, name: string, args: Dict = {}): Promise<Dict> {
+async function callTool(srv: server.CockpitHarness, name: string, args: Dict = {}): Promise<Dict> {
   return response(
     await srv.handleRequest({
       jsonrpc: "2.0",

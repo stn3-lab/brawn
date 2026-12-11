@@ -1,12 +1,12 @@
 // `app_job_action`: the side-panel/dashboard action multiplexer.
 
-import { buildCockpitState } from "../cockpit/cockpit_bridge";
-import { getDoctorSnapshotAsync } from "../cockpit/doctor";
+import { buildCockpitState } from "./cockpit_bridge";
+import { getDoctorSnapshotAsync } from "./doctor";
 import { ALL_PROJECTS_ROOT } from "../jobs/types";
 import { probeEnvironmentCapabilitiesAsync } from "../jobs/capabilities";
 import { dismissAttention } from "../wake/attention";
 import { resetUnifiedSettings } from "../shared/settings";
-import { syncSidebarTitleForConversation } from "../cockpit/sidebar_title";
+import { syncSidebarTitleForConversation } from "./sidebar_title";
 import { reportPendingCompletions } from "../wake/notifier";
 import {
   confirmPendingCompletions,
@@ -24,7 +24,7 @@ import {
   type Dict,
   type ToolCallContext,
   type ToolHost,
-} from "./payloads";
+} from "./panel_payloads";
 
 /** Execute one `app_job_action` request and return its wrapped result. */
 export async function runAppJobAction(

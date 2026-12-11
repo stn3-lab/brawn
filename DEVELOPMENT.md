@@ -5,11 +5,17 @@ architecture, configuration, guard rails, telemetry contract, and build/release 
 GeminIron (`com.stn3.geminiron`), an Antigravity plugin that delegates workspace execution to local
 coding agents.
 
-The plugin is a TypeScript/Node.js **>= 18** runtime stdio MCP server (`geminiron_bridge`) bundled into
-self-contained single-file artifacts. It has no runtime `node_modules` and no native addon: `dist/*.mjs`
-is produced by esbuild with the Node built-ins as its only externals, and `dist/ui/side-panel.html`
-is one statically inlined HTML file (the small set of frontend packages — `@modelcontextprotocol/ext-apps`,
-`zod`, `thinking-orbs` — are bundled and inlined by esbuild at build time, never loaded at runtime).
+The plugin is a TypeScript/Node.js **^20.19.0 || >=22.12.0** runtime bundled into self-contained
+single-file artifacts. It has no runtime `node_modules` and no native addon: `dist/*.mjs` is produced by
+esbuild with the Node built-ins as its only externals, and `dist/ui/side-panel.html` is one statically
+inlined HTML file (the small set of frontend packages — `@modelcontextprotocol/ext-apps`, `zod`,
+`thinking-orbs` — are bundled and inlined by esbuild at build time, never loaded at runtime).
+
+`dist/daemon.mjs` is the single-instance Daemon that owns jobs, worktrees, logs, settings, the HTTP/SSE
+API, and the static side panel. `dist/server.mjs` is the MCP bridge: a thin official-SDK stdio server
+that discovers the Daemon through `daemon.json`, sends bearer-authenticated loopback HTTP requests, and
+forwards the six model-facing tools. `dist/hook-guard.mjs` enforces the PreToolUse/Stop/PreInvocation
+policy and pushes bounded lifecycle events to the Daemon when it is reachable.
 
 ## The Two Operating Principles
 
@@ -32,19 +38,21 @@ review is strongest when the reviewer runs on a different engine (for example a 
 reviewed by `codex`).
 
 Every dispatch carries `conversation_id` (AGY's own id from `<user_information>`), a human-readable
-`task_title` in the user's language plus `batch_id`, `phase`, `depends_on`, and `assignment_reason`. AGY calls
-`open_side_panel(conversation_id="<current conversation>", project_root="<current workspace root>", batch_id=...)` so the user can follow live
-progress in the always-visible **Agent Flow** side panel, scoped to the current project. Pass
-`project_root="__all__"` only for an explicit cross-project view.
+`task_title` in the user's language plus `batch_id`, `phase`, `depends_on`, and `assignment_reason`.
+Open the **Agent Flow** side panel from Antigravity so the user can follow live progress, scoped to the
+current workspace root. The panel is a Daemon surface, not an MCP tool, and the cross-project view is
+opt-in only.
 
 ## Architecture
 
-- `src/` + `dist/`: self-contained TypeScript/Node.js (>= 18 runtime) stdio MCP server
-  (`geminiron_bridge`), bundled to `dist/server.mjs` (Node built-ins only). `src/` is layered by
-  domain — `mcp/` (JSON-RPC server), `jobs/` (dispatch, executors, git), `telemetry/` (usage, stream
-  parsing), `wake/` (completion notifier, waiter, attention), `guard/` (hook guard), `cockpit/`
-  (dashboard aggregation, sidebar title), and `shared/` (constants, settings, utils) — with tests
-  co-located next to the module they cover (`src/**/*.test.ts`, `ui/src/**/*.test.ts`).
+- `src/` + `dist/`: self-contained TypeScript/Node.js (**^20.19.0 || >=22.12.0**) runtime bundled to
+  `dist/server.mjs`, `dist/daemon.mjs`, and `dist/hook-guard.mjs` (Node built-ins only). `src/` is
+  layered by domain — `mcp/` (thin official-SDK bridge: `daemon_client.ts`, `tools.ts`, `server.ts`),
+  `daemon/` (single-instance lifecycle, HTTP/SSE routes, auth), `jobs/` (dispatch, executors, git),
+  `telemetry/` (usage, stream parsing), `wake/` (completion notifier, attention), `guard/` (hook guard),
+  `cockpit/` (dashboard aggregation, host-neutral actions, sidebar title), and `shared/` (constants,
+  settings, utils) — with tests co-located next to the module they cover
+  (`src/**/*.test.ts`, `ui/src/**/*.test.ts`). `src/daemon/` never imports `src/mcp/`.
 - `shared/contracts/`: the **single source of truth for every wire DTO** exchanged between the
   backend and the panel. `monitor.ts` owns Context & Usage payloads, `trajectory.ts` owns the
   Trajectory surface, and `cockpit.ts` owns the snake_case Cockpit Bridge payload. These modules
@@ -70,11 +78,11 @@ progress in the always-visible **Agent Flow** side panel, scoped to the current 
   - Project isolation: each job persists `project_root`/`project_name`; dashboard tools strictly
     filter jobs, batches, and summary to the active project (or `__all__`).
   - Native session continuation (`resume_task`) and isolated Git worktrees (`use_worktree`, branches
-    under `geminiron/<job_id>`, `merge_worktree`).
-  - On-demand bounded diff/log inspection (`get_task_details`).
+    under `geminiron/<task_id>`, `merge_task`).
+  - On-demand bounded diff/log inspection (`inspect_task`).
   - `src/cockpit/context_monitor.ts`: cached, bounded Context & Usage aggregation across Antigravity
     transcripts and dispatched jobs.
-- `dist/ui/side-panel.html`: single-file MCP App bundle for the side panel, built from `ui/` by
+- `dist/ui/side-panel.html`: single-file side-panel bundle served by the Daemon, built from `ui/` by
   esbuild.
 - `rules/AGENTS.md`: resident product-first and delegation policy (kept deliberately small; a
   contract test caps its size).
@@ -123,7 +131,7 @@ the dashboard payload.
 | `GEMINIRON_STRICT_DELEGATE` | Hook guard: allow direct AGY code/config edits when `0` / `false` / `off` / `no` | strict (deny) |
 | `GEMINIRON_DIRECT_EDIT_EMERGENCY` / `AGY_DIRECT_EDIT_EMERGENCY` | Emergency bypass of the edit rule for MCP bridge recovery | unset |
 | `GEMINIRON_POLL_GUARD_DISABLE` | Turn off the poll rules only | unset |
-| `GEMINIRON_POLL_GUARD_STATE` | Poll-dedup state file | `$TMPDIR/geminiron-agy-guard/polls.json` |
+| `GEMINIRON_POLL_GUARD_STATE` | Inspect/poll dedup state file | `$TMPDIR/geminiron-agy-guard/polls.json` |
 | `GEMINIRON_NOTIFIER_DISABLE` | Disable the completion notifier | unset |
 | `GEMINIRON_DASHBOARD_HTML` | Override the side-panel HTML path during development | bundled `dist/ui/side-panel.html` |
 | `GEMINIRON_SIDEBAR_TITLE_STATUS` | Override the sidebar status-prefix setting | setting value |
@@ -131,22 +139,18 @@ the dashboard payload.
 
 ## Side Panel
 
-The side-panel `+` menu has exactly one GeminIron entrypoint: **Agent Flow** (`open_side_panel`). It
-is the unified cockpit for scheduling topology and live Context & Usage telemetry: conversation
+The side panel has exactly one GeminIron entrypoint: **Agent Flow**, served by the Daemon at `/`.
+It is the unified cockpit for scheduling topology and live Context & Usage telemetry: conversation
 switching, message/system/MCP/skills/memory breakdown, alert cards, the full per-turn cache list, and
-historical cost/usage for `5h`, `since_reset`, `today`, `7d`, and `all`.
+historical cost/usage for `5h`, `since_reset`, `today`, `7d`, and `all`. The panel talks to the Daemon's
+HTTP/SSE API; the MCP bridge exposes no app-only tools and no HTML resources for it.
 
-`app_context_monitor_action` is the app-only telemetry endpoint used by the panel (`refresh` /
-`update_settings` with optional `conversation_id` and `window`); it is never exposed as a second `+`
-menu entry.
-
-Call `open_side_panel(conversation_id="<current conversation>", project_root="<current workspace root>", batch_id=...)` to switch **Agent Flow**
-to the current project and isolate it. An ownerless launch (no explicit id, host `_meta`, or fresh open
-intent) is an honest **unbound** panel that waits for the user to pick a session or for this window's
-main session to trigger the panel, instead of borrowing another conversation's jobs. Use `project_root="__all__"` for the cross-project view:
+Open **Agent Flow** from Antigravity to switch it to the current workspace and isolate it. A panel
+without an owner is an honest **unbound** panel that waits for the user to pick a session instead of
+borrowing another conversation's jobs. Use the cross-project view only on explicit request:
 
 ```json
-{"project_root": "/path/to/current/project", "batch_id": "auth-refactor", "job_id": "codex-101010-abcdef", "limit": 40}
+{"project_root": "/path/to/current/project", "batch_id": "auth-refactor", "selected_job_id": "codex-101010-abcdef", "limit": 40}
 ```
 
 Opening a brand-new project with zero jobs returns an empty `jobs`/`batches` list plus
@@ -154,10 +158,9 @@ Opening a brand-new project with zero jobs returns an empty `jobs`/`batches` lis
 dashboard payload also includes top-level `active_project`, `capabilities` (`dsh`, `claude`, `codex`,
 `agentapi`), `default_executor`, and `projects` (`project_root`, `project_name`, `running`, `total`,
 `updated_at`), and each job carries `project_root`/`project_name`. Older `meta.json` files without
-`project_root` are backfilled from `worktree.repo_root`/`original_cwd`. One UI resource is served:
-`ui://geminiron/side-panel.html` (the single **Agent Flow** `aux_pane` entrypoint), backed by the
-`dist/ui/side-panel.html` bundle. If that bundle is absent, the server serves a placeholder. Set
-`GEMINIRON_DASHBOARD_HTML` to override the HTML path during development.
+`project_root` are backfilled from `worktree.repo_root`/`original_cwd`. The Daemon serves the single
+**Agent Flow** panel at `/` from the `dist/ui/side-panel.html` bundle. If that bundle is absent, it
+returns a build hint instead of a blank page.
 
 ### Activity Payload
 
@@ -177,14 +180,14 @@ AGY's planner loop is the expensive part: every wake-up replays the whole conver
 is to wake it **as rarely as possible**, and only when there is something new to decide.
 
 1. `dispatch_task` / `resume_task` returns immediately with a `job_id`.
-2. AGY tells the user what it dispatched and **ends its turn**. No waiter, no `schedule`, no
-   `wait_or_poll`, no `get_task_details` polling.
+2. AGY tells the user what it dispatched and **ends its turn**. No waiter, no `schedule`, no polling,
+   and no repeated `inspect_task` loop.
 3. The GeminIron MCP server runs a zero-token notifier (`src/wake/notifier.ts`, every 2s, filesystem reads
    only). When every job from a batch reaches a terminal state it injects **one** short message into
    the originating conversation via `agentapi send-message`, which resumes the conversation exactly
    like the user typing.
-4. AGY reviews that message, pulls bounded detail with `get_task_details` if needed, and dispatches
-   the next phase.
+4. AGY reviews that message, pulls bounded detail with `inspect_task` if needed, and dispatches the
+   next phase.
 
 The origin conversation is discovered from the PreToolUse hook payload (`conversationId`), stored in
 `<state>/active_conversation.json`, and stamped into each job's `meta.json` as
@@ -199,15 +202,14 @@ negative one for 2 minutes; with no Stop hook recorded the notifier falls back t
 time.
 
 `schedule` is Antigravity's own built-in timer, not part of this plugin. When the notifier is working
-it is unnecessary for job tracking; the guard still blocks it as a poller (job id / "check the jobs"
-wording) while jobs are running, but leaves genuine reminders and cron reports alone. `wait_or_poll`
-(this plugin's tool) is allowed once per job set per 15 minutes as a manual escape hatch. Override the
+it is unnecessary for task tracking; the guard still blocks it as a poller (task id / "check the tasks"
+wording) while tasks are running, but leaves genuine reminders and cron reports alone. Override the
 poll rules with `GEMINIRON_POLL_GUARD_DISABLE=1`; dedup state lives in
 `$TMPDIR/geminiron-agy-guard/polls.json` (override with `GEMINIRON_POLL_GUARD_STATE`).
 
-`get_task_details` is throttled only in the wasteful case: a repeat for the *same* job while that job
-is still `running` is denied for 3 minutes. Reading details after completion — which is what the
-wake-up message asks for — is always allowed.
+`inspect_task` is throttled only in the wasteful case: a repeat for the *same* task while that task is
+still `running` is denied for 3 minutes. Reading details after completion — which is what the wake-up
+message asks for — is always allowed.
 
 A wake-up is only considered already delivered when the transcript contains a `[GeminIron]` line
 naming that job. A bare job id is not enough: `dispatch_task` echoes the id back in its own result, so
@@ -247,9 +249,8 @@ still spending quota.
 
 ## Objective Telemetry, Diff Scope, and Loop Guard
 
-There is no `gate_status` and no pass/fail checklist synthesized from logs. (Wave 1A removed the
-mandatory gate; a legacy `verification.gate_status` left in old `meta.json` files is tolerated on read
-and simply not re-emitted.) Success is judged from objective facts plus the reviewer's own reading:
+There is no `gate_status` and no pass/fail checklist synthesized from logs. Success is judged from
+objective facts plus the reviewer's own reading:
 
 - `status` and `exit_code` — the executor process verdict.
 - `last_message` — the executor's own report, including its test/build output.
@@ -270,20 +271,19 @@ honestly as `verification.diff_scope.outside_allowed_paths`.
 ## Hook Guard
 
 `hooks.json` registers a `PreToolUse` hook (`node ./dist/hook-guard.mjs`, id `geminiron-agy-guard`)
-for the read, edit, run, `schedule`, and `call_mcp_tool` tool sets. It returns `{"decision":"deny"}`
-when AGY tries to:
+for the read, edit, run, `schedule`, `call_mcp_tool`, `dispatch_task`, `resume_task`, `inspect_task`,
+`list_tasks`, `merge_task`, and `cancel_task` tool sets. It returns `{"decision":"deny"}` when AGY tries
+to:
 
 - read `jobs/<id>/stdout.log` or `stderr.log` directly;
 - edit or write code/config files outside `~/.gemini/antigravity/brain/` — **denied by default** under
   strict delegation; opt out with `GEMINIRON_STRICT_DELEGATE=0` (or `false` / `off` / `no`) to allow
   direct edits;
-- use the built-in `schedule` timer as a job poller while jobs are running (prompts naming a job id,
-  `wait_or_poll`, `get_task_details`, or "check/watch/monitor the jobs"), or call `wait_or_poll` more
-  than once for the same job set within 15 minutes. Timed reminders and cron reports are not polling
-  and pass through;
-- re-read `get_task_details` for the *same* job while it is still `running` (3-minute cooldown). This
-  is the loop that shows up as "一直调用 get_task_details" and costs a full context replay each time.
-  Details for a finished job are always allowed.
+- use the built-in `schedule` timer as a task poller while tasks are running (prompts naming a task id,
+  `inspect_task`, `list_tasks`, or "check/watch/monitor the tasks"). Timed reminders and cron reports
+  are not polling and pass through;
+- re-read `inspect_task` for the *same* task while it is still `running` (3-minute cooldown). This is
+  the loop that costs a full context replay each time. Details for a finished task are always allowed.
 
 The same hook records `conversationId` into `<state>/active_conversation.json`, which is how a
 dispatch learns where to deliver its completion wake-up. Only GeminIron MCP calls (`ServerName`
@@ -294,21 +294,24 @@ Artifact and scratch writes under `~/.gemini/antigravity/brain/` are always allo
 open (prints `{}`, exits 0) on malformed payloads. Strict delegation is on by default; opt out with
 `GEMINIRON_STRICT_DELEGATE=0` (`false` / `off` / `no`), and `GEMINIRON_DIRECT_EDIT_EMERGENCY=1` (alias
 `AGY_DIRECT_EDIT_EMERGENCY=1`) bypasses the edit rule for MCP bridge emergency recovery. Use
-`get_task_details(job_id=..., log_tail_lines=...)` for a bounded log tail instead.
+`inspect_task(task_id=..., log_tail_lines=...)` for a bounded log tail instead.
 
-The same `hook-guard.mjs` is also registered for AGY's `Stop` event. It writes no model-visible
-output; it only persists `{fully_idle, terminationReason}` per conversation so the notifier can tell
+The same `hook-guard.mjs` is also registered for AGY's `Stop`, `PreInvocation`, and `SessionStart`
+events. Stop writes no model-visible output; it persists `{fully_idle, terminationReason}` per
+conversation so the notifier can tell
 "turn really ended" from "no transcript writes for 8 seconds". Without that distinction a wake-up
 could be injected while the orchestrator was still finishing its own turn, which forced an extra
 re-plan. `Stop` handlers are a **flat** list (`[{type, command, timeout}]`), unlike `PreToolUse`'s
 `matcher` + `hooks` grouping; using the grouped shape makes AGY reject the whole file (`command hook
 must specify 'command'`) and silently drop the `PreToolUse` guard too, so the branding test asserts
-the flat shape. `PreInvocation` is registered the same flat way.
+the flat shape. `PreInvocation` and `SessionStart` are registered the same flat way.
+
+Every lifecycle handler also fires a best-effort `POST /api/host/hook-event` to the Daemon with a hard
+400ms timeout and `Authorization: Bearer <daemon token>` from `daemon.json`. If the Daemon is absent or
+slow, the hook silently keeps its local file state and never blocks or fails the host turn.
 
 MCP arguments reach the hook double-encoded: `ToolName` and `ServerName` arrive as JSON string
-literals (`"\"get_task_details\""`), so the guard unwraps them before matching. Before this, every
-MCP-level rule — the `wait_or_poll` breaker and the `get_task_details` throttle — compared raw text
-against a bare name and never fired in production.
+literals (`"\"inspect_task\""`), so the guard unwraps them before matching.
 
 ## DeepSeek Harness (`dsh`) Configuration
 
@@ -377,14 +380,14 @@ Valid phases are `explore`, `plan`, `execute`, `review`, `verify`, and `other`. 
 
 A static contract test (`tests/e2e/prompt_contract.test.ts`, zero cost) keeps the resident prompt
 consistent with the code and the intended behavior: it caps `rules/AGENTS.md` size, asserts the core
-behavioral invariants are present in `rules/AGENTS.md` and `skills/delegate-and-review/SKILL.md`,
-rejects retired terminology (`swarm-offload`, `gate_status`, `zero runtime npm dependencies`), and
+behavioral invariants are present in `rules/AGENTS.md` and `skills/delegate-and-review/SKILL.md` and
 cross-checks every tool name and key argument the prompts reference against `TOOL_DEFINITIONS`
-exported from `src/mcp/server.ts`.
+exported from `src/mcp/tools.ts`.
 
 ## Build, Test, and Publish
 
-The plugin ships with a single-file MCP App bundle, so no frontend toolchain is needed at runtime.
+The plugin ships one statically inlined side-panel HTML bundle served by the Daemon, so no frontend
+toolchain is needed at runtime.
 
 ```bash
 npm run typecheck                          # typecheck root + ui
@@ -410,8 +413,8 @@ Use it before changing the size budget.
 
 - **1 MiB performance budget (soft):** the build prints a warning and still succeeds, so a feature can
   land and be slimmed down afterwards.
-- **10 MiB platform hard limit (error):** the real maximum size of an Antigravity `ui://` MCP App
-  resource; exceeding it fails the build because the host would refuse to load the bundle.
+- **10 MiB platform hard limit (error):** the maximum size the host will load for a single side-panel
+  bundle; exceeding it fails the build.
 
 `scripts/publish.mjs` uses only Node.js built-ins, so it runs identically on macOS, Linux, and Windows
 with no `rsync` or shell dependency. It honours `GEMINIRON_PLUGIN_DIR` (or a positional target) to
@@ -510,8 +513,7 @@ verifies across all three operating systems, builds both archives through
 `dist/` and `release/` are build outputs and stay untracked by Git; run `npm run build:all` (or
 `npm run publish:local`) to regenerate them.
 
-Runtime Node.js **>= 18** is required. Development and build commands (including Knip) require
-**^20.19.0 || >=22.12.0**; **>= 22.5** is recommended for native `node:sqlite`. If `node` is not on
+Runtime, development, and build commands (including Knip) require **^20.19.0 || >=22.12.0**; **>= 22.5** is recommended for native `node:sqlite`. If `node` is not on
 `PATH`, use Antigravity's built-in Node. Each
 `dist/*.mjs` entrypoint is a self-contained single-file bundle that runs with no `node_modules` and no
 native addon, and `dist/ui/side-panel.html` is one statically inlined HTML file whose few frontend

@@ -12,6 +12,33 @@ const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(scriptsDir, "..");
 const buildInfo = computeBuildInfo({ rootDir });
 
+// The SDK's optional AJV provider is only used for JSON-Schema output
+// validation. GeminIron registers Zod input schemas and no output schema, so
+// bundle a tiny in-memory shim instead of pulling AJV's code generator into
+// every runtime artifact.
+const ajvShimPlugin = {
+  name: "ajv-shim",
+  setup(build) {
+    build.onResolve({ filter: /^ajv(-formats)?$/ }, (args) => ({
+      path: args.path,
+      namespace: "ajv-shim",
+    }));
+    build.onLoad({ filter: /.*/, namespace: "ajv-shim" }, (args) => ({
+      loader: "js",
+      contents:
+        args.path === "ajv-formats"
+          ? "export default function addFormats() {}"
+          : `export default class Ajv {
+  constructor() {}
+  addSchema() { return this; }
+  getSchema() { return undefined; }
+  compile() { return () => true; }
+  errorsText() { return "invalid"; }
+}`,
+    }));
+  },
+};
+
 const ENTRYPOINTS = [
   ["src/mcp/server.ts", "dist/server.mjs"],
   ["src/guard/hook_guard.ts", "dist/hook-guard.mjs"],
@@ -42,14 +69,16 @@ async function buildEntrypoints() {
       bundle: true,
       platform: "node",
       format: "esm",
-      target: "node18",
+      target: "node20",
       sourcemap: false,
+      minify: true,
       legalComments: "none",
       banner: { js: "#!/usr/bin/env node" },
       define: {
         __GEMINIRON_BUILD_INFO__: JSON.stringify(buildInfo),
       },
       logLevel: "warning",
+      plugins: [ajvShimPlugin],
     });
     chmodExecutable(outPath);
     console.log(`Built ${outfile}`);

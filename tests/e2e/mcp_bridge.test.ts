@@ -1,0 +1,417 @@
+import { test } from "vitest";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+
+import type { HostAdapter } from "../../src/adapters/types";
+import { createDaemonServer, type DaemonServer } from "../../src/daemon/server";
+import type { DaemonMetadata } from "../../src/daemon/types";
+import type { JobManager } from "../../src/jobs/jobs";
+import { DaemonClient, type FetchLike } from "../../src/mcp/daemon_client";
+import { createGeminIronServer } from "../../src/mcp/server";
+import { TOOL_NAMES } from "../../src/mcp/tools";
+
+type Dict = Record<string, any>;
+
+const EXPECTED_TOOLS = [
+  "cancel_task",
+  "dispatch_task",
+  "inspect_task",
+  "list_tasks",
+  "merge_task",
+  "resume_task",
+];
+
+function tmp(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-bridge-"));
+}
+
+function metadata(port: number, token = "bridge-token"): DaemonMetadata {
+  return {
+    pid: process.pid,
+    port,
+    token,
+    mode: "standalone",
+    version: "0.2.0-beta",
+    started_at: new Date().toISOString(),
+    host_adapter: "test",
+  };
+}
+
+/** Minimal manager surface used by the six Daemon routes. */
+class FakeManager {
+  readonly stateDir: string;
+  readonly jobsDir: string;
+  readonly worktreesDir: string;
+  readonly appDataDir: string;
+  readonly calls: Array<{ method: string; args: unknown }> = [];
+  private readonly tasks = new Map<string, Dict>();
+
+  constructor(stateDir: string) {
+    this.stateDir = stateDir;
+    this.jobsDir = path.join(stateDir, "jobs");
+    this.worktreesDir = path.join(stateDir, "worktrees");
+    this.appDataDir = stateDir;
+  }
+
+  now(): number {
+    return Date.now() / 1000;
+  }
+
+  environment(): Record<string, string | undefined> {
+    return {};
+  }
+
+  loadAllMetas(): Dict[] {
+    return [...this.tasks.values()];
+  }
+
+  dispatchTask(options: Dict): Dict {
+    this.calls.push({ method: "dispatchTask", args: options });
+    const jobId = `job-${this.tasks.size + 1}`;
+    const task = {
+      job_id: jobId,
+      executor: options.executor ?? "dsh",
+      role: options.role ?? "implementer",
+      mode: options.mode ?? "workspace_write",
+      status: "running",
+      prompt: options.prompt,
+      cwd: options.cwd,
+      conversation_id: options.originConversationId,
+      origin_conversation_id: options.originConversationId,
+      project_root: options.cwd,
+      created_at: this.now(),
+    };
+    this.tasks.set(jobId, task);
+    return task;
+  }
+
+  resumeTask(options: Dict): Dict {
+    this.calls.push({ method: "resumeTask", args: options });
+    const task = this.tasks.get(options.jobId);
+    assert.ok(task, `unknown task ${options.jobId}`);
+    task.status = "running";
+    task.prompt = options.prompt;
+    return task;
+  }
+
+  getTaskDetails(jobId: string, options: Dict): Dict {
+    this.calls.push({ method: "getTaskDetails", args: { jobId, options } });
+    const task = this.tasks.get(jobId);
+    assert.ok(task, `unknown task ${jobId}`);
+    return {
+      ...task,
+      stdout: options.includeLogs ? "tail" : undefined,
+      diff: options.includeDiff ? "diff --git a/x b/x" : undefined,
+    };
+  }
+
+  mergeWorktree(jobId: string, cleanup: boolean): Dict {
+    this.calls.push({ method: "mergeWorktree", args: { jobId, cleanup } });
+    const task = this.tasks.get(jobId);
+    assert.ok(task, `unknown task ${jobId}`);
+    task.status = "completed";
+    return { ...task, merged: true, cleanup };
+  }
+
+  manageJob(action: string, jobId: string): Dict {
+    this.calls.push({ method: "manageJob", args: { action, jobId } });
+    const task = this.tasks.get(jobId);
+    assert.ok(task, `unknown task ${jobId}`);
+    if (action === "cancel") task.status = "canceled";
+    return task;
+  }
+}
+
+const adapter = {
+  name: "test",
+  handleHookEvent: async () => undefined,
+  getBrainState: async () => null,
+  updateSidebarTitle: async () => undefined,
+  sendWakeMessage: async () => ({ ok: true }),
+} as unknown as HostAdapter;
+
+async function withBridge(
+  fn: (context: {
+    client: Client;
+    server: DaemonServer;
+    manager: FakeManager;
+    stateDir: string;
+  }) => Promise<void>,
+): Promise<void> {
+  const stateDir = tmp();
+  const manager = new FakeManager(stateDir);
+  const server = createDaemonServer({
+    manager: manager as unknown as JobManager,
+    monitor: {
+      trajectorySnapshot: () => ({}),
+    } as any,
+    adapter,
+    mode: "standalone",
+    token: "bridge-token",
+    dataDir: stateDir,
+    eventBus: undefined,
+  });
+  const bound = await server.start(0);
+  const daemonClient = new DaemonClient({
+    dataDir: stateDir,
+    env: {},
+    ensureDaemon: async () => metadata(bound.port),
+  });
+  const mcp = createGeminIronServer(daemonClient, {
+    sessionId: "mcp-fallback-session",
+    env: {},
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await mcp.connect(serverTransport);
+  const client = new Client({ name: "bridge-test", version: "1.0.0" });
+  await client.connect(clientTransport);
+  try {
+    await fn({ client, server, manager, stateDir });
+  } finally {
+    await client.close();
+    await mcp.close();
+    await server.stop();
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+}
+
+function parsed(result: Dict): Dict {
+  assert.notEqual(result.isError, true, JSON.stringify(result.content));
+  assert.ok(result.structuredContent, "expected structuredContent");
+  return result.structuredContent;
+}
+
+test("tools/list exposes exactly the six flat tools", async () => {
+  await withBridge(async ({ client }) => {
+    const listed = await client.listTools();
+    assert.deepEqual(
+      listed.tools.map((tool) => tool.name).sort(),
+      EXPECTED_TOOLS,
+    );
+    assert.deepEqual([...TOOL_NAMES].sort(), EXPECTED_TOOLS);
+    for (const tool of listed.tools) {
+      assert.doesNotMatch(tool.name, /^(app_|wait_or_poll$|open_side_panel$|open_dashboard$)/);
+    }
+    const dispatcher = listed.tools.find((tool) => tool.name === "dispatch_task");
+    assert.ok(dispatcher);
+    const properties = Object.keys(dispatcher.inputSchema.properties ?? {});
+    for (const key of [
+      "prompt",
+      "cwd",
+      "conversation_id",
+      "session_id",
+      "executor",
+      "role",
+      "mode",
+      "model",
+      "use_worktree",
+      "allowed_paths",
+      "task_title",
+      "batch_id",
+      "phase",
+      "depends_on",
+      "assignment_reason",
+      "timeout_sec",
+      "idle_timeout_sec",
+      "max_consecutive_errors",
+      "max_turns",
+    ]) {
+      assert.ok(properties.includes(key), `dispatch_task missing ${key}`);
+    }
+  });
+});
+
+test("all six tools forward end-to-end to an ephemeral Daemon", async () => {
+  await withBridge(async ({ client }) => {
+    const dispatched = parsed(
+      await client.callTool({
+        name: "dispatch_task",
+        arguments: {
+          prompt: "implement the feature",
+          cwd: "/tmp/project",
+          executor: "codex",
+          role: "implementer",
+          mode: "workspace_write",
+          task_title: "Feature",
+          batch_id: "batch-1",
+          phase: "execute",
+          use_worktree: true,
+          timeout_sec: 600,
+        },
+      }),
+    );
+    const taskId = String(dispatched.task.job_id);
+    assert.ok(taskId);
+    assert.equal(dispatched.task.conversation_id, "mcp-fallback-session");
+
+    const listed = parsed(await client.callTool({ name: "list_tasks", arguments: {} }));
+    assert.equal(listed.total, 1);
+    assert.equal(listed.tasks[0].job_id, taskId);
+
+    const inspected = parsed(
+      await client.callTool({
+        name: "inspect_task",
+        arguments: {
+          task_id: taskId,
+          include_diff: true,
+          include_logs: true,
+          diff_max_lines: 12,
+          log_tail_lines: 7,
+        },
+      }),
+    );
+    assert.equal(inspected.details.job_id, taskId);
+    assert.equal(inspected.details.diff, "diff --git a/x b/x");
+
+    const resumed = parsed(
+      await client.callTool({
+        name: "resume_task",
+        arguments: { task_id: taskId, prompt: "continue" },
+      }),
+    );
+    assert.equal(resumed.task.job_id, taskId);
+
+    const merged = parsed(
+      await client.callTool({
+        name: "merge_task",
+        arguments: { task_id: taskId, cleanup: true },
+      }),
+    );
+    assert.equal(merged.merged, true);
+    assert.equal(merged.cleanup, true);
+
+    const canceled = parsed(
+      await client.callTool({
+        name: "cancel_task",
+        arguments: { task_id: taskId, cleanup_worktree: true },
+      }),
+    );
+    assert.equal(canceled.status, "canceled");
+  });
+});
+
+test("DaemonClient re-discovers metadata and retries once after ECONNREFUSED", async () => {
+  const calls: Array<{ url: string; authorization: unknown }> = [];
+  let ensures = 0;
+  const fetchImpl: FetchLike = async (url, init) => {
+    calls.push({ url, authorization: init?.headers?.Authorization });
+    if (calls.length === 1) {
+      const error = new TypeError("fetch failed");
+      (error as { cause?: unknown }).cause = { code: "ECONNREFUSED" };
+      throw error;
+    }
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ ok: true, port: 2 }),
+      json: async () => ({ ok: true, port: 2 }),
+    };
+  };
+  const client = new DaemonClient({
+    dataDir: "/tmp/geminiron-bridge-reconnect",
+    env: {},
+    fetchImpl,
+    ensureDaemon: async () => {
+      ensures += 1;
+      return ensures === 1 ? metadata(1111, "first-token") : metadata(2222, "second-token");
+    },
+  });
+  const payload = await client.get("/api/health");
+  assert.equal(payload.ok, true);
+  assert.equal(ensures, 2);
+  assert.equal(calls.length, 2);
+  assert.match(calls[0].url, /127\.0\.0\.1:1111\/api\/health$/);
+  assert.equal(calls[0].authorization, "Bearer first-token");
+  assert.match(calls[1].url, /127\.0\.0\.1:2222\/api\/health$/);
+  assert.equal(calls[1].authorization, "Bearer second-token");
+});
+
+test("omitted conversation_id uses the connection-scoped fallback", async () => {
+  const seen: Array<{ url: string; body: Dict }> = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    seen.push({
+      url,
+      body: init?.body ? JSON.parse(init.body) : {},
+    });
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ ok: true }),
+      json: async () => ({ ok: true }),
+    };
+  };
+  const client = new DaemonClient({
+    dataDir: "/tmp/geminiron-bridge-session",
+    env: {},
+    fetchImpl,
+    ensureDaemon: async () => metadata(3333),
+  });
+  const mcp = createGeminIronServer(client, {
+    sessionId: "mcp-connection-123",
+    env: {},
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await mcp.connect(serverTransport);
+  const sdkClient = new Client({ name: "session-test", version: "1.0.0" });
+  await sdkClient.connect(clientTransport);
+  try {
+    await sdkClient.callTool({
+      name: "dispatch_task",
+      arguments: { prompt: "work", cwd: "/tmp/project" },
+    });
+    assert.equal(seen[0].body.conversation_id, "mcp-connection-123");
+
+    await sdkClient.callTool({
+      name: "dispatch_task",
+      arguments: {
+        prompt: "work",
+        cwd: "/tmp/project",
+        session_id: "host-session-9",
+      },
+    });
+    assert.equal(seen[1].body.conversation_id, "host-session-9");
+
+    await sdkClient.callTool({ name: "list_tasks", arguments: {} });
+    assert.match(seen[2].url, /conversation_id=mcp-connection-123/);
+  } finally {
+    await sdkClient.close();
+    await mcp.close();
+  }
+});
+
+test("HTTP failures surface as structured tool errors", async () => {
+  const client = new DaemonClient({
+    dataDir: "/tmp/geminiron-bridge-error",
+    env: {},
+    fetchImpl: async () => ({
+      ok: false,
+      status: 503,
+      text: async () => JSON.stringify({ ok: false, error: "daemon busy" }),
+      json: async () => ({ ok: false }),
+    }),
+    ensureDaemon: async () => metadata(4444),
+  });
+  const mcp = createGeminIronServer(client, { sessionId: "mcp-error", env: {} });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await mcp.connect(serverTransport);
+  const sdkClient = new Client({ name: "error-test", version: "1.0.0" });
+  await sdkClient.connect(clientTransport);
+  try {
+    const result = await sdkClient.callTool({
+      name: "inspect_task",
+      arguments: { task_id: "task-1" },
+    });
+    assert.equal(result.isError, true);
+    const content = result.content as Array<{ type: string; text?: string }>;
+    assert.match(String(content?.[0]?.text ?? ""), /503/);
+    assert.match(String(content?.[0]?.text ?? ""), /daemon busy/);
+  } finally {
+    await sdkClient.close();
+    await mcp.close();
+  }
+});

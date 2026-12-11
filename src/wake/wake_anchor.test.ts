@@ -13,8 +13,8 @@ import * as git_ops from "../jobs/git_ops";
 import * as jobs from "../jobs/jobs";
 import * as pending from "./pending_completions";
 import * as notifier from "./notifier";
-import * as server from "../mcp/server";
-import { MCPServer } from "../mcp/server";
+import * as server from "../../tests/helpers/cockpitHarness";
+import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import * as wake from "./wake_anchor";
 import { buildCockpitState } from "../cockpit/cockpit_bridge";
 import { ContextMonitor } from "../cockpit/context_monitor";
@@ -147,7 +147,7 @@ function pendingItem(id: string, conversationId: string, createdAt = 1000): pend
 }
 
 async function callTool(
-  srv: server.MCPServer,
+  srv: server.CockpitHarness,
   name: string,
   args: Dict = {},
 ): Promise<Dict> {
@@ -354,7 +354,7 @@ function seedJob(fixture: Fixture, meta: Dict): void {
   fixture.manager._save_meta(full);
 }
 
-async function openPanel(srv: MCPServer, args: Dict = {}): Promise<Dict> {
+async function openPanel(srv: CockpitHarness, args: Dict = {}): Promise<Dict> {
   const response = await srv.handleRequest({
     jsonrpc: "2.0",
     id: 1,

@@ -9,7 +9,7 @@ import {
 import {
   conversationJobCounts,
   recentSessionsFor,
-} from "../cockpit/bridge/session_view";
+} from "./bridge/session_view";
 import {
   contextMonitorPayload,
   isRecord,
@@ -20,8 +20,8 @@ import {
   type Dict,
   type ToolCallContext,
   type ToolHost,
-} from "./payloads";
-import { runAppJobAction } from "./app_job_actions";
+} from "./panel_payloads";
+import { runAppJobAction } from "./panel_job_actions";
 
 /**
  * Conversation/project a context or trajectory payload must show.

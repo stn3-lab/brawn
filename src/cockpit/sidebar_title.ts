@@ -1295,3 +1295,17 @@ export function sidebarTitleRuntimeStats(): {
     in_flight: inFlight,
   };
 }
+
+/**
+ * Start the idle sidebar-title reconciler with the manager's scoped environment.
+ * Returns null when explicitly disabled via
+ * `GEMINIRON_SIDEBAR_TITLE_RECONCILE_DISABLE=1`.
+ */
+export function startManagedSidebarTitleReconciler(manager: {
+  stateDir: string;
+  environment(): Record<string, string | undefined>;
+}): SidebarTitleReconcilerHandle | null {
+  const env = manager.environment();
+  if (env.GEMINIRON_SIDEBAR_TITLE_RECONCILE_DISABLE === "1") return null;
+  return startSidebarTitleReconciler(manager.stateDir, { env });
+}

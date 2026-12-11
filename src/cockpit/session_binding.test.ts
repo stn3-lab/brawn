@@ -9,7 +9,7 @@ import * as path from "node:path";
 
 import { ContextMonitor } from "./context_monitor";
 import * as jobs from "../jobs/jobs";
-import { MCPServer } from "../mcp/server";
+import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import {
   PANEL_OPEN_INTENT_TTL_SEC,
   beginWakeInflight,
@@ -139,7 +139,7 @@ function seedJob(fixture: Fixture, meta: Dict): void {
 }
 
 async function callTool(
-  srv: MCPServer,
+  srv: CockpitHarness,
   name: string,
   args: Dict = {},
   meta: Dict = {},
@@ -155,7 +155,7 @@ async function callTool(
 }
 
 async function openPanel(
-  srv: MCPServer,
+  srv: CockpitHarness,
   args: Dict = {},
   meta: Dict = {},
 ): Promise<Dict> {
@@ -225,7 +225,7 @@ test("open_side_panel binds to this call's fresh PreToolUse intent", async () =>
       created_at: NOW_SEC - 10,
       finished_at: NOW_SEC - 1,
     });
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
     recordPanelOpenIntent(fixture.state, {
       conversationId: CONV_A,
       projectRoot: fixture.project,
@@ -250,7 +250,7 @@ test("open_side_panel binds to this call's fresh PreToolUse intent", async () =>
 test("a host _meta open also consumes its hook intent so a later bare + open stays unbound", async () => {
   const fixture = setup();
   try {
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
     recordPanelOpenIntent(fixture.state, {
       conversationId: CONV_A,
       projectRoot: fixture.project,
@@ -286,7 +286,7 @@ test("a host _meta open also consumes its hook intent so a later bare + open sta
 test("a human PreInvocation clears the wake marker so the next open binds normally", async () => {
   const fixture = setup();
   try {
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
     // A completion wake turn leaves its 5-minute activity marker behind.
     recordWakeActivity(fixture.state, CONV_A, NOW_SEC);
     assert.equal(hasRecentWakeActivity(fixture.state, CONV_A, NOW_SEC), true);
@@ -335,7 +335,7 @@ test("a human PreInvocation clears the wake marker so the next open binds normal
 test("an explicit open consumes its matching hook intent so a later bare + open stays unbound", async () => {
   const fixture = setup();
   try {
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
     recordPanelOpenIntent(fixture.state, {
       conversationId: CONV_A,
       projectRoot: fixture.project,
@@ -369,7 +369,7 @@ test("an explicit open consumes its matching hook intent so a later bare + open 
 test("a wake-turn open reports wake_turn and never advances panel_open", async () => {
   const fixture = setup();
   try {
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
     beginWakeInflight(fixture.state, CONV_A, NOW_SEC);
     const wake = await openPanel(srv, {
       conversation_id: CONV_A,
@@ -407,7 +407,7 @@ test("a bare `+` open stays unbound, writes no tracker and offers recent session
       now: NOW_SEC,
     });
     const before = readPanelActiveSessions(fixture.state);
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
 
     const payload = await openPanel(srv, {});
     assert.equal(payload.session.conversation_id, null);
@@ -436,7 +436,7 @@ test("explicit conversation_id outranks host _meta and a stale intent", async ()
   const fixture = setup();
   try {
     seedJob(fixture, { job_id: "job-a", origin_conversation_id: CONV_A });
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
     recordPanelOpenIntent(fixture.state, {
       conversationId: CONV_A,
       projectRoot: fixture.project,
@@ -473,7 +473,7 @@ test("host _meta binds when no explicit id or fresh intent exists", async () => 
   const fixture = setup();
   try {
     seedJob(fixture, { job_id: "job-a", origin_conversation_id: CONV_A });
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
     const payload = await openPanel(
       srv,
       { project_root: fixture.project },
@@ -494,7 +494,7 @@ test("host _meta binds when no explicit id or fresh intent exists", async () => 
 test("read-only app polls never write panel_active_session or panel_open_intent", async () => {
   const fixture = setup();
   try {
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
     const before = readPanelActiveSessions(fixture.state);
     for (const [name, args] of [
       ["app_job_action", { action: "get_cockpit_state", scope: "session" }],
@@ -520,7 +520,7 @@ test("read-only app polls never write panel_active_session or panel_open_intent"
 test("malformed/traversal conversation ids are rejected across args and _meta", async () => {
   const fixture = setup();
   try {
-    const srv = new MCPServer(fixture.manager, fixture.monitor);
+    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
     const payload = await openPanel(
       srv,
       { conversation_id: "../../etc/passwd" },
