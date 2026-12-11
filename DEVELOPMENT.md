@@ -7,7 +7,7 @@ coding agents.
 
 The plugin is a TypeScript/Node.js **>= 20** stdio MCP server (`geminiron_bridge`) bundled into
 self-contained single-file artifacts. It has no runtime `node_modules` and no native addon: `dist/*.mjs`
-is produced by esbuild with the Node built-ins as its only externals, and `dist/ui/dashboard.html`
+is produced by esbuild with the Node built-ins as its only externals, and `dist/ui/side-panel.html`
 is one statically inlined HTML file (the small set of frontend packages — `@modelcontextprotocol/ext-apps`,
 `zod`, `thinking-orbs` — are bundled and inlined by esbuild at build time, never loaded at runtime).
 
@@ -74,7 +74,7 @@ progress in the always-visible **Agent Flow** side panel, scoped to the current 
   - On-demand bounded diff/log inspection (`get_task_details`).
   - `src/cockpit/context_monitor.ts`: cached, bounded Context & Usage aggregation across Antigravity
     transcripts and dispatched jobs.
-- `dist/ui/dashboard.html`: single-file MCP App bundle for the side panel, built from `ui/` by
+- `dist/ui/side-panel.html`: single-file MCP App bundle for the side panel, built from `ui/` by
   esbuild.
 - `rules/AGENTS.md`: resident product-first and delegation policy (kept deliberately small; a
   contract test caps its size).
@@ -125,7 +125,7 @@ the dashboard payload.
 | `GEMINIRON_POLL_GUARD_DISABLE` | Turn off the poll rules only | unset |
 | `GEMINIRON_POLL_GUARD_STATE` | Poll-dedup state file | `$TMPDIR/geminiron-agy-guard/polls.json` |
 | `GEMINIRON_NOTIFIER_DISABLE` | Disable the completion notifier | unset |
-| `GEMINIRON_DASHBOARD_HTML` | Override the dashboard HTML path during development | bundled `dist/ui/dashboard.html` |
+| `GEMINIRON_DASHBOARD_HTML` | Override the side-panel HTML path during development | bundled `dist/ui/side-panel.html` |
 | `GEMINIRON_SIDEBAR_TITLE_STATUS` | Override the sidebar status-prefix setting | setting value |
 | `GEMINIRON_SIDEBAR_TITLE_RECONCILE_DISABLE` | Disable sidebar title reconciliation (`1`) | unset |
 
@@ -156,7 +156,7 @@ dashboard payload also includes top-level `active_project`, `capabilities` (`dsh
 `updated_at`), and each job carries `project_root`/`project_name`. Older `meta.json` files without
 `project_root` are backfilled from `worktree.repo_root`/`original_cwd`. One UI resource is served:
 `ui://geminiron/side-panel.html` (the single **Agent Flow** `aux_pane` entrypoint), backed by the
-`dist/ui/dashboard.html` bundle. If that bundle is absent, the server serves a placeholder. Set
+`dist/ui/side-panel.html` bundle. If that bundle is absent, the server serves a placeholder. Set
 `GEMINIRON_DASHBOARD_HTML` to override the HTML path during development.
 
 ### Activity Payload
@@ -347,8 +347,7 @@ DeepSeek model stay visually aligned without conflating a DeepSeek model running
 harness. The motion presets come from the MIT-licensed `thinking-orbs` engine; the static silhouettes,
 core logos, and shared executor identity live in `ui/src/orbFamily.ts` and `ui/src/executorRegistry.ts`.
 
-The cockpit is delivered exclusively through `dist/ui/dashboard.html`; the legacy standalone
-widget and its local HTTP bridge have been retired.
+The cockpit is delivered exclusively through `dist/ui/side-panel.html`.
 
 ## Dispatch Example
 
@@ -389,8 +388,8 @@ The plugin ships with a single-file MCP App bundle, so no frontend toolchain is 
 
 ```bash
 npm run typecheck                          # typecheck root + ui
-npm run build:all                          # build dist/*.mjs and dist/ui/dashboard.html
-npm --prefix ui run analyze                # build, then print dashboard.html byte composition
+npm run build:all                          # build dist/*.mjs and dist/ui/side-panel.html
+npm --prefix ui run analyze                # build, then print side-panel.html byte composition
 npm test                                   # build dist/*.mjs, then run the complete Vitest suite
 npm run test:unit                          # run Vitest without rebuilding dist/
 npm run test:watch                         # Vitest watch mode
@@ -402,7 +401,7 @@ npm run package:release                    # verify, then pack .tar.gz, .zip, an
 ```
 
 `npm --prefix ui run analyze` runs the normal UI build with esbuild `metafile: true` and prints
-`dist/ui/dashboard.html`'s exact byte breakdown: the inline `<script>`/`<style>` totals plus the top
+`dist/ui/side-panel.html`'s exact byte breakdown: the inline `<script>`/`<style>` totals plus the top
 bundled modules and totals grouped by third-party dependency (`@modelcontextprotocol/ext-apps`,
 `zod`, `thinking-orbs`, …), our own `src/` directory (`src/app/`, `src/cockpit/`, …) and inline CSS.
 Use it before changing the size budget.
@@ -423,8 +422,8 @@ publish elsewhere and then prepares `~/.gemini/antigravity/plugin_data/geminiron
 project-level `.agents/` tree. It promotes `dist/THIRD_PARTY_LICENSES.txt` to the plugin root and
 omits the nested copy so the installed layout mirrors a release archive; it also heals a dirty target
 by removing stale `.agents/`, `release/`, `server/`, `ui/`, `scripts/`, `tests/`, `shared/`,
-`dist/ui/side-panel.html`, and `dist/ui/cockpit-widget.js` artifacts. Any `*.test.*` file that reaches the payload is scrubbed, and
-the publish fails if one survives.
+`dist/ui/dashboard.html`, `dist/ui/cockpit-widget.js`, and `dist/wait-jobs.mjs` artifacts. Any
+`*.test.*` file that reaches the payload is scrubbed, and the publish fails if one survives.
 
 Before deleting anything, the publisher verifies that the target is safe to clean: it must not exist,
 must be empty, or must already contain a `plugin.json` whose `name` is `geminiron` (or a
@@ -485,7 +484,7 @@ whitelist, writes
 `release/SHA256SUMS.txt`. ZIP DOS timestamps use UTC, so `SOURCE_DATE_EPOCH` produces identical ZIP
 bytes regardless of the build timezone. Both archives are re-read and verified against the staged
 files: required runtime files and license notices must be present, while `.DS_Store`, `Thumbs.db`,
-test files, `dist/.build-info.json`, and retired UI artifacts must be absent. The same gate refuses a
+test files, `dist/.build-info.json`, and stale UI artifacts must be absent. The same gate refuses a
 missing or empty runtime file.
 
 Bundled runtime dependencies are listed with their full license texts in
@@ -511,7 +510,7 @@ verifies across all three operating systems, builds both archives through
 Node.js **>= 20** is required; **>= 22.5** is recommended for native `node:sqlite`. If `node` is not
 on `PATH`, use Antigravity's built-in Node. Each
 `dist/*.mjs` entrypoint is a self-contained single-file bundle that runs with no `node_modules` and no
-native addon, and `dist/ui/dashboard.html` is one statically inlined HTML file whose few frontend
+native addon, and `dist/ui/side-panel.html` is one statically inlined HTML file whose few frontend
 dependencies were baked in by esbuild at build time.
 
 After publishing changes to `dist/*`, `hooks.json`, or `mcp_config.json`, toggle **GeminIron**

@@ -34,7 +34,7 @@ export const DASHBOARD_FALLBACK_HTML = `<!doctype html>
 <body>
   <main>
     <h1>GeminIron</h1>
-    <p>The dashboard UI bundle is not installed yet. Re-run the plugin publish step to build <code>dist/ui/dashboard.html</code>.</p>
+    <p>The side-panel UI bundle is not installed yet. Re-run the plugin publish step to build <code>dist/ui/side-panel.html</code>.</p>
   </main>
 </body>
 </html>
@@ -56,7 +56,7 @@ function injectSurfaceMeta(html: string, surface: string): string {
 /**
  * Load the single-file MCP App bundle, with a placeholder fallback when absent.
  *
- * The side panel boots from `dist/ui/dashboard.html`; the surface is chosen at
+ * The side panel boots from `dist/ui/side-panel.html`; the surface is chosen at
  * runtime from the injected `agent-flow-surface` meta tag.
  * `GEMINIRON_DASHBOARD_HTML` overrides the bundle path.
  */
@@ -64,7 +64,7 @@ export function loadDashboardHtml(surface: string = "side_panel"): string {
   const override = process.env.GEMINIRON_DASHBOARD_HTML;
   const htmlPath = override
     ? path.resolve(expandHomePath(override))
-    : path.join(PLUGIN_ROOT, "dist", "ui", "dashboard.html");
+    : path.join(PLUGIN_ROOT, "dist", "ui", "side-panel.html");
   let html = DASHBOARD_FALLBACK_HTML;
   try {
     if (fs.statSync(htmlPath).isFile()) {

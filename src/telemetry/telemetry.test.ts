@@ -1104,7 +1104,7 @@ test("side panel resource injects surface meta", async () => {
   const uiDir = tmpDir();
   const saved = process.env.GEMINIRON_DASHBOARD_HTML;
   try {
-    const htmlPath = path.join(uiDir, "dashboard.html");
+    const htmlPath = path.join(uiDir, "side-panel.html");
     fs.writeFileSync(htmlPath, "<html><head><title>x</title></head><body></body></html>", "utf8");
     process.env.GEMINIRON_DASHBOARD_HTML = htmlPath;
     const srv = new server.MCPServer(new jobs.JobManager(stateDir));

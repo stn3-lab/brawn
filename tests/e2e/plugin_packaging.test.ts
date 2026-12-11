@@ -291,10 +291,10 @@ test("single-source version stays consistent across manifests and bundles", () =
 
   const handoff = loadJson("dist/.build-info.json");
   assert.equal(handoff.version, pkg.version);
-  const dashboard = fs.readFileSync(path.join(PLUGIN_DIR, "dist", "ui", "dashboard.html"), "utf8");
-  assert.ok(!dashboard.includes('"0.3.0"'), "the UI bundle must not carry a stray app version");
+  const bundle = fs.readFileSync(path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html"), "utf8");
+  assert.ok(!bundle.includes('"0.3.0"'), "the UI bundle must not carry a stray app version");
   assert.ok(
-    dashboard.includes(`version:"${pkg.version}"`) || dashboard.includes(`version: "${pkg.version}"`),
+    bundle.includes(`version:"${pkg.version}"`) || bundle.includes(`version: "${pkg.version}"`),
     "the UI bundle must carry the package version",
   );
 });
@@ -332,10 +332,9 @@ test("resources list exposes only the side panel uri", async () => {
 });
 
 test("built bundle has no legacy branding and no external imports", () => {
-  const bundle = path.join(PLUGIN_DIR, "dist", "ui", "dashboard.html");
+  const bundle = path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html");
   assert.ok(fs.statSync(bundle).isFile());
-  // A single artifact backs both `ui://geminiron/*` URIs.
-  assert.equal(fs.existsSync(path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html")), false);
+  assert.equal(fs.existsSync(path.join(PLUGIN_DIR, "dist", "ui", "dashboard.html")), false);
   const text = fs.readFileSync(bundle, "utf8");
   assert.doesNotMatch(text, /local[ _-]?executors/i);
   assert.ok(text.includes("GeminIron"));
@@ -357,7 +356,7 @@ test("build:all injects one matching build id into the backend and UI bundles", 
     [...text.matchAll(/\bbuild_id\s*:\s*"([^"]+)"/g)].map((match) => match[1]);
   const readBuildIds = (file: string): string[] => buildIdsIn(fs.readFileSync(file, "utf8"));
   const serverIds = readBuildIds(path.join(PLUGIN_DIR, "dist", "server.mjs"));
-  const uiIds = readBuildIds(path.join(PLUGIN_DIR, "dist", "ui", "dashboard.html"));
+  const uiIds = readBuildIds(path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html"));
   assert.deepEqual(serverIds, [handoff.build_id]);
   assert.deepEqual(uiIds, [handoff.build_id]);
 
@@ -420,7 +419,8 @@ test("build:all injects one matching build id into the backend and UI bundles", 
         "dist/.build-info.json",
         "dist/THIRD_PARTY_LICENSES.txt",
         "dist/ui/cockpit-widget.js",
-        "dist/ui/side-panel.html",
+        "dist/ui/dashboard.html",
+        "dist/wait-jobs.mjs",
       ]) {
         assert.equal(entries.has(forbidden), false, `${label} must not include ${forbidden}`);
       }
@@ -430,7 +430,7 @@ test("build:all injects one matching build id into the backend and UI bundles", 
         `${label} must not include test files`,
       );
       const serverIds = buildIdsIn(entries.get("dist/server.mjs")!.toString("utf8"));
-      const uiIds = buildIdsIn(entries.get("dist/ui/dashboard.html")!.toString("utf8"));
+      const uiIds = buildIdsIn(entries.get("dist/ui/side-panel.html")!.toString("utf8"));
       assert.deepEqual(serverIds, [packagedHandoff.build_id]);
       assert.deepEqual(uiIds, [packagedHandoff.build_id]);
     }
@@ -529,7 +529,7 @@ test("fixed GEMINIRON_BUILT_AT reuses the handoff and keeps bundle build ids pai
     return [...text.matchAll(/\bbuild_id\s*:\s*"([^"]+)"/g)].map((match) => match[1]);
   };
   assert.deepEqual(readBuildIds(path.join(PLUGIN_DIR, "dist", "server.mjs")), [handoff.build_id]);
-  assert.deepEqual(readBuildIds(path.join(PLUGIN_DIR, "dist", "ui", "dashboard.html")), [handoff.build_id]);
+  assert.deepEqual(readBuildIds(path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html")), [handoff.build_id]);
 });
 
 test("dist mjs bundles contain zero non-node imports", () => {
@@ -624,7 +624,7 @@ test("PLUGIN_DATA wins over GEMINIRON_STATE_DIR", () => {
   }
 });
 
-test("dashboard html honours GEMINIRON_DASHBOARD_HTML", () => {
+test("side-panel html honours GEMINIRON_DASHBOARD_HTML", () => {
   const dir = tmp();
   try {
     const bundle = path.join(dir, "override.html");
@@ -824,7 +824,7 @@ test("publish script syncs lean runtime and node server works", () => {
     assert.equal(
       fs.existsSync(widget),
       false,
-      "publish must not ship the retired cockpit widget",
+      "publish must not ship the cockpit widget",
     );
     assert.ok(fs.statSync(path.join(target, "THIRD_PARTY_LICENSES.txt")).size > 0);
     assert.equal(
@@ -849,7 +849,7 @@ test("publish script syncs lean runtime and node server works", () => {
         "assets/logo.svg",
         "dist/hook-guard.mjs",
         "dist/server.mjs",
-        "dist/ui/dashboard.html",
+        "dist/ui/side-panel.html",
         "hooks.json",
         "mcp_config.json",
         "plugin.json",
@@ -948,7 +948,7 @@ test("publish creates a clean canonical state dir without importing old history"
   }
 }, 180_000);
 
-test("publish heals a dirty target dir (stale .agents/, release/, side-panel.html, cockpit-widget.js)", () => {
+test("publish heals a dirty target dir (stale .agents/, release/, dashboard.html, wait-jobs.mjs, cockpit-widget.js)", () => {
   const dir = tmp();
   const target = path.join(dir, "plugin");
   const home = path.join(dir, "home");
@@ -976,6 +976,7 @@ test("publish heals a dirty target dir (stale .agents/, release/, side-panel.htm
       "utf8",
     );
     fs.writeFileSync(path.join(target, "dist", "ui", "dashboard.html"), "<html>stale</html>", "utf8");
+    fs.writeFileSync(path.join(target, "dist", "wait-jobs.mjs"), "#!/usr/bin/env node\n", "utf8");
     for (const stale of ["src", "tests", "ui", "server", "scripts"]) {
       fs.mkdirSync(path.join(target, stale), { recursive: true });
       fs.writeFileSync(path.join(target, stale, "stale.txt"), "stale", "utf8");
@@ -1007,18 +1008,29 @@ test("publish heals a dirty target dir (stale .agents/, release/, side-panel.htm
     for (const stale of ["package.json", "tsconfig.json"]) {
       assert.equal(fs.existsSync(path.join(target, stale)), false, `target ${stale} must be removed`);
     }
-    for (const retired of ["side-panel.html", "cockpit-widget.js"]) {
+    for (const stale of ["dashboard.html", "cockpit-widget.js"]) {
       assert.equal(
-        fs.existsSync(path.join(target, "dist", "ui", retired)),
+        fs.existsSync(path.join(target, "dist", "ui", stale)),
         false,
-        `target dist/ui/${retired} must be removed`,
+        `target dist/ui/${stale} must be removed`,
       );
     }
+    assert.equal(
+      fs.existsSync(path.join(target, "dist", "wait-jobs.mjs")),
+      false,
+      "target dist/wait-jobs.mjs must be removed",
+    );
 
     // …and the freshly built single artifact is what remains.
-    const dashboard = path.join(target, "dist", "ui", "dashboard.html");
-    assert.ok(fs.statSync(dashboard).size > 0);
-    assert.ok(fs.readFileSync(dashboard, "utf8").includes("GeminIron"));
+    const sidePanel = path.join(target, "dist", "ui", "side-panel.html");
+    const sidePanelHtml = fs.readFileSync(sidePanel, "utf8");
+    assert.ok(fs.statSync(sidePanel).size > 0);
+    assert.ok(sidePanelHtml.includes("GeminIron"));
+    assert.equal(
+      sidePanelHtml.includes("<html>stale</html>"),
+      false,
+      "publish must overwrite a stale side-panel bundle",
+    );
     assert.deepEqual(fs.readdirSync(path.join(target, "skills")).sort(), ["delegate-and-review"]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1112,20 +1124,20 @@ test("publish refuses to clean an unrelated non-empty target", () => {
   }
 }, 180_000);
 
-test("publish rebuilds the UI bundle instead of trusting an existing dashboard.html", () => {
+test("publish rebuilds the UI bundle instead of trusting an existing side-panel.html", () => {
   const dir = tmp();
   const target = path.join(dir, "plugin");
   const home = path.join(dir, "home");
-  const sourceDashboard = path.join(PLUGIN_DIR, "dist", "ui", "dashboard.html");
   const sourceSidePanel = path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html");
+  const sourceDashboard = path.join(PLUGIN_DIR, "dist", "ui", "dashboard.html");
   const marker = "<!-- STALE-BUNDLE-MARKER -->";
   let poisoned = false;
   try {
     // Poison the *source* bundle (a target-only fixture would be overwritten by
     // rsync either way) and drop the stale duplicate beside it. Publishing
-    // must rebuild the UI instead of trusting the existing dashboard.html.
-    fs.writeFileSync(sourceDashboard, `${marker}stale dashboard`, "utf8");
+    // must rebuild the UI instead of trusting the existing side-panel.html.
     fs.writeFileSync(sourceSidePanel, `${marker}stale panel`, "utf8");
+    fs.writeFileSync(sourceDashboard, `${marker}stale dashboard`, "utf8");
     poisoned = true;
 
     const result = spawnSync(
@@ -1140,18 +1152,22 @@ test("publish rebuilds the UI bundle instead of trusting an existing dashboard.h
     );
     assert.equal(result.status, 0, `publish failed:\n${result.stdout}\n${result.stderr}`);
 
-    const published = fs.readFileSync(path.join(target, "dist", "ui", "dashboard.html"), "utf8");
+    const published = fs.readFileSync(path.join(target, "dist", "ui", "side-panel.html"), "utf8");
     assert.doesNotMatch(published, /STALE-BUNDLE-MARKER/, "publish must rebuild a stale UI bundle");
-    assert.ok(published.includes("<style>"), "published dashboard must be a real single-file bundle");
+    assert.ok(published.includes("<style>"), "published side panel must be a real single-file bundle");
     assert.ok(published.includes("GeminIron"));
     assert.equal(
       fs.existsSync(path.join(target, "dist", "ui", "cockpit-widget.js")),
       false,
-      "publish must not ship the retired cockpit widget",
+      "publish must not ship the cockpit widget",
     );
-    assert.equal(fs.existsSync(path.join(target, "dist", "ui", "side-panel.html")), false);
-    // The repo-side duplicate is cleared too, so the next checkout stays clean.
-    assert.equal(fs.existsSync(sourceSidePanel), false, "stale repo dist/ui/side-panel.html must be removed");
+    assert.equal(
+      fs.existsSync(path.join(target, "dist", "ui", "dashboard.html")),
+      false,
+      "publish must not ship the old dashboard bundle",
+    );
+    // The repo-side stale bundle is cleared too, so the next checkout stays clean.
+    assert.equal(fs.existsSync(sourceDashboard), false, "stale repo dist/ui/dashboard.html must be removed");
   } finally {
     // Leave the repo's own bundle freshly built, never poisoned, for later tests.
     if (poisoned) {

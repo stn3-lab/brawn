@@ -475,7 +475,7 @@ function makePostCompactJobs() {
     batch: "ctx-polish", project: PROJECT_APP, orbText: "已验收", activity: "等待合并", progress: 1, created: 32, started: 31.5, finished: 24,
     files: [file("src/context_monitor.ts", 28, 4), file("ui/src/monitorView.ts", 42, 12)], summary: "已完成压缩上下文估值修正与请求序列号防抖。",
     telemetry: jobTelemetry({ input: 48_200, cached: 34_100, creation: 2_800, output: 6_140, turns: 6, calls: 11, cost: 0.24 }),
-    review: review("approved", "claude"), diff: [3, 190, 40], logs: logs(["[test] 42 passed, 0 failed", "[build] dashboard.html ready"]),
+    review: review("approved", "claude"), diff: [3, 190, 40], logs: logs(["[test] 42 passed, 0 failed", "[build] side-panel.html ready"]),
   })];
 }
 function makeParallelJobs() {

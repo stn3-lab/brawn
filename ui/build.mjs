@@ -9,10 +9,9 @@ const repoRoot = path.resolve(root, "..");
 const packageJson = JSON.parse(await readFile(path.join(repoRoot, "package.json"), "utf8"));
 const buildInfo = resolveUiBuildInfo({ rootDir: repoRoot });
 const distUi = path.resolve(root, "..", "dist", "ui");
-const dashboardPath = path.join(distUi, "dashboard.html");
-const legacyWidgetPath = path.join(distUi, "cockpit-widget.js");
-// Remove stale duplicate artifacts so publish never ships them.
-const legacySidePanelPath = path.join(distUi, "side-panel.html");
+const sidePanelPath = path.join(distUi, "side-panel.html");
+const staleWidgetPath = path.join(distUi, "cockpit-widget.js");
+const staleDashboardPath = path.join(distUi, "dashboard.html");
 const KIB = 1024;
 const MIB = 1024 * KIB;
 
@@ -20,7 +19,7 @@ const MIB = 1024 * KIB;
  * Two different ceilings — do not conflate them:
  *
  * 1. PERFORMANCE BUDGET (soft, `1 MiB`): our own headroom target for the
- *    single-file dashboard. Exceeding it prints a warning and still builds, so a
+ *    single-file side panel. Exceeding it prints a warning and still builds, so a
  *    legitimate feature can land and be slimmed down afterwards.
  * 2. PLATFORM HARD LIMIT (hard, `10 MiB`): the real maximum an Antigravity
  *    `ui://` MCP App resource may occupy. Exceeding it fails the build because
@@ -48,7 +47,7 @@ const inlineCss = {
 
 // Zod's locale barrel imports every shipped language. The side panel only
 // needs the default English messages and our Chinese UI locale; dropping the
-// rest keeps the single-file dashboard well under its size budget.
+// rest keeps the single-file side panel well under its size budget.
 const zodLocales = {
   name: "zod-locales",
   setup(buildApi) {
@@ -72,12 +71,12 @@ const zodLocales = {
 };
 
 /* ------------------------------------------------------------------ *
- * 1. Single-file dashboard (inline + unified side panel)
+ * 1. Single-file side-panel bundle
  * ------------------------------------------------------------------ */
 
 // `metafile` is always requested: `--analyze` reports it, and the build itself
 // uses it to print a precise byte breakdown when the soft budget is exceeded.
-const dashboard = await build({
+const sidePanel = await build({
   entryPoints: ["src/main.ts"],
   bundle: true,
   minify: true,
@@ -88,7 +87,7 @@ const dashboard = await build({
   legalComments: "none",
   // Emit Chinese labels as raw UTF-8 instead of `\uXXXX` escapes. The document
   // is served with `<meta charset="utf-8">`, so the escapes only cost bytes —
-  // roughly 120 KiB of pure escaping overhead in the dashboard bundle.
+  // roughly 120 KiB of pure escaping overhead in the side-panel bundle.
   charset: "utf8",
   absWorkingDir: root,
   define: {
@@ -99,16 +98,15 @@ const dashboard = await build({
   metafile: true,
 });
 
-const javascript = dashboard.outputFiles.map((file) => file.text).join("\n");
+const javascript = sidePanel.outputFiles.map((file) => file.text).join("\n");
 const stylesheet = await readFile(path.join(root, "src", "styles.css"), "utf8");
 const cockpitStylesheet = await readFile(path.join(root, "src", "cockpit", "cockpit.css"), "utf8");
-// The orphaned Context & Usage monitor surface (and its stylesheet) is
-// retired: telemetry now lives on the Cockpit's Brain Orb.
+// Telemetry now lives on the Cockpit's Brain Orb.
 // The trajectory ledger and statistics table are only mounted inside the side
-// panel, but their styles ship in the same single-file dashboard.
+// panel, but their styles ship in the same single-file bundle.
 const trajectoryStylesheet = await readFile(path.join(root, "src", "trajectory.css"), "utf8");
 
-// Minify CSS through esbuild so the single-file dashboard keeps headroom under
+// Minify CSS through esbuild so the single-file side-panel bundle keeps headroom under
 // the performance budget as the cockpit grows.
 async function minifyCss(text) {
   const result = await build({
@@ -166,7 +164,7 @@ const padding = (text, width) => String(text).padStart(width);
  * third-party dependency or our own `src/` tree (by directory).
  *
  * CSS never appears here: the sheets are read from disk and minified
- * separately (below), so the dashboard metafile only contains JS inputs.
+ * separately (below), so the side-panel metafile only contains JS inputs.
  */
 function classifyInput(inputPath) {
   if (inputPath.includes("node_modules/")) {
@@ -183,8 +181,8 @@ function classifyInput(inputPath) {
   return { group: `other: ${inputPath}`, kind: "other" };
 }
 
-function analyzeDashboardBundle() {
-  const outputs = Object.values(dashboard.metafile?.outputs ?? {});
+function analyzeSidePanelBundle() {
+  const outputs = Object.values(sidePanel.metafile?.outputs ?? {});
   const inputs = Object.assign({}, ...outputs.map((entry) => entry.inputs ?? {}));
   const rows = Object.entries(inputs)
     .map(([inputPath, metadata]) => ({
@@ -225,7 +223,7 @@ function analyzeDashboardBundle() {
   const share = (bytes) => `${((bytes / totalBytes) * 100).toFixed(1)}%`;
   const line = "─".repeat(72);
   console.log(`\n${line}`);
-  console.log(`dashboard.html bundle composition — ${path.relative(root, dashboardPath)}`);
+  console.log(`side-panel.html bundle composition — ${path.relative(root, sidePanelPath)}`);
   console.log(`${totalBytes} bytes (${kib(totalBytes)}) total`);
   console.log(line);
   console.log(`${padding("bytes", 10)}  ${padding("KiB", 9)}  ${padding("share", 7)}  module`);
@@ -268,7 +266,7 @@ const problems = [];
 // Unit tests live next to the modules they cover (`src/**/*.test.ts`). They are
 // never imported by an entrypoint, but fail the build loudly if a future import
 // graph ever drags one into a shipped single-file bundle.
-const testInputs = Object.values(dashboard.metafile?.outputs ?? {})
+const testInputs = Object.values(sidePanel.metafile?.outputs ?? {})
   .flatMap((output) => Object.keys(output.inputs ?? {}))
   .filter((input) => /\.test\.tsx?$/.test(input));
 if (testInputs.length) {
@@ -277,42 +275,41 @@ if (testInputs.length) {
 const warnings = [];
 const externalScript = /<script\b[^>]*\bsrc\s*=\s*["']?https?:\/\//i;
 const externalStyle = /<link\b[^>]*\bhref\s*=\s*["']?https?:\/\//i;
-if (externalScript.test(html)) problems.push("dashboard.html has an external http(s) script tag");
-if (externalStyle.test(html)) problems.push("dashboard.html has an external http(s) stylesheet link");
+if (externalScript.test(html)) problems.push("side-panel.html has an external http(s) script tag");
+if (externalStyle.test(html)) problems.push("side-panel.html has an external http(s) stylesheet link");
 await mkdir(distUi, { recursive: true });
-await rm(legacySidePanelPath, { force: true });
-// The standalone widget pipeline is retired; remove any stale build output so
-// publish never re-ships an obsolete artifact from an older checkout.
-await rm(legacyWidgetPath, { force: true });
+// Remove stale build outputs so publish never ships obsolete artifacts.
+await rm(staleDashboardPath, { force: true });
+await rm(staleWidgetPath, { force: true });
 // The side panel is served from this single artifact; the surface is chosen at
 // runtime from the injected `agent-flow-surface` meta tag.
-await writeFile(dashboardPath, html, "utf8");
+await writeFile(sidePanelPath, html, "utf8");
 
-const dashboardBytes = (await stat(dashboardPath)).size;
+const bundleBytes = (await stat(sidePanelPath)).size;
 
-console.log(`Built dist/ui/dashboard.html: ${dashboardBytes} bytes (${(dashboardBytes / KIB).toFixed(1)} KiB).`);
+console.log(`Built dist/ui/side-panel.html: ${bundleBytes} bytes (${(bundleBytes / KIB).toFixed(1)} KiB).`);
 
 // Soft performance budget: warn, but keep building.
-if (dashboardBytes > PERF_BUDGET_BYTES) {
+if (bundleBytes > PERF_BUDGET_BYTES) {
   warnings.push(
-    `dist/ui/dashboard.html is ${dashboardBytes} bytes (${(dashboardBytes / MIB).toFixed(2)} MiB), ` +
+    `dist/ui/side-panel.html is ${bundleBytes} bytes (${(bundleBytes / MIB).toFixed(2)} MiB), ` +
       `over the ${(PERF_BUDGET_BYTES / MIB).toFixed(2)} MiB performance budget by ` +
-      `${dashboardBytes - PERF_BUDGET_BYTES} bytes. This is a soft target — run ` +
+      `${bundleBytes - PERF_BUDGET_BYTES} bytes. This is a soft target — run ` +
       `\`npm --prefix ui run analyze\` to see what grew.`,
   );
 }
 
 // Hard platform limit: Antigravity refuses `ui://` resources above 10 MiB.
-if (dashboardBytes > PLATFORM_HARD_LIMIT_BYTES) {
+if (bundleBytes > PLATFORM_HARD_LIMIT_BYTES) {
   problems.push(
-    `dist/ui/dashboard.html is ${dashboardBytes} bytes, above the ` +
+    `dist/ui/side-panel.html is ${bundleBytes} bytes, above the ` +
       `${(PLATFORM_HARD_LIMIT_BYTES / MIB).toFixed(1)} MiB (${PLATFORM_HARD_LIMIT_BYTES}-byte) ` +
       `Antigravity ui:// resource limit`,
   );
 }
 
 if (process.argv.includes("--analyze")) {
-  analyzeDashboardBundle();
+  analyzeSidePanelBundle();
 }
 
 if (warnings.length) {
@@ -323,18 +320,18 @@ if (problems.length) {
   for (const problem of problems) console.error(`VALIDATION ERROR: ${problem}`);
   process.exitCode = 1;
 } else {
-  console.log("Dashboard bundle has no external scripts/styles.");
-  if (dashboardBytes > PERF_BUDGET_BYTES) {
+  console.log("Side-panel bundle has no external scripts/styles.");
+  if (bundleBytes > PERF_BUDGET_BYTES) {
     console.log(
-      `dashboard.html is ${dashboardBytes - PERF_BUDGET_BYTES} bytes over the ` +
+      `side-panel.html is ${bundleBytes - PERF_BUDGET_BYTES} bytes over the ` +
         `${(PERF_BUDGET_BYTES / MIB).toFixed(0)} MiB performance budget ` +
-        `but ${PLATFORM_HARD_LIMIT_BYTES - dashboardBytes} bytes under the 10 MiB platform limit.`,
+        `but ${PLATFORM_HARD_LIMIT_BYTES - bundleBytes} bytes under the 10 MiB platform limit.`,
     );
   } else {
     console.log(
-      `dashboard.html is ${PERF_BUDGET_BYTES - dashboardBytes} bytes under the ` +
+      `side-panel.html is ${PERF_BUDGET_BYTES - bundleBytes} bytes under the ` +
         `${(PERF_BUDGET_BYTES / MIB).toFixed(0)} MiB performance budget ` +
-        `(${PLATFORM_HARD_LIMIT_BYTES - dashboardBytes} bytes under the 10 MiB platform limit).`,
+        `(${PLATFORM_HARD_LIMIT_BYTES - bundleBytes} bytes under the 10 MiB platform limit).`,
     );
   }
 }

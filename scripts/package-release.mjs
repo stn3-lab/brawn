@@ -44,7 +44,8 @@ const RUNTIME_DIRS = ["assets", "rules", "skills", "dist"];
 const NOTICE_FILE = "THIRD_PARTY_LICENSES.txt";
 const RUNTIME_ENTRIES = [...RUNTIME_FILES, ...RUNTIME_DIRS];
 
-const RETIRED_UI_ARTIFACTS = new Set(["side-panel.html", "cockpit-widget.js"]);
+const STALE_UI_ARTIFACTS = new Set(["dashboard.html", "cockpit-widget.js"]);
+const STALE_RUNTIME_ARTIFACTS = new Set(["wait-jobs.mjs"]);
 const IGNORED_NAMES = new Set([".DS_Store", "Thumbs.db", ".build-info.json"]);
 const TEST_ARTIFACT = /\.test\.(?:ts|tsx|js|jsx|mjs|cjs)$/;
 const REQUIRED_SOURCE_FILES = [
@@ -55,7 +56,7 @@ const REQUIRED_SOURCE_FILES = [
   "LICENSE",
   "dist/server.mjs",
   "dist/hook-guard.mjs",
-  "dist/ui/dashboard.html",
+  "dist/ui/side-panel.html",
   `dist/${NOTICE_FILE}`,
 ];
 const REQUIRED_ARCHIVE_FILES = [
@@ -67,7 +68,7 @@ const REQUIRED_ARCHIVE_FILES = [
   NOTICE_FILE,
   "dist/server.mjs",
   "dist/hook-guard.mjs",
-  "dist/ui/dashboard.html",
+  "dist/ui/side-panel.html",
 ];
 
 function usage(stream) {
@@ -147,7 +148,8 @@ function shouldCopy(source) {
   const name = path.basename(source);
   if (IGNORED_NAMES.has(name)) return false;
   if (TEST_ARTIFACT.test(name)) return false;
-  if (RETIRED_UI_ARTIFACTS.has(name) && path.basename(path.dirname(source)) === "ui") return false;
+  if (STALE_UI_ARTIFACTS.has(name) && path.basename(path.dirname(source)) === "ui") return false;
+  if (STALE_RUNTIME_ARTIFACTS.has(name) && path.basename(path.dirname(source)) === "dist") return false;
   return true;
 }
 
@@ -382,8 +384,11 @@ function assertArchive(archiveFiles, stagedFiles, label) {
     if (IGNORED_NAMES.has(base) || TEST_ARTIFACT.test(base)) {
       fail(`${label} contains a forbidden entry: ${name}`);
     }
-    if (name.startsWith("dist/ui/") && RETIRED_UI_ARTIFACTS.has(base)) {
-      fail(`${label} contains a retired UI artifact: ${name}`);
+    if (name.startsWith("dist/ui/") && STALE_UI_ARTIFACTS.has(base)) {
+      fail(`${label} contains a stale UI artifact: ${name}`);
+    }
+    if (name.startsWith("dist/") && STALE_RUNTIME_ARTIFACTS.has(base)) {
+      fail(`${label} contains a stale runtime artifact: ${name}`);
     }
   }
   for (const name of REQUIRED_ARCHIVE_FILES) {
@@ -394,7 +399,7 @@ function assertArchive(archiveFiles, stagedFiles, label) {
   }
 
   const serverIds = buildIdIn(archiveFiles.get("dist/server.mjs").toString("utf8"));
-  const uiIds = buildIdIn(archiveFiles.get("dist/ui/dashboard.html").toString("utf8"));
+  const uiIds = buildIdIn(archiveFiles.get("dist/ui/side-panel.html").toString("utf8"));
   if (serverIds.length !== 1 || uiIds.length !== 1 || serverIds[0] !== uiIds[0]) {
     fail(`${label} does not carry one paired backend/UI build_id`);
   }

@@ -34,11 +34,12 @@ const NOTICE_FILE = "THIRD_PARTY_LICENSES.txt";
 const NOTICE_SOURCE = path.join(REPO_ROOT, "dist", NOTICE_FILE);
 
 const IGNORED_NAMES = new Set([".DS_Store", "node_modules", ".git"]);
-// Stale UI artifacts. Both `ui://geminiron/*` URIs read
-// `dist/ui/dashboard.html`; the duplicate side panel and the standalone widget
-// pipeline must never ship.
-const RETIRED_UI_ARTIFACTS = ["side-panel.html", "cockpit-widget.js"];
-const RETIRED_UI_ARTIFACT_SET = new Set(RETIRED_UI_ARTIFACTS);
+// Stale build artifacts must never ship from the source checkout or remain in
+// an installed target.
+const STALE_UI_ARTIFACTS = ["dashboard.html", "cockpit-widget.js"];
+const STALE_UI_ARTIFACT_SET = new Set(STALE_UI_ARTIFACTS);
+const STALE_RUNTIME_FILES = ["dist/wait-jobs.mjs"];
+const STALE_RUNTIME_FILE_SET = new Set(STALE_RUNTIME_FILES.map((file) => path.basename(file)));
 // Build-time handoff only: the runtime reads its compile-time constants, so
 // this file must never reach the published plugin.
 const BUILD_HANDOFF_FILE = ".build-info.json";
@@ -210,19 +211,26 @@ function copyTree(source, destination) {
       return (
         !IGNORED_NAMES.has(name) &&
         name !== BUILD_HANDOFF_FILE &&
-        !RETIRED_UI_ARTIFACT_SET.has(name) &&
+        !STALE_UI_ARTIFACT_SET.has(name) &&
+        !STALE_RUNTIME_FILE_SET.has(name) &&
         !TEST_ARTIFACT.test(name)
       );
     },
   });
 }
 
-/** Remove stale UI artifacts from a plugin root (source checkout or target). */
-function removeRetiredUiArtifacts(root) {
-  for (const artifact of RETIRED_UI_ARTIFACTS) {
+/** Remove stale build artifacts from an installed plugin root. */
+function removeStaleArtifacts(root) {
+  for (const artifact of STALE_UI_ARTIFACTS) {
     const stale = path.join(root, "dist", "ui", artifact);
     if (!fs.existsSync(stale)) continue;
-    console.log(`[publish] Removing retired UI artifact: ${path.relative(root, stale)}`);
+    console.log(`[publish] Removing stale artifact: ${path.relative(root, stale)}`);
+    fs.rmSync(stale, { force: true });
+  }
+  for (const relative of STALE_RUNTIME_FILES) {
+    const stale = path.join(root, relative);
+    if (!fs.existsSync(stale)) continue;
+    console.log(`[publish] Removing stale artifact: ${path.relative(root, stale)}`);
     fs.rmSync(stale, { force: true });
   }
 }
@@ -319,7 +327,7 @@ function syncPayload(target) {
   fs.copyFileSync(NOTICE_SOURCE, path.join(target, NOTICE_FILE));
 
   scrubTestArtifacts(target);
-  removeRetiredUiArtifacts(target);
+  removeStaleArtifacts(target);
 }
 
 function formatBytes(bytes) {
@@ -368,9 +376,9 @@ async function main() {
   const { buildUi, skipTests, targetArg } = parseArgs(process.argv.slice(2));
   const target = resolveTarget(targetArg);
 
-  // Stale UI artifacts are removed before the build so the published payload
-  // never carries them.
-  removeRetiredUiArtifacts(REPO_ROOT);
+  // Stale build artifacts are removed before the build so the published
+  // payload never carries them.
+  removeStaleArtifacts(REPO_ROOT);
 
   if (buildUi) console.log("[publish] --build-ui is now the default; rebuilding the UI bundle and Node entrypoints.");
 

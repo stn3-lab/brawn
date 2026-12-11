@@ -133,8 +133,8 @@ test("resources list and read", async () => {
   const stateDir = tmp();
   const uiDir = tmp();
   try {
-    const htmlPath = path.join(uiDir, "dashboard.html");
-    writeFile(htmlPath, "<html>dashboard bundle</html>");
+    const htmlPath = path.join(uiDir, "side-panel.html");
+    writeFile(htmlPath, "<html>side-panel bundle</html>");
     const srv = new server.MCPServer(new jobs.JobManager(stateDir));
     const listResp = response(await srv.handleRequest({ jsonrpc: "2.0", id: 1, method: "resources/list" }));
     const resource = listResp.result.resources[0];
@@ -158,7 +158,7 @@ test("resources list and read", async () => {
     const contents = response(readResp).result.contents[0];
     assert.equal(
       contents.text,
-      '<meta name="agent-flow-surface" content="side_panel"><html>dashboard bundle</html>',
+      '<meta name="agent-flow-surface" content="side_panel"><html>side-panel bundle</html>',
     );
     assert.equal(contents.mimeType, "text/html;profile=mcp-app");
     assert.deepEqual(contents._meta, { ui: { prefersBorder: false } });
@@ -201,7 +201,7 @@ test("resources read falls back when bundle missing", async () => {
           params: { uri: server.SIDE_PANEL_URI },
         }),
     );
-    assert.match(response(resp).result.contents[0].text, /dashboard UI bundle is not installed/);
+    assert.match(response(resp).result.contents[0].text, /side-panel UI bundle is not installed/);
   } finally {
     cleanup(stateDir);
   }
@@ -211,7 +211,7 @@ test("side panel resource injects surface meta and dashboard override", async ()
   const stateDir = tmp();
   const uiDir = tmp();
   try {
-    const htmlPath = path.join(uiDir, "dashboard.html");
+    const htmlPath = path.join(uiDir, "side-panel.html");
     writeFile(htmlPath, "<html><head><title>x</title></head><body></body></html>");
     const srv = new server.MCPServer(new jobs.JobManager(stateDir));
     await withEnvAsync({ GEMINIRON_DASHBOARD_HTML: htmlPath }, async () => {

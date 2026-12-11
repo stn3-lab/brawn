@@ -1079,12 +1079,10 @@ test("MCP schemas expose every setting plus reset", () => {
   assert.ok(monitorTool.inputSchema.properties.reset);
 });
 
-test("built dashboard bundle stays strictly under the 10 MiB platform limit", () => {
-  // Both UI URIs read this single artifact; a duplicate `side-panel.html` must
-  // not exist.
-  const dashboard = path.join(ROOT, "dist", "ui", "dashboard.html");
-  assert.ok(!fs.existsSync(path.join(ROOT, "dist", "ui", "side-panel.html")));
-  assert.ok(fs.existsSync(dashboard), `missing ${dashboard}; run npm run build:all`);
+test("built side-panel bundle stays strictly under the 10 MiB platform limit", () => {
+  const bundle = path.join(ROOT, "dist", "ui", "side-panel.html");
+  assert.ok(!fs.existsSync(path.join(ROOT, "dist", "ui", "dashboard.html")));
+  assert.ok(fs.existsSync(bundle), `missing ${bundle}; run npm run build:all`);
 
   // Two different ceilings: 1 MiB is our soft performance budget (warn only),
   // 10 MiB is the real Antigravity `ui://` resource hard limit (build fails).
@@ -1092,10 +1090,10 @@ test("built dashboard bundle stays strictly under the 10 MiB platform limit", ()
   const MIB = 1024 * 1024;
   const PLATFORM_HARD_LIMIT_BYTES = 10 * MIB;
   const PERF_BUDGET_BYTES = 1 * MIB;
-  const size = fs.statSync(dashboard).size;
+  const size = fs.statSync(bundle).size;
   assert.ok(
     size < PLATFORM_HARD_LIMIT_BYTES,
-    `${dashboard} is ${size} bytes (must be < ${PLATFORM_HARD_LIMIT_BYTES} bytes / 10 MiB)`,
+    `${bundle} is ${size} bytes (must be < ${PLATFORM_HARD_LIMIT_BYTES} bytes / 10 MiB)`,
   );
 
   // `ui/build.mjs` must keep applying the softer 1 MiB budget as a warning (not
@@ -1105,12 +1103,12 @@ test("built dashboard bundle stays strictly under the 10 MiB platform limit", ()
   assert.match(build, /const PLATFORM_HARD_LIMIT_BYTES = 10 \* MIB;/);
   assert.match(
     build,
-    /if \(dashboardBytes > PERF_BUDGET_BYTES\) \{\s*warnings\.push\(/,
+    /if \(bundleBytes > PERF_BUDGET_BYTES\) \{\s*warnings\.push\(/,
     "the 1 MiB performance budget must stay a soft warning",
   );
   assert.match(
     build,
-    /if \(dashboardBytes > PLATFORM_HARD_LIMIT_BYTES\) \{\s*problems\.push\(/,
+    /if \(bundleBytes > PLATFORM_HARD_LIMIT_BYTES\) \{\s*problems\.push\(/,
     "only the 10 MiB platform limit may fail the build",
   );
 });

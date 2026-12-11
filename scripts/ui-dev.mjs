@@ -2,7 +2,7 @@
 /**
  * Standalone UI Workbench server for GeminIron (`npm run dev:ui` / `npm --prefix ui run dev`).
  *
- * Serves `ui/dev/workbench.html` + `dist/ui/dashboard.html` strictly on 127.0.0.1
+ * Serves `ui/dev/workbench.html` + `dist/ui/side-panel.html` strictly on 127.0.0.1
  * so frontend layout, interactions, and fixtures can be debugged directly in a
  * browser with zero AI session or token cost. Auto-rebuilds `ui/build.mjs`
  * whenever `ui/src` changes.
@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(scriptsDir, "..");
 const uiDir = path.join(rootDir, "ui");
-const distHtmlPath = path.join(rootDir, "dist", "ui", "dashboard.html");
+const distHtmlPath = path.join(rootDir, "dist", "ui", "side-panel.html");
 const MAX_BODY_BYTES = 256 * 1024;
 
 class HttpError extends Error {
