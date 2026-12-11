@@ -1115,9 +1115,9 @@ test("#9 cockpit renders the dual-bar scorecard and Star Map pending capsule", (
   assert.match(topo, /data-pending-act="dismiss"/);
   assert.match(topo, /has-pending/);
 
-  const adapter = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/sidePanelAdapter.ts"), "utf8");
-  assert.match(adapter, /"report_pending"/);
-  assert.match(adapter, /"dismiss_pending"/);
+  const adapter = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/httpAdapter.ts"), "utf8");
+  assert.match(adapter, /"report-pending"/);
+  assert.match(adapter, /"dismiss-pending"/);
   assert.match(adapter, /scope: scope\.scope \?\? "session"/);
 });
 

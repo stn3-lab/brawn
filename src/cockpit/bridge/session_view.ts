@@ -8,10 +8,6 @@ import * as path from "node:path";
 
 import type { JobManager } from "../../jobs/jobs";
 import { normalizeConversationId } from "../../shared/conversation_id";
-import {
-  readPanelActiveSessions,
-  type PanelActiveSession,
-} from "../../shared/panel_session";
 import { safeRealpath } from "../../shared/utils";
 import { asInt, isDict } from "./shared";
 import type { CockpitRecentSession } from "./types";
@@ -95,7 +91,6 @@ export function recentSessionsFor(
   jobCounts: ReadonlyMap<string, number>,
   options: {
     allProjects?: boolean;
-    panelState?: ReturnType<typeof readPanelActiveSessions> | null;
     jobManager?: JobManager | null;
   } = {},
 ): CockpitRecentSession[] {
@@ -139,26 +134,6 @@ export function recentSessionsFor(
         (entry.project_root ? path.basename(entry.project_root) || null : null),
       job_count: jobCounts.get(entry.conversation_id) ?? 0,
     });
-  }
-
-  const panelState = options.panelState;
-  if (panelState) {
-    const panelEntries: PanelActiveSession[] = [
-      ...Object.values(panelState.by_project ?? {}),
-      ...(panelState.latest ? [panelState.latest] : []),
-    ];
-    for (const entry of panelEntries) {
-      add({
-        conversation_id: entry.conversation_id,
-        title: null,
-        updated_at: entry.updated_at,
-        project_root: entry.project_root,
-        project_name: entry.project_root
-          ? path.basename(entry.project_root) || null
-          : null,
-        job_count: jobCounts.get(entry.conversation_id) ?? 0,
-      });
-    }
   }
 
   const jobManager = options.jobManager;

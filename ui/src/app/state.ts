@@ -3,7 +3,7 @@
  * transient banner copy and the flow-graph projection used by the stage.
  */
 
-import type { AppSurface, DashboardToolName, MountedNode, NodeMetric, ViewSnapshot } from "./shell";
+import type { AppSurface, MountedNode, NodeMetric, ViewSnapshot } from "./shell";
 import { readInitialSurface } from "./normalize";
 import { deriveBatchTitle } from "./normalizeDashboard";
 import { requestRefresh } from "./shell";
@@ -11,16 +11,16 @@ import type { CockpitState } from "../cockpit/cockpitContract";
 import type { FlowEdge, FlowNode, FlowRouter } from "../flow";
 import type { ActiveProject, BatchInfo, BatchScope, DashboardState, Job, ProjectInfo } from "../model";
 import type { InspectorTab } from "../sidePanel";
-import type { McpUiHostCapabilities } from "@modelcontextprotocol/ext-apps";
 import { resetTransientUiSelection } from "../cockpit/sessionState";
-import { SidePanelCockpitAdapter } from "../cockpit/sidePanelAdapter";
+import type { HttpCockpitAdapter } from "../cockpit/httpAdapter";
+import type { UiCapabilities } from "../cockpit/httpClient";
 import { buildFlowGraph } from "../flow";
 import { statusKind } from "../labels";
 import { SidePanel } from "../sidePanel";
 
 export const state = {
   dashboard: null as DashboardState | null,
-  hostCapabilities: undefined as McpUiHostCapabilities | undefined,
+  hostCapabilities: undefined as UiCapabilities | undefined,
   surface: readInitialSurface() as AppSurface,
   sideTab: "overview" as InspectorTab,
   /** Side Panel drill-down: false renders the batch overview, true the job detail. */
@@ -34,22 +34,10 @@ export const state = {
   batchPinned: false,
   projectPinned: false,
   selectedJobId: "",
-  /**
-   * Conversation this panel is showing. Empty means the manual `+` panel is
-   * unbound and is waiting for a session in this window to open it.
-   */
+  /** Conversation this panel is showing; empty while the picker is unbound. */
   activeConversationId: "",
-  /** Newest `open_side_panel` sequence applied from this window's backend. */
-  seenPanelOpenSeq: 0,
-  /** Newest panel-open record observed, used to retire stale triggers. */
-  latestPanelOpen: null as { conversationId: string; projectRoot: string; seq: number } | null,
   /** Monotonic user/host selection generation used to discard stale fetches. */
   sessionGeneration: 0,
-  /**
-   * Selection generation captured when `ontoolinput` fired. A late tool result
-   * must not overwrite a newer manual selection.
-   */
-  pendingOpenGeneration: null as number | null,
   /** Project root that belongs to the current selection (not the live display). */
   sessionProjectRoot: "",
   /** Last conversation the backend actually resolved. */
@@ -59,7 +47,6 @@ export const state = {
   pendingDashboardOptions: null as { manual: boolean; force: boolean } | null,
   dashboardSeq: 0,
   cockpitState: null as CockpitState | null,
-  pollTool: "app_job_action_refresh" as DashboardToolName,
   pollTimer: undefined as number | undefined,
   cockpitPollTimer: undefined as number | undefined,
   connected: false,
@@ -129,7 +116,7 @@ export function selectedJob(): Job | null {
   // than dropping the Side Panel inspector.
   const detail = state.dashboard?.selectedJobDetail;
   if (detail && detail.id === state.selectedJobId) return detail;
-  // A focused batch may hide the previously selected job; fall back to the visible set.
+  // A focused batch may hide the prior selected job; fall back to the visible set.
   return visibleJobs().find((job) => job.id === state.selectedJobId) ?? null;
 }
 
@@ -184,7 +171,7 @@ export function applyActiveProject(
   const previousRoot = state.activeProject.projectRoot;
   const changed = next.projectRoot !== previousRoot;
   state.activeProject = next;
-  // The first dashboard read only fills in the previously unknown project; it
+  // The first dashboard read only fills in the prior unknown project; it
   // must not discard a session binding that arrived before it. An exact session
   // binding survives a project switch: the conversation owns its project.
   if (changed && previousRoot && options.preserveConversation !== true) {
@@ -230,13 +217,11 @@ export function setNotice(text: string, kind: "info" | "success" | "danger" = "i
 export const ui = {
   flowRouter: null as FlowRouter | null,
   sidePanel: null as SidePanel | null,
-  sidePanelCockpit: null as SidePanelCockpitAdapter | null,
+  sidePanelCockpit: null as HttpCockpitAdapter | null,
   renderedSurface: null as AppSurface | null,
   previousView: null as ViewSnapshot | null,
   mountedNodes: new Map<string, MountedNode>(),
   topologyKey: "",
   drawerJobId: "",
   bannerHtml: "",
-  sizeObserver: null as ResizeObserver | null,
-  sizeFrame: 0,
 };

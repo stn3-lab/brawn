@@ -1,0 +1,402 @@
+/**
+ * Browser transport for the Daemon HTTP + SSE API.
+ *
+ * Two hosting modes share one contract:
+ *
+ * - `sidecar`: Antigravity injects `/preload.js`, which defines
+ *   `window.sidecar`. REST calls go through `window.sidecar.fetch` (the SDK
+ *   attaches `X-Sidecar-Token`) and host-only actions use the sidecar API.
+ * - `standalone`: a normal browser tab authenticates with the HttpOnly
+ *   `geminiron_session` cookie, so plain same-origin `fetch` is enough.
+ *
+ * `EventSource` always authenticates through that cookie. The session
+ * bootstrap is posted before the stream opens, so no token ever appears in a
+ * URL.
+ */
+
+export type UiMode = "sidecar" | "standalone";
+
+export interface UiCapabilities {
+  message: boolean;
+  serverTools: boolean;
+  updateModelContext: boolean;
+}
+
+export interface SidecarApi {
+  fetch: typeof fetch;
+  conversationId?: string | null;
+  onWorkspaceChange?: (handler: (uris: string[]) => void) => (() => void) | void;
+  agent?: {
+    sendMessage?: (message: string, conversationId?: string | null) => unknown;
+  };
+  ui?: {
+    toggleAuxPane?: (request: Record<string, unknown>) => unknown;
+    setTabTitle?: (title: string) => unknown;
+  };
+}
+
+declare global {
+  interface Window {
+    sidecar?: SidecarApi;
+  }
+}
+
+export interface DaemonEvent {
+  id: number;
+  type: string;
+  timestamp: string;
+  conversation_id?: string;
+  project_root?: string;
+  data: unknown;
+}
+
+export interface EventStreamHandlers {
+  onEvent: (event: DaemonEvent) => void;
+  onOpen?: () => void;
+  onError?: () => void;
+}
+
+export interface EventStream {
+  close: () => void;
+  key: string;
+}
+
+export interface EventFilter {
+  conversationId?: string | null;
+  projectRoot?: string | null;
+}
+
+export interface TelemetryRequest {
+  action: string;
+  conversation_id?: string | null;
+  project_root?: string | null;
+  limit?: number;
+  before_step?: number;
+  step_index?: number;
+  job_id?: string;
+}
+
+/**
+ * Data channel consumed by the Trajectory and Statistics tabs. The views stay
+ * transport-agnostic; this contract is the only seam they need.
+ */
+export interface TelemetrySource {
+  readonly available: boolean;
+  trajectory(request: TelemetryRequest): Promise<unknown>;
+  trajectoryStep(request: TelemetryRequest): Promise<unknown>;
+  trajectoryExecutor(request: TelemetryRequest): Promise<unknown>;
+  stats(request: TelemetryRequest): Promise<unknown>;
+}
+
+export interface SendInstructionResult {
+  delivered: boolean;
+  copied: boolean;
+}
+
+export interface HttpDaemonClientOptions {
+  fetchImpl?: typeof fetch;
+  sidecar?: SidecarApi | null;
+}
+
+type Json = Record<string, unknown>;
+
+const STATE_PATH = "/api/state/cockpit";
+
+function asSidecar(): SidecarApi | null {
+  if (typeof window === "undefined") return null;
+  const candidate = window.sidecar;
+  return candidate && typeof candidate.fetch === "function" ? candidate : null;
+}
+
+function queryString(params: Record<string, unknown>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    search.set(key, String(value));
+  }
+  const encoded = search.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Copy text without a host bridge; resolves false when the browser refuses. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to the textarea selection path.
+  }
+  if (typeof document === "undefined") return false;
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.setAttribute("readonly", "");
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.append(area);
+    area.select();
+    const copied = document.execCommand("copy");
+    area.remove();
+    return copied;
+  } catch {
+    return false;
+  }
+}
+
+export class HttpDaemonClient implements TelemetrySource {
+  readonly mode: UiMode;
+  readonly capabilities: UiCapabilities;
+  private readonly sidecar: SidecarApi | null;
+  private readonly fetchImpl: typeof fetch;
+  private workspaceUnsubscribe: (() => void) | null = null;
+  private workspaceHandlers = new Set<() => void>();
+  private conversation = "";
+  private ready = false;
+
+  constructor(options: HttpDaemonClientOptions = {}) {
+    this.sidecar = options.sidecar === undefined ? asSidecar() : options.sidecar;
+    this.mode = this.sidecar ? "sidecar" : "standalone";
+    this.fetchImpl = options.fetchImpl ?? (typeof fetch === "function" ? fetch.bind(globalThis) : fetch);
+    this.capabilities = {
+      serverTools: true,
+      // The instruction action always has a fallback: copy the prompt.
+      message: true,
+      updateModelContext: this.mode === "sidecar",
+    };
+  }
+
+  get available(): boolean {
+    return this.ready;
+  }
+
+  get conversationId(): string {
+    const live = this.sidecar?.conversationId;
+    if (typeof live === "string" && live.trim()) this.conversation = live.trim();
+    return this.conversation;
+  }
+
+  setConversation(conversationId: string | null | undefined): void {
+    this.conversation = typeof conversationId === "string" ? conversationId.trim() : "";
+  }
+
+  /** Establish the HttpOnly session cookie before opening the SSE stream. */
+  async connect(): Promise<void> {
+    const response = await this.request("/api/auth/session", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    if (!response.ok) {
+      throw new Error(`session bootstrap failed (${response.status})`);
+    }
+    this.ready = true;
+  }
+
+  onWorkspaceChange(handler: () => void): void {
+    this.workspaceHandlers.add(handler);
+    if (this.workspaceUnsubscribe || !this.sidecar?.onWorkspaceChange) return;
+    try {
+      const unsubscribe = this.sidecar.onWorkspaceChange(() => {
+        // The host owns the active conversation: re-read it instead of
+        // interpreting workspace URIs as conversation ids.
+        const live = this.sidecar?.conversationId;
+        if (typeof live === "string" && live.trim()) {
+          this.conversation = live.trim();
+        }
+        for (const callback of [...this.workspaceHandlers]) {
+          try {
+            callback();
+          } catch {
+            // One listener must not break the others.
+          }
+        }
+      });
+      if (typeof unsubscribe === "function") this.workspaceUnsubscribe = unsubscribe;
+    } catch {
+      // A host without workspace events still reconciles on a slow timer.
+    }
+  }
+
+  offWorkspaceChange(handler: () => void): void {
+    this.workspaceHandlers.delete(handler);
+  }
+
+  disconnect(): void {
+    this.workspaceUnsubscribe?.();
+    this.workspaceUnsubscribe = null;
+    this.workspaceHandlers.clear();
+    this.ready = false;
+  }
+
+  private request(path: string, init: RequestInit = {}): Promise<Response> {
+    if (this.sidecar) return this.sidecar.fetch(path, init) as Promise<Response>;
+    return this.fetchImpl(path, { credentials: "same-origin", ...init });
+  }
+
+  async json<T = Json>(path: string, init: RequestInit = {}): Promise<T> {
+    const response = await this.request(path, init);
+    if (!response.ok) {
+      let detail = "";
+      try {
+        detail = await response.text();
+      } catch {
+        detail = "";
+      }
+      throw new Error(detail.trim() || `request failed (${response.status})`);
+    }
+    return (await response.json()) as T;
+  }
+
+  post<T = Json>(path: string, body: unknown = {}): Promise<T> {
+    return this.json<T>(path, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body ?? {}),
+    });
+  }
+
+  state(args: Record<string, unknown> = {}): Promise<Json> {
+    return this.json<Json>(`${STATE_PATH}${queryString(args)}`);
+  }
+
+  taskAction(action: string, jobId: string, body: Json = {}): Promise<Json> {
+    const path =
+      action === "merge_worktree"
+        ? "merge"
+        : action === "cleanup_worktree"
+          ? "cleanup"
+          : action;
+    return this.post<Json>(`/api/tasks/${encodeURIComponent(jobId)}/${path}`, body);
+  }
+
+  taskDetails(jobId: string, query: Record<string, unknown> = {}): Promise<Json> {
+    return this.json<Json>(
+      `/api/tasks/${encodeURIComponent(jobId)}/details${queryString(query)}`,
+    );
+  }
+
+  async taskActionList(action: string, body: Json = {}): Promise<Json> {
+    return this.post<Json>(`/api/actions/${action}`, body);
+  }
+
+  settings(patch: Json): Promise<Json> {
+    return this.post<Json>("/api/settings", { settings: patch });
+  }
+
+  resetSettings(): Promise<Json> {
+    return this.post<Json>("/api/settings", { reset: true });
+  }
+
+  /** Subscribe to the scoped Daemon stream; cookies authenticate the stream. */
+  subscribeEvents(filter: EventFilter, handlers: EventStreamHandlers): EventStream {
+    const key = `${filter.conversationId ?? ""}|${filter.projectRoot ?? ""}`;
+    if (typeof EventSource === "undefined") {
+      return { close: () => undefined, key };
+    }
+    const source = new EventSource(
+      `/api/events${queryString({
+        conversation_id: filter.conversationId,
+        project_root: filter.projectRoot,
+      })}`,
+    );
+    const dispatch = (event: MessageEvent): void => {
+      try {
+        const parsed = JSON.parse(String(event.data)) as DaemonEvent;
+        handlers.onEvent(parsed);
+      } catch {
+        // A malformed frame must not tear the stream down.
+      }
+    };
+    for (const type of ["task", "pending", "brain", "settings", "snapshot"]) {
+      source.addEventListener(type, dispatch as EventListener);
+    }
+    source.onopen = () => handlers.onOpen?.();
+    source.onerror = () => handlers.onError?.();
+    return {
+      key,
+      close: () => source.close(),
+    };
+  }
+
+  /** Host-only instruction: send in the sidecar, copy in a browser. */
+  async sendInstruction(text: string): Promise<SendInstructionResult> {
+    const agent = this.sidecar?.agent;
+    if (agent?.sendMessage) {
+      try {
+        await Promise.resolve(agent.sendMessage(text, this.conversationId || null));
+        return { delivered: true, copied: false };
+      } catch {
+        // Fall through to the copy fallback.
+      }
+    }
+    const copied = await copyText(text);
+    return { delivered: false, copied };
+  }
+
+  async toggleAuxPane(request: Record<string, unknown>): Promise<boolean> {
+    const toggle = this.sidecar?.ui?.toggleAuxPane;
+    if (!toggle) return false;
+    try {
+      await Promise.resolve(toggle(request));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async setTabTitle(title: string): Promise<void> {
+    const setter = this.sidecar?.ui?.setTabTitle;
+    if (!setter) return;
+    try {
+      await Promise.resolve(setter(title));
+    } catch {
+      // Tab decoration is cosmetic.
+    }
+  }
+
+  async trajectory(request: TelemetryRequest): Promise<unknown> {
+    return this.json(
+      `/api/trajectory${queryString({
+        conversation_id: request.conversation_id,
+        project_root: request.project_root,
+        limit: request.limit,
+        before_step: request.before_step,
+      })}`,
+    );
+  }
+
+  trajectoryStep(request: TelemetryRequest): Promise<unknown> {
+    return this.json(
+      `/api/trajectory/step${queryString({
+        conversation_id: request.conversation_id,
+        step_index: request.step_index,
+      })}`,
+    );
+  }
+
+  trajectoryExecutor(request: TelemetryRequest): Promise<unknown> {
+    return this.json(
+      `/api/trajectory/executor${queryString({ job_id: request.job_id })}`,
+    );
+  }
+
+  async stats(request: TelemetryRequest): Promise<unknown> {
+    const stats = await this.json<Json>(
+      `/api/stats${queryString({
+        conversation_id: request.conversation_id,
+        project_root: request.project_root,
+      })}`,
+    );
+    return { stats };
+  }
+}
+
+export function describeTransportError(error: unknown): string {
+  return errorMessage(error);
+}

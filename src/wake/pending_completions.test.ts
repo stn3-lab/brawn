@@ -297,24 +297,6 @@ test("resume_task auto-confirms the pending entry even when resume then rejects"
   }
 });
 
-test("adding a pending completion notifies the sidebar-title lifecycle", async () => {
-  const stateDir = tmp();
-  try {
-    const sidebar = await import("../cockpit/sidebar_title");
-    addPendingCompletion(stateDir, item({ batch_id: "batch-1" }));
-    // No running/attention jobs on disk, so the resolver's third state applies.
-    assert.equal(
-      sidebar.computeDesiredSidebarPrefix([], {
-        stateDir,
-        conversationId: CONV,
-        now: NOW,
-      }),
-      "🔔 ",
-    );
-  } finally {
-    cleanup(stateDir);
-  }
-});
 
 (() => {
 type Dict = Record<string, any>;
@@ -582,13 +564,13 @@ test("M4 pending inbox lock serializes across processes and reclaims stale locks
 
 test("M5/M6 side panel pending actions use one pending_ids request and surface failures", () => {
   const adapter = fs.readFileSync(
-    path.join(process.cwd(), "ui/src/cockpit/sidePanelAdapter.ts"),
+    path.join(process.cwd(), "ui/src/cockpit/httpAdapter.ts"),
     "utf8",
   );
-  assert.match(adapter, /args\.pending_ids/);
-  assert.match(adapter, /payload\.ok === false/);
+  assert.match(adapter, /body\.pending_ids/);
+  assert.match(adapter, /result\.ok === false/);
   assert.doesNotMatch(adapter, /for \(const id of targets\)/);
-  assert.doesNotMatch(adapter, /args\.pending_id = id/);
+  assert.match(adapter, /taskActionList\(action, body\)/);
 
   const topo = fs.readFileSync(
     path.join(process.cwd(), "ui/src/cockpit/miniTopo.ts"),

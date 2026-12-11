@@ -13,7 +13,6 @@
 //
 // All failures are silent: the detector must never break a cockpit poll.
 
-import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -546,82 +545,6 @@ export async function queryConversationRunState(
   return result;
 }
 
-export const SYNC_RPC_SCRIPT = `
-const http = require("node:http");
-const https = require("node:https");
-const fs = require("node:fs");
-let input = "";
-try { input = fs.readFileSync(0, "utf8"); } catch { process.exit(0); }
-let request;
-try { request = JSON.parse(input); } catch { process.exit(0); }
-const body = JSON.stringify({ conversationId: request.conversationId });
-const target = new URL(request.url);
-const host = target.hostname.split("[").join("").split("]").join("").toLowerCase();
-const loopback = host === "127.0.0.1" || host === "::1" || host === "localhost";
-const tls = target.protocol === "https:" && loopback ? { rejectUnauthorized: false } : {};
-const transport = target.protocol === "https:" ? https : http;
-const req = transport.request(target, {
-  ...tls,
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-    "Connect-Protocol-Version": "1",
-    "x-antigravity-csrf-token": request.token,
-    "Content-Length": Buffer.byteLength(body),
-  },
-  timeout: request.timeoutMs || 400,
-}, (res) => {
-  let raw = "";
-  res.setEncoding("utf8");
-  res.on("data", (chunk) => { raw += chunk; });
-  res.on("end", () => {
-    if (res.statusCode < 200 || res.statusCode >= 300) process.exit(0);
-    try {
-      const parsed = JSON.parse(raw);
-      const state = parsed && parsed.state;
-      const runState = (state && state.runState) || (parsed && parsed.runState);
-      process.stdout.write(JSON.stringify({ runState: runState || null }));
-    } catch {}
-  });
-});
-req.on("timeout", () => { try { req.destroy(); } catch {} });
-req.on("error", () => {});
-req.end(body);
-`;
-
-function syncRpcProbe(
-  conversationId: string,
-  config: { url: string; token: string; key: string },
-): boolean | null {
-  const nowMs = Date.now();
-  const cached = cachedRpc(`${config.key}|${conversationId}`, nowMs);
-  if (cached !== undefined) {
-    return cached;
-  }
-  let value: boolean | null = null;
-  try {
-    const result = spawnSync(process.execPath, ["-e", SYNC_RPC_SCRIPT], {
-      input: JSON.stringify({
-        url: config.url,
-        token: config.token,
-        conversationId,
-        timeoutMs: BRAIN_RPC_TIMEOUT_MS,
-      }),
-      encoding: "utf8",
-      timeout: BRAIN_RPC_TIMEOUT_MS + 200,
-      maxBuffer: 64 * 1024,
-      windowsHide: true,
-    });
-    if (result.status === 0 && result.stdout) {
-      value = runStateFromPayload(JSON.parse(result.stdout));
-    }
-  } catch {
-    value = null;
-  }
-  cacheRpc(`${config.key}|${conversationId}`, value, Date.now());
-  return value;
-}
-
 function hookVerdict(
   stateDir: string | null,
   conversationId: string,
@@ -806,33 +729,15 @@ export async function detectBrainActivity(
 }
 
 /**
- * Synchronous detector for the cockpit's sync payload builder.
+ * Synchronous payload helper for the cockpit builder.
  *
- * It reuses the async RPC cache when fresh. When the LS environment is present
- * but no cached verdict exists it performs a bounded child-process probe, so
- * the sync side panel still receives the authoritative run state. If that is
- * unavailable, hook + transcript fallbacks always run locally.
+ * It never performs I/O: the Daemon supplies the authoritative verdict from
+ * `AgyHostAdapter.getBrainState()`, and hook/transcript freshness remains the
+ * non-blocking local fallback.
  */
 export function detectBrainActivitySync(
   options: BrainActivityOptions = {},
 ): BrainActivityResult {
   const now = nowSec(options);
-  const conversationId = asString(
-    options.conversationId ?? options.conversation_id,
-  );
-  const env = options.env ?? process.env;
-  let rpcResult: boolean | null = null;
-  if (options.rpcResult !== undefined) {
-    rpcResult = options.rpcResult;
-  } else if (conversationId) {
-    const config = rpcConfig(env, conversationId, options);
-    if (config) {
-      try {
-        rpcResult = syncRpcProbe(conversationId, config);
-      } catch {
-        rpcResult = null;
-      }
-    }
-  }
-  return detectFromSyncSources(options, rpcResult, now);
+  return detectFromSyncSources(options, options.rpcResult ?? null, now);
 }

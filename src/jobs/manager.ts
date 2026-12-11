@@ -23,7 +23,6 @@ import {
   updateUnifiedSettings,
   type UnifiedSettings,
 } from "../shared/settings";
-import { syncAllSidebarTitles } from "../cockpit/sidebar_title";
 import {
   PRIVATE_DIR_MODE,
   applyPrivateDirMode,
@@ -32,18 +31,11 @@ import {
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
 import { antigravityDataDir } from "../wake/wake_anchor";
 import {
-  inferBindingScopeKey,
   readConversationBinding,
-  readDispatchOrigin,
   resolveBindingScope,
 } from "../wake/conversation_binding";
-import { inspectPresenceLock, listHubs, type LsIdentity } from "../wake/ls_hub";
-import {
-  freshestHumanPanelForScope,
-  isKnownWindowScopeKey,
-  readPanelActiveSessions,
-  scopeKeyPid,
-} from "../shared/panel_session";
+import { inspectPresenceLock, type LsIdentity } from "../wake/ls_hub";
+import { isKnownWindowScopeKey, scopeKeyPid } from "../wake/scope";
 import { normalizeConversationId } from "../shared/conversation_id";
 import {
   VALID_DELEGATION_GRANULARITIES,
@@ -146,20 +138,6 @@ export class JobManager implements JobManagerHost {
   readonly finalizing = new Set<string>();
   /** meta.json parsed values keyed by path, invalidated by (size, mtime). */
   readonly metaCache = new Map<string, MetaCacheEntry>();
-  /**
-   * The conversation that most recently opened this window's side panel.
-   *
-   * Each Antigravity/VS Code window owns a dedicated geminiron MCP process, so
-   * this in-memory record is physically isolated per window: no disk anchor,
-   * cross-window locking, or TTL provenance loss.
-   */
-  activePanelOpen: {
-    conversationId: string;
-    projectRoot: string | null;
-    seq: number;
-  } | null = null;
-  /** Monotonic per-process panel-open sequence, echoed to the side panel. */
-  panelOpenSeq = 0;
   cockpitStateBuilder: ((options: Dict) => Dict) | null = null;
   private lastRetentionSweepAt = 0;
   private retentionSweepTimer: NodeJS.Timeout | null = null;
@@ -223,11 +201,8 @@ export class JobManager implements JobManagerHost {
    *
    * Antigravity's MCP transport does not tell the server which conversation a
    * `tools/call` came from. Precedence is deliberately fresh-first:
-   *   1. the short-lived per-scope `dispatch_origin.json` written by the
-   *      PreToolUse hook milliseconds before the call,
-   *   2. this window's freshest scoped binding / human-prompt panel entry
-   *      (within the wake-delivery TTL),
-   *   3. the startup `ANTIGRAVITY_CONVERSATION_ID` only when no fresh scoped
+   *   1. this window's freshest scoped binding (within the wake-delivery TTL),
+   *   2. the startup `ANTIGRAVITY_CONVERSATION_ID` only when no fresh scoped
    *      signal exists at all.
    *
    * The static startup env value must never outrank a live same-window chat:
@@ -235,14 +210,6 @@ export class JobManager implements JobManagerHost {
    */
   currentConversationId(): string | null {
     const windowScope = this.windowScope();
-    const origin = readDispatchOrigin(this.stateDir, {
-      scopeKey: windowScope.known ? windowScope.scopeKey : null,
-      ownerPpid: process.ppid,
-      now: this.clock(),
-    });
-    if (origin && this.trustedHookOrigin(origin.conversation_id)) {
-      return origin.conversation_id;
-    }
     const scoped = this.freshestScopedWindowConversation();
     if (scoped) {
       // A stale binding from an abandoned session must not receive wake-ups.
@@ -271,45 +238,9 @@ export class JobManager implements JobManagerHost {
   }
 
   /**
-   * Freshest human-prompt panel entry for this exact window scope.
-   *
-   * No wake TTL is applied: job provenance wants the window's current session
-   * even after hours of inactivity. Only genuine human prompts count, so a
-   * background open anchor can never claim a dispatch origin.
-   */
-  private freshestScopedPanelConversation(): {
-    conversationId: string;
-    updatedAt: number;
-    projectRoot: string | null;
-  } | null {
-    const windowScope = this.windowScope();
-    if (!windowScope.known) return null;
-    try {
-      const panel = freshestHumanPanelForScope(
-        readPanelActiveSessions(this.stateDir),
-        windowScope.scopeKey,
-        {
-          ownerPpid: process.ppid,
-          positiveOwnership: (conversationId) =>
-            this.conversationPositivelyOwnedByThisWindow(conversationId),
-        },
-      );
-      if (!panel || !UUID_RE.test(panel.conversation_id)) return null;
-      return {
-        conversationId: panel.conversation_id,
-        updatedAt: Number.isFinite(panel.updated_at) ? panel.updated_at : 0,
-        projectRoot: panel.project_root ?? null,
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  /**
    * Freshest scoped conversation for this window, ignoring the 2h wake TTL.
    *
-   * Compares `active_conversation.by_scope[scopeKey]` with the human-prompt
-   * `panel_active_session.by_scope[scopeKey]` entry. Used for job provenance
+   * Reads `active_conversation.by_scope[scopeKey]`. Used for job provenance
    * (an idle-but-live session must still be tagged) and as the first candidate
    * for `boundConversationBinding`.
    */
@@ -337,8 +268,6 @@ export class JobManager implements JobManagerHost {
     } catch {
       // A missing/corrupt binding is normal; the panel tracker may still know.
     }
-    const panel = this.freshestScopedPanelConversation();
-    if (panel) candidates.push(panel);
     if (candidates.length === 0) return null;
     return candidates.reduce((best, entry) =>
       entry.updatedAt > best.updatedAt ? entry : best,
@@ -350,10 +279,8 @@ export class JobManager implements JobManagerHost {
    *
    * Priority is explicit and deterministic:
    *   1. the `conversation_id` tool argument (or `_meta` from this exact call),
-   *   2. the fresh per-scope hook dispatch origin (~30s),
-   *   3. this window's in-memory `activePanelOpen` (the last panel it opened),
-   *   4. the freshest scoped window conversation, ignoring the wake TTL,
-   *   5. startup `ANTIGRAVITY_CONVERSATION_ID` only when nothing else exists.
+   *   2. the freshest scoped window conversation, ignoring the wake TTL,
+   *   3. startup `ANTIGRAVITY_CONVERSATION_ID` only when nothing else exists.
    */
   resolveDispatchOriginConversationId(
     explicitConversationId?: string | null,
@@ -364,23 +291,6 @@ export class JobManager implements JobManagerHost {
     const perCall = normalizeConversationId(perCallConversationId);
     if (perCall && this.conversationOwnedByThisWindow(perCall)) {
       return perCall;
-    }
-    // A fresh hook origin is written milliseconds before the call and always
-    // outranks a stale in-memory panel open from an earlier conversation.
-    const windowScope = this.windowScope();
-    const origin = readDispatchOrigin(this.stateDir, {
-      scopeKey: windowScope.known ? windowScope.scopeKey : null,
-      ownerPpid: process.ppid,
-      now: this.clock(),
-    });
-    if (origin && this.trustedHookOrigin(origin.conversation_id)) {
-      return origin.conversation_id;
-    }
-    if (
-      this.activePanelOpen?.conversationId &&
-      this.trustedHookOrigin(this.activePanelOpen.conversationId)
-    ) {
-      return this.activePanelOpen.conversationId;
     }
     const scoped = this.freshestScopedWindowConversation();
     if (scoped) return scoped.conversationId;
@@ -393,34 +303,6 @@ export class JobManager implements JobManagerHost {
       return direct;
     }
     return null;
-  }
-
-  /** Record this window's explicit side-panel open, bumping its sequence. */
-  recordActivePanelOpen(
-    conversationId: string | null | undefined,
-    projectRoot: string | null | undefined,
-  ): { conversationId: string; projectRoot: string | null; seq: number } | null {
-    const id = normalizeConversationId(conversationId);
-    if (!id) return null;
-    this.panelOpenSeq += 1;
-    this.activePanelOpen = {
-      conversationId: id,
-      projectRoot:
-        typeof projectRoot === "string" && projectRoot.trim()
-          ? projectRoot.trim()
-          : null,
-      seq: this.panelOpenSeq,
-    };
-    return this.activePanelOpen;
-  }
-
-  /** Current in-memory panel open record (never persisted). */
-  panelOpenState(): {
-    conversationId: string;
-    projectRoot: string | null;
-    seq: number;
-  } | null {
-    return this.activePanelOpen;
   }
 
   /**
@@ -447,7 +329,6 @@ export class JobManager implements JobManagerHost {
       });
       const binding = readConversationBinding(this.conversationBindingPath, {
         scopeKey: identity.scopeKey,
-        ownerPpid: process.ppid,
         positiveOwner: (conversationId) =>
           this.conversationPositivelyOwnedByThisWindow(conversationId),
       });
@@ -529,19 +410,10 @@ export class JobManager implements JobManagerHost {
    * fall back to inference from its own host conversation / parent pid; a
    * project root is never allowed to select another window's scope.
    */
-  lsScopeKey(projectRootOverride?: string | null): string {
+  lsScopeKey(): string {
     const windowScope = this.windowScope();
     if (windowScope.known) return windowScope.scopeKey;
-    const override =
-      typeof projectRootOverride === "string" && projectRootOverride.trim()
-        ? projectRootOverride.trim()
-        : null;
-    const inferred = inferBindingScopeKey(this.conversationBindingPath, {
-      conversationId: this.hostConversationId,
-      projectRoot: override ?? this.currentProjectRoot(),
-      ownerPpid: process.ppid,
-    });
-    return inferred ?? windowScope.scopeKey;
+    return windowScope.scopeKey;
   }
 
   /**
@@ -578,33 +450,6 @@ export class JobManager implements JobManagerHost {
   }
 
   /**
-   * Trust a fresh hook origin for dispatch/wake routing.
-   *
-   * A positively-owned lock is always trusted; a Windows `advisory` lock is
-   * trusted only when exactly one live hub exists, because a single hub cannot
-   * be ambiguous across windows. Multi-hub advisory remains fail-closed.
-   */
-  private trustedHookOrigin(conversationId: string | null | undefined): boolean {
-    if (this.conversationOwnedByThisWindow(conversationId)) return true;
-    const id = typeof conversationId === "string" ? conversationId.trim() : "";
-    if (!id) return false;
-    const windowScope = this.windowScope();
-    if (!windowScope.known) return false;
-    try {
-      const lock = this.presenceLockInspector
-        ? this.presenceLockInspector(id)
-        : inspectPresenceLock(id, { agyDataDir: this.appDataDir });
-      if (lock.state !== "advisory") return false;
-      const hubs = listHubs({
-        daemonDir: path.join(this.appDataDir, "daemon"),
-      });
-      return hubs.length === 1;
-    } catch {
-      return false;
-    }
-  }
-
-  /**
    * Positive presence-lock proof for a known window scope.
    *
    * Unlike `conversationOwnedByThisWindow` this never fails open: absent,
@@ -630,36 +475,11 @@ export class JobManager implements JobManagerHost {
 
   /** Read this window's scoped binding (never another window's). */
   private readWindowBinding(): ReturnType<typeof readConversationBinding> {
-    const projectRoot = this.currentProjectRoot();
-    const scopeKey = this.lsScopeKey();
-    const exactScope = this.windowScope().known;
-    let binding = readConversationBinding(this.conversationBindingPath, {
-      scopeKey,
-      // The exact LS scope already identifies this window. A window that
-      // switches projects keeps the same scope, so a startup project hint must
-      // not hide its newer conversation.
-      projectRoot: exactScope ? null : projectRoot,
-      ownerPpid: process.ppid,
+    return readConversationBinding(this.conversationBindingPath, {
+      scopeKey: this.lsScopeKey(),
       positiveOwner: (conversationId) =>
         this.conversationPositivelyOwnedByThisWindow(conversationId),
     });
-    if (!binding) {
-      const inferred = inferBindingScopeKey(this.conversationBindingPath, {
-        conversationId: this.hostConversationId,
-        projectRoot,
-        ownerPpid: process.ppid,
-      });
-      if (inferred && inferred !== scopeKey) {
-        binding = readConversationBinding(this.conversationBindingPath, {
-          scopeKey: inferred,
-          projectRoot,
-          ownerPpid: process.ppid,
-          positiveOwner: (conversationId) =>
-            this.conversationPositivelyOwnedByThisWindow(conversationId),
-        });
-      }
-    }
-    return binding;
   }
 
   /**
@@ -695,10 +515,6 @@ export class JobManager implements JobManagerHost {
         projectRoot: binding.project_root ?? null,
         scoped: binding.scoped === true,
       });
-    }
-    const panel = this.freshestScopedPanelConversation();
-    if (panel) {
-      candidates.push({ ...panel, scoped: true });
     }
     if (candidates.length > 0) {
       const best = candidates.reduce((current, entry) =>
@@ -828,9 +644,6 @@ export class JobManager implements JobManagerHost {
       pluginRoot: this.pluginRoot,
       env: this.env,
     });
-    if ("sidebar_title_status" in patch) {
-      void syncAllSidebarTitles(this.stateDir, { env: this.env }).catch(() => undefined);
-    }
     return updated;
   }
 

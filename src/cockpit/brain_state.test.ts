@@ -4,7 +4,6 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as vm from "node:vm";
 import {
   attentionForJobs,
   buildCockpitState,
@@ -17,7 +16,6 @@ import {
   detectBrainActivity,
   queryConversationRunState,
   readBrainHookState,
-  SYNC_RPC_SCRIPT,
   recordBrainIdle,
   recordBrainRunning,
 } from "./brain_state";
@@ -281,7 +279,7 @@ test("LS GetConversation RPC is authoritative over a stale hook file", async () 
       ANTIGRAVITY_CSRF_TOKEN: "csrf-test",
     });
     try {
-      const state2 = cockpit(fixture, { conversationId });
+      const state2 = cockpit(fixture, { conversationId, rpcBrainActive: false });
       assert.equal(state2.brain.state, "idle");
       assert.equal(state2.brain.brain_active, false);
       assert.equal(state2.brain.source, "ls_rpc");
@@ -819,57 +817,4 @@ test("low cache TTL at ~20% context stays a badge and keeps the brain calm", () 
 // ---------------------------------------------------------------------------
 // 4. Structured failure diagnostics
 // ---------------------------------------------------------------------------
-
-function runSyncRpcScript(url: string): Record<string, unknown> {
-  const captured: Array<Record<string, unknown>> = [];
-  const request = (
-    _target: URL,
-    options: Record<string, unknown>,
-  ): { on: () => void; end: () => void } => {
-    captured.push(options);
-    return { on: () => {}, end: () => {} };
-  };
-  vm.runInNewContext(SYNC_RPC_SCRIPT, {
-    require: (id: string) => {
-      if (id === "node:http" || id === "node:https") {
-        return { request };
-      }
-      if (id === "node:fs") {
-        return {
-          readFileSync: () =>
-            JSON.stringify({
-              url,
-              token: "csrf-test",
-              conversationId: "conversation",
-              timeoutMs: 100,
-            }),
-        };
-      }
-      throw new Error(`unexpected require ${id}`);
-    },
-    URL,
-    Buffer,
-    JSON,
-    process: { exit: () => {}, stdout: { write: () => {} } },
-  });
-  assert.equal(captured.length, 1);
-  return captured[0];
-}
-
-test("sync RPC script relaxes TLS only for loopback HTTPS", () => {
-  for (const url of [
-    "https://127.0.0.1:1234/product",
-    "https://[::1]:1234/product",
-    "https://localhost:1234/product",
-  ]) {
-    assert.equal(runSyncRpcScript(url).rejectUnauthorized, false);
-  }
-  for (const url of [
-    "https://example.com/product",
-    "https://127.0.0.1.example.com/product",
-    "http://127.0.0.1:1234/product",
-  ]) {
-    assert.equal("rejectUnauthorized" in runSyncRpcScript(url), false);
-  }
-});
 })();

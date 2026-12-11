@@ -1,6 +1,6 @@
 /**
- * Shell runtime: the single MCP App instance, the `#app` mount point,
- * shared types/constants, defensive readers, payload parsing, error copy and the
+ * Shell runtime: the HTTP client, the `#app` mount point, shared
+ * types/constants, defensive readers, payload parsing, error copy and the
  * render invalidation channel.
  *
  * This module is a leaf: it imports no other app module, so the normalize and
@@ -13,12 +13,11 @@ import { t } from "../i18n";
 import { jobElapsed } from "../labels";
 import type { Job, Json } from "../model";
 import type { OrbStage, OrbState } from "../orbs";
-import { App } from "@modelcontextprotocol/ext-apps";
+import { HttpDaemonClient } from "../cockpit/httpClient";
 
 declare const __GEMINIRON_APP_VERSION__: string;
 
 export type ActionName = "cancel" | "merge_worktree" | "cleanup_worktree";
-export type DashboardToolName = "app_get_dashboard_state" | "app_job_action_refresh";
 export type AppSurface = Surface;
 
 export interface ViewSnapshot {
@@ -44,9 +43,9 @@ export interface NodeMetric {
   lastActivityAt: number | null;
 }
 
-export const POLL_MS = 2500;
-/** Brisk cadence while the manual `+` panel is unbound and waiting to bind. */
-export const UNBOUND_POLL_MS = 1800;
+export const POLL_MS = 45_000;
+/** Micro-debounce for coalescing a burst of SSE invalidations. */
+export const REALTIME_DEBOUNCE_MS = 100;
 export const ALL_PROJECTS = "__all__";
 export const ALL_BATCHES = "__all__";
 export const PHASES = ["explore", "plan", "execute", "review", "verify"] as const;
@@ -65,8 +64,8 @@ export const APP_VERSION =
     ? __GEMINIRON_APP_VERSION__.trim()
     : "0.0.0";
 
-export const app = new App({ name: "GeminIron", version: APP_VERSION }, {}, { autoResize: false });
-export const rootElement = document.querySelector<HTMLDivElement>("#app");
+export const client = new HttpDaemonClient();
+const rootElement = document.querySelector<HTMLDivElement>("#app");
 if (!rootElement) throw new Error("Missing #app root");
 export const root: HTMLDivElement = rootElement;
 
@@ -119,7 +118,7 @@ export function parsePayload(value: unknown): unknown {
   }
 }
 
-export function parseToolResult(result: unknown): unknown {
+export function parseStructuredResult(result: unknown): unknown {
   const record = asRecord(result);
   const structured = parsePayload(record.structuredContent);
   if (structured !== undefined && structured !== null) return structured;

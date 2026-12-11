@@ -15,7 +15,6 @@ import {
 } from "./limits";
 import * as jobs from "../jobs/jobs";
 import * as server from "../../tests/helpers/cockpitHarness";
-import { SIDE_PANEL_URI } from "../cockpit/service";
 type Dict = Record<string, any>;
 
 function jsonl(...events: Dict[]): string {
@@ -1075,30 +1074,6 @@ test("clean completed job is not a hotspot", () => {
 // Dual-surface tools (deferred)
 // ---------------------------------------------------------------------------
 
-test("open side panel with empty args", async () => {
-  const stateDir = tmpDir();
-  const projectDir = tmpDir();
-  try {
-    const manager = new jobs.JobManager(stateDir);
-    const srv = new server.CockpitHarness(manager);
-    writeJobWithMeta(manager, { job_id: "s-1", batch_id: "s" });
-    const resp = await srv.handleRequest({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name: "open_side_panel", arguments: {} },
-    });
-    assert.ok(resp !== null);
-    assert.equal(resp.result.isError, false);
-    const content = JSON.parse(resp.result.content[0].text);
-    assert.equal(content.surface, "side_panel");
-    assert.equal(content.dashboard, SIDE_PANEL_URI);
-    assert.equal(resp.result.structuredContent.surface, "side_panel");
-  } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(projectDir, { recursive: true, force: true });
-  }
-});
 
 
 

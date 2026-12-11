@@ -9,9 +9,7 @@ import { JobManager } from "../../src/jobs/jobs";
 import { ContextMonitor } from "../../src/cockpit/context_monitor";
 import { buildCockpitState } from "../../src/cockpit/cockpit_bridge";
 import { CockpitHarness } from "../helpers/cockpitHarness";
-import { startManagedSidebarTitleReconciler } from "../../src/cockpit/sidebar_title";
 import { DEFAULT_UNIFIED_SETTINGS, configPath, readConfig, readUnifiedSettings, resetUnifiedSettings, resolveDefaultExecutor, updateUnifiedSettings } from "../../src/shared/settings";
-import { resetSidebarTitleRuntime } from "../../src/cockpit/sidebar_title";
 import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
 import { EN, ZH, getLanguage, readStoredLanguage, setLanguage, storeLanguage } from "../../ui/src/i18n";
 import { emptyState } from "../../ui/src/cockpit/cockpitView";
@@ -47,7 +45,6 @@ function tmp(prefix = "geminiron-settings-e2e-"): string {
 }
 
 afterEach(() => {
-  resetSidebarTitleRuntime();
   while (cleanupDirs.length > 0) {
     const dir = cleanupDirs.pop();
     if (!dir) continue;
@@ -696,53 +693,6 @@ async function startMockLs(initialTitle: string): Promise<MockLs> {
   return state;
 }
 
-test("sidebar_title_status applies immediately through the MCP server", async () => {
-  const ls = await startMockLs("⚡ My task");
-  try {
-    const fixture = setup({
-      ANTIGRAVITY_LS_ADDRESS: ls.address,
-      ANTIGRAVITY_CSRF_TOKEN: ls.token,
-    });
-    seedJob(fixture.state, { job_id: "job-running", status: "running" });
-    fs.writeFileSync(
-      path.join(fixture.state, "sidebar_titles.json"),
-      JSON.stringify({
-        version: 1,
-        entries: {
-          [CONV]: {
-            prefix: "⚡ ",
-            had_custom_title: true,
-            base_title: "My task",
-            updated_at: NOW_SEC - 30,
-          },
-        },
-      }),
-    );
-    const server = new CockpitHarness(fixture.manager, fixture.monitor);
-
-    // MCP tool: OFF must immediately strip the managed prefix.
-    const off = await server.callTool("app_job_action", {
-      action: "update_settings",
-      settings: { sidebar_title_status: false },
-    });
-    assert.equal(off._content.ok, true);
-    await waitFor(() => ls.updates.includes("My task"));
-    assert.equal(ls.title, "My task");
-    assert.equal(readConfig(fixture.state).sidebar_title_status, false);
-
-    // MCP tool: ON must immediately re-apply the running prefix.
-    const on = await server.callTool("app_job_action", {
-      action: "update_settings",
-      settings: { sidebar_title_status: true },
-    });
-    assert.equal(on._content.ok, true);
-    await waitFor(() => ls.updates.includes("⚡ My task"));
-    assert.equal(ls.title, "⚡ My task");
-    assert.equal(readConfig(fixture.state).sidebar_title_status, true);
-  } finally {
-    await ls.close();
-  }
-});
 
 /* ------------------------------------------------------------------ *
  * 6. Runtime proof: language boot/cache and full developer-view i18n
@@ -1350,14 +1300,6 @@ test("monitor.resetSettings honours scoped env options and rewrites config", () 
   assert.equal(readConfig(fixture.state).delegation_granularity, "fine");
 });
 
-test("startup sidebar reconciler uses the manager environment", () => {
-  const disabled = setup({ GEMINIRON_SIDEBAR_TITLE_RECONCILE_DISABLE: "1" });
-  assert.equal(startManagedSidebarTitleReconciler(disabled.manager), null);
-  const enabled = setup();
-  const handle = startManagedSidebarTitleReconciler(enabled.manager);
-  assert.ok(handle, "enabled manager must start the reconciler");
-  handle.stop();
-});
 
 test("hook guard fails safe when config.json is unreadable (EISDIR)", () => {
   const state = tmp();

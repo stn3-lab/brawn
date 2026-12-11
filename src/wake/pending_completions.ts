@@ -322,12 +322,7 @@ export type PendingCompletionsChangeListener = (
 
 const changeListeners = new Set<PendingCompletionsChangeListener>();
 
-/**
- * Subscribe to pending-inbox lifecycle transitions (added / reported /
- * dismissed / auto-cleared). `sidebar_title` registers here so the 🔔 prefix
- * clears the instant the last pending item is acknowledged, without creating an
- * import cycle (`sidebar_title` already imports this module).
- */
+/** Subscribe to pending-inbox lifecycle transitions (added / reported / dismissed). */
 export function onPendingCompletionsChanged(
   listener: PendingCompletionsChangeListener,
 ): () => void {

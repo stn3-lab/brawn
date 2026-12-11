@@ -12,7 +12,7 @@ import {
   SIDEBAR_ATTENTION_PREFIX,
   SIDEBAR_RUNNING_PREFIX,
   stripManagedPrefix,
-} from "../cockpit/sidebar_title";
+} from "./sidebar_prefix";
 import { resolveLsConnection, type LsConnection } from "../wake/ls_hub";
 import type {
   BrainStateSnapshot,

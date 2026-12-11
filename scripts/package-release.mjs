@@ -40,7 +40,7 @@ const RUNTIME_FILES = [
   "DEVELOPMENT.md",
   "LICENSE",
 ];
-const RUNTIME_DIRS = ["assets", "rules", "skills", "dist"];
+const RUNTIME_DIRS = ["assets", "rules", "skills", "sidecars", "dist"];
 const NOTICE_FILE = "THIRD_PARTY_LICENSES.txt";
 const RUNTIME_ENTRIES = [...RUNTIME_FILES, ...RUNTIME_DIRS];
 
@@ -58,6 +58,7 @@ const REQUIRED_SOURCE_FILES = [
   "dist/daemon.mjs",
   "dist/hook-guard.mjs",
   "dist/ui/side-panel.html",
+  "sidecars/cockpit/sidecar.json",
   `dist/${NOTICE_FILE}`,
 ];
 const REQUIRED_ARCHIVE_FILES = [
@@ -71,6 +72,7 @@ const REQUIRED_ARCHIVE_FILES = [
   "dist/daemon.mjs",
   "dist/hook-guard.mjs",
   "dist/ui/side-panel.html",
+  "sidecars/cockpit/sidecar.json",
 ];
 
 function usage(stream) {
@@ -370,6 +372,32 @@ function buildIdIn(text) {
   return [...text.matchAll(/\bbuild_id\s*:\s*"([^"]+)"/g)].map((match) => match[1]);
 }
 
+const SIDECAR_MANIFEST = "sidecars/cockpit/sidecar.json";
+const SIDECAR_VIEW_ENTRYPOINT = "SIDECAR_UI_ENTRYPOINT_AUX_PANE";
+
+function validateSidecarManifest(files, label) {
+  const raw = files.get(SIDECAR_MANIFEST);
+  if (!raw) fail(`${label} is missing ${SIDECAR_MANIFEST}`);
+  let manifest;
+  try {
+    manifest = JSON.parse(raw.toString("utf8"));
+  } catch (error) {
+    fail(`${label} ${SIDECAR_MANIFEST} is not valid JSON: ${error.message}`);
+  }
+  if (manifest.command !== "node") fail(`${label} ${SIDECAR_MANIFEST} command must be node`);
+  if (!Array.isArray(manifest.args) || !manifest.args.includes("../../dist/daemon.mjs")) {
+    fail(`${label} ${SIDECAR_MANIFEST} args must launch ../../dist/daemon.mjs`);
+  }
+  if (manifest.has_web_ui !== true) fail(`${label} ${SIDECAR_MANIFEST} must enable has_web_ui`);
+  const views = manifest.ui_config?.views;
+  if (!Array.isArray(views) || views[0]?.path !== "/") {
+    fail(`${label} ${SIDECAR_MANIFEST} must expose the root web UI view`);
+  }
+  if (views[0]?.entrypoint !== SIDECAR_VIEW_ENTRYPOINT) {
+    fail(`${label} ${SIDECAR_MANIFEST} must use the aux-pane entrypoint`);
+  }
+}
+
 function assertArchive(archiveFiles, stagedFiles, label) {
   const archiveNames = [...archiveFiles.keys()].sort();
   const stagedNames = [...stagedFiles.keys()].sort();
@@ -396,6 +424,7 @@ function assertArchive(archiveFiles, stagedFiles, label) {
   for (const name of REQUIRED_ARCHIVE_FILES) {
     if (!archiveFiles.has(name)) fail(`${label} is missing required entry: ${name}`);
   }
+  validateSidecarManifest(archiveFiles, label);
   if (archiveFiles.has(`dist/${NOTICE_FILE}`)) {
     fail(`${label} must promote dist/${NOTICE_FILE} to the archive root`);
   }

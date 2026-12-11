@@ -5,7 +5,7 @@
 
 import { bannerMarkup, emptyMarkup, flowScrollMarkup, originOrbState, topologyKeyFor } from "./markup";
 import { deriveIdleState } from "./normalize";
-import { app, nodeElapsed, root } from "./shell";
+import { nodeElapsed, root } from "./shell";
 import { scopedBatches, state, ui } from "./state";
 import { AGY_ROOT_ID, mountFlowRouter } from "../flow";
 import type { FlowEdge, FlowNode } from "../flow";
@@ -139,30 +139,8 @@ export function ensureShell(): { shell: HTMLElement; stage: HTMLElement } {
   const stage = root.querySelector<HTMLElement>("#canvas-stage");
   if (!shell || !stage) throw new Error("GeminIron shell could not be mounted");
   if (!ui.flowRouter) ui.flowRouter = mountFlowRouter(stage, []);
-  observeShell(shell);
   patchInlineHeader(shell);
   return { shell, stage };
-}
-
-/** Keep the inline iframe exactly as tall as the card. No viewport math, no scrollbars. */
-export function observeShell(shell: HTMLElement): void {
-  if (!ui.sizeObserver) ui.sizeObserver = new ResizeObserver(() => scheduleSizeSync());
-  ui.sizeObserver.disconnect();
-  ui.sizeObserver.observe(shell);
-  scheduleSizeSync();
-}
-
-export function scheduleSizeSync(): void {
-  if (ui.sizeFrame !== 0) return;
-  ui.sizeFrame = window.requestAnimationFrame(() => {
-    ui.sizeFrame = 0;
-    if (!state.connected || state.surface === "side_panel") return;
-    const shell = root.querySelector<HTMLElement>(".app-shell");
-    if (!shell) return;
-    const height = Math.ceil(shell.getBoundingClientRect().height + 6);
-    const width = Math.max(1, Math.ceil(document.documentElement.clientWidth));
-    void app.sendSizeChanged({ width, height }).catch(() => undefined);
-  });
 }
 
 export function patchBanner(shell: HTMLElement): void {
@@ -269,9 +247,8 @@ export function patchOrigin(nodes: readonly FlowNode<Job>[]): void {
 
 export function syncStage(stage: HTMLElement, nodes: readonly FlowNode<Job>[], edges: readonly FlowEdge[]): void {
   const nextTopology = topologyKeyFor(nodes, edges);
-  // Rebuild only when the visible node/edge identity changes. Container resizes and
-  // orbital state changes are handled by the ResizeObserver and in-place patching,
-  // so a poll tick can never tear down a canvas or an SVG path.
+  // Rebuild only when the visible node/edge identity changes. Orbital state
+  // changes patch in place, so a tick never tears down a canvas or an SVG path.
   if (nextTopology !== ui.topologyKey) {
     ui.topologyKey = nextTopology;
     rebuildStage(stage, nodes);

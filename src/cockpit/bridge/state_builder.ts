@@ -10,10 +10,7 @@ import { ALL_PROJECTS_ROOT } from "../../jobs/types";
 import { getBackendBuildInfo } from "../../shared/build_info";
 import { getCachedDoctor } from "../doctor";
 import { normalizeConversationId } from "../../shared/conversation_id";
-import {
-  readPanelActiveSessions,
-  UNBOUND_CONVERSATION_SENTINEL,
-} from "../../shared/panel_session";
+import { UNBOUND_CONVERSATION_SENTINEL } from "../../shared/panel_session";
 import { readUnifiedSettings } from "../../shared/settings";
 import {
   listPendingCompletions,
@@ -197,15 +194,6 @@ export function buildCockpitState(
   const unbound =
     options.unbound === true ||
     (requestedConversationId === null && !projectScoped);
-  const panelOpenRecord = jobManager.panelOpenState();
-  const panelOpen = panelOpenRecord
-    ? {
-        conversation_id: panelOpenRecord.conversationId,
-        project_root: panelOpenRecord.projectRoot,
-        seq: panelOpenRecord.seq,
-      }
-    : null;
-  const panelState = readPanelActiveSessions(jobManager.stateDir);
   const jobProject = unbound
     ? { root: null, name: null, updatedAt: 0 }
     : projectRootForConversation(jobManager, requestedConversationId as string);
@@ -360,7 +348,6 @@ export function buildCockpitState(
     conversationJobCounts(jobManager),
     {
       allProjects: unbound || !resolvedProjectRoot,
-      panelState,
       jobManager,
     },
   );
@@ -389,6 +376,7 @@ export function buildCockpitState(
     context.settings = { ...context.settings, ...settings };
   }
   const brainActivity: BrainActivityResult = detectBrainActivitySync({
+    rpcResult: options.rpcBrainActive ?? null,
     stateDir: jobManager.stateDir,
     conversationId: scopedConversationId,
     antigravityDir: contextMonitor.antigravity_dir,
@@ -445,7 +433,6 @@ export function buildCockpitState(
     context,
     dashboard,
     session,
-    panel_open: panelOpen,
     pending_completions: pendingCompletionSummary(pending, {
       mode: settings.interjected_wake_mode,
       graceSec: settings.interjected_wake_grace_sec,

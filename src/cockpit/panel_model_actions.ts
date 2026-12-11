@@ -5,18 +5,8 @@ import {
   listPendingCompletions,
   pendingCompletionSummary,
 } from "../wake/pending_completions";
-import {
-  hasRecentWakeActivity,
-  hasWakeInflight,
-} from "../shared/panel_session";
 import { normalizeConversationId } from "../shared/conversation_id";
-import {
-  dashboardPayload,
-  resolveOpenPanelOwner,
-  type Dict,
-  type ToolCallContext,
-  type ToolHost,
-} from "./panel_payloads";
+import type { Dict, ToolCallContext, ToolHost } from "./panel_payloads";
 
 /** Route one model-facing tool call to its handler. */
 export async function dispatchModelTool(
@@ -25,7 +15,7 @@ export async function dispatchModelTool(
   args: Dict,
   context: ToolCallContext,
 ): Promise<any> {
-  const { explicitConversationId, hostConversationId } = context;
+  const { hostConversationId } = context;
   if (name === "dispatch_task") {
     // Fail closed BEFORE any job directory or worktree exists. Guessing another
     // window's conversation silently misroutes completion wakes, so a missing,
@@ -110,51 +100,6 @@ export async function dispatchModelTool(
       Number(args.limit ?? 20),
       { reason: args.reason ?? null },
     );
-  }
-  if (name === "open_side_panel") {
-    // The side panel must bind only to a conversation that provably owns it:
-    // explicit argument, this call's `_meta`, or this window's scoped binding.
-    // A bare `+`-menu open gets no owner and stays honestly `unbound`.
-    const owner = resolveOpenPanelOwner(
-      host.manager,
-      args,
-      explicitConversationId,
-      hostConversationId,
-    );
-    const unbound = owner.conversationId === null;
-    const wakeTurn =
-      owner.conversationId !== null &&
-      (hasWakeInflight(host.manager.stateDir, owner.conversationId, host.manager.now()) ||
-        hasRecentWakeActivity(
-          host.manager.stateDir,
-          owner.conversationId,
-          host.manager.now(),
-        ));
-    let panelOpenUpdated = false;
-    if (owner.conversationId && !wakeTurn) {
-      // Pure process-memory binding: this MCP server belongs to exactly one
-      // window, so no disk anchor, TTL, or cross-window lookup is involved.
-      panelOpenUpdated =
-        host.manager.recordActivePanelOpen(
-          owner.conversationId,
-          args.project_root ?? args.projectRoot ?? args.cwd ?? null,
-        ) !== null;
-    }
-    return dashboardPayload(host.manager, {
-      projectRoot: args.project_root ?? null,
-      cwd: args.cwd ?? null,
-      batchId: args.batch_id ?? null,
-      jobId: args.job_id ?? null,
-      scope: "session",
-      conversationId: owner.conversationId,
-      conversationSource: owner.source,
-      unbound,
-      panelOpen: host.manager.panelOpenState(),
-      wakeTurn,
-      panelOpenUpdated,
-      monitor: host.monitor,
-      limit: Number(args.limit ?? 40),
-    });
   }
   throw new Error(`Unknown tool: ${name}`);
 }

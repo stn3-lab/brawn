@@ -14,6 +14,8 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { createFixtureResponder } from "../ui/dev/fixtures.mjs";
+
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(scriptsDir, "..");
 const uiDir = path.join(rootDir, "ui");
@@ -210,6 +212,120 @@ export async function dispatchPureReadLiveTool(mcp, toolName, args = {}) {
     : { content: [{ type: "text", text: JSON.stringify(raw ?? {}) }], isError: false };
 }
 
+const fixtureResponder = createFixtureResponder();
+
+function workbenchPreload() {
+  return `(() => {
+  if (window.sidecar) return;
+  const meta = document.querySelector('meta[name="geminiron-workbench-scenario"]');
+  const scenario = meta ? meta.getAttribute("content") || "" : "";
+  if (!scenario) return;
+  const call = async (url, init = {}) => {
+    const response = await fetch("/api/workbench", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scenario,
+        url: String(url),
+        method: init.method || "GET",
+        body: init.body ? JSON.parse(init.body) : null,
+      }),
+    });
+    return response;
+  };
+  window.sidecar = {
+    fetch: call,
+    conversationId: "",
+    onWorkspaceChange() {
+      return () => {};
+    },
+    agent: {
+      async sendMessage() {
+        return { ok: true };
+      },
+    },
+    ui: {
+      async toggleAuxPane() {
+        return { ok: true };
+      },
+      async setTabTitle() {
+        return { ok: true };
+      },
+    },
+  };
+})();\n`;
+}
+
+function fixtureTool(scenario, url, method, body) {
+  const parsed = new URL(url, "http://127.0.0.1");
+  const pathname = parsed.pathname;
+  if (pathname === "/api/auth/session") return { structuredContent: { ok: true } };
+  const args = Object.fromEntries(parsed.searchParams.entries());
+  if (body && typeof body === "object") Object.assign(args, body);
+  if (pathname === "/api/state/cockpit") {
+    return fixtureResponder(scenario, "side_panel", "app_job_action", {
+      ...args,
+      action: "get_cockpit_state",
+    });
+  }
+  if (pathname === "/api/trajectory") {
+    return fixtureResponder(scenario, "side_panel", "app_trajectory_action", {
+      ...args,
+      action: "refresh",
+    });
+  }
+  if (pathname === "/api/trajectory/step") {
+    return fixtureResponder(scenario, "side_panel", "app_trajectory_action", {
+      ...args,
+      action: "step_detail",
+    });
+  }
+  if (pathname === "/api/trajectory/executor") {
+    return fixtureResponder(scenario, "side_panel", "app_trajectory_action", {
+      ...args,
+      action: "executor_detail",
+    });
+  }
+  if (pathname === "/api/stats") {
+    return fixtureResponder(scenario, "side_panel", "app_trajectory_action", {
+      ...args,
+      action: "refresh",
+      limit: 1,
+    });
+  }
+  if (pathname === "/api/settings") {
+    return fixtureResponder(scenario, "side_panel", "app_job_action", {
+      ...args,
+      action: body?.reset ? "reset_settings" : "update_settings",
+      settings: body?.settings ?? body,
+    });
+  }
+  const taskMatch = /^\/api\/tasks\/([^/]+)(?:\/([a-z-]+))?$/.exec(pathname);
+  if (taskMatch) {
+    const action =
+      taskMatch[2] === "merge"
+        ? "merge_worktree"
+        : taskMatch[2] === "cleanup"
+          ? "cleanup_worktree"
+          : taskMatch[2] ?? "get_details";
+    return fixtureResponder(scenario, "side_panel", "app_job_action", {
+      ...args,
+      action,
+      job_id: decodeURIComponent(taskMatch[1]),
+    });
+  }
+  const actionMatch = /^\/api\/actions\/([a-z-]+)$/.exec(pathname);
+  if (actionMatch) {
+    const action = actionMatch[1].replaceAll("-", "_");
+    return fixtureResponder(scenario, "side_panel", "app_job_action", {
+      ...args,
+      ...(body ?? {}),
+      action,
+    });
+  }
+  return { isError: true, content: [{ type: "text", text: "unknown workbench route" }] };
+}
+
 function parsePort() {
   const idx = process.argv.indexOf("--port");
   if (idx !== -1 && process.argv[idx + 1]) {
@@ -247,9 +363,73 @@ export function createWorkbenchServer(options = {}) {
       if (url.pathname === "/panel" && req.method === "GET") {
         ensureBundle(url.searchParams.get("rebuild") === "1");
         const surface = url.searchParams.get("surface") || "side_panel";
-        const html = injectSurfaceMeta(fs.readFileSync(distHtmlPath, "utf8"), surface);
+        const scenario = url.searchParams.get("scenario") || "v5_showcase";
+        const scenarioTag = `<meta name="geminiron-workbench-scenario" content="${scenario.replace(/[^a-z0-9_-]/gi, "")}">`;
+        let html = injectSurfaceMeta(fs.readFileSync(distHtmlPath, "utf8"), surface);
+        html = html.replace(/<head([^>]*)>/i, `<head$1>${scenarioTag}`);
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(html);
+        return;
+      }
+      if (url.pathname === "/preload.js" && req.method === "GET") {
+        res.writeHead(200, {
+          "Content-Type": "application/javascript; charset=utf-8",
+          "Cache-Control": "no-store",
+        });
+        res.end(workbenchPreload());
+        return;
+      }
+      if (url.pathname === "/api/auth/session" && req.method === "POST") {
+        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ ok: true, mode: "standalone" }));
+        return;
+      }
+      if (url.pathname === "/api/events" && req.method === "GET") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+        });
+        res.write(": connected\n\n");
+        const heartbeat = setInterval(() => {
+          if (!res.writableEnded) res.write(": heartbeat\n\n");
+        }, 20_000);
+        heartbeat.unref?.();
+        req.on("close", () => clearInterval(heartbeat));
+        return;
+      }
+      if (url.pathname === "/api/workbench" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const scenario = String(body.scenario || "v5_showcase");
+        if (String(body.url || "").startsWith("/api/auth/session")) {
+          res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
+          res.end(JSON.stringify({ ok: true, mode: "standalone" }));
+          return;
+        }
+        let result;
+        if (scenario === "live_local") {
+          const urlPath = String(body.url || "/");
+          const parsed = new URL(urlPath, "http://127.0.0.1");
+          const args = Object.fromEntries(parsed.searchParams.entries());
+          let toolName = "app_job_action";
+          let action = "get_cockpit_state";
+          if (parsed.pathname === "/api/trajectory" || parsed.pathname === "/api/stats") {
+            toolName = "app_trajectory_action";
+            action = "refresh";
+          } else if (parsed.pathname === "/api/settings") {
+            action = "update_settings";
+            Object.assign(args, body.body ?? {});
+          } else if (body.body && typeof body.body === "object") {
+            Object.assign(args, body.body);
+          }
+          const mcp = await getServer();
+          result = await dispatchPureReadLiveTool(mcp, toolName, { ...args, action });
+        } else {
+          result = fixtureTool(scenario, String(body.url || "/"), String(body.method || "GET"), body.body);
+        }
+        const payload = result?.structuredContent ?? result?.content?.[0]?.text ?? result;
+        res.writeHead(result?.isError ? 500 : 200, { "Content-Type": "application/json; charset=utf-8" });
+        res.end(typeof payload === "string" ? payload : JSON.stringify(payload));
         return;
       }
       if (url.pathname === "/api/live-tool" && req.method === "POST") {

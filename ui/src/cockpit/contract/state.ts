@@ -168,18 +168,6 @@ export function normalizeCockpitState(raw: unknown): CockpitState {
   const context = normalizeContext(contextRaw, source, jobs);
   const ledger = normalizeLedger(source, jobs, context);
   const session = normalizeSession(source, context);
-  const panelOpenRaw = rec(pick(source, "panel_open", "panelOpen"));
-  const panelOpenId = firstText(
-    pick(panelOpenRaw, "conversation_id", "conversationId"),
-  );
-  const panelOpen =
-    panelOpenId && num(pick(panelOpenRaw, "seq")) !== null
-      ? {
-          conversationId: panelOpenId,
-          projectRoot: firstText(pick(panelOpenRaw, "project_root", "projectRoot")),
-          seq: Math.max(0, num(pick(panelOpenRaw, "seq")) ?? 0),
-        }
-      : null;
   const pendingCompletions = normalizePendingCompletions(source);
   const pendingCompletionsCount =
     Math.max(0, num(pick(source, "pending_completions_count", "pendingCompletionsCount")) ?? pendingCompletions.length);
@@ -236,7 +224,6 @@ export function normalizeCockpitState(raw: unknown): CockpitState {
     usage: normalizeUsage(source, contextRaw, jobs),
     degraded: bool(pick(source, "degraded", "offline")),
     session,
-    panelOpen,
     pendingCompletions,
     pendingCompletionsCount,
     scorecard,

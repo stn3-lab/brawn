@@ -12,11 +12,9 @@ import { expandHomePath } from "../shared/utils";
 import { CONVERSATION_UUID_RE } from "../shared/conversation_id";
 import { conversationIdlePath, resolveStateDir } from "../shared/constants";
 import {
-  recordDispatchOrigin,
   recordScopedConversationBinding,
   resolveBindingScope,
 } from "../wake/conversation_binding";
-import { pidAlive } from "../wake/ls_hub";
 import { readDaemonMetadata } from "../daemon/lifecycle";
 import {
   DEFAULT_UNIFIED_SETTINGS,
@@ -27,8 +25,6 @@ import { recordBrainIdle, recordBrainRunning } from "../cockpit/brain_state";
 import {
   clearWakeActivity,
   consumeWakeInflight,
-  recordPanelActiveSession,
-  recordPanelOpenIntent,
   recordWakeActivity,
 } from "../shared/panel_session";
 
@@ -153,7 +149,6 @@ function panelToolName(tool: string, args: Dict): string {
 
 // Tools that create/resume a job and therefore need a fresh dispatch origin.
 // `call_mcp_tool` wrappers are unwrapped by `panelToolName` first.
-const DISPATCH_ORIGIN_TOOL_RE = /^(?:dispatch_task|resume_task)$/;
 
 // Orchestration tools may refresh the conversation/window binding. Passive
 // `app_*` polls and pure panel opens must never move wake routing.
@@ -215,33 +210,21 @@ function recordConversation(
   // Scope the binding to this window's LS instance. Otherwise a tool call in
   // another Antigravity window overwrites the wake target for every session.
   const stateDir = resolveStateDir(env);
-  const binding = recordScopedConversationBinding(stateDir, {
+  recordScopedConversationBinding(stateDir, {
     conversationId,
     at: Math.floor(Date.now() / 1000),
     projectRoot: hookProjectRoot(payload),
     env,
   });
-  // Dispatch provenance: the MCP server's startup env conversation id is frozen
-  // for the life of the process, so a same-window chat switch would otherwise
-  // stamp every new job with the old chat. This record is written milliseconds
-  // before `dispatch_task` / `resume_task` and is consumed by that exact scope.
-  if (binding && DISPATCH_ORIGIN_TOOL_RE.test(geminironTool)) {
-    recordDispatchOrigin(stateDir, {
-      conversationId,
-      scopeKey: binding.scope_key ?? null,
-      ownerPpid: process.ppid,
-      at: Math.floor(Date.now() / 1000),
-    });
-  }
 }
 
 /**
  * Record a genuine human prompt.
  *
- * Besides the panel tracker, a real user turn must refresh
- * `active_conversation.json` for this exact scope. Without it, a session that
- * only talks to MCP tools (no shell/file hooks) keeps a binding that ages past
- * the wake TTL and every new job is stamped with a null origin.
+ * A real user turn must refresh `active_conversation.json` for this exact
+ * scope. Without it, a session that only talks to MCP tools (no shell/file
+ * hooks) keeps a binding that ages past the wake TTL and every new job is
+ * stamped with a null origin.
  */
 function recordHumanPrompt(
   payload: Dict,
@@ -474,52 +457,6 @@ function hookProjectRoot(payload: Dict): string | null {
     return trimmed;
   }
   return null;
-}
-
-/**
- * Record the conversation the panel should follow without touching the
- * wake-routing binding in `active_conversation.json`.
- */
-function recordPanelSession(
-  payload: Dict,
-  env: Record<string, string | undefined>,
-  options: {
-    conversationId?: string | null;
-    projectRoot?: string | null;
-    source?: "hook" | "mcp" | "host";
-    cause?: "user_prompt";
-  } = {},
-): boolean {
-  const conversationId =
-    typeof options.conversationId === "string" && options.conversationId.trim()
-      ? options.conversationId.trim()
-      : hookConversationId(payload);
-  if (!conversationId) return false;
-  const panelProject =
-    typeof options.projectRoot === "string" &&
-    options.projectRoot.trim() &&
-    !isArtifactDirectoryPath(options.projectRoot)
-      ? options.projectRoot
-      : hookProjectRoot(payload);
-  // Scope must come only from this process's own LS env/hub/ppid. A project
-  // root is shared by every window in the repo and must never pick the scope.
-  const identity = resolveBindingScope({
-    env,
-    conversationId,
-    ppid: process.ppid,
-  });
-  const entry = recordPanelActiveSession(resolveStateDir(env), {
-    conversationId,
-    projectRoot: panelProject,
-    source: options.source ?? "hook",
-    cause: options.cause ?? "user_prompt",
-    scopeKey: identity.scopeKey,
-    ownerPpid: process.ppid,
-    // Real runtime only: prune scopes whose LS pid is provably gone. Tests
-    // with synthetic scope keys never pass a probe, so fixtures stay intact.
-    isPidAlive: pidAlive,
-  });
-  return entry !== null;
 }
 
 /** GeminIron's injected completion message always starts with this header. */
@@ -1165,7 +1102,6 @@ export function processPreInvocation(
 ): void {
   recordBrainLifecycle(payload, "running", env);
   if (!isWakeInvocation(payload, env)) {
-    recordPanelSession(payload, env, { source: "hook", cause: "user_prompt" });
     // A real human turn is the freshest possible evidence of the window's
     // current conversation. Refreshing the wake binding here keeps MCP-only
     // sessions from being hidden by a stale (>2h) `active_conversation.json`.
@@ -1203,7 +1139,7 @@ export function decide(payload: Dict, env: Record<string, string | undefined> = 
   // MCP wrappers nest the real arguments under `Arguments` as a JSON string.
   //
   // NOTE: tool calls are model activity, never human prompts, so they must not
-  // write `panel_active_session.json`.
+  // refresh the human-prompt binding.
   const explicitArgs = invocationArguments(tool, args);
   const explicitConversation = firstPyTruthy(
     explicitArgs.conversation_id,

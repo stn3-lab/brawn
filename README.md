@@ -43,6 +43,40 @@ The model-facing contract is exactly six flat tools:
 Task-addressing calls use `task_id`. The bridge has no polling tool, no app-only multiplexer, and no
 MCP App HTML resources; the side panel is served by the Daemon.
 
+## Open the cockpit
+
+The Agent Flow cockpit is a plain HTTP + SSE web app served by the Daemon. It
+supports two hosting modes with the same UI bundle:
+
+### Antigravity Sidecar
+
+The published plugin ships `sidecars/cockpit/sidecar.json`. When Antigravity
+mounts it, the Daemon runs in `sidecar` mode and the host injects
+`/preload.js`, which exposes `window.sidecar`. The UI then uses
+`window.sidecar.fetch` for REST calls, follows
+`window.sidecar.onWorkspaceChange(...)`, and drives the host tab title and
+aux-pane actions through the sidecar API. No token is ever placed in a URL:
+the page posts `/api/auth/session` first so the HttpOnly `geminiron_session`
+cookie authenticates the `EventSource('/api/events')` stream.
+
+### Standalone browser
+
+Run the Daemon directly and open the loopback URL in any browser (VS Code
+Simple Browser, Chrome, Safari, Claude Code, Codex, or Cursor):
+
+```bash
+node dist/daemon.mjs
+# read port and token from the daemon metadata
+cat ~/.gemini/antigravity/plugin_data/geminiron/daemon.json
+# first visit upgrades the token into an HttpOnly cookie and redirects to /
+open "http://127.0.0.1:<port>/?token=<token>"
+```
+
+After the first visit the cookie is enough. Standalone mode degrades host-only
+actions gracefully: clipboard copy with a toast hint instead of sending a chat
+message or opening an aux pane. Live updates come from the same SSE stream,
+with a slow 45-second reconciliation poll while the tab is visible.
+
 ## Prerequisites
 
 | Requirement | Details |

@@ -100,7 +100,6 @@ export function resolveDshBin(options: DshResolveOptions = {}): string | null {
   return null;
 }
 
-export const findDshBin = resolveDshBin;
 
 /** Profile selected for this process; defaults to the verified headless profile. */
 export function resolveDshProfile(
@@ -181,7 +180,6 @@ export function writeDshModelPatch(
   return outputPath;
 }
 
-export const generateDshModelPatch = writeDshModelPatch;
 
 function physicalPath(value: string): string {
   try {
@@ -259,7 +257,6 @@ export function resolveGitCommonDir(cwd: string): string | null {
   return common;
 }
 
-export const detectGitCommonDir = resolveGitCommonDir;
 
 export interface DshResult {
   sessionId: string | null;

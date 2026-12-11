@@ -2,10 +2,7 @@
 
 import { ALL_PROJECTS_ROOT } from "../jobs/types";
 import { resetUnifiedSettings } from "../shared/settings";
-import {
-  UNBOUND_CONVERSATION_SENTINEL,
-  readPanelActiveSessions,
-} from "../shared/panel_session";
+import { UNBOUND_CONVERSATION_SENTINEL } from "../shared/panel_session";
 import {
   conversationJobCounts,
   recentSessionsFor,
@@ -13,8 +10,6 @@ import {
 import {
   contextMonitorPayload,
   isRecord,
-  panelOpenWire,
-  syncSidebarTitlesIfPatched,
   trajectoryPayload,
   trustedRequestedConversationId,
   type Dict,
@@ -75,7 +70,6 @@ function attachRecentSessions(
       conversationJobCounts(host.manager),
       {
         allProjects: unbound || !projectRoot,
-        panelState: readPanelActiveSessions(host.manager.stateDir),
         jobManager: host.manager,
       },
     );
@@ -108,7 +102,6 @@ export async function dispatchAppTool(
     // not an unbound side panel (the side panel sends neither hint).
     const projectView = exact === null && Boolean(args.project_root || args.batch_id);
     const unbound = exact === null && !projectView;
-    const panelOpen = host.manager.panelOpenState();
     const state = host.manager.getDashboardState({
       limit: Number(args.limit ?? 40),
       selectedJobId: args.selected_job_id ?? null,
@@ -135,7 +128,6 @@ export async function dispatchAppTool(
       state.session.project_root = unbound ? null : args.project_root ?? null;
     }
     state.unbound = unbound;
-    state.panel_open = panelOpenWire(panelOpen);
     attachRecentSessions(host, state, exact, args.project_root ?? null, unbound);
     const summary = {
       generated_at: state.generated_at,
@@ -143,7 +135,6 @@ export async function dispatchAppTool(
       jobs: state.summary.total,
       running: state.summary.running,
       unbound,
-      panel_open: panelOpenWire(panelOpen),
     };
     return { _content: summary, _structured: state };
   }
@@ -158,17 +149,14 @@ export async function dispatchAppTool(
           env: host.manager.environment(),
           pluginRoot: host.manager.pluginRoot,
         });
-        syncSidebarTitlesIfPatched(host.manager, { reset: true });
       } else {
         host.monitor.updateSettings(args.settings ?? {});
-        syncSidebarTitlesIfPatched(host.manager, args.settings);
       }
     } else if (action === "reset_settings") {
       resetUnifiedSettings(host.manager.stateDir, {
         env: host.manager.environment(),
         pluginRoot: host.manager.pluginRoot,
       });
-      syncSidebarTitlesIfPatched(host.manager, { reset: true });
     } else if (action !== "refresh") {
       throw new Error(`Unknown context monitor action: ${action}`);
     }
@@ -178,7 +166,6 @@ export async function dispatchAppTool(
       window: args.window ?? null,
       projectRoot: focus.projectRoot,
       unbound: focus.unbound,
-      panelOpen: host.manager.panelOpenState(),
     });
   }
   if (name === "app_trajectory_action") {
@@ -194,8 +181,7 @@ export async function dispatchAppTool(
             ? null
             : Number(args.before_step),
         unbound: focus.unbound,
-        panelOpen: host.manager.panelOpenState(),
-      });
+        });
     }
     if (action === "step_detail") {
       const conversationId = String(requestedConversationId ?? "");

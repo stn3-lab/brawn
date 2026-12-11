@@ -84,13 +84,6 @@ export interface CockpitRecentSession {
   projectName: string;
 }
 
-/** This window's last explicit `open_side_panel`, read from the backend. */
-export interface CockpitPanelOpen {
-  conversationId: string;
-  projectRoot: string;
-  seq: number;
-}
-
 export interface CockpitSession {
   conversationId: string;
   title: string;
@@ -469,8 +462,6 @@ export interface CockpitState {
   usage: CockpitUsage;
   degraded: boolean;
   session: CockpitSession;
-  /** Last explicit `open_side_panel` in this window's MCP process. */
-  panelOpen: CockpitPanelOpen | null;
   pendingCompletions: CockpitPendingCompletion[];
   pendingCompletionsCount: number;
   scorecard: CockpitSessionScorecard;

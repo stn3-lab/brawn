@@ -9,7 +9,6 @@ import * as stream_parser from "../telemetry/stream_parser";
 import * as telemetry from "../telemetry/telemetry";
 import { dismissAttention } from "../wake/attention";
 import { invalidateDoctorCache } from "../cockpit/doctor";
-import { scheduleSidebarTitleSync } from "../cockpit/sidebar_title";
 import { probeEnvironmentCapabilities } from "./capabilities";
 import {
   ALL_PROJECTS_ROOT,
@@ -272,7 +271,6 @@ export function appJobAction(host: JobManagerHost, options: AppJobActionOptions)
         conversationId,
         dismissedAt: host.clock(),
       });
-      scheduleSidebarTitleSync(host.stateDir, conversationId, { env: host.env });
       let state: Dict;
       try {
         state = host.buildCockpitState({
@@ -572,13 +570,6 @@ export function manageJob(
     } else {
       canceled = latest.status === "canceled";
     }
-    scheduleSidebarTitleSync(
-      host.stateDir,
-      typeof latest.origin_conversation_id === "string"
-        ? latest.origin_conversation_id
-        : null,
-      { env: host.env },
-    );
     if (proc && proc.exitCode === null && proc.signalCode === null) {
       void terminateProcessGroup(proc);
     } else if (canceled) {
@@ -635,13 +626,6 @@ export function manageJob(
     latest.resolved_at = host.clock();
     if (!latest.resolved_by) latest.resolved_by = "brain";
     host._save_meta(latest);
-    scheduleSidebarTitleSync(
-      host.stateDir,
-      typeof latest.origin_conversation_id === "string"
-        ? latest.origin_conversation_id
-        : null,
-      { env: host.env },
-    );
     return {
       job_id: jobId,
       status: latest.status,

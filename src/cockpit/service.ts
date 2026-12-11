@@ -15,20 +15,10 @@ import {
   type ToolCallContext,
 } from "./panel_payloads";
 
-export {
-  DASHBOARD_FALLBACK_HTML,
-  DASHBOARD_MIME_TYPE,
-  SIDE_PANEL_META,
-  SIDE_PANEL_URI,
-  loadDashboardHtml,
-  resourceDefinitions,
-} from "./ui_bundle";
-
 const MODEL_ACTIONS = new Set([
   "dispatch_task",
   "resume_task",
   "manage_job",
-  "open_side_panel",
 ]);
 
 const PANEL_ACTIONS = new Set([

@@ -21,12 +21,9 @@ const MIB = 1024 * KIB;
  * 1. PERFORMANCE BUDGET (soft, `1 MiB`): our own headroom target for the
  *    single-file side panel. Exceeding it prints a warning and still builds, so a
  *    legitimate feature can land and be slimmed down afterwards.
- * 2. PLATFORM HARD LIMIT (hard, `10 MiB`): the real maximum an Antigravity
- *    `ui://` MCP App resource may occupy. Exceeding it fails the build because
- *    the host would refuse to load the bundle at runtime.
- *
- * The previous `>= 1 MiB` hard failure mistook the `CallToolResult` 1 MiB
- * envelope limit (a *tool response* budget) for the HTML resource ceiling.
+ * 2. PLATFORM HARD LIMIT (hard, `10 MiB`): the real maximum a single-file
+ *    browser document should occupy. Exceeding it fails the build so a broken
+ *    bundle never reaches the Daemon.
  */
 const PERF_BUDGET_BYTES = 1 * MIB;
 const PLATFORM_HARD_LIMIT_BYTES = 10 * MIB;
@@ -42,31 +39,6 @@ const inlineCss = {
       contents: await readFile(args.path, "utf8"),
       loader: "text",
     }));
-  },
-};
-
-// Zod's locale barrel imports every shipped language. The side panel only
-// needs the default English messages and our Chinese UI locale; dropping the
-// rest keeps the single-file side panel well under its size budget.
-const zodLocales = {
-  name: "zod-locales",
-  setup(buildApi) {
-    buildApi.onResolve({ filter: /locales\/index\.js$/ }, (args) => ({
-      path: path.resolve(args.resolveDir, args.path),
-      namespace: "zod-locales",
-    }));
-    buildApi.onLoad({ filter: /.*/, namespace: "zod-locales" }, (args) => {
-      const dir = path.dirname(args.path);
-      return {
-        contents: [
-          `export { default as en } from ${JSON.stringify(path.join(dir, "en.js"))};`,
-          `export { default as zhCN } from ${JSON.stringify(path.join(dir, "zh-CN.js"))};`,
-          "",
-        ].join("\n"),
-        loader: "js",
-        resolveDir: dir,
-      };
-    });
   },
 };
 
@@ -94,7 +66,6 @@ const sidePanel = await build({
     __GEMINIRON_UI_BUILD_INFO__: JSON.stringify(buildInfo),
     __GEMINIRON_APP_VERSION__: JSON.stringify(String(packageJson.version)),
   },
-  plugins: [zodLocales],
   metafile: true,
 });
 
@@ -145,6 +116,7 @@ const htmlTail = `</style>
 </head>
 <body>
   <div id="app" class="app"></div>
+  <script src="/preload.js"></script>
   <script>`;
 
 const html = `${htmlHead}${inlineSafe(minifiedStyles)}${htmlTail}${inlineSafe(javascript)}</script>
@@ -281,8 +253,7 @@ await mkdir(distUi, { recursive: true });
 // Remove stale build outputs so publish never ships obsolete artifacts.
 await rm(staleDashboardPath, { force: true });
 await rm(staleWidgetPath, { force: true });
-// The side panel is served from this single artifact; the surface is chosen at
-// runtime from the injected `agent-flow-surface` meta tag.
+// The Daemon serves this single artifact at `/`.
 await writeFile(sidePanelPath, html, "utf8");
 
 const bundleBytes = (await stat(sidePanelPath)).size;
@@ -299,12 +270,12 @@ if (bundleBytes > PERF_BUDGET_BYTES) {
   );
 }
 
-// Hard platform limit: Antigravity refuses `ui://` resources above 10 MiB.
+// Hard platform limit: keep the served document below 10 MiB.
 if (bundleBytes > PLATFORM_HARD_LIMIT_BYTES) {
   problems.push(
     `dist/ui/side-panel.html is ${bundleBytes} bytes, above the ` +
       `${(PLATFORM_HARD_LIMIT_BYTES / MIB).toFixed(1)} MiB (${PLATFORM_HARD_LIMIT_BYTES}-byte) ` +
-      `Antigravity ui:// resource limit`,
+      `single-document limit`,
   );
 }
 

@@ -3,13 +3,7 @@
  */
 
 import { refreshTelemetryAndDashboard } from "./session";
-import { app, asRecord, asString, describeError, first, parseToolResult, requestRefresh, root, toolResultMessage } from "./shell";
-import {
-  bindActiveConversation,
-  clearActiveConversation,
-  readPanelOpen,
-  rememberPanelOpen,
-} from "./panelBinding";
+import { asString, client, describeError, first, requestRefresh, root } from "./shell";
 import type { ActionName } from "./shell";
 import { disarmAction, setNotice, state } from "./state";
 import { fetchDashboard, schedulePolling } from "./transport";
@@ -43,16 +37,12 @@ export async function runJobAction(action: ActionName, job: Job): Promise<void> 
   state.busyActions.add(key);
   requestRefresh();
   try {
-    const result = await app.callServerTool({
-      name: "app_job_action",
-      arguments:
-        action === "cancel"
-          ? { action: "cancel", job_id: job.id, surface: state.surface }
-          : { action, job_id: job.id, include_diff: false, surface: state.surface },
-    });
-    if (result.isError) throw new Error(toolResultMessage(result));
-    const payload = asRecord(parseToolResult(result));
-    if (payload.error || payload.applied === false || payload.cleaned === false) {
+    const payload = await client.taskAction(
+      action,
+      job.id,
+      action === "cancel" ? {} : { cleanup: false },
+    );
+    if (payload.error || payload.ok === false || payload.applied === false || payload.cleaned === false) {
       setNotice(
       asString(first(payload.error, payload.message), t("main.actionNotApplied")),
       "danger",
@@ -109,16 +99,15 @@ export async function runRetry(job: Job): Promise<void> {
   state.busyActions.add(key);
   requestRefresh();
   try {
-    const result = await app.sendMessage({
-      role: "user",
-      content: [
-        {
-          type: "text",
-          text: t("main.retryPrompt", { title: jobTitle(job) }),
-        },
-      ],
-    });
-    if (result.isError) throw new Error("Host rejected the retry request.");
+    const text = t("main.retryPrompt", { title: jobTitle(job) });
+    const result = await client.sendInstruction(text);
+    if (!result.delivered) {
+      setNotice(
+        result.copied ? t("toast.instructionCopied") : t("toast.copyInstruction", { text }),
+        "info",
+      );
+      return;
+    }
     setNotice(t("main.retryRequested"), "success");
   } catch (error) {
     setNotice(t("main.retryFailed", { error: describeError(error) }), "danger");
@@ -135,20 +124,19 @@ export async function requestCrossReview(job: Job): Promise<void> {
   state.busyActions.add(key);
   requestRefresh();
   try {
-    const result = await app.sendMessage({
-      role: "user",
-      content: [
-        {
-          type: "text",
-          text: t("main.crossReviewPrompt", {
-        vendor: vendorLabel(job.vendor),
-        title: jobTitle(job),
-        id: job.id,
-      }),
-        },
-      ],
+    const text = t("main.crossReviewPrompt", {
+      vendor: vendorLabel(job.vendor),
+      title: jobTitle(job),
+      id: job.id,
     });
-    if (result.isError) throw new Error("Host rejected the cross-review request.");
+    const result = await client.sendInstruction(text);
+    if (!result.delivered) {
+      setNotice(
+        result.copied ? t("toast.instructionCopied") : t("toast.copyInstruction", { text }),
+        "info",
+      );
+      return;
+    }
     setNotice(t("main.crossReviewRequested"), "success");
   } catch (error) {
     setNotice(t("main.crossReviewFailed", { error: describeError(error) }), "danger");
@@ -263,74 +251,4 @@ export function installRootEventHandlers(): void {
   rootHandlersInstalled = true;
   root.addEventListener("click", handleRootClick);
   root.addEventListener("keydown", handleRootKeydown);
-}
-
-export function adoptOpenResultSession(
-  value: unknown,
-  options: { refresh?: boolean; generation?: number | null } = {},
-): void {
-  const payload = asRecord(value);
-  const nested = asRecord(first(payload.state, payload.data));
-  const session = asRecord(first(payload.session, nested.session));
-  const panelOpen = readPanelOpen(
-    first(payload.panel_open, payload.panelOpen, nested.panel_open, nested.panelOpen),
-  );
-  const wakeTurn =
-    payload.wake_turn === true || nested.wake_turn === true;
-  const updatedRaw = first(
-    payload.panel_open_updated,
-    payload.panelOpenUpdated,
-    nested.panel_open_updated,
-    nested.panelOpenUpdated,
-  );
-  const panelOpenUpdated =
-    typeof updatedRaw === "boolean" ? updatedRaw : undefined;
-  const unbound =
-    session.unbound === true || asString(session.source) === "unbound";
-  const conversationId = asString(
-    first(session.conversation_id, session.conversationId),
-  ).trim();
-  // A result for an older tool-input generation must never overwrite a manual
-  // picker selection that landed while the tool was in flight.
-  if (
-    options.generation !== null &&
-    options.generation !== undefined &&
-    options.generation < state.sessionGeneration
-  ) {
-    return;
-  }
-  // Wake-turn opens intentionally do not advance `panel_open`; they must not
-  // bind or clear any panel. An unbound bare `+` open also reports
-  // `panel_open_updated: false` by design, so only reject that signal for a
-  // bound result.
-  if (wakeTurn) return;
-  if (!unbound && panelOpenUpdated === false) return;
-  // A result whose panel-open sequence is already behind this UI is stale.
-  if (panelOpen && panelOpen.seq < state.seenPanelOpenSeq) return;
-  if (!unbound && panelOpen && panelOpen.seq <= state.seenPanelOpenSeq) {
-    // Non-advancing bound results cannot move this panel.
-    return;
-  }
-  if (unbound) {
-    // A bare `+` open is authoritative: clear any previous binding, but keep
-    // the newest sequence so a later explicit open still binds.
-    clearActiveConversation();
-    if (panelOpen) state.seenPanelOpenSeq = panelOpen.seq;
-    if (options.refresh !== false) void refreshTelemetryAndDashboard();
-    return;
-  }
-  const targetId = conversationId || panelOpen?.conversationId || "";
-  if (!targetId) return;
-  const projectRoot = asString(
-    first(payload.project_root, nested.project_root, session.project_root),
-  ).trim();
-  if (panelOpen) {
-    rememberPanelOpen(panelOpen);
-    state.seenPanelOpenSeq = Math.max(state.seenPanelOpenSeq, panelOpen.seq);
-  }
-  bindActiveConversation(
-    targetId,
-    projectRoot || panelOpen?.projectRoot || "",
-  );
-  if (options.refresh !== false) void refreshTelemetryAndDashboard();
 }

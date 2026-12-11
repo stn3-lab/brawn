@@ -220,4 +220,12 @@ test("sidecar token bootstrap upgrades the sidecar UI token too", () => {
     "geminiron_session=sidecar-token; HttpOnly; SameSite=Strict; Path=/",
   );
   assert.equal(captured.headers.location, "/");
+  assert.equal(
+    isAuthorizedRequest(
+      request({ cookie: "geminiron_session=sidecar-token" }),
+      new URL("http://127.0.0.1/api/events"),
+      AUTH,
+    ),
+    true,
+  );
 });

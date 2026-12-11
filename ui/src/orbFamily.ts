@@ -12,7 +12,8 @@
  * deliberately static; only the dust shell carries the loop.
  */
 
-import { MODE_FRAMES, paintFrame, resolvePreset } from "thinking-orbs/engine";
+import { MODE_FRAMES, resolvePreset } from "thinking-orbs";
+import { paintFrame } from "thinking-orbs/engine";
 import type { ModeOpts, OrbFrame, OrbSize, OrbState as EngineState } from "thinking-orbs/engine";
 
 import { EXECUTORS, normalizeExecutor } from "./executorRegistry";

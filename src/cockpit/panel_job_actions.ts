@@ -6,7 +6,6 @@ import { ALL_PROJECTS_ROOT } from "../jobs/types";
 import { probeEnvironmentCapabilitiesAsync } from "../jobs/capabilities";
 import { dismissAttention } from "../wake/attention";
 import { resetUnifiedSettings } from "../shared/settings";
-import { syncSidebarTitleForConversation } from "./sidebar_title";
 import { reportPendingCompletions } from "../wake/notifier";
 import {
   confirmPendingCompletions,
@@ -17,9 +16,7 @@ import { UNBOUND_CONVERSATION_SENTINEL } from "../shared/panel_session";
 import {
   errorMessage,
   isRecord,
-  panelOpenWire,
   settingsSummary,
-  syncSidebarTitlesIfPatched,
   trustedRequestedConversationId,
   type Dict,
   type ToolCallContext,
@@ -121,13 +118,6 @@ export async function runAppJobAction(
             ids: pendingIds,
             confirmedBy: "dismissed",
           });
-          if (confirmed.length > 0) {
-            void syncSidebarTitleForConversation(
-              host.manager.stateDir,
-              conversationId,
-              { env: host.manager.environment() },
-            );
-          }
           outcome = {
             ok: true,
             confirmed: pendingCompletionSummary(confirmed),
@@ -174,14 +164,12 @@ export async function runAppJobAction(
       selectedJobId: args.selected_job_id ?? null,
       unbound,
     });
-    cockpitState.panel_open = panelOpenWire(host.manager.panelOpenState());
     return {
       _content: {
         ok: true,
         unbound,
         priority_state: cockpitState.priority_state,
         jobs: cockpitState.dashboard.summary.total,
-        panel_open: cockpitState.panel_open,
       },
       _structured: cockpitState,
     };
@@ -224,9 +212,6 @@ export async function runAppJobAction(
       } else {
         savedSettings = host.monitor.updateSettings(effectivePatch);
       }
-      syncSidebarTitlesIfPatched(host.manager,
-        wantsReset ? { ...effectivePatch, reset: true } : effectivePatch,
-      );
       const cockpitState = buildCockpitState(host.manager, host.monitor, {
         projectRoot: args.project_root ?? null,
         batchId: args.batch_id ?? null,
@@ -435,7 +420,6 @@ export async function runAppJobAction(
   }
   if (isRecord(result?._structured)) {
     const dashboardState = result._structured as Dict;
-    dashboardState.panel_open = panelOpenWire(host.manager.panelOpenState());
     if (isRecord(dashboardState.session)) {
       dashboardState.session.conversation_id = unbound
         ? null

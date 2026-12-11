@@ -10,7 +10,6 @@ import * as context_monitor from "../../src/cockpit/context_monitor";
 import * as jobs from "../../src/jobs/jobs";
 import { CockpitHarness } from "../helpers/cockpitHarness";
 import { SERVER_NAME, SERVER_VERSION, resolveStateDir } from "../../src/shared/constants";
-import { SIDE_PANEL_META, SIDE_PANEL_URI, loadDashboardHtml } from "../../src/cockpit/service";
 import { evaluateHook } from "../../src/guard/hook_guard";
 import { PACKAGE_ID } from "../../src/shared/constants";
 
@@ -193,6 +192,24 @@ function readChecksums(file: string): Map<string, string> {
 // Manifests
 // ---------------------------------------------------------------------------
 
+test("Antigravity sidecar manifest launches the daemon root UI", () => {
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(PLUGIN_DIR, "sidecars", "cockpit", "sidecar.json"), "utf8"),
+  );
+  assert.equal(manifest.command, "node");
+  assert.deepEqual(manifest.args, ["../../dist/daemon.mjs"]);
+  assert.equal(manifest.restart_policy, "always");
+  assert.equal(manifest.display_name, "Agent Flow");
+  assert.equal(manifest.has_web_ui, true);
+  assert.equal(manifest.agent_permissions.allows_user_interactions, false);
+  assert.equal(manifest.ui_config.views[0].path, "/");
+  assert.equal(
+    manifest.ui_config.views[0].entrypoint,
+    "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
+  );
+  assert.equal(manifest.ui_config.views[0].title, "Agent Flow");
+});
+
 test("plugin manifest", () => {
   const manifest = loadJson("plugin.json");
   assert.equal(manifest.name, "geminiron");
@@ -301,20 +318,7 @@ test("single-source version stays consistent across manifests and bundles", () =
   );
 });
 
-test("server name and uris", () => {
-  assert.equal(SERVER_NAME, "geminiron");
-  assert.equal(SERVER_VERSION, PACKAGE_VERSION);
-  assert.equal(SIDE_PANEL_URI, "ui://geminiron/side-panel.html");
-});
 
-test("single unified side panel title", () => {
-  assert.equal(
-    SIDE_PANEL_META["com.google.antigravity/ui"].entrypoints[0].title,
-    "GeminIron",
-  );
-  assert.equal(SIDE_PANEL_META["com.google.antigravity/ui"].entrypoints.length, 1);
-  assert.equal(SIDE_PANEL_META["com.google.antigravity/ui"].entrypoints[0].type, "aux_pane");
-});
 
 
 
@@ -435,9 +439,7 @@ test("build:all injects one matching build id into the backend and UI bundles", 
     const notices = fs.readFileSync(path.join(PLUGIN_DIR, "dist", "THIRD_PARTY_LICENSES.txt"), "utf8");
     assert.match(notices, /third-party software licenses/i);
     for (const packageName of [
-      "@modelcontextprotocol/client",
-      "@modelcontextprotocol/core",
-      "@modelcontextprotocol/ext-apps",
+      "@modelcontextprotocol/sdk",
       "eventsource",
       "eventsource-parser",
       "jose",
@@ -452,7 +454,6 @@ test("build:all injects one matching build id into the backend and UI bundles", 
       );
     }
     assert.match(notices, /License: (?:MIT|Apache-2\.0)/);
-    assert.match(notices, /Apache License/);
   } finally {
     for (const artifact of [tarArchive, zipArchive, checksumFile]) {
       fs.rmSync(artifact, { force: true });
@@ -629,23 +630,6 @@ test("PLUGIN_DATA wins over GEMINIRON_STATE_DIR", () => {
   }
 });
 
-test("side-panel html honours GEMINIRON_DASHBOARD_HTML", () => {
-  const dir = tmp();
-  try {
-    const bundle = path.join(dir, "override.html");
-    fs.writeFileSync(bundle, "<html><head></head><body>override bundle</body></html>", "utf8");
-    withEnv(
-      { GEMINIRON_DASHBOARD_HTML: bundle },
-      () => {
-        const html = loadDashboardHtml();
-        assert.ok(html.includes("override bundle"));
-        assert.ok(html.includes('content="side_panel"'));
-      },
-    );
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
 
 test("worktree branch prefix", () => {
   // The branch is named by the real dispatcher (not the `jobs.ts` re-export
@@ -860,6 +844,7 @@ test("publish script syncs lean runtime and node server works", () => {
         "mcp_config.json",
         "plugin.json",
         "rules/AGENTS.md",
+        "sidecars/cockpit/sidecar.json",
         "skills/delegate-and-review/SKILL.md",
       ].sort(),
     );

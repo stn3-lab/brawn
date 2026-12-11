@@ -55,7 +55,6 @@ import {
   type ConversationJobMeta,
   type PendingCompletion,
 } from "./pending_completions";
-import { syncSidebarTitleForConversation } from "../cockpit/sidebar_title";
 import {
   readWakeAnchor,
   wakeAnchorAdvanced,
@@ -193,7 +192,7 @@ export interface JobSnapshot {
   worktree_branch: string | null;
   batch_id: string | null;
   origin_conversation_id: string | null;
-  /** Dispatch timestamp (epoch seconds); absent on legacy/synthetic snapshots. */
+  /** Dispatch timestamp (epoch seconds); absent on synthetic snapshots. */
   created_at?: number;
   notified_at: number | null;
   pid?: number | null;
@@ -759,9 +758,6 @@ function deferCompletion(
       item.auto_return_at = null;
     }
     const stored = addPendingCompletion(stateDir, item);
-    // Explicit lifecycle trigger (the pending module's change listener is the
-    // hard guarantee; this keeps the transition obvious at the call site).
-    syncSidebarTitleForConversation(stateDir, stored.conversation_id);
     return stored;
   } catch {
     return null;
@@ -914,36 +910,6 @@ export async function sendWake(
       resolve({ ok: code === 0, detail: detail || `exit ${code}` });
     });
   });
-}
-
-/** Acquire a per-job send lock so two server instances never double-notify. */
-export function acquireLock(jobDir: string): string | null {
-  const lockPath = path.join(jobDir, ".notify.lock");
-  try {
-    fs.writeFileSync(lockPath, String(process.pid), { flag: "wx" });
-    return lockPath;
-  } catch {
-    try {
-      const age = Date.now() - fs.statSync(lockPath).mtimeMs;
-      if (age > 10 * 60 * 1000) {
-        fs.rmSync(lockPath, { force: true });
-        fs.writeFileSync(lockPath, String(process.pid), { flag: "wx" });
-        return lockPath;
-      }
-    } catch {
-      // another process owns it, or it vanished; either way do not notify now
-    }
-    return null;
-  }
-}
-
-export function releaseLock(lockPath: string | null): void {
-  if (!lockPath) return;
-  try {
-    fs.rmSync(lockPath, { force: true });
-  } catch {
-    // best effort
-  }
 }
 
 /** Read the bounded summary the executor wrote for this job. */
@@ -1549,11 +1515,6 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     });
     const abnormal = isAbnormalTerminalJob(job);
     if (!abnormal && wakeAnchorAdvanced(job.wake_anchor ?? null, currentAnchor)) {
-      const lock = acquireLock(jobDir);
-      if (!lock) {
-        result.skipped.push({ job_id: job.job_id, reason: "notification lock held" });
-        continue;
-      }
       let deferred = false;
       let skipReason = "deferral failed";
       try {
@@ -1598,7 +1559,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
           }
         }
       } finally {
-        releaseLock(lock);
+        // The inbox dedupes by job id; no cross-process lock is required.
       }
       result.skipped.push({
         job_id: job.job_id,
@@ -1784,17 +1745,15 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       return { sent, skipped };
     }
 
-    const claimed: Array<{ dir: string; job: JobSnapshot; lock: string | null }> = [];
+    const claimed: Array<{ dir: string; job: JobSnapshot }> = [];
     for (const entry of entries) {
-      const lock = acquireLock(entry.dir);
-      if (!lock) continue;
       const summary = readSummary(entry.dir);
-      claimed.push({ ...entry, job: { ...entry.job, summary }, lock });
+      claimed.push({ ...entry, job: { ...entry.job, summary } });
     }
     if (claimed.length === 0) {
       skipped.push({
         job_id: entries.map((item) => item.job.job_id).join(","),
-        reason: "notification lock held",
+        reason: "no notifiable jobs",
       });
       return { sent, skipped };
     }
@@ -1824,7 +1783,6 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
           wake_token: wakeToken,
           last_wake_nonce: wakeToken,
         });
-        releaseLock(item.lock);
       }
       skipped.push({
         job_id: claimed.map((item) => item.job.job_id).join(","),
@@ -1841,7 +1799,6 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
         pendingAudit(item.dir, resolution, detail, nowSec, {
           wake_token: wakeToken,
         });
-        releaseLock(item.lock);
       }
       skipped.push({
         job_id: claimed.map((item) => item.job.job_id).join(","),
@@ -1872,7 +1829,6 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
           last_wake_nonce: wakeToken,
           verification: verification.reason,
         });
-        releaseLock(item.lock);
       }
       skipped.push({
         job_id: claimed.map((item) => item.job.job_id).join(","),
@@ -1902,7 +1858,6 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
         wake_token: wakeToken,
         last_wake_nonce: wakeToken,
       });
-      releaseLock(item.lock);
     }
     stampWake(stateDir, conversationId, nowSec);
     sent.push({
@@ -2278,7 +2233,7 @@ export async function runAutoReturnTick(
         typeof item.last_user_ts === "number" ? item.last_user_ts * 1000 : 0,
       ),
     ].filter((value) => value > 0);
-    // Only a real user timestamp is an interjection watermark. Legacy items
+    // Only a real user timestamp is an interjection watermark. Older items
     // without one fall back to the deferral so they still fail closed rather
     // than trusting an arbitrarily old Stop.
     const latestUserTurnMs =
@@ -2737,9 +2692,6 @@ export async function reportPendingCompletions(options: {
     confirmedBy: "reported",
     nowSec,
   });
-  if (confirmed.length > 0) {
-    syncSidebarTitleForConversation(options.stateDir, conversationId);
-  }
   return { ok: true, reported: confirmed, detail: "reported" };
 }
 

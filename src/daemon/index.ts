@@ -108,6 +108,13 @@ function startEventBridge(
 ): () => void {
   const statuses = new Map<string, string>();
   let seeded = false;
+  const titlesEnabled = (): boolean => {
+    try {
+      return manager.getSettings().sidebar_title_status !== false;
+    } catch {
+      return true;
+    }
+  };
 
   const scan = (): void => {
     let metas;
@@ -134,7 +141,7 @@ function startEventBridge(
       statuses.set(jobId, status);
     }
     for (const [conversationId, bucket] of counts) {
-      if (!seeded) break;
+      if (!seeded || !titlesEnabled()) break;
       void adapter
         .updateSidebarTitle(conversationId, {
           runningCount: bucket.running,
@@ -232,14 +239,16 @@ export async function startDaemon(
     manager.stopRetentionSweeper();
     try {
       const states = conversationTitleStates(manager.loadAllMetas());
-      for (const [conversationId, bucket] of states) {
-        await adapter.updateSidebarTitle(conversationId, {
-          runningCount: bucket.running,
-          failedCount: bucket.failed,
-          needsAttention: bucket.failed > 0,
-        });
+      if (manager.getSettings().sidebar_title_status !== false) {
+        for (const [conversationId, bucket] of states) {
+          await adapter.updateSidebarTitle(conversationId, {
+            runningCount: bucket.running,
+            failedCount: bucket.failed,
+            needsAttention: bucket.failed > 0,
+          });
+        }
+        await adapter.flushSidebarTitles?.();
       }
-      await adapter.flushSidebarTitles?.();
     } catch {
       // Sidebar decoration is cosmetic; shutdown must still complete.
     }

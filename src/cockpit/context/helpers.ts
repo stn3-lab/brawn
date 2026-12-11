@@ -329,10 +329,6 @@ export function reconcileContextBuckets(
   return sum;
 }
 
-/** Snake_case alias for `windowLimitFor`. */
-export const _window_limit_for = windowLimitFor;
-/** Snake_case alias for `estimateTokens`. */
-export const estimate_tokens = estimateTokens;
 
 /**
  * Exact session-cumulative main-session usage.

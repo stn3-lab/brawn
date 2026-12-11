@@ -104,6 +104,15 @@ export function isAuthorizedRequest(
   url: URL,
   options: DaemonAuthOptions,
 ): boolean {
+  // The HttpOnly session cookie may hold either the daemon token (standalone
+  // bootstrap) or the sidecar UI token (sidecar bootstrap).
+  const cookieToken = readSessionCookie(req);
+  if (
+    tokenMatches(cookieToken, options.token) ||
+    tokenMatches(cookieToken, options.sidecarToken)
+  ) {
+    return true;
+  }
   const daemon = presentedDaemonToken(req, url);
   if (tokenMatches(daemon, options.token)) return true;
   const sidecar = presentedSidecarToken(req, url);

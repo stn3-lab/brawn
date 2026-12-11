@@ -21,11 +21,11 @@ import type { ActiveProject, Job } from "./model";
 import { mountOrbs, renderOrb, updateOrb } from "./orbs";
 import { CockpitController, SessionSwitcher } from "./cockpit/cockpitView";
 import type { CockpitAdapter, CockpitState } from "./cockpit/cockpitContract";
+import type { TelemetrySource } from "./cockpit/httpClient";
 import { StatsView } from "./statsView";
 import { onLanguageChange, t } from "./i18n";
 import { TrajectoryView } from "./trajectoryView";
 import { SIDE_SETTINGS_ICON } from "./sidePanelIcons";
-import type { App } from "@modelcontextprotocol/ext-apps";
 
 export type InspectorTab = "overview" | "files" | "logs";
 export type SidePanelTab = "flow" | "trajectory" | "stats";
@@ -53,8 +53,8 @@ export interface SidePanelView {
   activeTab?: SidePanelTab;
   /** Host callback when the user switches top-level tabs. */
   onTabChange?: (tab: SidePanelTab) => void;
-  /** The connected host app, used to mount the shared Context & Usage body. */
-  app?: App;
+  /** HTTP telemetry channel shared by Trajectory and Statistics. */
+  telemetry?: TelemetrySource | null;
   /** Exact active conversation; empty means this manual panel is unbound. */
   activeConversationId?: string;
   /** Session switcher/card selection: focus an id, null returns to unbound. */
@@ -450,8 +450,8 @@ export class SidePanel {
   private readonly statsSlot: HTMLElement;
   private cockpit: CockpitController | null = null;
   private cockpitAdapter: CockpitAdapter | null = null;
-  /** Shared host app for trajectory/stats; context telemetry lives on the Brain Orb. */
-  private panelApp: App | null = null;
+  /** Shared telemetry channel for trajectory/stats; context telemetry lives on the Brain Orb. */
+  private panelTelemetry: TelemetrySource | null = null;
   private panelRoot: string | null = null;
   private panelProjectPinned = false;
   private panelConversationId: string | null = null;
@@ -532,10 +532,10 @@ export class SidePanel {
 
   private syncCockpit(view: SidePanelView): void {
     this.onTabChange = view.onTabChange;
-    if (view.app) {
-      this.panelApp = view.app;
-      this.trajectory?.setApp(view.app);
-      this.stats?.setApp(view.app);
+    if (view.telemetry) {
+      this.panelTelemetry = view.telemetry;
+      this.trajectory?.setSource(view.telemetry);
+      this.stats?.setSource(view.telemetry);
     }
     const projectRoot = view.projectRoot ?? view.activeProject.projectRoot ?? null;
     const projectPinned = Boolean(view.projectPinned);
@@ -563,7 +563,7 @@ export class SidePanel {
           mode: "embedded",
           adapter: view.cockpitAdapter,
           manualPolling: true,
-          pollMs: 2500,
+          pollMs: 45_000,
           projectRoot: this.panelRoot,
           onSelectConversation: (conversationId, root) =>
             this.sessionSelectHandler?.(conversationId, root),
@@ -639,14 +639,14 @@ export class SidePanel {
     if (changed) {
       if (tab === "trajectory" && !this.trajectory) {
         this.trajectory = new TrajectoryView(this.trajectorySlot, {
-          app: this.panelApp,
+          source: this.panelTelemetry,
           projectRoot: this.panelRoot,
           conversationId: this.panelConversationId,
         });
       }
       if (tab === "stats" && !this.stats) {
         this.stats = new StatsView(this.statsSlot, {
-          app: this.panelApp,
+          source: this.panelTelemetry,
           projectRoot: this.panelRoot,
           conversationId: this.panelConversationId,
         });

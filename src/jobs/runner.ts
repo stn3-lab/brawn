@@ -10,7 +10,6 @@ import { spawn } from "node:child_process";
 import * as git_ops from "./git_ops";
 import { inferOutcomeFromLog, logQuietSec } from "../telemetry/outcome";
 import * as telemetry from "../telemetry/telemetry";
-import { scheduleSidebarTitleSync } from "../cockpit/sidebar_title";
 import {
   PRIVATE_FILE_MODE,
   isPidAlive,
@@ -184,14 +183,7 @@ export async function spawnWorker(
       meta.exit_code = 1;
       meta.finished_at = host.clock();
       host._save_meta(meta);
-      scheduleSidebarTitleSync(
-        host.stateDir,
-        typeof meta.origin_conversation_id === "string"
-          ? meta.origin_conversation_id
-          : null,
-        { env: host.env },
-      );
-    } catch {
+        } catch {
       // ignore
     }
     completeDone(host, jobId);
@@ -536,13 +528,6 @@ export async function spawnWorker(
   } catch {
     // best effort
   }
-  scheduleSidebarTitleSync(
-    host.stateDir,
-    typeof meta.origin_conversation_id === "string"
-      ? meta.origin_conversation_id
-      : null,
-    { env: host.env },
-  );
   host.procs.delete(jobId);
   host.finalizing.delete(jobId);
   completeDone(host, jobId);

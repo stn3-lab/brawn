@@ -1,35 +1,38 @@
 /**
- * Dashboard transport: tool requests, commit, and running-job polling.
+ * Dashboard transport: state commit, server reconciliation and slow polling.
  *
- * An unbound side panel is polled by `session.ts` so it can bind from
- * `panel_open.seq` even when this window has zero running jobs.
+ * The Daemon is the source of truth. SSE invalidation is handled by
+ * `session.ts`; this module only owns the dashboard projection and the slow
+ * safety poll used when the stream is the primary signal.
  */
 
 import { deriveIdleState } from "./normalize";
 import { collectJobCandidates, deriveProjects, normalizeDashboard } from "./normalizeDashboard";
-import { ALL_BATCHES, POLL_MS, app, asArray, asNumber, asRecord, asString, describeError, first, parseToolResult, requestFullRender, requestRefresh, toolResultMessage } from "./shell";
-import type { AppSurface, DashboardToolName } from "./shell";
-import { applyActiveProject, mergeProjects, scopedBatches, setNotice, state, visibleJobs } from "./state";
+import {
+  POLL_MS,
+  asArray,
+  asNumber,
+  asRecord,
+  asString,
+  client,
+  first,
+  requestFullRender,
+  requestRefresh,
+} from "./shell";
+import type { AppSurface } from "./shell";
+import {
+  applyActiveProject,
+  mergeProjects,
+  scopedBatches,
+  setNotice,
+  state,
+  visibleJobs,
+} from "./state";
 import { conversationRequestId } from "../cockpit/sessionState";
-import { followPanelOpen, readPanelOpen } from "./panelBinding";
-import { commitDashboardSurface, fallbackDashboardTool } from "./surfacePolicy";
 import { t } from "../i18n";
 import { statusKind } from "../labels";
-import type { Json } from "../model";
 
-let panelOpenRebindHandler: (() => void) | null = null;
-
-/**
- * Register the session-layer refresh that must run when a dashboard payload
- * carries a newer `panel_open.seq`.
- *
- * `session.ts` owns the cockpit/telemetry timers, so transport cannot import it
- * directly (session already imports this module). The hook keeps the rebind
- * synchronous from the payload's point of view without a circular import.
- */
-export function setPanelOpenRebindHandler(handler: (() => void) | null): void {
-  panelOpenRebindHandler = handler;
-}
+let dashboardInFlight = false;
 
 export function dashboardSignature(value: unknown): string {
   const data = asRecord(value);
@@ -117,34 +120,12 @@ export function commitDashboard(
   fromHost = false,
   generation?: number,
 ): void {
-  // A poll captured before a focus mutation must never paint or re-arm the
-  // manual panel after the newer selection has already committed.
   if (generation !== undefined && generation !== state.sessionGeneration) return;
-  // This window's main session may have opened the panel after this dashboard
-  // request started. Bind first; the next poll will paint that exact session.
-  const panelOpen = readPanelOpen(panelOpenIn(value));
-  if (followPanelOpen(panelOpen)) {
-    // This payload belongs to the previous session. Discard it and refresh the
-    // exact new binding from the session layer, which also restores the idle
-    // cockpit cadence immediately. The dashboard fallback keeps transport
-    // usable in isolation (unit tests, non-boot callers).
-    requestRefresh();
-    if (panelOpenRebindHandler) panelOpenRebindHandler();
-    else void fetchDashboard({ manual: true, force: true });
-    return;
-  }
   const signature = dashboardSignature(value);
   const dashboard = normalizeDashboard(value);
-  const changed =
-    state.dashboard === null || signature !== state.lastDashboardSignature;
-  // Never accept an `inline` surface from a side-panel refresh: that would
-  // destroy the mounted Cockpit.
-  const nextSurface = commitDashboardSurface(
-    state.surface,
-    dashboard.surface as AppSurface | null,
-  );
-  const surface = nextSurface !== state.surface ? nextSurface : null;
-  if (surface) {
+  const changed = state.dashboard === null || signature !== state.lastDashboardSignature;
+  const surface: AppSurface = "side_panel";
+  if (state.surface !== surface) {
     state.surface = surface;
     document.body.dataset.surface = surface;
   }
@@ -166,7 +147,6 @@ export function commitDashboard(
     state.activeBatchId = "";
     state.batchPinned = false;
   } else if (!state.batchPinned && dashboard.focusBatchId) {
-    // Follow the scheduler's default (most recent batch) until the user pins one.
     state.batchScope = "current";
     state.activeBatchId = dashboard.focusBatchId;
   }
@@ -175,7 +155,6 @@ export function commitDashboard(
   if (state.batchScope === "all") {
     state.activeBatchId = "";
   } else if (!batches.some((batch) => batch.id === state.activeBatchId)) {
-    // Default to the most recent batch, not an arbitrary historical one.
     state.activeBatchId =
       batches.find((batch) => batch.running > 0)?.id ?? batches[0]?.id ?? "";
   }
@@ -183,132 +162,63 @@ export function commitDashboard(
     state.selectedJobId = dashboard.selectedJobId || "";
     state.drawerOpen = false;
   }
-  // The Side Panel starts on the batch overview (View A); drilling into a job is
-  // always an explicit user action and must survive background polling.
-  if (surface) {
-    requestFullRender();
-  } else if (changed) {
-    requestRefresh();
-  }
+  if (changed) requestRefresh();
   schedulePolling();
 }
 
-export async function requestDashboard(tool: DashboardToolName): Promise<{ ok: boolean; payload: unknown; message: string }> {
-  try {
-    const args: Json = { limit: 80 };
-    // The side panel is a conversation view: never send batch/project hints,
-    // otherwise the first session-scoped paint would later flip to a single
-    // batch (and a different scorecard) once the 2.5s poll fires.
-      if (state.surface === "side_panel") {
-        args.scope = "session";
-        const active = conversationRequestId(state.activeConversationId);
-        if (active) {
-          if (state.activeProject.projectRoot) args.project_root = state.activeProject.projectRoot;
-          args.conversation_id = active;
-        }
-        // Unbound: no conversation id, so the backend never guesses one.
-      } else {
-        if (state.batchScope === "all") args.batch_id = ALL_BATCHES;
-        else if (state.activeBatchId) args.batch_id = state.activeBatchId;
-        if (state.activeProject.projectRoot) args.project_root = state.activeProject.projectRoot;
-      }
-    if (tool === "app_job_action_refresh") {
-      args.action = "refresh";
-      args.surface = state.surface;
-      if (state.selectedJobId) {
-        args.selected_job_id = state.selectedJobId;
-        args.job_id = state.selectedJobId;
-      }
-      const result = await app.callServerTool({ name: "app_job_action", arguments: args });
-      if (result.isError) return { ok: false, payload: null, message: toolResultMessage(result) };
-      return { ok: true, payload: parseToolResult(result), message: "" };
-    }
-    if (tool === "app_get_dashboard_state" && state.selectedJobId) {
-      args.selected_job_id = state.selectedJobId;
-    }
-    const result = await app.callServerTool({ name: tool, arguments: args });
-    if (result.isError) return { ok: false, payload: null, message: toolResultMessage(result) };
-    return { ok: true, payload: parseToolResult(result), message: "" };
-  } catch (error) {
-    return { ok: false, payload: null, message: describeError(error) };
+/** Arguments shared by the dashboard and cockpit reads. */
+export function dashboardRequestArgs(): Record<string, unknown> {
+  const args: Record<string, unknown> = { limit: 80, scope: "session" };
+  const active = conversationRequestId(state.activeConversationId);
+  if (active) {
+    args.conversation_id = active;
+    if (state.activeProject.projectRoot) args.project_root = state.activeProject.projectRoot;
   }
+  if (state.selectedJobId) args.selected_job_id = state.selectedJobId;
+  return args;
 }
 
-/** Read the panel-open block from a dashboard/open payload, tolerating wrappers. */
-function panelOpenIn(value: unknown): unknown {
-  const data = asRecord(value);
-  const nested = asRecord(first(data.dashboard, data.state, data.data));
-  const source = Object.keys(nested).length ? { ...data, ...nested } : data;
-  return first(source.panel_open, source.panelOpen, data.panel_open, data.panelOpen);
-}
-
-export async function fetchDashboard(options: { manual?: boolean; force?: boolean } = {}): Promise<void> {
-  if (!state.connected || !state.hostCapabilities?.serverTools) return;
-  const manual = Boolean(options.manual);
-  const force = Boolean(options.force || manual);
-  if (force) {
-    state.dashboardSeq += 1;
-    if (state.polling) {
-      state.pendingDashboardOptions = {
-        force: true,
-        manual: Boolean(state.pendingDashboardOptions?.manual || manual),
-      };
-      return;
-    }
-  } else if (state.polling) {
-    return;
-  }
-  const reqSeq = state.dashboardSeq;
-  // Capture the session generation too: a hidden→visible return bumps it so a
-  // stale dashboard response from before the return is discarded.
+export async function fetchDashboard(
+  options: { manual?: boolean; force?: boolean } = {},
+): Promise<void> {
+  if (!state.connected) return;
+  const force = Boolean(options.force || options.manual);
+  if (dashboardInFlight && !force) return;
   const reqGeneration = state.sessionGeneration;
-  const stale = (): boolean =>
-    reqSeq !== state.dashboardSeq || reqGeneration !== state.sessionGeneration;
-  state.polling = true;
+  dashboardInFlight = true;
   try {
-    const primaryTool = state.pollTool;
-    const primary = await requestDashboard(primaryTool);
-    if (stale()) return;
-    if (primary.ok && looksLikeDashboard(primary.payload)) {
-      if (primaryTool !== state.pollTool) state.pollTool = primaryTool;
+    const payload = await client.state(dashboardRequestArgs());
+    if (reqGeneration !== state.sessionGeneration) return;
+    const dashboard = first(
+      asRecord(payload.dashboard),
+      asRecord(asRecord(payload.state).dashboard),
+    );
+    if (Object.keys(asRecord(dashboard)).length > 0) {
       state.toolError = "";
-      commitDashboard(primary.payload, false, reqGeneration);
+      commitDashboard(dashboard, true, reqGeneration);
       return;
     }
-    const fallbackTool = fallbackDashboardTool(primaryTool);
-    const fallback = await requestDashboard(fallbackTool);
-    if (stale()) return;
-    if (fallback.ok && looksLikeDashboard(fallback.payload)) {
-      state.pollTool = fallbackTool;
-      state.toolError = "";
-      commitDashboard(fallback.payload, false, reqGeneration);
-      return;
-    }
-    // A side-panel failure must leave the mounted Cockpit in place. Keep the
-    // safe poll tool and let the next tick retry.
-    if (state.surface !== "side_panel") state.pollTool = primaryTool;
-    if (manual) setNotice(t("main.schedulerUnavailable"), "danger");
+    if (options.manual) setNotice(t("main.schedulerUnavailable"), "danger");
+  } catch {
+    if (options.manual) setNotice(t("main.schedulerUnavailable"), "danger");
   } finally {
-    state.polling = false;
-    if (state.pendingDashboardOptions) {
-      const nextOpts = state.pendingDashboardOptions;
-      state.pendingDashboardOptions = null;
-      void fetchDashboard(nextOpts);
-    }
+    dashboardInFlight = false;
   }
 }
 
 export function schedulePolling(): void {
   if (state.pollTimer) window.clearInterval(state.pollTimer);
-  // Terminal/idle batches have no dashboard work to poll; the unbound side
-  // panel keeps its own fast cockpit cadence in `session.ts`.
+  // SSE drives live updates. A slow reconciliation poll only covers a dropped
+  // stream or a browser that reconnected while hidden.
   const shouldPoll =
     state.autoRefresh && visibleJobs().some((job) => statusKind(job.status) === "running");
-  state.pollTimer = shouldPoll ? window.setInterval(() => void pollTick(), POLL_MS) : undefined;
+  state.pollTimer = shouldPoll
+    ? window.setInterval(() => void pollTick(), POLL_MS)
+    : undefined;
 }
 
-/** Poll only while the focused batch still has work; terminal batches stop the timer. */
 export async function pollTick(): Promise<void> {
+  if (document.hidden) return;
   if (!state.autoRefresh || visibleJobs().every((job) => statusKind(job.status) !== "running")) {
     schedulePolling();
     return;
@@ -319,10 +229,15 @@ export async function pollTick(): Promise<void> {
 
 export function looksLikeDashboard(value: unknown): boolean {
   const data = asRecord(value);
-  // Only commit payloads that actually carry job/batch collections. A compact
-  // summary shares `active_project` but has no `jobs` array; committing it
-  // would wipe task titles and leave a blank stage.
   const nested = asRecord(first(data.dashboard, data.state, data.data));
   const source = Object.keys(nested).length ? { ...data, ...nested } : data;
-  return Array.isArray(source.jobs) || Array.isArray(source.batches) || Array.isArray(source.projects);
+  return (
+    Array.isArray(source.jobs) ||
+    Array.isArray(source.batches) ||
+    Array.isArray(source.projects)
+  );
+}
+
+export function scheduleFullRender(): void {
+  requestFullRender();
 }

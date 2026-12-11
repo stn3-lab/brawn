@@ -8,8 +8,7 @@
  * floods the main session context.
  */
 
-import type { App } from "@modelcontextprotocol/ext-apps";
-import { parseToolResult } from "./toolResult";
+import type { TelemetrySource, TelemetryRequest } from "./cockpit/httpClient";
 import { escapeHtml } from "./format";
 import { onLanguageChange, t } from "./i18n";
 import { executorBadge } from "./executorRegistry";
@@ -35,7 +34,6 @@ import {
   type TimelineSpan,
 } from "./trajectoryTimeline";
 
-const TOOL_NAME = "app_trajectory_action";
 const KIND_LABEL: Record<TrajectoryStepKind, string> = {
   user: "trajectory.kind.user",
   assistant: "trajectory.kind.assistant",
@@ -63,27 +61,12 @@ const INSPECTOR_TABS = ["overview", "input", "output", "usage", "timing"] as con
 type InspectorTab = (typeof INSPECTOR_TABS)[number];
 
 export interface TrajectoryViewOptions {
-  app: App | null;
+  source: TelemetrySource | null;
   projectRoot: string | null;
   /** Active cockpit session; null means the unbound picker. */
   conversationId?: string | null;
 }
 
-function toolResultMessage(result: unknown): string {
-  const record =
-    result !== null && typeof result === "object" ? (result as Record<string, unknown>) : {};
-  const content = Array.isArray(record.content) ? record.content : [];
-  const parts: string[] = [];
-  for (const entry of content) {
-    if (entry && typeof entry === "object") {
-      const text = (entry as Record<string, unknown>).text;
-      if (typeof text === "string") parts.push(text);
-    }
-  }
-  const error = record.error;
-  if (typeof error === "string") parts.push(error);
-  return parts.join(" ").trim() || t("trajectory.failed");
-}
 
 function clockOf(iso: string): string {
   if (!iso) return "";
@@ -238,7 +221,7 @@ function centeredRange(
 
 export class TrajectoryView {
   private readonly root: HTMLElement;
-  private app: App | null;
+  private source: TelemetrySource | null;
   private projectRoot: string | null;
   private conversationId: string | null;
   private payload: TrajectoryPayload = emptyTrajectoryPayload();
@@ -277,7 +260,7 @@ export class TrajectoryView {
 
   constructor(root: HTMLElement, options: TrajectoryViewOptions) {
     this.root = root;
-    this.app = options.app;
+    this.source = options.source;
     this.projectRoot = options.projectRoot;
     this.conversationId = options.conversationId ?? null;
     this.root.classList.add("tj");
@@ -474,15 +457,15 @@ export class TrajectoryView {
   }
 
   private async call(args: Record<string, unknown>): Promise<unknown> {
-    if (!this.app) throw new Error(t("trajectory.noHostChannel"));
-    const result = await this.app.callServerTool({ name: TOOL_NAME, arguments: args });
-    if (result.isError) throw new Error(toolResultMessage(result));
-    return parseToolResult(result);
+    if (!this.source?.available) throw new Error(t("trajectory.noHostChannel"));
+    const request = args as unknown as TelemetryRequest;
+    if (request.action === "step_detail") return this.source.trajectoryStep(request);
+    if (request.action === "executor_detail") return this.source.trajectoryExecutor(request);
+    return this.source.trajectory(request);
   }
 
   async refresh(options: { older?: boolean } = {}): Promise<void> {
-    if (this.disposed || !this.app) return;
-    if (!this.app.getHostCapabilities()?.serverTools) {
+    if (this.disposed || !this.source?.available) {
       this.setStatus(t("trajectory.hostNoChannel"));
       return;
     }
@@ -1684,10 +1667,10 @@ export class TrajectoryView {
     void this.refresh();
   }
 
-  setApp(app: App | null): void {
-    if (app === this.app) return;
-    this.app = app;
-    if (app) void this.refresh();
+  setSource(source: TelemetrySource | null): void {
+    if (source === this.source) return;
+    this.source = source;
+    if (source?.available) void this.refresh();
   }
 
   dispose(): void {

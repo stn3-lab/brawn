@@ -66,7 +66,7 @@ export type SessionSelectionMode = "unbound" | "bound";
  *
  * `generation` is monotonic and advances on every binding change. A request
  * captures it (plus the expected id) and must be discarded when the live
- * generation has moved on: a slow response for a previously selected
+ * generation has moved on: a slow response for a prior selected
  * conversation must never revert the switcher.
  */
 export interface SessionSelection {

@@ -40,6 +40,36 @@ Daemon、携带 Bearer token，并把调用转发过去。重启桥进程不会�
 任务寻址统一使用 `task_id`。桥不提供轮询工具、app 专用多路复用工具，也不提供 MCP App HTML
 资源；侧边栏由 Daemon 提供。
 
+## 打开驾驶舱
+
+Agent Flow 驾驶舱是由 Daemon 提供的普通 HTTP + SSE Web 应用，同一份 UI 支持两种宿主方式：
+
+### Antigravity Sidecar
+
+发布包包含 `sidecars/cockpit/sidecar.json`。Antigravity 挂载后，Daemon 以 `sidecar`
+模式运行，宿主注入 `/preload.js` 并暴露 `window.sidecar`。UI 使用
+`window.sidecar.fetch` 发 REST 请求、通过 `window.sidecar.onWorkspaceChange(...)`
+跟随工作区变化，并用 sidecar API 更新标签标题和辅助面板。URL 中永远不携带 token：
+页面先 `POST /api/auth/session`，用 HttpOnly 的 `geminiron_session` Cookie 认证
+`EventSource('/api/events')` 事件流。
+
+### 独立浏览器
+
+直接运行 Daemon，然后在任意浏览器（VS Code Simple Browser、Chrome、Safari、
+Claude Code、Codex 或 Cursor）中打开回环地址：
+
+```bash
+node dist/daemon.mjs
+# 从 daemon 元数据读取端口与 token
+cat ~/.gemini/antigravity/plugin_data/geminiron/daemon.json
+# 首次访问会把 token 升级为 HttpOnly Cookie 并重定向到 /
+open "http://127.0.0.1:<port>/?token=<token>"
+```
+
+首次访问后仅凭 Cookie 即可。独立模式下宿主专属操作会优雅降级：用剪贴板复制并给出
+提示，而不是发送聊天消息或打开辅助面板。实时更新来自同一条 SSE 流，标签页可见时
+另有 45 秒一次的慢速兜底轮询。
+
 ## 环境要求
 
 | 要求 | 说明 |

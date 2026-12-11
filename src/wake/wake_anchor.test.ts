@@ -27,14 +27,9 @@ import {
   beginWakeInflight,
   cancelWakeInflight,
   consumeWakeInflight,
-  panelActivity,
-  panelActivitySince,
-  readPanelActiveSessions,
-  recordPanelActiveSession,
-  recordPanelOpenIntent,
-  selectPanelActiveSession,
   wakeInflightPath,
 } from "../shared/panel_session";
+import { readConversationBinding, resolveBindingScope } from "./conversation_binding";
 import {
   tmp,
   cleanup,
@@ -370,13 +365,14 @@ function hookEnv(stateDir: string): Record<string, string> {
 }
 
 function panelSnapshot(stateDir: string): Dict | null {
-  try {
-    return JSON.parse(
-      fs.readFileSync(path.join(stateDir, "panel_active_session.json"), "utf8"),
-    );
-  } catch {
-    return null;
-  }
+  const scope = resolveBindingScope({ conversationId: CONV_A });
+  const binding = readConversationBinding(stateDir, {
+    scopeKey: scope.scopeKey,
+    positiveOwner: () => true,
+  });
+  return binding
+    ? { latest: { conversation_id: binding.conversation_id, cause: "user_prompt" } }
+    : null;
 }
 
 /* ------------------------------------------------------------------ *
@@ -534,7 +530,6 @@ test("human prose mentioning [GeminIron] mid-sentence is a genuine user_prompt",
     const snap = panelSnapshot(stateDir);
     assert.equal(snap?.latest?.conversation_id, CONV_A);
     assert.equal(snap?.latest?.cause, "user_prompt", "human prose must still bind");
-    assert.equal(panelActivity(stateDir)?.conversation_id, CONV_A);
 
     // Real structured wake messages (single + batch) still match their exact
     // first-line prefix.

@@ -29,8 +29,6 @@ export type {
   CockpitHotspotWire,
   CockpitJobWire,
   CockpitLifecycle,
-  CockpitPanelOpen,
-  CockpitPanelOpenWire,
   CockpitNodeKind,
   CockpitPriorityState,
   CockpitPulse,
@@ -82,6 +80,8 @@ export interface BuildCockpitStateOptions {
   host_conversation_id?: string | null;
   /** Side panel defaults to the current session; pass `project` to opt out. */
   scope?: "session" | "project" | null;
+  /** Authoritative async verdict from `AgyHostAdapter.getBrainState()`. */
+  rpcBrainActive?: boolean | null;
   limit?: number;
   selectedJobId?: string | null;
   selected_job_id?: string | null;

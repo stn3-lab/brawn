@@ -16,7 +16,7 @@
     "test": "npm run build && vitest run",
     "test:unit": "vitest run",
     "test:watch": "vitest",
-    "check:dead-code": "knip",
+    "check:dead-code": "knip && knip --production",
     "publish:local": "node scripts/publish.mjs",
     "package:release": "node scripts/package-release.mjs"
   },

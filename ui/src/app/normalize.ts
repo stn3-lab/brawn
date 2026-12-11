@@ -15,7 +15,9 @@ import { normalizeOrbState, normalizeProvider, normalizeStage, vendorFrom } from
 export function readInitialSurface(): AppSurface {
   const meta = document.querySelector('meta[name="agent-flow-surface"]')?.getAttribute("content");
   const surface = asString(meta).trim().toLowerCase();
-  return surface === "side_panel" ? "side_panel" : "inline";
+  // The Daemon serves one cockpit document; only the dev workbench injects an
+  // `inline` meta tag for the compact preview surface.
+  return surface === "inline" ? "inline" : "side_panel";
 }
 
 export function normalizeSurface(value: unknown): AppSurface | null {

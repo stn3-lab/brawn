@@ -35,10 +35,6 @@ import * as os from "node:os";
 import { buildCockpitState } from "../../../src/cockpit/cockpit_bridge";
 import { ContextMonitor } from "../../../src/cockpit/context_monitor";
 import * as jobs from "../../../src/jobs/jobs";
-import {
-  recordPanelActiveSession,
-  selectPanelActiveSession,
-} from "../../../src/shared/panel_session";
 import { normalizeConversationId } from "../../../src/shared/conversation_id";
 import {
   EN,

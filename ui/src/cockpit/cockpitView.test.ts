@@ -82,10 +82,6 @@ import { brainGraphStatus } from "./gitGraphView";
 import { emptyState } from "./cockpitView";
 import { createFetchCoordinator } from "./fetchCoordinator";
 import {
-  SidePanelCockpitAdapter,
-  type SidePanelCockpitHost,
-} from "./sidePanelAdapter";
-import {
   failureBannerMarkup,
   failureReasonText,
 } from "./failureDiagnostics";
@@ -538,56 +534,6 @@ test("environment card renders doctor health and copies sanitized diagnostics", 
   setLanguage("auto");
 });
 
-test("cleanup storage posts the 0-token action and returns the reclaimed report", async () => {
-  const snapshot = structuredClone(await (async () => {
-    const { createFixtureResponder } = await import(pathToFileURL(path.resolve("ui/dev/fixtures.mjs")).href);
-    const respond = createFixtureResponder();
-    return respond("complex_swarm", "side_panel", "app_job_action", { action: "get_cockpit_state" }).structuredContent;
-  })()) as Record<string, any>;
-  snapshot.doctor.storage = { total_bytes: 0, jobs_count: 40, orphan_worktrees_count: 0 };
-  let captured: Record<string, unknown> | null = null;
-  const applied: CockpitState[] = [];
-  const host = {
-    app: {
-      callServerTool: async (request: { arguments: Record<string, unknown> }) => {
-        captured = request.arguments;
-        return {
-          isError: false,
-          content: [{
-            type: "text",
-            text: JSON.stringify({
-              ok: true,
-              action: "cleanup_storage",
-              removed_jobs: 3,
-              removed_worktrees: 2,
-              reclaimed_bytes: 4096,
-              partial: true,
-              skipped_worktrees: ["dirty-worktree"],
-            }),
-          }],
-          structuredContent: snapshot,
-        };
-      },
-    },
-    dashboard: () => null,
-    hostCapabilities: () => ({ serverTools: true }),
-    refresh: () => undefined,
-    applyCockpitState: (next: CockpitState) => applied.push(next),
-    notify: () => undefined,
-    scope: () => ({}),
-    openFullPanel: () => undefined,
-  } as unknown as SidePanelCockpitHost;
-  const adapter = new SidePanelCockpitAdapter(host);
-  const result = await adapter.cleanupStorage();
-  assert.equal(result.removedJobs, 3);
-  assert.equal(result.removedWorktrees, 2);
-  assert.equal(result.reclaimedBytes, 4096);
-  assert.equal(result.partial, true);
-  assert.deepEqual(result.skippedWorktrees, ["dirty-worktree"]);
-  assert.equal((captured as unknown as Record<string, unknown>).action, "cleanup_storage");
-  assert.equal((captured as unknown as Record<string, unknown>).confirm_cleanup, true);
-  assert.equal(applied[0]?.doctor?.storage.total_bytes, 0, "cleanup response is authoritative");
-});
 
 test("environment card escapes hostile doctor fields and disables cleanup while busy", async () => {
   const state = await fixtureState();
@@ -663,27 +609,24 @@ test("toggle-aux-pane file URIs join cwd and encode every segment", () => {
   assert.equal(isMethodNotFound("method not found"), true);
   assert.equal(isMethodNotFound(new Error("boom")), false);
 
-  const adapter = read("ui/src/cockpit/sidePanelAdapter.ts");
+  const adapter = read("ui/src/cockpit/httpAdapter.ts");
   assert.match(adapter, /tabType: "fileView"/);
   assert.match(adapter, /uri/);
-  assert.match(adapter, /com\.google\.antigravity\/toggle-aux-pane/);
-  assert.match(adapter, /app\.request/);
+  assert.match(adapter, /toggleAuxPane/);
 });
 
 /* ------------------------------------------------------------------ *
  * 7. Theme + contract payload
  * ------------------------------------------------------------------ */
 
-test("host theme helpers run after connect and on host-context changes", () => {
+test("boot connects the HTTP client and subscribes to live events", () => {
   // The boot sequence lives in `ui/src/app/boot.ts`; asserting the `main.ts`
   // facade only ever matched its header prose.
   const boot = read("ui/src/app/boot.ts");
-  assert.match(boot, /applyDocumentTheme/);
-  assert.match(boot, /applyHostStyleVariables/);
-  assert.match(boot, /app\.onhostcontextchanged = \(context\) => applyHostAppearance\(context\)/);
-  assert.match(boot, /await app\.connect\(\)/);
-  assert.match(boot, /applyHostAppearance\(\)/);
-  assert.match(boot, /documentElement\.dataset\.theme = theme/);
+  assert.match(boot, /await client\.connect\(\)/);
+  assert.match(boot, /subscribeEventStream\(\)/);
+  assert.match(boot, /syncEventStream\(\)/);
+  assert.match(boot, /adoptHostConversation\(\)/);
   const side = read("ui/src/sidePanel.ts");
   assert.doesNotMatch(side, /side-view-toggle|data-cockpit-view=|data-side-live/);
   assert.match(side, /data-side-tabs/);
@@ -752,7 +695,7 @@ test("M5 TTL pill uses the configured proportional warning band", () => {
 });
 
 test("M1 dismiss_attention forwards the polled conversation and folded root node id", () => {
-  const adapter = read("ui/src/cockpit/sidePanelAdapter.ts");
+  const adapter = read("ui/src/cockpit/httpAdapter.ts");
   assert.match(adapter, /node_id: this\.foldedNodeId\(jobId\)/);
   assert.match(adapter, /\.\.\.this\.scopedArgs\(\)/);
   assert.match(adapter, /candidate\.attempts\.some\(\(attempt\) => attempt\.jobId === jobId\)/);
@@ -1670,64 +1613,6 @@ test("settings guard blocks stale poll rollbacks during save and the hold window
   assert.match(cockpitView, /this\.settings\?\.guardState\(state\)/);
 });
 
-test("settings update consumes structuredContent directly and never awaits refresh", async () => {
-  const { createFixtureResponder } = await import(
-    pathToFileURL(path.resolve("ui/dev/fixtures.mjs")).href
-  );
-  const respond = createFixtureResponder();
-  const baseSnapshot = respond("complex_swarm", "side_panel", "app_job_action", {
-    action: "get_cockpit_state",
-  }).structuredContent as Record<string, unknown>;
-  const savedSnapshot = structuredClone(baseSnapshot);
-  const savedSettings = {
-    ...(savedSnapshot.settings as Record<string, unknown>),
-    delegation_granularity: "fine",
-    language: "en",
-    developer_tools_enabled: true,
-  };
-  savedSnapshot.settings = savedSettings;
-  savedSnapshot.delegation_granularity = "fine";
-
-  const applied: CockpitState[] = [];
-  const host = {
-    app: {
-      callServerTool: async () => ({
-        isError: false,
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              ok: true,
-              action: "update_settings",
-              settings: savedSettings,
-              settings_summary: savedSettings,
-            }),
-          },
-        ],
-        structuredContent: savedSnapshot,
-      }),
-    },
-    dashboard: () => null,
-    hostCapabilities: () => ({ serverTools: true }),
-    refresh: () => new Promise<void>(() => undefined),
-    applyCockpitState: (state: CockpitState) => applied.push(state),
-    notify: () => undefined,
-    scope: () => ({}),
-    openFullPanel: () => undefined,
-  } as unknown as SidePanelCockpitHost;
-
-  const adapter = new SidePanelCockpitAdapter(host);
-  const result = await Promise.race([
-    adapter.updateSettings({ delegation_granularity: "fine", language: "en", developer_tools_enabled: true }),
-    new Promise<never>((_, reject) => setTimeout(() => reject(new Error("updateSettings hung on refresh")), 500)),
-  ]);
-  assert.equal(result.settings?.delegationGranularity, "fine");
-  assert.equal(result.settings?.language, "en");
-  assert.equal(result.settings?.developerToolsEnabled, true);
-  assert.equal(applied.length, 1);
-  assert.equal(applied[0]?.settings.delegationGranularity, "fine");
-  assert.equal(applied[0]?.settings.language, "en");
-});
 
 /* ------------------------------------------------------------------ *
  * 8. Settings env locks, rollback, ordering, thresholds, 512k first paint
@@ -1783,43 +1668,6 @@ test("env-overridden settings controls lock with a bilingual hint", () => {
   assert.match(view, /settings\.envOverrides\?\.defaultExecutor/);
 });
 
-test("Re-check probe never awaits a hung host refresh", async () => {
-  const host = {
-    app: {
-      callServerTool: async () => ({
-        isError: false,
-        content: [
-          {
-            type: "text",
-            text: JSON.stringify({
-              ok: true,
-              executors: [{ name: "dsh", available: true, is_default: true }],
-            }),
-          },
-        ],
-      }),
-    },
-    dashboard: () => null,
-    hostCapabilities: () => ({ serverTools: true }),
-    refresh: () => new Promise<void>(() => undefined),
-    cockpitState: () => null,
-    applyCockpitState: () => undefined,
-    notify: () => undefined,
-    scope: () => ({}),
-    openFullPanel: () => undefined,
-  } as unknown as SidePanelCockpitHost;
-  const adapter = new SidePanelCockpitAdapter(host);
-  const executors = await Promise.race([
-    adapter.probeExecutors(),
-    new Promise<never>((_, reject) =>
-      setTimeout(() => reject(new Error("probeExecutors hung on refresh")), 500),
-    ),
-  ]);
-  assert.equal(executors[0]?.name, "dsh");
-
-  const view = read("ui/src/cockpit/settingsView.ts");
-  assert.match(view, /finally \{[\s\S]*?data-probe[\s\S]*?removeAttribute\("disabled"\)/);
-});
 
 test("failed mutations roll back optimistic fields and language", async () => {
   const view = new SettingsView(settingsHost(), {
@@ -1954,57 +1802,4 @@ test("cockpit typography uses host-tunable 14px tokens and no micro text", () =>
   assert.match(css, /\.gi-graph-title \{[\s\S]*?font-size: var\(--gi-text-md\)/);
 });
 
-test("B2 an unbound session-scoped adapter read sends no conversation, project or auto-follow guess", async () => {
-  let captured: Record<string, unknown> | null = null;
-  const state = normalizeCockpitState({
-    session: { conversation_id: "conv-auto", pinned: false, scoped: true },
-    context: { conversation_id: "conv-auto" },
-  });
-  const host = {
-    app: {
-      callServerTool: async (request: { arguments: Record<string, unknown> }) => {
-        captured = request.arguments;
-        return { isError: false, structuredContent: state };
-      },
-    },
-    dashboard: () => null,
-    hostCapabilities: () => ({ serverTools: true }),
-    refresh: () => undefined,
-    applyCockpitState: () => undefined,
-    notify: () => undefined,
-    openFullPanel: () => undefined,
-    scope: () => ({
-      projectRoot: "/work/project-a",
-      conversationId: null,
-      window: "5h",
-      limit: 40,
-      scope: "session" as const,
-    }),
-  } as unknown as SidePanelCockpitHost;
-  const adapter = new SidePanelCockpitAdapter(host);
-  await adapter.fetchState();
-  const sent = captured as unknown as Record<string, unknown>;
-  assert.ok(sent);
-  assert.equal(sent.scope, "session");
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(sent, "auto_follow"),
-    false,
-    "the clean panel never sends auto-follow",
-  );
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(sent, "unbound_since"),
-    false,
-    "the clean panel never sends an unbound clock",
-  );
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(sent, "project_root"),
-    false,
-    "an unbound panel sends no sticky project filter",
-  );
-  assert.equal(
-    Object.prototype.hasOwnProperty.call(sent, "conversation_id"),
-    false,
-    "an unbound panel sends no stale conversation id",
-  );
-});
 })();

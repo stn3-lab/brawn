@@ -26,16 +26,18 @@ const RUNTIME_FILES = [
   "DEVELOPMENT.md",
   "LICENSE",
 ];
-const RUNTIME_DIRS = ["assets", "rules", "skills", "dist"];
+const RUNTIME_DIRS = ["assets", "rules", "skills", "sidecars", "dist"];
 const RUNTIME_ENTRIES = new Set([...RUNTIME_FILES, ...RUNTIME_DIRS]);
 // The notice is generated inside dist/ by the build; publish promotes it to the
 // plugin root so the installed layout mirrors a release archive.
 const NOTICE_FILE = "THIRD_PARTY_LICENSES.txt";
 const REQUIRED_BUNDLES = [
+  "sidecars/cockpit/sidecar.json",
   "dist/server.mjs",
   "dist/daemon.mjs",
   "dist/hook-guard.mjs",
   "dist/ui/side-panel.html",
+  "sidecars/cockpit/sidecar.json",
 ];
 const NOTICE_SOURCE = path.join(REPO_ROOT, "dist", NOTICE_FILE);
 
@@ -342,6 +344,32 @@ function syncPayload(target) {
 
   scrubTestArtifacts(target);
   removeStaleArtifacts(target);
+  validateSidecarManifest(target);
+}
+
+const SIDECAR_MANIFEST = "sidecars/cockpit/sidecar.json";
+const SIDECAR_VIEW_ENTRYPOINT = "SIDECAR_UI_ENTRYPOINT_AUX_PANE";
+
+function validateSidecarManifest(target) {
+  const manifestPath = path.join(target, SIDECAR_MANIFEST);
+  let manifest;
+  try {
+    manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  } catch (error) {
+    fail(`${SIDECAR_MANIFEST} is not valid JSON: ${error.message}`);
+  }
+  if (manifest.command !== "node") fail(`${SIDECAR_MANIFEST} command must be node`);
+  if (!Array.isArray(manifest.args) || !manifest.args.includes("../../dist/daemon.mjs")) {
+    fail(`${SIDECAR_MANIFEST} args must launch ../../dist/daemon.mjs`);
+  }
+  if (manifest.has_web_ui !== true) fail(`${SIDECAR_MANIFEST} must enable has_web_ui`);
+  const views = manifest.ui_config?.views;
+  if (!Array.isArray(views) || views[0]?.path !== "/") {
+    fail(`${SIDECAR_MANIFEST} must expose the root web UI view`);
+  }
+  if (views[0]?.entrypoint !== SIDECAR_VIEW_ENTRYPOINT) {
+    fail(`${SIDECAR_MANIFEST} must use the aux-pane entrypoint`);
+  }
 }
 
 function formatBytes(bytes) {

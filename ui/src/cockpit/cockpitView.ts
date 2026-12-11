@@ -371,7 +371,6 @@ function emptyState(): CockpitState {
       openedAt: null,
       recentSessions: [],
     },
-    panelOpen: null,
     pendingCompletions: [],
     pendingCompletionsCount: 0,
     scorecard: emptyScorecard(),
@@ -640,10 +639,10 @@ export class CockpitController {
     this.pollTimer = undefined;
     this.slowTimer = undefined;
     if (document.hidden) {
-      this.slowTimer = window.setTimeout(() => void this.refresh(), Math.max(this.options.pollMs ?? 2500, 10_000));
+      this.slowTimer = window.setTimeout(() => void this.refresh(), Math.max(this.options.pollMs ?? 45_000, 30_000));
       return;
     }
-    this.pollTimer = window.setTimeout(() => void this.refresh(), this.options.pollMs ?? 2500);
+    this.pollTimer = window.setTimeout(() => void this.refresh(), this.options.pollMs ?? 45_000);
   }
 
   private async refresh(): Promise<void> {

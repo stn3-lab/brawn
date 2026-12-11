@@ -12,7 +12,6 @@ import { randomBytes } from "node:crypto";
 import * as git_ops from "./git_ops";
 import { pruneStalePendingCompletions } from "../wake/pending_completions";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
-import { scheduleSidebarTitleSync } from "../cockpit/sidebar_title";
 import { readWakeAnchor, type WakeAnchor } from "../wake/wake_anchor";
 import {
   PRIVATE_DIR_MODE,
@@ -289,8 +288,6 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
   } catch {
     // Inbox hygiene must never block dispatch.
   }
-  // Fire-and-forget: a title prefix must never delay dispatch.
-  scheduleSidebarTitleSync(host.stateDir, originConversationId, { env: host.env });
   createDoneEvent(host, jobId);
   saveActiveContext(host, resolvedRoot, resolvedName, batchId);
 

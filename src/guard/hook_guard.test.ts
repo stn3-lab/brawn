@@ -522,13 +522,25 @@ test("Stop hook records AGY's own fullyIdle verdict per conversation", () => {
 
 function readPanelSession(stateDir: string): Record<string, any> | null {
   try {
-    return JSON.parse(fs.readFileSync(path.join(stateDir, "panel_active_session.json"), "utf8"));
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(stateDir, "active_conversation.json"), "utf8"),
+    );
+    const latest = raw?.latest;
+    if (!latest || typeof latest.conversation_id !== "string") return null;
+    return {
+      latest: {
+        ...latest,
+        source: "hook",
+        cause: "user_prompt",
+        updated_at: latest.at,
+      },
+    };
   } catch {
     return null;
   }
 }
 
-test("only a human PreInvocation updates panel_active_session; Stop/tool calls never do", () => {
+test("only a human PreInvocation refreshes the scoped binding; Stop/tool calls never do", () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-panel-"));
   const env = { PLUGIN_DATA: stateDir };
   const bound = "66666666-6666-4666-8666-666666666666";

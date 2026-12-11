@@ -9,8 +9,7 @@
  * only a degraded fallback.
  */
 
-import type { App } from "@modelcontextprotocol/ext-apps";
-import { parseToolResult } from "./toolResult";
+import type { TelemetrySource, TelemetryRequest } from "./cockpit/httpClient";
 import { escapeHtml, formatCount, formatPercent, formatTokens } from "./format";
 import { onLanguageChange, t } from "./i18n";
 import {
@@ -23,12 +22,11 @@ import {
   type TrajectoryTurnStat,
 } from "./trajectoryContract";
 
-const TOOL_NAME = "app_trajectory_action";
 const STEP_LIMIT = 24;
 const TURN_PAGE = 80;
 
 export interface StatsViewOptions {
-  app: App | null;
+  source: TelemetrySource | null;
   projectRoot: string | null;
   /** Exact active cockpit session; null while the panel is unbound. */
   conversationId?: string | null;
@@ -51,19 +49,6 @@ interface TableState {
   visibleTurns: number;
 }
 
-function toolResultMessage(result: unknown): string {
-  const record =
-    result !== null && typeof result === "object" ? (result as Record<string, unknown>) : {};
-  const content = Array.isArray(record.content) ? record.content : [];
-  const parts: string[] = [];
-  for (const entry of content) {
-    if (entry && typeof entry === "object") {
-      const text = (entry as Record<string, unknown>).text;
-      if (typeof text === "string") parts.push(text);
-    }
-  }
-  return parts.join(" ").trim() || t("stats.failed");
-}
 
 /** Compact duration, matching the DSH stats table wording. */
 export function formatDuration(ms: number | null): string {
@@ -166,7 +151,7 @@ function timeTrack(
 
 export class StatsView {
   private readonly root: HTMLElement;
-  private app: App | null;
+  private source: TelemetrySource | null;
   private projectRoot: string | null;
   private conversationId: string | null;
   private payload: TrajectoryPayload = emptyTrajectoryPayload();
@@ -193,7 +178,7 @@ export class StatsView {
 
   constructor(root: HTMLElement, options: StatsViewOptions) {
     this.root = root;
-    this.app = options.app;
+    this.source = options.source;
     this.projectRoot = options.projectRoot;
     this.conversationId = options.conversationId ?? null;
     this.root.classList.add("st");
@@ -295,15 +280,14 @@ export class StatsView {
   }
 
   private async call(args: Record<string, unknown>): Promise<unknown> {
-    if (!this.app) throw new Error(t("stats.noHostChannel"));
-    const result = await this.app.callServerTool({ name: TOOL_NAME, arguments: args });
-    if (result.isError) throw new Error(toolResultMessage(result));
-    return parseToolResult(result);
+    if (!this.source?.available) throw new Error(t("stats.noHostChannel"));
+    const request = args as unknown as TelemetryRequest;
+    if (request.action === "step_detail") return this.source.trajectoryStep(request);
+    return this.source.stats(request);
   }
 
   async refresh(): Promise<void> {
-    if (this.disposed || !this.app) return;
-    if (!this.app.getHostCapabilities()?.serverTools) {
+    if (this.disposed || !this.source?.available) {
       this.renderError(t("stats.noHostChannel"));
       return;
     }
@@ -927,10 +911,10 @@ export class StatsView {
     void this.refresh();
   }
 
-  setApp(app: App | null): void {
-    if (app === this.app) return;
-    this.app = app;
-    if (app) void this.refresh();
+  setSource(source: TelemetrySource | null): void {
+    if (source === this.source) return;
+    this.source = source;
+    if (source?.available) void this.refresh();
   }
 
   dispose(): void {

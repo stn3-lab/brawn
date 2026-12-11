@@ -1009,6 +1009,15 @@ export async function handleDaemonRequest(
       selectedJobId: asString(url.searchParams.get("selected_job_id")) || null,
       unbound,
     };
+    const brainConversation = requested || deps.manager.currentConversationId();
+    if (brainConversation) {
+      try {
+        const brain = await deps.adapter.getBrainState(brainConversation);
+        options.rpcBrainActive = brain ? brain.brain_active : null;
+      } catch {
+        options.rpcBrainActive = null;
+      }
+    }
     const state = deps.cockpitStateBuilder
       ? deps.cockpitStateBuilder(options)
       : (buildCockpitState(deps.manager, deps.monitor, options) as unknown as Dict);

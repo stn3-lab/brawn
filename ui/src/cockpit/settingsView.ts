@@ -2,7 +2,7 @@
  * Full-panel slide-over Settings view.
  *
  * Six sections, all sourced from the unified payload and persisted with
- * `app_job_action(update_settings)`. Language switching applies locally first
+ * `POST /api/settings`. Language switching applies locally first
  * (zero-latency), then persists; all other controls update on commit.
  */
 

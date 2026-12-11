@@ -280,7 +280,6 @@ test("buildCockpitState exposes the unified snake_case schema", () => {
       "context",
       "dashboard",
       "session",
-      "panel_open",
       "pending_completions",
       "pending_completions_count",
       "session_scorecard",

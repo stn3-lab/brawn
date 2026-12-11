@@ -50,7 +50,7 @@ opt-in only.
   layered by domain — `mcp/` (thin official-SDK bridge: `daemon_client.ts`, `tools.ts`, `server.ts`),
   `daemon/` (single-instance lifecycle, HTTP/SSE routes, auth), `jobs/` (dispatch, executors, git),
   `telemetry/` (usage, stream parsing), `wake/` (completion notifier, attention), `guard/` (hook guard),
-  `cockpit/` (dashboard aggregation, host-neutral actions, sidebar title), and `shared/` (constants,
+  `cockpit/` (dashboard aggregation, host-neutral actions), and `shared/` (constants,
   settings, utils) — with tests co-located next to the module they cover
   (`src/**/*.test.ts`, `ui/src/**/*.test.ts`). `src/daemon/` never imports `src/mcp/`.
 - `shared/contracts/`: the **single source of truth for every wire DTO** exchanged between the
@@ -133,13 +133,26 @@ the dashboard payload.
 | `GEMINIRON_POLL_GUARD_DISABLE` | Turn off the poll rules only | unset |
 | `GEMINIRON_POLL_GUARD_STATE` | Inspect/poll dedup state file | `$TMPDIR/geminiron-agy-guard/polls.json` |
 | `GEMINIRON_NOTIFIER_DISABLE` | Disable the completion notifier | unset |
-| `GEMINIRON_DASHBOARD_HTML` | Override the side-panel HTML path during development | bundled `dist/ui/side-panel.html` |
 | `GEMINIRON_SIDEBAR_TITLE_STATUS` | Override the sidebar status-prefix setting | setting value |
-| `GEMINIRON_SIDEBAR_TITLE_RECONCILE_DISABLE` | Disable sidebar title reconciliation (`1`) | unset |
 
 ## Side Panel
 
 The side panel has exactly one GeminIron entrypoint: **Agent Flow**, served by the Daemon at `/`.
+It is a plain HTTP + SSE browser app: REST calls go to `/api/*`, live invalidations arrive on
+`/api/events`, and the page bootstraps `/api/auth/session` before opening the stream.
+
+Two hosting modes share that bundle:
+
+- **Antigravity Sidecar** — `sidecars/cockpit/sidecar.json` launches `../../dist/daemon.mjs`.
+  The host injects `/preload.js`, so `window.sidecar.fetch` carries `X-Sidecar-Token`, the UI
+  follows `onWorkspaceChange`, and host actions use `agent.sendMessage` / `ui.toggleAuxPane` /
+  `ui.setTabTitle`.
+- **Standalone browser** — open `http://127.0.0.1:<port>/?token=<token>` once; the redirect sets
+  the HttpOnly `geminiron_session` cookie and later visits work without a URL token. Host-only
+  actions fall back to clipboard copy plus a toast.
+
+The development workbench (`npm run dev:ui`) serves the same `/preload.js` contract with fixture
+routes, so the panel can be exercised without a live host.
 It is the unified cockpit for scheduling topology and live Context & Usage telemetry: conversation
 switching, message/system/MCP/skills/memory breakdown, alert cards, the full per-turn cache list, and
 historical cost/usage for `5h`, `since_reset`, `today`, `7d`, and `all`. The panel talks to the Daemon's

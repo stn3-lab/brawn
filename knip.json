@@ -11,9 +11,9 @@
   "workspaces": {
     ".": {
       "entry": [
-        "src/mcp/server.ts",
-        "src/daemon/index.ts",
-        "src/guard/hook_guard.ts",
+        "src/mcp/server.ts!",
+        "src/daemon/index.ts!",
+        "src/guard/hook_guard.ts!",
         "scripts/*.mjs",
         "src/**/*.test.ts",
         "shared/**/*.test.ts",
@@ -29,11 +29,16 @@
     "ui": {
       "entry": [
         "dev/fixtures.mjs",
-        "src/main.ts",
+        "src/main.ts!",
         "src/**/*.test.ts"
       ],
-      "project": ["dev/**/*.mjs", "src/**/*.ts"]
+      "project": [
+        "dev/**/*.mjs",
+        "src/**/*.ts"
+      ]
     }
   },
-  "ignoreBinaries": ["sqlite3"]
+  "ignoreBinaries": [
+    "sqlite3"
+  ]
 }
