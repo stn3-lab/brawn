@@ -661,6 +661,42 @@ test("daemon preserves explicit zero loop limits", async () => {
   });
 });
 
+test("resume preserves explicit zero limits and rejects non-numeric coercion", async () => {
+  await withBridge(async ({ base, manager }) => {
+    const dispatched = await daemonPost(base, "/api/tasks", {
+      prompt: "work",
+      cwd: "/tmp/project",
+      max_consecutive_errors: 5,
+      max_turns: 5,
+    });
+    const task = (await dispatched.json() as Dict).task as Dict;
+
+    const resumed = await daemonPost(base, `/api/tasks/${task.job_id}/resume`, {
+      prompt: "continue",
+      max_consecutive_errors: 0,
+      max_turns: 0,
+    });
+    assert.equal(resumed.status, 200);
+    const resumeCall = manager.calls
+      .filter((call) => call.method === "resumeTask")
+      .at(-1)?.args as Dict;
+    assert.equal(resumeCall.maxConsecutiveErrors, 0);
+    assert.equal(resumeCall.maxTurns, 0);
+
+    const invalid = await daemonPost(base, `/api/tasks/${task.job_id}/resume`, {
+      prompt: "continue",
+      max_consecutive_errors: "abc",
+      max_turns: "nope",
+    });
+    assert.equal(invalid.status, 200);
+    const invalidCall = manager.calls
+      .filter((call) => call.method === "resumeTask")
+      .at(-1)?.args as Dict;
+    assert.equal(invalidCall.maxConsecutiveErrors, null);
+    assert.equal(invalidCall.maxTurns, null);
+  });
+});
+
 test("daemon clamps inspect diff and log tails server-side", async () => {
   await withBridge(async ({ base, manager }) => {
     const dispatched = await daemonPost(base, "/api/tasks", {

@@ -84,7 +84,6 @@ const COMMAND_KEYS = ["CommandLine", "commandLine", "command_line", "command", "
 // .../jobs/<job_id>/stdout.log or stderr.log
 const LOG_PATH_RE =
   /(?:^|[\s/\\])jobs[/\\][^/\\\s'"`]+[/\\](?:stdout|stderr)\.log(?![A-Za-z0-9_.])/;
-const BRAIN_RE = /\/\.gemini\/antigravity[^/]*\/brain\//;
 
 function isDict(value: unknown): value is Dict {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -363,11 +362,79 @@ function authoritativeConversationDecision(
   };
 }
 
+/** True when a path contains a raw `..` segment, regardless of separators. */
+function hasParentTraversal(value: string): boolean {
+  return value.replace(/\\/g, "/").split("/").includes("..");
+}
+
+/**
+ * Resolve a path and, when possible, its filesystem identity.
+ *
+ * Existing paths use `realpathSync`; for a path that does not exist yet, the
+ * nearest existing parent is resolved and the remaining segments are appended.
+ * This lets symlinked brain roots compare correctly without requiring the
+ * scratch file to exist at hook time.
+ */
+function canonicalPath(value: string): string {
+  const resolved = path.resolve(expandHomePath(value, os.homedir()));
+  let current = resolved;
+  const suffix: string[] = [];
+  for (;;) {
+    try {
+      const real = fs.realpathSync(current);
+      return suffix.length > 0 ? path.join(real, ...suffix.reverse()) : real;
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return resolved;
+      suffix.push(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
+/** Exact path-or-child containment after separator/case normalization. */
+function isWithinPath(candidate: string, root: string): boolean {
+  const normalizedCandidate = pathKey(candidate).replace(/\/+$/, "");
+  const normalizedRoot = pathKey(root).replace(/\/+$/, "");
+  return (
+    normalizedCandidate === normalizedRoot ||
+    normalizedCandidate.startsWith(`${normalizedRoot}/`)
+  );
+}
+
+/** Canonical `.../.gemini/antigravity.../brain` root derived from a resolved path. */
+function brainRootFromCanonical(canonical: string): string | null {
+  const normalized = pathKey(canonical);
+  const match = /^(.*?\/\.gemini\/antigravity[^/]*\/brain)(?:\/|$)/.exec(normalized);
+  return match ? match[1] : null;
+}
+
+/** Canonical brain roots: the default Antigravity store plus host configuration. */
+function brainRoots(payload: Dict): string[] {
+  const roots = [path.join(os.homedir(), ".gemini", "antigravity", "brain")];
+  const geminiHome = path.join(os.homedir(), ".gemini");
+  try {
+    for (const entry of fs.readdirSync(geminiHome, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^antigravity/i.test(entry.name)) {
+        roots.push(path.join(geminiHome, entry.name, "brain"));
+      }
+    }
+  } catch {
+    // A missing/unreadable host config falls back to the default root.
+  }
+  const artifact = firstPyTruthy(payload.artifactDirectoryPath, payload.artifact_directory_path);
+  if (typeof artifact === "string" && artifact.trim()) {
+    roots.push(canonicalPath(artifact));
+  }
+  return roots;
+}
+
 function isArtifactDirectoryPath(value: string): boolean {
-  const normalized = value.replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
-  // `.gemini/antigravity/brain/<uuid>` (and the CLI variant). The artifact
-  // directory contains transcript/scratch files, not a workspace checkout.
-  return /(?:^|\/)\.gemini\/antigravity[^/]*\/brain(?:\/|$)/.test(normalized);
+  if (!value.trim()) return false;
+  // A traversal-shaped workspace value is never a trustworthy project root.
+  if (hasParentTraversal(value)) return true;
+  const canonical = canonicalPath(value);
+  return brainRootFromCanonical(canonical) !== null;
 }
 
 /** Project root carried by a hook payload, if the host supplies one. */
@@ -776,21 +843,17 @@ export function toolParts(payload: Dict): [string, Dict] {
   return [normalizeTool(name), args];
 }
 
-function underBrain(normalizedPath: string, payload: Dict): boolean {
-  // Compare lower-cased, separator-normalized keys so `C:\...` and `c:/...`
-  // describe the same location on Windows.
-  const norm = pathKey(normalizedPath);
-  if (BRAIN_RE.test(`/${norm.replace(/^\/+/, "")}/`)) {
-    return true;
+function underBrain(rawPath: string, payload: Dict): boolean {
+  // Raw traversal never earns the artifact allowlist, even when it happens to
+  // resolve back inside a brain root.
+  if (!rawPath.trim() || hasParentTraversal(rawPath)) return false;
+  const canonical = canonicalPath(rawPath);
+  for (const root of brainRoots(payload)) {
+    if (isWithinPath(canonical, root)) return true;
   }
-  const artifact = firstPyTruthy(payload.artifactDirectoryPath, payload.artifact_directory_path);
-  if (typeof artifact === "string" && artifact.trim()) {
-    const art = pathKey(artifact);
-    if (norm === art || norm.startsWith(`${art}/`)) {
-      return true;
-    }
-  }
-  return false;
+  // Keep the CLI/alternate-home variants working when their root does not exist
+  // locally; the canonical marker check still enforces a path boundary.
+  return brainRootFromCanonical(canonical) !== null;
 }
 
 function checkCommand(args: Dict, env: Record<string, string | undefined>): Dict | null {
@@ -824,7 +887,7 @@ function checkLogRead(
 
 function deniedEditPath(rawPath: string, payload: Dict): Dict | null {
   const norm = normPath(rawPath);
-  if (!norm || underBrain(norm, payload)) return null;
+  if (!norm || underBrain(rawPath, payload)) return null;
   // Relative paths are compared by suffix, not resolved, so a scratch name
   // such as "notes.md" never collides with a protected source file.
   return CODE_EXTENSIONS.has(path.extname(norm).toLowerCase())
@@ -882,7 +945,7 @@ function checkEdit(
     return null;
   }
   const patchPaths = patchFilePaths(args);
-  if (declaredPaths.length === 0 && patchPaths.length === 0) {
+  if (patchPaths.length === 0) {
     return deny(applyPatchReason());
   }
   for (const rawPath of patchPaths) {

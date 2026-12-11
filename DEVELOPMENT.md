@@ -243,9 +243,8 @@ Completions that land within 45 seconds of an earlier wake-up are held for the n
 finishes still cost one context replay instead of one each.
 
 Cancelling a job also works across a restart: if this process holds no `ChildProcess` handle, the
-persisted `pid` is signalled directly (process group first, then the pid). Previously a cancel after
-an MCP restart only flipped `meta.json` and left the detached executor running in the background,
-still spending quota.
+persisted `pid` is signalled directly (process group first, then the pid), so the detached executor
+cannot keep running and spending quota after cancellation.
 
 ## Objective Telemetry, Diff Scope, and Loop Guard
 

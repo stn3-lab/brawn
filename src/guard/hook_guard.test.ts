@@ -1199,3 +1199,27 @@ test("denies apply_patch when no file path can be parsed", () => {
   const output = assertDenied(applyPatchCall("*** Begin Patch\n*** End Patch"));
   assert.match(String(output.reason), /could not determine/i);
 });
+
+test("denies .. traversal that lexically mentions the brain root", () => {
+  const traversal =
+    "/tmp/.gemini/antigravity/brain/../../../../project/src/app.ts";
+  assertDenied(payload("write_to_file", { Path: traversal }));
+  assertDenied(
+    applyPatchCall(
+      "*** Begin Patch\n" +
+        `*** Update File: ${traversal}\n` +
+        "@@\n-old\n+new\n" +
+        "*** End Patch",
+    ),
+  );
+});
+
+test("denies apply_patch with a benign path field but no patch headers", () => {
+  const output = assertDenied(
+    payload("apply_patch", {
+      Path: path.join(PROJECT_ROOT, "README.md"),
+      patch: "this body has no authoritative *** file headers",
+    }),
+  );
+  assert.match(String(output.reason), /could not determine/i);
+});

@@ -277,9 +277,13 @@ function numberFrom(value: unknown, fallback: number): number {
 
 /** Preserve an explicit 0 while treating an omitted limit as null. */
 function optionalInt(value: unknown): number | null {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "string" && value.trim() === "") return null;
-  return numberFrom(value, 0);
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? Math.trunc(value) : null;
+  }
+  if (typeof value === "string" && /^[+-]?\d+$/.test(value.trim())) {
+    return Number.parseInt(value.trim(), 10);
+  }
+  return null;
 }
 
 /** Hook guards emit Unix seconds; browser/host payloads may emit milliseconds. */
@@ -507,9 +511,10 @@ async function handleTasks(ctx: RouteContext, task: { jobId: string; action: str
         body.idle_timeout_sec === undefined && body.idleTimeoutSec === undefined
           ? null
           : numberFrom(body.idle_timeout_sec ?? body.idleTimeoutSec, 0),
-      maxConsecutiveErrors:
-        numberFrom(body.max_consecutive_errors ?? body.maxConsecutiveErrors, 0) || null,
-      maxTurns: numberFrom(body.max_turns ?? body.maxTurns, 0) || null,
+      maxConsecutiveErrors: optionalInt(
+        body.max_consecutive_errors ?? body.maxConsecutiveErrors,
+      ),
+      maxTurns: optionalInt(body.max_turns ?? body.maxTurns),
       allowedPaths: Array.isArray(body.allowed_paths)
         ? body.allowed_paths.map(String)
         : Array.isArray(body.allowedPaths)
