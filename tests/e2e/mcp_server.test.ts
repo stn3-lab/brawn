@@ -37,8 +37,8 @@ test("stdio end-to-end initialize tools resources ping", async () => {
     const responses = lines.map((line) => JSON.parse(line));
     assert.equal(responses[0].result.protocolVersion, "2025-06-18");
     assert.equal(responses[0].result.serverInfo.name, "geminiron");
-    assert.equal(responses[1].result.tools.length, 12);
-    assert.equal(responses[2].result.resources.length, 2);
+    assert.equal(responses[1].result.tools.length, 11);
+    assert.equal(responses[2].result.resources.length, 1);
     assert.deepEqual(responses[3].result, {});
     assert.ok(lines.every((line: string) => line.startsWith("{") && line.endsWith("}")));
   } finally {

@@ -439,7 +439,7 @@ test("dashboard payload exposes resolved model and orb state", () => {
 // MCP protocol and async jobs
 // ---------------------------------------------------------------------------
 
-test("open dashboard and app state", async () => {
+test("dashboard state includes batches and selected details", async () => {
   const stateDir = tmp();
   const projectDir = tmp();
   try {
@@ -461,10 +461,10 @@ test("open dashboard and app state", async () => {
     });
     await manager.waitOrPoll([first.job_id, second.job_id], 5);
 
-    const openResp = response(await callTool(srv, "open_dashboard"));
+    const openResp = response(
+      await callTool(srv, "app_get_dashboard_state", { project_root: projectDir }),
+    );
     assert.equal(openResp.result.isError, false);
-    const summary = JSON.parse(openResp.result.content[0].text);
-    assert.equal(summary.dashboard, server.DASHBOARD_URI);
     const state = openResp.result.structuredContent;
     assert.equal(state.summary.total, 2);
     assert.equal(state.batches.length, 1);

@@ -47,10 +47,10 @@ progress in the always-visible **Agent Flow** side panel, scoped to the current 
   co-located next to the module they cover (`src/**/*.test.ts`, `ui/src/**/*.test.ts`).
 - `shared/contracts/`: the **single source of truth for every wire DTO** exchanged between the
   backend and the panel. `monitor.ts` owns Context & Usage payloads, `trajectory.ts` owns the
-  Trajectory surface, and `cockpit.ts` owns the snake_case Cockpit Bridge payload; `index.ts` is the
-  type-only barrel. These modules contain pure TypeScript declarations with zero runtime imports,
+  Trajectory surface, and `cockpit.ts` owns the snake_case Cockpit Bridge payload. These modules
+  contain pure TypeScript declarations with zero runtime imports,
   zero `node:*`/`src/`/`ui/`/DOM dependencies, and therefore cost **0 bytes** in both bundles.
-  `src/cockpit/bridge/types.ts`, `ui/src/monitorContract.ts`, `ui/src/trajectoryContract.ts`, and
+  `src/cockpit/bridge/types.ts`, `ui/src/trajectoryContract.ts`, and
   `ui/src/cockpit/contract/types.ts` re-export these shapes instead of redefining them. A contract
   test (`shared/contracts/contracts.test.ts`) enforces the boundaries: no non-test file under `src/`
   may import from `ui/`, no shared module may import `src/`, `ui/`, or `node:*`, and a live
@@ -74,8 +74,8 @@ progress in the always-visible **Agent Flow** side panel, scoped to the current 
   - On-demand bounded diff/log inspection (`get_task_details`).
   - `src/cockpit/context_monitor.ts`: cached, bounded Context & Usage aggregation across Antigravity
     transcripts and dispatched jobs.
-- `dist/ui/dashboard.html`: single-file MCP App bundle shared by both surfaces (inline and side
-  panel), built from `ui/` by esbuild.
+- `dist/ui/dashboard.html`: single-file MCP App bundle for the side panel, built from `ui/` by
+  esbuild.
 - `rules/AGENTS.md`: resident product-first and delegation policy (kept deliberately small; a
   contract test caps its size).
 - `skills/`: user-level skills shipped with the plugin.
@@ -129,14 +129,13 @@ the dashboard payload.
 | `GEMINIRON_SIDEBAR_TITLE_STATUS` | Override the sidebar status-prefix setting | setting value |
 | `GEMINIRON_SIDEBAR_TITLE_RECONCILE_DISABLE` | Disable sidebar title reconciliation (`1`) | unset |
 
-## Side Panel + Inline Card
+## Side Panel
 
 The side-panel `+` menu has exactly one GeminIron entrypoint: **Agent Flow** (`open_side_panel`). It
 is the unified cockpit for scheduling topology and live Context & Usage telemetry: conversation
 switching, message/system/MCP/skills/memory breakdown, alert cards, the full per-turn cache list, and
 historical cost/usage for `5h`, `since_reset`, `today`, `7d`, and `all`.
 
-`open_dashboard` remains available as an opt-in inline card for a chat snapshot.
 `app_context_monitor_action` is the app-only telemetry endpoint used by the panel (`refresh` /
 `update_settings` with optional `conversation_id` and `window`); it is never exposed as a second `+`
 menu entry.
@@ -155,10 +154,9 @@ Opening a brand-new project with zero jobs returns an empty `jobs`/`batches` lis
 dashboard payload also includes top-level `active_project`, `capabilities` (`dsh`, `claude`, `codex`,
 `agentapi`), `default_executor`, and `projects` (`project_root`, `project_name`, `running`, `total`,
 `updated_at`), and each job carries `project_root`/`project_name`. Older `meta.json` files without
-`project_root` are backfilled from `worktree.repo_root`/`original_cwd`. Exactly two UI resources are
-served: `ui://geminiron/dashboard.html` (inline) and `ui://geminiron/side-panel.html` (the single
-**Agent Flow** `aux_pane` entrypoint); both read the same `dist/ui/dashboard.html` bundle and only the
-injected surface meta differs. If that bundle is absent, the server serves a placeholder. Set
+`project_root` are backfilled from `worktree.repo_root`/`original_cwd`. One UI resource is served:
+`ui://geminiron/side-panel.html` (the single **Agent Flow** `aux_pane` entrypoint), backed by the
+`dist/ui/dashboard.html` bundle. If that bundle is absent, the server serves a placeholder. Set
 `GEMINIRON_DASHBOARD_HTML` to override the HTML path during development.
 
 ### Activity Payload
@@ -216,12 +214,10 @@ naming that job. A bare job id is not enough: `dispatch_task` echoes the id back
 id-only matching silently swallowed the real completion for every task the orchestrator had just
 dispatched.
 
-**Fallbacks.** `dist/wait-jobs.mjs <job_id ...>` still exists as a zero-token blocking waiter for
-manual use (it registers as an Antigravity background task that wakes the conversation on exit), but
-`dispatch_task` no longer advertises it: a dispatch response carries one instruction only —
-`end_your_turn: true` — because offering a wait command next to "end your turn" is what taught the
-model to keep waiting. The side panel polls the dashboard on its own without any model calls. The
-notifier is disabled with `GEMINIRON_NOTIFIER_DISABLE=1`.
+**Dispatch response.** A dispatch response carries one instruction only — `end_your_turn: true` —
+because offering a wait command next to "end your turn" teaches the model to keep waiting. The side
+panel polls the dashboard on its own without any model calls. The notifier is disabled with
+`GEMINIRON_NOTIFIER_DISABLE=1`.
 
 `dispatch_task` and `resume_task` default to a 4-hour wall-clock budget (`timeout_sec=14400`) and
 accept up to 24 hours (`86400`). A two-tier silent heartbeat watches output: 3–5 minutes without new
@@ -277,8 +273,7 @@ honestly as `verification.diff_scope.outside_allowed_paths`.
 for the read, edit, run, `schedule`, and `call_mcp_tool` tool sets. It returns `{"decision":"deny"}`
 when AGY tries to:
 
-- read `jobs/<id>/stdout.log` or `stderr.log` directly, or reference such a path from any
-  `run_command` that is not a direct, un-chained `node .../dist/wait-jobs.mjs` invocation;
+- read `jobs/<id>/stdout.log` or `stderr.log` directly;
 - edit or write code/config files outside `~/.gemini/antigravity/brain/` — **denied by default** under
   strict delegation; opt out with `GEMINIRON_STRICT_DELEGATE=0` (or `false` / `off` / `no`) to allow
   direct edits;
@@ -441,8 +436,8 @@ an accidental `GEMINIRON_PLUGIN_DIR=~/Documents` cannot erase user files.
 
 ### Test layout
 
-`npm test` runs `npm run build` first, then Vitest. The build guarantees the three production
-bundles (`dist/server.mjs`, `dist/hook-guard.mjs`, `dist/wait-jobs.mjs`) are fresh for the
+`npm test` runs `npm run build` first, then Vitest. The build guarantees the two production
+bundles (`dist/server.mjs`, `dist/hook-guard.mjs`) are fresh for the
 subprocess and packaging E2E suites. Use `npm run test:unit` for a
 fast run without rebuilding (it requires an existing `dist/` for the E2E tests), or
 `npm run test:watch` while iterating.

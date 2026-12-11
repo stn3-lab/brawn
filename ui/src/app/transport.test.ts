@@ -1,8 +1,7 @@
 // Runtime regression coverage for side-panel dashboard transport/poll safety.
 //
-// A transient `app_job_action` failure must never fall back to `open_dashboard`
-// or downgrade the mounted Cockpit to the legacy inline graph card. Polls send
-// the exact active conversation and nothing else.
+// A transient `app_job_action` failure must never downgrade the mounted
+// Cockpit. Polls send the exact active conversation and nothing else.
 
 import { test, afterEach } from "vitest";
 import assert from "node:assert/strict";
@@ -129,13 +128,7 @@ test("side-panel refresh failure falls back only to app_get_dashboard_state and 
     h.calls.map((call) => call.name),
     ["app_job_action", "app_get_dashboard_state"],
   );
-  assert.equal(
-    h.calls.some((call) => call.name === "open_dashboard"),
-    false,
-    "a failed side-panel poll must never invoke the inline graph surface",
-  );
   assert.equal(h.state.state.surface, "side_panel");
-  assert.notEqual(h.state.state.pollTool, "open_dashboard");
   assert.equal(h.state.state.pollTool, "app_get_dashboard_state");
 });
 
@@ -245,17 +238,4 @@ test("commitDashboard refreshes only when the dashboard signature actually chang
     jobs: [{ job_id: "a", status: "completed" }],
   });
   assert.notEqual(state.lastDashboardSignature, first);
-});
-
-test("requestDashboard redirects an explicit open_dashboard call while in side-panel mode", async () => {
-  const h = await setup();
-  reset(h);
-  const result = await h.transport.requestDashboard("open_dashboard");
-  assert.equal(result.ok, true);
-  assert.equal(h.calls[0].name, "app_get_dashboard_state");
-  assert.equal(h.calls[0].arguments.scope, "session");
-  assert.equal(
-    h.calls.some((call) => call.name === "open_dashboard"),
-    false,
-  );
 });

@@ -57,17 +57,12 @@ test("mcp handshake and tools list", async () => {
       "get_task_details",
       "manage_job",
       "merge_worktree",
-      "open_dashboard",
       "open_side_panel",
       "resume_task",
       "wait_or_poll",
     ]);
     assert.ok(!("open_context_monitor" in toolsByName));
-    assert.deepEqual(toolsByName.open_dashboard._meta, {
-      ui: { resourceUri: server.DASHBOARD_URI },
-    });
-    assert.ok(!("entrypoints" in toolsByName.open_dashboard._meta.ui));
-    assert.ok(!("com.google.antigravity/ui" in toolsByName.open_dashboard._meta));
+    assert.ok(!("open_dashboard" in toolsByName));
     const sideMeta = toolsByName.open_side_panel._meta;
     assert.equal(sideMeta.ui.resourceUri, server.SIDE_PANEL_URI);
     assert.deepEqual(sideMeta["com.google.antigravity/ui"].entrypoints, [
@@ -143,13 +138,13 @@ test("resources list and read", async () => {
     const srv = new server.MCPServer(new jobs.JobManager(stateDir));
     const listResp = response(await srv.handleRequest({ jsonrpc: "2.0", id: 1, method: "resources/list" }));
     const resource = listResp.result.resources[0];
-    assert.equal(resource.uri, server.DASHBOARD_URI);
-    assert.equal(resource.name, "GeminIron");
+    assert.equal(resource.uri, server.SIDE_PANEL_URI);
+    assert.equal(resource.name, "GeminIron Side Panel");
     assert.equal(resource.mimeType, "text/html;profile=mcp-app");
     assert.deepEqual(resource._meta, { ui: { prefersBorder: false } });
     assert.deepEqual(
       listResp.result.resources.map((item: Dict) => item.uri),
-      [server.DASHBOARD_URI, server.SIDE_PANEL_URI],
+      [server.SIDE_PANEL_URI],
     );
 
     const readResp = await withEnvAsync({ GEMINIRON_DASHBOARD_HTML: htmlPath }, () =>
@@ -157,16 +152,26 @@ test("resources list and read", async () => {
         jsonrpc: "2.0",
         id: 2,
         method: "resources/read",
-        params: { uri: server.DASHBOARD_URI },
+        params: { uri: server.SIDE_PANEL_URI },
       }),
     );
     const contents = response(readResp).result.contents[0];
     assert.equal(
       contents.text,
-      '<meta name="agent-flow-surface" content="inline"><html>dashboard bundle</html>',
+      '<meta name="agent-flow-surface" content="side_panel"><html>dashboard bundle</html>',
     );
     assert.equal(contents.mimeType, "text/html;profile=mcp-app");
     assert.deepEqual(contents._meta, { ui: { prefersBorder: false } });
+
+    const inlineCard = response(
+      await srv.handleRequest({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "resources/read",
+        params: { uri: "ui://geminiron/dashboard.html" },
+      }),
+    );
+    assert.equal(inlineCard.error.code, -32002);
 
     const missing = response(
       await srv.handleRequest({
@@ -193,7 +198,7 @@ test("resources read falls back when bundle missing", async () => {
           jsonrpc: "2.0",
           id: 1,
           method: "resources/read",
-          params: { uri: server.DASHBOARD_URI },
+          params: { uri: server.SIDE_PANEL_URI },
         }),
     );
     assert.match(response(resp).result.contents[0].text, /dashboard UI bundle is not installed/);
@@ -218,19 +223,8 @@ test("side panel resource injects surface meta and dashboard override", async ()
           params: { uri: server.SIDE_PANEL_URI },
         }),
       );
-      const inline = response(
-        await srv.handleRequest({
-          jsonrpc: "2.0",
-          id: 2,
-          method: "resources/read",
-          params: { uri: server.DASHBOARD_URI },
-        }),
-      );
       assert.ok(
         side.result.contents[0].text.includes('<head><meta name="agent-flow-surface" content="side_panel">'),
-      );
-      assert.ok(
-        inline.result.contents[0].text.includes('<head><meta name="agent-flow-surface" content="inline">'),
       );
       const removed = response(
         await srv.handleRequest({

@@ -1,4 +1,4 @@
-// MCP App resource declarations and HTML bundle loading for the GeminIron surfaces.
+// MCP App resource declarations and HTML bundle loading for the GeminIron surface.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -8,7 +8,6 @@ import { expandHomePath } from "../shared/utils";
 
 type Dict = Record<string, any>;
 
-export const DASHBOARD_URI = "ui://geminiron/dashboard.html";
 export const SIDE_PANEL_URI = "ui://geminiron/side-panel.html";
 export const DASHBOARD_MIME_TYPE = "text/html;profile=mcp-app";
 
@@ -55,14 +54,13 @@ function injectSurfaceMeta(html: string, surface: string): string {
 }
 
 /**
- * Load the single-file MCP App bundle, with an inline fallback when absent.
+ * Load the single-file MCP App bundle, with a placeholder fallback when absent.
  *
- * Both surfaces (inline and side panel) boot from the same
- * `dist/ui/dashboard.html` bundle; the surface is chosen at runtime from the
- * injected `agent-flow-surface` meta tag. `GEMINIRON_DASHBOARD_HTML` overrides
- * the bundle path.
+ * The side panel boots from `dist/ui/dashboard.html`; the surface is chosen at
+ * runtime from the injected `agent-flow-surface` meta tag.
+ * `GEMINIRON_DASHBOARD_HTML` overrides the bundle path.
  */
-export function loadDashboardHtml(surface: string = "inline"): string {
+export function loadDashboardHtml(surface: string = "side_panel"): string {
   const override = process.env.GEMINIRON_DASHBOARD_HTML;
   const htmlPath = override
     ? path.resolve(expandHomePath(override))
@@ -73,7 +71,7 @@ export function loadDashboardHtml(surface: string = "inline"): string {
       html = fs.readFileSync(htmlPath, "utf8");
     }
   } catch {
-    // Missing/unreadable bundles fall back to the inline placeholder.
+    // Missing/unreadable bundles fall back to the placeholder.
   }
   return injectSurfaceMeta(html, surface);
 }
@@ -81,13 +79,6 @@ export function loadDashboardHtml(surface: string = "inline"): string {
 /** Fresh resource declarations served by `resources/list`. */
 export function resourceDefinitions(): Dict[] {
   return [
-    {
-      uri: DASHBOARD_URI,
-      name: "GeminIron",
-      description: "GeminIron living canvas for local executor jobs and batches.",
-      mimeType: DASHBOARD_MIME_TYPE,
-      _meta: { ui: { prefersBorder: false } },
-    },
     {
       uri: SIDE_PANEL_URI,
       name: "GeminIron Side Panel",
@@ -101,7 +92,6 @@ export function resourceDefinitions(): Dict[] {
 
 /** Map a resource URI to the surface it renders, or null when unknown. */
 export function resourceSurface(uri: unknown): string | null {
-  if (uri === DASHBOARD_URI) return "inline";
   if (uri === SIDE_PANEL_URI) return "side_panel";
   return null;
 }

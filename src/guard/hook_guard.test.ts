@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PLUGIN_ROOT } from "../../tests/helpers/pluginRoot";
-import { isSanctionedWaiter, pathKey } from "../../src/guard/hook_guard";
+import { pathKey } from "../../src/guard/hook_guard";
 
 /// <reference lib="dom" />
 const PLUGIN_DIR = PLUGIN_ROOT;
@@ -92,7 +92,7 @@ function assertAllowed(
 test("denies read_file of stdout log", () => {
   const output = assertDenied(payload("read_file", { Path: JOBS_LOG }));
   assert.ok(String(output.reason).includes("get_task_details"));
-  assert.ok(String(output.reason).includes("dist/wait-jobs.mjs"));
+  assert.ok(String(output.reason).includes("open the side panel"));
   assert.ok(String(output.reason).includes("GeminIron"));
 });
 
@@ -126,7 +126,7 @@ test("denies direct code and config edits by default", () => {
   }
   assertDenied(payload("write_file", { path: path.join(PROJECT_ROOT, "ui", "src", "flow.ts") }));
   assertDenied(
-    payload("WriteToFile", { path: path.join(PROJECT_ROOT, "server", "wait_jobs.py") }),
+    payload("WriteToFile", { path: path.join(PROJECT_ROOT, "server", "waiter.py") }),
   );
 });
 
@@ -155,21 +155,8 @@ test("allows antigravity cli brain artifacts", () => {
   assertAllowed(payload("write_to_file", { path: artifact }));
 });
 
-test("denies chained command that mentions wait_jobs", () => {
-  assertDenied(payload("run_command", { CommandLine: "cat jobs/x/stdout.log; echo wait_jobs.py" }));
-});
-
 test("denies unlisted reader of stdout log", () => {
   assertDenied(payload("run_command", { CommandLine: "jq . jobs/x/stdout.log" }));
-});
-
-test("allows wait_jobs waiter in run_command", () => {
-  assertAllowed(
-    payload("run_command", {
-      CommandLine:
-        "python3 ~/.gemini/config/plugins/geminiron/" + "server/wait_jobs.py claude-101010-abcdef",
-    }),
-  );
 });
 
 test("allows ordinary source read", () => {
@@ -215,45 +202,6 @@ test("fails open on empty input", () => {
 // Node waiter whitelist
 // ---------------------------------------------------------------------------
 
-test("allows node dist wait-jobs waiter in run_command", () => {
-  assertAllowed(
-    payload("run_command", {
-      CommandLine:
-        "node ~/.gemini/config/plugins/geminiron/dist/wait-jobs.mjs claude-101010-abcdef --state-dir /tmp/state",
-    }),
-  );
-});
-
-test("allows agy-node wait-jobs waiter with bare script name", () => {
-  assertAllowed(
-    payload("run_command", {
-      CommandLine: "agy-node /opt/geminiron/dist/wait-jobs.mjs codex-101010-fedcba",
-    }),
-  );
-  assertAllowed(payload("run_command", { CommandLine: "node /opt/geminiron/wait-jobs.mjs job-id" }));
-});
-
-test("allows Windows node.exe and python.exe waiter paths without mangling backslashes", () => {
-  assert.equal(
-    isSanctionedWaiter("node.exe C:\\Users\\alice\\project\\dist\\wait-jobs.mjs job-id"),
-    true,
-  );
-  assert.equal(
-    isSanctionedWaiter(
-      '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\alice\\project\\dist\\wait-jobs.mjs" job-id',
-    ),
-    true,
-  );
-  assert.equal(
-    isSanctionedWaiter("python.exe C:\\Users\\alice\\tools\\wait_jobs.py job-id"),
-    true,
-  );
-  assert.equal(
-    isSanctionedWaiter("node.exe C:\\Users\\alice\\project\\src\\evil.ts"),
-    false,
-  );
-});
-
 test("denies direct Windows backslash source edits outside the artifact brain", () => {
   assertDenied(payload("edit_file", { Path: "C:\\Users\\alice\\project\\src\\file.ts" }));
 });
@@ -274,15 +222,6 @@ test("allows Windows drive-letter brain artifacts with different casing", () => 
     payload("write_to_file", {
       Path: `${brain}\\scratch\\fix.py`.replace("C:\\Users\\Alice", "c:/Users/alice"),
       artifactDirectoryPath: brain,
-    }),
-  );
-});
-
-test("denies chained node waiter that also reads a log", () => {
-  assertDenied(
-    payload("run_command", {
-      CommandLine:
-        "node ~/.gemini/config/plugins/geminiron/dist/wait-jobs.mjs job-id; cat jobs/x/stdout.log",
     }),
   );
 });
@@ -449,7 +388,7 @@ test("denies the second wait_or_poll call for the same job set", () => {
   const env = { GEMINIRON_POLL_GUARD_STATE: state };
   assertAllowed(waitOrPollCall(["claude-101010-abcdef"]), env);
   const output = assertDenied(waitOrPollCall(["claude-101010-abcdef"]), env);
-  assert.ok(String(output.reason).includes("wait-jobs.mjs"));
+  assert.ok(String(output.reason).includes("completion notifier"));
 });
 
 test("wait_or_poll signature is order and case insensitive", () => {

@@ -16,14 +16,15 @@
     "test": "npm run build && vitest run",
     "test:unit": "vitest run",
     "test:watch": "vitest",
+    "check:dead-code": "knip",
     "publish:local": "node scripts/publish.mjs",
     "package:release": "node scripts/package-release.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.10.2",
     "esbuild": "^0.28.2",
+    "knip": "^6.54.0",
     "typescript": "^7.0.2",
-    "vite": "^6.4.6",
     "vitest": "^3.2.4"
   }
 }

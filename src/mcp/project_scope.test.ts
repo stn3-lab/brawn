@@ -73,7 +73,13 @@ test("jobs are isolated between projects", async () => {
     const rootA = real(projectA);
     const rootB = real(projectB);
 
-    const stateA = structured(await callTool(srv, "open_dashboard", { project_root: projectA }));
+    const stateA = structured(
+      await callTool(srv, "app_job_action", {
+        action: "refresh",
+        surface: "side_panel",
+        project_root: projectA,
+      }),
+    );
     assert.deepEqual(stateA.active_project, { project_root: rootA, project_name: "project-a" });
     assert.deepEqual(new Set(stateA.jobs.map((job: Dict) => job.job_id)), new Set([jobA1.job_id, jobA2.job_id]));
     assert.deepEqual(new Set(stateA.jobs.map((job: Dict) => job.project_root)), new Set([rootA]));
@@ -126,7 +132,7 @@ test("git worktree jobs group under main repo", async () => {
   }
 });
 
-test("cwd alias scopes open dashboard", async () => {
+test("cwd alias scopes an explicit side-panel conversation", async () => {
   const stateDir = tmp();
   const rootDir = tmp();
   try {
@@ -134,9 +140,17 @@ test("cwd alias scopes open dashboard", async () => {
     const projectB = initRepo(rootDir, "project-b");
     const manager = new jobs.JobManager(stateDir, { env: {}, buildCliCommand: () => sleepCommand(0.02) });
     const srv = new server.MCPServer(manager);
+    const conversation = "aaaaaaaa-3333-4333-8333-333333333333";
     await dispatchAndWait(manager, projectA, { taskTitle: "A", batchId: "batch-a", phase: "execute" });
-    const jobB = await dispatchAndWait(manager, projectB, { taskTitle: "B", batchId: "batch-b", phase: "execute" });
-    const state = structured(await callTool(srv, "open_dashboard", { cwd: projectB }));
+    const jobB = await dispatchAndWait(manager, projectB, {
+      taskTitle: "B",
+      batchId: "batch-b",
+      phase: "execute",
+      originConversationId: conversation,
+    });
+    const state = structured(
+      await callTool(srv, "open_side_panel", { cwd: projectB, conversation_id: conversation }),
+    );
     assert.deepEqual(state.jobs.map((job: Dict) => job.job_id), [jobB.job_id]);
     const context = JSON.parse(fs.readFileSync(path.join(stateDir, "active_context.json"), "utf8"));
     assert.equal(context.project_root, real(projectB));
@@ -157,7 +171,7 @@ test("empty call without context defaults to latest job project", async () => {
     const newer = await dispatchAndWait(manager, projectB, { taskTitle: "B", batchId: "batch-b", phase: "execute" });
     await manager.waitOrPoll([newer.job_id], 5);
     fs.rmSync(manager.activeContextPath, { force: true });
-    const state = structured(await callTool(srv, "open_dashboard"));
+    const state = manager.getDashboardState({});
     assert.equal(state.active_project.project_root, real(projectB));
     assert.deepEqual(state.jobs.map((job: Dict) => job.job_id), [newer.job_id]);
     assert.deepEqual(
@@ -181,7 +195,12 @@ test("brand new empty project isolated and persisted", async () => {
     await dispatchAndWait(manager, projectA, { taskTitle: "A job", batchId: "batch-a", phase: "execute" });
     const emptyRoot = real(emptyProject);
     const opened = structured(
-      await callTool(srv, "open_dashboard", { project_root: emptyProject, batch_id: "batch-new" }),
+      await callTool(srv, "app_job_action", {
+        action: "refresh",
+        surface: "side_panel",
+        project_root: emptyProject,
+        batch_id: "batch-new",
+      }),
     );
     assert.deepEqual(opened.jobs, []);
     assert.deepEqual(opened.batches, []);
@@ -201,7 +220,7 @@ test("brand new empty project isolated and persisted", async () => {
     assert.equal(context.project_name, "brand-new-project");
     assert.equal(context.batch_id, "batch-new");
     assert.ok("updated_at" in context);
-    const inlineFollowUp = structured(await callTool(srv, "open_dashboard"));
+    const inlineFollowUp = manager.getDashboardState({});
     assert.deepEqual(inlineFollowUp.jobs, []);
     assert.deepEqual(inlineFollowUp.batches, []);
     assert.equal(inlineFollowUp.active_project.project_root, emptyRoot);
@@ -229,7 +248,13 @@ test("all projects view spans projects and lists them", async () => {
     const jobB1 = await dispatchAndWait(manager, projectB, { taskTitle: "B1", batchId: "batch-b", phase: "execute" });
     const jobB2 = await dispatchAndWait(manager, projectB, { taskTitle: "B2", batchId: "batch-b", phase: "verify" });
     await manager.waitOrPoll([jobA.job_id, jobB1.job_id, jobB2.job_id], 5);
-    const state = structured(await callTool(srv, "open_dashboard", { project_root: "__all__" }));
+    const state = structured(
+      await callTool(srv, "app_job_action", {
+        action: "refresh",
+        surface: "side_panel",
+        project_root: "__all__",
+      }),
+    );
     assert.deepEqual(state.active_project, { project_root: "__all__", project_name: "全部项目" });
     assert.deepEqual(
       new Set(state.jobs.map((job: Dict) => job.job_id)),
@@ -370,20 +395,6 @@ function seedJob(
   });
 }
 
-/**
- * Inline dashboard read used by the project-resolution tests.
- *
- * A non-bare `open_side_panel` without an explicit owner is deliberately
- * `unbound` (it must never auto-follow another session), so these tests
- * exercise the same `getDashboardState` project resolution through the inline
- * `open_dashboard` surface instead.
- */
-async function openSidePanel(srv: server.MCPServer): Promise<Dict> {
-  const resp = response(await callTool(srv, "open_dashboard", {}));
-  assert.equal(resp.result.isError, false);
-  return resp.result.structuredContent;
-}
-
 test("open_side_panel surfaces deferred completions and dismiss_pending clears them", async () => {
   const stateDir = tmp();
   const projectDir = tmp();
@@ -434,7 +445,9 @@ test("open_side_panel surfaces deferred completions and dismiss_pending clears t
     assert.equal(pending.listPendingCompletions(stateDir, conversation).length, 0);
     assert.equal(pending.readPendingCompletions(stateDir).length, 0);
 
-    const after = await openSidePanel(srv);
+    const after = structured(
+      await callTool(srv, "open_side_panel", { conversation_id: conversation }),
+    );
     assert.equal(after.pending_completions_count, 0);
   } finally {
     cleanup(stateDir, projectDir);
@@ -517,7 +530,7 @@ test("prefers project with running jobs over saved context", async () => {
     seedJob(manager, projectA, "a-done", "completed", now - 100);
     seedJob(manager, projectB, "b-live", "running", now - 50);
     manager.saveActiveContext(real(projectA), "project-a", null);
-    const state = await openSidePanel(srv);
+    const state = manager.getDashboardState({});
     assert.equal(state.active_project.project_root, real(projectB));
     assert.deepEqual(state.jobs.map((job: Dict) => job.job_id), ["b-live"]);
   } finally {
@@ -539,7 +552,7 @@ test("saved context with running jobs is kept", async () => {
     seedJob(manager, projectA, "a-live", "running", now - 10);
     seedJob(manager, projectB, "b-live", "running", now);
     manager.saveActiveContext(real(projectA), "project-a", null);
-    const state = await openSidePanel(srv);
+    const state = manager.getDashboardState({});
     assert.equal(state.active_project.project_root, real(projectA));
   } finally {
     cleanup(stateDir, rootDir);
@@ -560,7 +573,7 @@ test("no context prefers most recently updated project", async () => {
     seedJob(manager, projectA, "a-old", "completed", now - 100);
     seedJob(manager, projectB, "b-new", "completed", now);
     fs.rmSync(manager.activeContextPath, { force: true });
-    const state = await openSidePanel(srv);
+    const state = manager.getDashboardState({});
     assert.equal(state.active_project.project_root, real(projectB));
   } finally {
     cleanup(stateDir, rootDir);
@@ -577,7 +590,7 @@ test("missing saved project falls back to latest", async () => {
     const srv = new server.MCPServer(manager);
     seedJob(manager, projectB, "b-done", "completed", Date.now() / 1000);
     manager.saveActiveContext(path.join(rootDir, "ghost-project"), "ghost", null);
-    const state = await openSidePanel(srv);
+    const state = manager.getDashboardState({});
     assert.equal(state.active_project.project_root, real(projectB));
   } finally {
     cleanup(stateDir, rootDir);
@@ -728,14 +741,20 @@ test("missing task title falls back to prompt not generic label", () => {
   }
 });
 
-test("open dashboard persists resolved focus batch", async () => {
+test("side panel refresh persists the resolved focus batch", async () => {
   const stateDir = tmp();
   const projectDir = tmp();
   try {
     const manager = new jobs.JobManager(stateDir, { env: {}, buildCliCommand: () => sleepCommand(0.02) });
     const srv = new server.MCPServer(manager);
     await dispatchAndWait(manager, projectDir, { taskTitle: "Solo", batchId: "batch-solo" });
-    const state = structured(await callTool(srv, "open_dashboard", { project_root: projectDir }));
+    const state = structured(
+      await callTool(srv, "app_job_action", {
+        action: "refresh",
+        surface: "side_panel",
+        project_root: projectDir,
+      }),
+    );
     assert.equal(state.focus_batch_id, "batch-solo");
     const context = JSON.parse(fs.readFileSync(path.join(stateDir, "active_context.json"), "utf8"));
     assert.equal(context.batch_id, "batch-solo");

@@ -25,11 +25,7 @@ export async function dispatchModelTool(
   args: Dict,
   context: ToolCallContext,
 ): Promise<any> {
-  const {
-    explicitConversationId,
-    hostConversationId,
-    requestedConversationId,
-  } = context;
+  const { explicitConversationId, hostConversationId } = context;
   if (name === "dispatch_task") {
     // Fail closed BEFORE any job directory or worktree exists. Guessing another
     // window's conversation silently misroutes completion wakes, so a missing,
@@ -133,31 +129,18 @@ export async function dispatchModelTool(
       { reason: args.reason ?? null },
     );
   }
-  if (name === "open_dashboard" || name === "open_side_panel") {
+  if (name === "open_side_panel") {
     // The side panel must bind only to a conversation that provably owns it:
     // explicit argument, this call's `_meta`, or this window's scoped binding.
     // A bare `+`-menu open gets no owner and stays honestly `unbound`.
-    const sidePanel = name === "open_side_panel";
-    const owner = sidePanel
-      ? resolveOpenPanelOwner(
-          host.manager,
-          args,
-          explicitConversationId,
-          hostConversationId,
-        )
-      : {
-          conversationId:
-            requestedConversationId ?? host.manager.currentConversationId(),
-          source: explicitConversationId
-            ? ("explicit" as const)
-            : hostConversationId
-              ? ("host" as const)
-              : ("bound" as const),
-          interactive: false,
-        };
-    const unbound = sidePanel && owner.conversationId === null;
+    const owner = resolveOpenPanelOwner(
+      host.manager,
+      args,
+      explicitConversationId,
+      hostConversationId,
+    );
+    const unbound = owner.conversationId === null;
     const wakeTurn =
-      sidePanel &&
       owner.conversationId !== null &&
       (hasWakeInflight(host.manager.stateDir, owner.conversationId, host.manager.now()) ||
         hasRecentWakeActivity(
@@ -166,7 +149,7 @@ export async function dispatchModelTool(
           host.manager.now(),
         ));
     let panelOpenUpdated = false;
-    if (sidePanel && owner.conversationId && !wakeTurn) {
+    if (owner.conversationId && !wakeTurn) {
       // Pure process-memory binding: this MCP server belongs to exactly one
       // window, so no disk anchor, TTL, or cross-window lookup is involved.
       panelOpenUpdated =
@@ -176,12 +159,11 @@ export async function dispatchModelTool(
         ) !== null;
     }
     return dashboardPayload(host.manager, {
-      surface: sidePanel ? "side_panel" : "inline",
       projectRoot: args.project_root ?? null,
       cwd: args.cwd ?? null,
       batchId: args.batch_id ?? null,
       jobId: args.job_id ?? null,
-      scope: sidePanel || owner.conversationId ? "session" : args.scope ?? null,
+      scope: "session",
       conversationId: owner.conversationId,
       conversationSource: owner.source,
       unbound,

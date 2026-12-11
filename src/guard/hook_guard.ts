@@ -8,7 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { expandHomePath, shlexSplit } from "../shared/utils";
+import { expandHomePath } from "../shared/utils";
 import { CONVERSATION_UUID_RE } from "../shared/conversation_id";
 import { conversationIdlePath, resolveStateDir } from "../shared/constants";
 import {
@@ -89,9 +89,6 @@ const COMMAND_KEYS = ["CommandLine", "commandLine", "command_line", "command", "
 const LOG_PATH_RE =
   /(?:^|[\s/\\])jobs[/\\][^/\\\s'"`]+[/\\](?:stdout|stderr)\.log(?![A-Za-z0-9_.])/;
 const BRAIN_RE = /\/\.gemini\/antigravity[^/]*\/brain\//;
-const SHELL_METACHARACTERS = [";", "&&", "||", "|", "`", "$(", "<", ">", "\n", "\r"];
-const PYTHON_EXECUTABLES = new Set(["python", "python3"]);
-const NODE_EXECUTABLES = new Set(["node", "node.exe", "nodejs", "nodejs.exe", "agy-node", "agy-node.exe"]);
 
 function isDict(value: unknown): value is Dict {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -139,13 +136,13 @@ const CONVERSATION_ID_RE = CONVERSATION_UUID_RE;
 // that reads the binding); recording on every unrelated tool call let a second
 // open conversation steal the wake-up target.
 const GEMINIRON_TOOL_RE =
-  /^(?:dispatch_task|dispatch_tasks|wait_or_poll|get_task_details|resume_task|merge_worktree|open_dashboard|open_side_panel|manage_job|set_delegation_granularity)$/;
+  /^(?:dispatch_task|dispatch_tasks|wait_or_poll|get_task_details|resume_task|merge_worktree|open_side_panel|manage_job|set_delegation_granularity)$/;
 
 // Read-only status/detail polls must never move the panel tracker. Only real
 // orchestration/open actions may adopt an explicit conversation id, so a model
 // (or wrapped UI call) polling status cannot overwrite the live hook focus.
 const PANEL_RECORD_TOOL_RE =
-  /^(?:dispatch_task|dispatch_tasks|resume_task|merge_worktree|manage_job|set_delegation_granularity|open_dashboard|open_side_panel)$/;
+  /^(?:dispatch_task|dispatch_tasks|resume_task|merge_worktree|manage_job|set_delegation_granularity|open_side_panel)$/;
 
 /**
  * Resolve the GeminIron tool name for an MCP wrapper or a direct tool call.
@@ -164,7 +161,7 @@ function panelToolName(tool: string, args: Dict): string {
   return typeof nested === "string" ? plainString(nested) : "";
 }
 
-const PANEL_OPEN_TOOL_RE = /^(?:open_dashboard|open_side_panel)$/;
+const PANEL_OPEN_TOOL_RE = /^open_side_panel$/;
 
 // Tools that create/resume a job and therefore need a fresh dispatch origin.
 // `call_mcp_tool` wrappers are unwrapped by `panelToolName` first.
@@ -547,8 +544,7 @@ function logReason(): string {
     "Blocked raw executor log read. Do not read GeminIron " +
     "jobs/<id>/stdout.log or stderr.log directly in AGY: it floods the " +
     "context window. Use get_task_details(job_id=..., log_tail_lines=...) " +
-    "for a bounded tail, or run dist/wait-jobs.mjs <job_id> to wait for " +
-    "completion with zero context cost."
+    "for a bounded tail, or open the side panel to watch live progress."
   );
 }
 
@@ -787,97 +783,12 @@ function underBrain(normalizedPath: string, payload: Dict): boolean {
   return false;
 }
 
-function splitWindowsCommandLine(command: string): string[] {
-  const tokens: string[] = [];
-  let token = "";
-  let started = false;
-  let inQuotes = false;
-  for (const ch of command) {
-    if (ch === '"') {
-      inQuotes = !inQuotes;
-      started = true;
-      continue;
-    }
-    if (!inQuotes && /\s/.test(ch)) {
-      if (started) {
-        tokens.push(token);
-        token = "";
-        started = false;
-      }
-      continue;
-    }
-    token += ch;
-    started = true;
-  }
-  // An unclosed quote has ambiguous shell semantics; refuse to treat it as the
-  // sanctioned waiter rather than guessing.
-  if (inQuotes) {
-    return [];
-  }
-  if (started) {
-    tokens.push(token);
-  }
-  return tokens;
-}
-
-/**
- * Split a command line without mangling Windows paths.
- *
- * POSIX `shlexSplit` treats `\` as an escape, which turns
- * `C:\Users\alice\project` into `C:Usersaliceproject`. Windows-style command
- * lines therefore use quote-aware whitespace splitting with literal
- * backslashes.
- */
-export function splitCommandLine(command: string): string[] {
-  const windowsStyle =
-    /(?:^|[\s"'])[A-Za-z]:[\\/]/.test(command) || command.includes("\\\\");
-  if (windowsStyle) {
-    return splitWindowsCommandLine(command);
-  }
-  return shlexSplit(command);
-}
-
-function executableBase(value: string): string {
-  const base = path.basename(value.replace(/\\/g, "/")).toLowerCase();
-  return base.replace(/\.(?:exe|cmd|bat)$/, "");
-}
-
-export function isSanctionedWaiter(command: string): boolean {
-  if (SHELL_METACHARACTERS.some((marker) => command.includes(marker))) {
-    return false;
-  }
-  let parts: string[];
-  try {
-    parts = splitCommandLine(command);
-  } catch {
-    return false;
-  }
-  if (parts.length < 2) {
-    return false;
-  }
-  const executable = executableBase(parts[0].replace(/^"|"$/g, ""));
-  const script = parts[1].replace(/\\/g, "/").replace(/^"|"$/g, "");
-
-  if (NODE_EXECUTABLES.has(executable) || executable === "node") {
-    return script.endsWith("dist/wait-jobs.mjs") || script.endsWith("wait-jobs.mjs");
-  }
-  if (PYTHON_EXECUTABLES.has(executable)) {
-    return script.endsWith("wait_jobs.py");
-  }
-  return false;
-}
-
 function checkCommand(args: Dict, env: Record<string, string | undefined>): Dict | null {
   if (!pollGuardEnabled(env)) {
     return null;
   }
   const command = collect(args, COMMAND_KEYS).join(" ").replace(/\\/g, "/");
   if (!command.trim()) {
-    return null;
-  }
-  // The waiter may read job metadata itself, but only as a direct invocation
-  // with no shell chaining or redirection.
-  if (isSanctionedWaiter(command)) {
     return null;
   }
   if (LOG_PATH_RE.test(command)) {
@@ -1083,10 +994,9 @@ function checkWaitOrPoll(args: Dict, env: Record<string, string | undefined>): D
     return deny(
       "Blocked repeated `wait_or_poll` for the same job set. `wait_or_poll` only " +
         "blocks 15-30 seconds, so polling it in a loop repeats the whole " +
-        "conversation and burns quota without making progress. Replace it with a " +
-        "single `node <plugin>/dist/wait-jobs.mjs <job_id ...>` background call, " +
-        "end the turn, and let the zero-token waiter wake you once when the jobs " +
-        "finish. Use `open_side_panel` to watch live progress without model calls."
+        "conversation and burns quota without making progress. End the turn and " +
+        "let the completion notifier wake you once when the jobs finish. Use " +
+        "`open_side_panel` to watch live progress without model calls."
     );
   }
   seen[key] = { count: count + 1, at: nowSec };
@@ -1266,7 +1176,7 @@ export function decide(payload: Dict, env: Record<string, string | undefined> = 
     explicitArgs.session_id,
     explicitArgs.sessionId,
   );
-  // `open_side_panel` / `open_dashboard`: remember exactly which conversation is
+  // `open_side_panel`: remember exactly which conversation is
   // about to open the panel. Aux-pane MCP calls carry no `_meta.cascadeId`, and
   // passive tab clicks emit no event, so this intent is the only reliable
   // binding for a model-initiated open. Written only for the open tools and

@@ -55,7 +55,6 @@ const REQUIRED_SOURCE_FILES = [
   "LICENSE",
   "dist/server.mjs",
   "dist/hook-guard.mjs",
-  "dist/wait-jobs.mjs",
   "dist/ui/dashboard.html",
   `dist/${NOTICE_FILE}`,
 ];
@@ -68,7 +67,6 @@ const REQUIRED_ARCHIVE_FILES = [
   NOTICE_FILE,
   "dist/server.mjs",
   "dist/hook-guard.mjs",
-  "dist/wait-jobs.mjs",
   "dist/ui/dashboard.html",
 ];
 

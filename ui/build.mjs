@@ -11,8 +11,7 @@ const buildInfo = resolveUiBuildInfo({ rootDir: repoRoot });
 const distUi = path.resolve(root, "..", "dist", "ui");
 const dashboardPath = path.join(distUi, "dashboard.html");
 const legacyWidgetPath = path.join(distUi, "cockpit-widget.js");
-// Retired duplicate artifact: both UI URIs read dashboard.html now. Remove any
-// leftover from an older checkout so publish never ships it again.
+// Remove stale duplicate artifacts so publish never ships them.
 const legacySidePanelPath = path.join(distUi, "side-panel.html");
 const KIB = 1024;
 const MIB = 1024 * KIB;
@@ -285,9 +284,8 @@ await rm(legacySidePanelPath, { force: true });
 // The standalone widget pipeline is retired; remove any stale build output so
 // publish never re-ships an obsolete artifact from an older checkout.
 await rm(legacyWidgetPath, { force: true });
-// Both `ui://geminiron/dashboard.html` and `ui://geminiron/side-panel.html` are
-// served from this single artifact; the surface is chosen at runtime from the
-// injected `agent-flow-surface` meta tag, so no duplicate HTML is written.
+// The side panel is served from this single artifact; the surface is chosen at
+// runtime from the injected `agent-flow-surface` meta tag.
 await writeFile(dashboardPath, html, "utf8");
 
 const dashboardBytes = (await stat(dashboardPath)).size;

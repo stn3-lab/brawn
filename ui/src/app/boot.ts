@@ -74,8 +74,7 @@ export async function boot(): Promise<void> {
     if (params.isError) return;
     const payload = parseToolResult(params);
     const isDashboard = looksLikeDashboard(payload);
-    // Only an explicit `open_side_panel` may (re)bind this pane. An inline
-    // dashboard snapshot must never move the side panel's session.
+    // Only an explicit `open_side_panel` may (re)bind this pane.
     if (params.name === "open_side_panel") {
       adoptOpenResultSession(payload, {
         refresh: !isDashboard,

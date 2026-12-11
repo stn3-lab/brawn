@@ -186,8 +186,8 @@ export function buildCockpitState(
       : rawHostConversationId;
   const requestedConversationId = explicitConversationId ?? hostConversationId;
   const requestedScope = options.scope ?? null;
-  // A batch/project cockpit read (inline dashboard or an explicit project
-  // scope) is a project view, not an unbound side panel. A side-panel poll
+  // A batch/project cockpit read with an explicit project scope is a project
+  // view, not an unbound side panel. A side-panel poll
   // with no conversation id stays honestly unbound.
   const projectScoped =
     options.unbound !== true &&

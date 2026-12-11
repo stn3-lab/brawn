@@ -8,7 +8,6 @@ import { ContextMonitor } from "../../src/cockpit/context_monitor";
 import { JobManager } from "../../src/jobs/jobs";
 import { MCPServer } from "../../src/mcp/server";
 import {
-  DASHBOARD_URI,
   SIDE_PANEL_META,
   SIDE_PANEL_URI,
   resourceDefinitions,
@@ -144,11 +143,10 @@ test("side panel branding is GeminIron while compat identifiers stay intact", ()
     SIDE_PANEL_META["com.google.antigravity/ui"].entrypoints[0].title,
     "GeminIron",
   );
-  assert.equal(DASHBOARD_URI, "ui://geminiron/dashboard.html");
   assert.equal(SIDE_PANEL_URI, "ui://geminiron/side-panel.html");
   const resources = resourceDefinitions();
-  assert.equal(resources[0].name, "GeminIron");
-  assert.equal(resources[1].name, "GeminIron Side Panel");
+  assert.equal(resources.length, 1);
+  assert.equal(resources[0].name, "GeminIron Side Panel");
   for (const resource of resources) {
     assert.doesNotMatch(
       `${resource.name} ${resource.description}`,

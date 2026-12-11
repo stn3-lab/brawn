@@ -143,8 +143,7 @@ npm run publish:local
 - **理解代码库** —— “动任何代码之前，先梳理认证逻辑在哪里。” 一个只读探索任务会返回路径、约束和风险。
 - **获得第二意见** —— “让 Claude 审查 Codex 刚写的东西。” 审查者与实现者使用不同引擎。
 
-GeminIron 通过 `open_side_panel` 在 Antigravity 的侧边栏中打开；内联仪表盘需要显式调用
-`open_dashboard`。
+GeminIron 通过 `open_side_panel` 在 Antigravity 的侧边栏中打开。
 
 ## 隐私与安全
 

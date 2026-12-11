@@ -302,7 +302,7 @@ test("single-source version stays consistent across manifests and bundles", () =
 test("server name and uris", () => {
   assert.equal(server.SERVER_NAME, "geminiron");
   assert.equal(server.SERVER_VERSION, PACKAGE_VERSION);
-  assert.equal(server.DASHBOARD_URI, "ui://geminiron/dashboard.html");
+  assert.ok(!("DASHBOARD_URI" in server));
   assert.equal(server.SIDE_PANEL_URI, "ui://geminiron/side-panel.html");
   assert.ok(!("CONTEXT_MONITOR_URI" in server));
   assert.ok(!("CONTEXT_MONITOR_META" in server));
@@ -317,17 +317,14 @@ test("single unified side panel title", () => {
   assert.equal(server.SIDE_PANEL_META["com.google.antigravity/ui"].entrypoints[0].type, "aux_pane");
 });
 
-test("resources list uses geminiron uris", async () => {
+test("resources list exposes only the side panel uri", async () => {
   const stateDir = tmp();
   try {
     const srv = new server.MCPServer(new jobs.JobManager(stateDir));
     const resp = await srv.handleRequest({ jsonrpc: "2.0", id: 1, method: "resources/list" });
     assert.ok(resp !== null);
     const uris = new Set(resp.result.resources.map((resource: Dict) => resource.uri));
-    assert.deepEqual(
-      uris,
-      new Set([server.DASHBOARD_URI, server.SIDE_PANEL_URI]),
-    );
+    assert.deepEqual(uris, new Set([server.SIDE_PANEL_URI]));
     assert.ok([...uris].every((uri) => String(uri).startsWith("ui://geminiron/")));
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
@@ -375,7 +372,7 @@ test("build:all injects one matching build id into the backend and UI bundles", 
   assert.deepEqual(
     fullGate,
     ["typecheck", "build:all", "test", "build:all"],
-    "package-release must rebuild both surfaces after the test step",
+    "package-release must rebuild runtime and UI after the test step",
   );
   assert.match(
     releaseScript,
@@ -538,7 +535,7 @@ test("fixed GEMINIRON_BUILT_AT reuses the handoff and keeps bundle build ids pai
 test("dist mjs bundles contain zero non-node imports", () => {
   const dist = path.join(PLUGIN_DIR, "dist");
   const files = fs.readdirSync(dist).filter((name) => name.endsWith(".mjs")).sort();
-  assert.deepEqual(files, ["hook-guard.mjs", "server.mjs", "wait-jobs.mjs"]);
+  assert.deepEqual(files, ["hook-guard.mjs", "server.mjs"]);
   for (const name of files) {
     const filePath = path.join(dist, name);
     const text = fs.readFileSync(filePath, "utf8");
@@ -635,9 +632,9 @@ test("dashboard html honours GEMINIRON_DASHBOARD_HTML", () => {
     withEnv(
       { GEMINIRON_DASHBOARD_HTML: bundle },
       () => {
-        const html = server.loadDashboardHtml("inline");
+        const html = server.loadDashboardHtml();
         assert.ok(html.includes("override bundle"));
-        assert.ok(html.includes('content="inline"'));
+        assert.ok(html.includes('content="side_panel"'));
       },
     );
   } finally {
@@ -668,7 +665,6 @@ test("dispatch advertises no wait command", async () => {
       pluginRoot,
       buildCliCommand: () => [[process.execPath, "-e", ""], null],
     });
-    assert.ok(fs.statSync(path.join(PLUGIN_DIR, "dist", "wait-jobs.mjs")).isFile());
     assert.equal(manager.stateDir, fs.realpathSync(path.join(dir, "state")));
     const dispatched = manager.dispatchTask({
       executor: "codex",
@@ -854,7 +850,6 @@ test("publish script syncs lean runtime and node server works", () => {
         "dist/hook-guard.mjs",
         "dist/server.mjs",
         "dist/ui/dashboard.html",
-        "dist/wait-jobs.mjs",
         "hooks.json",
         "mcp_config.json",
         "plugin.json",
@@ -907,7 +902,7 @@ test("publish script syncs lean runtime and node server works", () => {
       { encoding: "utf8", timeout: 30000 },
     );
     assert.equal(smoke.status, 0, smoke.stderr);
-    assert.equal(smoke.stdout.trim(), "12");
+    assert.equal(smoke.stdout.trim(), "11");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1475,24 +1470,14 @@ test("shipped docs and skills reference only the unified side panel", () => {
   }
 });
 
-test("hook guard denial references node waiter and keeps python whitelist", () => {
+test("hook guard denies raw executor log reads", () => {
   const source = fs.readFileSync(path.join(PLUGIN_DIR, "src", "guard", "hook_guard.ts"), "utf8");
-  assert.ok(source.includes("dist/wait-jobs.mjs"));
-  assert.ok(source.includes("wait_jobs.py"));
+  assert.ok(!source.includes("wait-jobs"));
+  assert.ok(!source.includes("wait_jobs.py"));
   const denied = evaluateHook({
     tool_name: "run_command",
     tool_input: { CommandLine: "cat ~/.gemini/antigravity/plugin_data/geminiron/jobs/x/stdout.log" },
   });
   assert.equal(denied.decision, "deny");
-  assert.ok(String(denied.reason).includes("dist/wait-jobs.mjs"));
-  for (const command of [
-    "node ~/.gemini/config/plugins/geminiron/dist/wait-jobs.mjs abc",
-    "python3 ~/.gemini/config/plugins/geminiron/dist/wait_jobs.py abc",
-  ]) {
-    const allowed = evaluateHook({
-      tool_name: "run_command",
-      tool_input: { CommandLine: command },
-    });
-    assert.notEqual(allowed.decision, "deny", command);
-  }
+  assert.ok(String(denied.reason).includes("get_task_details"));
 });

@@ -913,7 +913,7 @@ export function createFixtureResponder(customPayload = null) {
       }
       return ok(emptyTrajectory(), { turns: 0 });
     }
-    if (["app_get_dashboard_state", "open_dashboard", "open_side_panel"].includes(toolName)) {
+    if (["app_get_dashboard_state", "open_side_panel"].includes(toolName)) {
       const dash = makeDashboardSnapshot(scenario, surface, runtimeState.granularity);
       return ok(dash, { jobs: dash.summary.total });
     }

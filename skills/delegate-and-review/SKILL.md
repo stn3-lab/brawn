@@ -38,9 +38,7 @@ is omitted, so normal delegation needs no executor argument. Override the defaul
    panel. This is the **default** surface; every argument is optional, so `{}` works from the side pane `+`
    menu and refreshes stay in Side Panel mode via `app_job_action(surface="side_panel")`. Use the
    workspace/project root, not a subdirectory; pass `project_root="__all__"` only for an explicit
-   cross-project view. Do **not** call `open_dashboard` (inline card) by default — it gets folded into
-   `Worked for xxm`, unmounts on conversation switch, and duplicates across turns. Only use
-   `open_dashboard` when the user explicitly asks for an inline snapshot in chat.
+   cross-project view.
 4. End the turn immediately. GeminIron wakes this conversation itself when the job finishes; there is
    nothing to wait on, schedule, or poll. Keep talking to the user in the meantime if they ask something —
    a completion never pre-empts an active answer.
@@ -91,8 +89,7 @@ Also:
   synthesized from logs. The dashboard payload adds batch `health_summary` and project-wide `project_health_summary`.
 - Call `open_side_panel(conversation_id="<your id from <user_information>>", project_root="<current project root>", batch_id="<feature>", job_id="<job>")` when
   the batch starts and whenever state changes, so the always-visible side panel never shows another
-  project's jobs. Do **not** call `open_dashboard` by default; reserve the inline card for an explicit
-  user request for an in-chat snapshot.
+  project's jobs.
 - The `hooks.json` PreToolUse guard always denies raw executor log reads. Direct edits to code/config files
   are **denied by default** (strict delegation) outside `~/.gemini/antigravity/brain/`; opt out with
   `GEMINIRON_STRICT_DELEGATE=0` (`false`/`off`/`no`), and `GEMINIRON_DIRECT_EDIT_EMERGENCY=1` (alias

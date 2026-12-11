@@ -835,10 +835,6 @@ test("developer views and settings render with zero leftover Chinese in EN mode"
       savedNote: cockpitState.ledger.savedNote,
     });
     assert.doesNotMatch(visibleCockpit, /[\u4e00-\u9fff]/u, "Cockpit copy leaked Chinese in EN mode");
-    for (const relative of ["ui/src/cockpit/contextLedger.ts"]) {
-      const source = fs.readFileSync(path.join(ROOT, relative), "utf8");
-      assert.doesNotMatch(source, /[\u4e00-\u9fff]/u, `${relative} has hardcoded Chinese`);
-    }
 
     // Every static `t("...")` key used by those views exists in both dictionaries.
     for (const relative of ["ui/src/trajectoryView.ts", "ui/src/statsView.ts"]) {

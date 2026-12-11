@@ -8,7 +8,6 @@ import { pathToFileURL } from "node:url";
 import { JobManager } from "../../src/jobs/jobs";
 import { MCPServer } from "../../src/mcp/server";
 import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
-import { normalizeContextMonitorPayload } from "../../ui/src/monitorContract";
 import { normalizeTrajectoryPayload } from "../../ui/src/trajectoryContract";
 
 /// <reference lib="dom" />
@@ -152,10 +151,9 @@ test("ui workbench fixtures normalize cleanly across scenarios and windows", asy
         action: "refresh",
         window: "since_reset",
       });
-      const mon = normalizeContextMonitorPayload(monRes.structuredContent);
-      assert.ok(mon);
+      const mon = monRes.structuredContent as Record<string, any>;
       assert.ok(
-        mon?.usage.executors.by_executor.some((row) => row.executor === "dsh"),
+        mon.usage.executors.by_executor.some((row: Record<string, any>) => row.executor === "dsh"),
         "monitor usage must break out DSH spend separately from Claude and Codex",
       );
     }
@@ -171,8 +169,8 @@ test("ui workbench fixtures normalize cleanly across scenarios and windows", asy
     for (const win of ["5h", "since_reset", "today", "7d", "all"]) {
       const monRes = respond(scenario, "side_panel", "app_context_monitor_action", { action: "refresh", window: win });
       assert.equal(monRes.isError, false);
-      const mon = normalizeContextMonitorPayload(monRes.structuredContent);
-      assert.ok(mon, `${scenario} monitor(${win}) failed to normalize`);
+      const mon = monRes.structuredContent as Record<string, any>;
+      assert.ok(mon, `${scenario} monitor(${win}) returned no payload`);
       assert.equal(mon.window, win);
       if (scenario === "post_compact") {
         assert.ok(mon.context.total_used_tokens < 60_000);
@@ -285,7 +283,7 @@ test("workbench live_local endpoint enforces loopback origin, size limits, and z
       { name: "app_job_action", arguments: { action: "cancel", job_id: "j1" } },
       { name: "app_job_action", arguments: { action: "set_granularity", granularity: "fine" } },
       { name: "app_context_monitor_action", arguments: { action: "update_settings", settings: { ttl_warning_minutes: 9 } } },
-      { name: "open_dashboard", arguments: { project_root: projectDir } },
+      { name: "open_side_panel", arguments: { project_root: projectDir } },
     ]) {
       const blocked = await httpPost(port, "/api/live-tool", JSON.stringify(call), { Origin: sameOrigin });
       assert.equal(blocked.status, 403, `expected 403 for ${call.name}`);

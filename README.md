@@ -149,8 +149,7 @@ npm run publish:local
 - **Get a second opinion** — "Have Claude review what Codex just wrote." The reviewer runs on a
   different engine than the implementer.
 
-GeminIron opens in Antigravity's side panel through `open_side_panel`; the inline dashboard is
-opt-in with `open_dashboard`.
+GeminIron opens in Antigravity's side panel through `open_side_panel`.
 
 ## Privacy and security
 

@@ -26,7 +26,6 @@ export { MCPServer } from "./transport";
 export {
   DASHBOARD_FALLBACK_HTML,
   DASHBOARD_MIME_TYPE,
-  DASHBOARD_URI,
   SIDE_PANEL_META,
   SIDE_PANEL_URI,
   loadDashboardHtml,

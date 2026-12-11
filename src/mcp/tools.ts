@@ -7,7 +7,7 @@ import {
   RESUME_CONVERSATION_ID_DESCRIPTION,
   UNIFIED_SETTINGS_SCHEMA_PROPERTIES,
 } from "./tool_schemas";
-import { DASHBOARD_URI, SIDE_PANEL_META } from "./resources";
+import { SIDE_PANEL_META } from "./resources";
 import {
   resolvePanelSession,
   type Dict,
@@ -25,7 +25,6 @@ export const MODEL_TOOL_NAMES = new Set([
   "get_task_details",
   "merge_worktree",
   "manage_job",
-  "open_dashboard",
   "open_side_panel",
 ]);
 
@@ -176,44 +175,13 @@ export const TOOL_DEFINITIONS: Dict[] = [
     },
   },
   {
-    name: "open_dashboard",
-    description:
-      "Open the GeminIron scheduler dashboard focused on a project. Pass project_root with the " +
-      "current workspace root so the dashboard switches to and isolates that project. Pass " +
-      'project_root="__all__" for the cross-project view, or omit it to keep the last active project.',
-    inputSchema: {
-      type: "object",
-      properties: {
-        project_root: {
-          type: "string",
-          description: "Absolute path of the project to focus, or '__all__' for all projects.",
-        },
-        cwd: {
-          type: "string",
-          description: "Alias for project_root; absolute path of the current workspace root.",
-        },
-        batch_id: {
-          type: "string",
-          description:
-            "Optional scheduler batch to focus. Omit to focus the most recent batch; " +
-            "pass '__all__' to show every batch in the project.",
-        },
-        job_id: { type: "string", description: "Optional job to select." },
-        limit: { type: "integer", default: 40 },
-      },
-    },
-    // Omitting `entrypoints` renders the app inline in the chat conversation with
-    // automatic height resizing instead of opening a separate aux-pane tab.
-    _meta: { ui: { resourceUri: DASHBOARD_URI } },
-  },
-  {
     name: "open_side_panel",
     description:
       "Open the unified GeminIron side panel (aux pane) focused on a project or batch. This is " +
       "the single Side Panel cockpit, combining the scheduling topology with live Context & Usage " +
       "telemetry: conversations, component breakdown, alerts, per-turn cache, and historical " +
       "cost/usage windows. Every argument is optional, so the side pane's `+` menu can launch it " +
-      "with `{}`; use open_dashboard only for the inline card.",
+      "with `{}`.",
     inputSchema: {
       type: "object",
       properties: {

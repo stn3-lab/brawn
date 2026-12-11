@@ -18,7 +18,7 @@ import { App } from "@modelcontextprotocol/ext-apps";
 declare const __GEMINIRON_APP_VERSION__: string;
 
 export type ActionName = "cancel" | "merge_worktree" | "cleanup_worktree";
-export type DashboardToolName = "app_get_dashboard_state" | "open_dashboard" | "app_job_action_refresh";
+export type DashboardToolName = "app_get_dashboard_state" | "app_job_action_refresh";
 export type AppSurface = Surface;
 
 export interface ViewSnapshot {

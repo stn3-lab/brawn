@@ -917,7 +917,7 @@
   <script>
     /* ============================================================
        GeminIron Native Cockpit V2 · prototype runtime
-       Pure-Node backend references: wait-jobs.mjs · context_monitor.ts · telemetry.ts
+       Pure-Node backend references: context_monitor.ts · telemetry.ts
        ============================================================ */
 
     function mkTurns(hits, opts) {
@@ -2224,7 +2224,7 @@
       var html = "<div class=\"l3-node l3-brain\">" +
         "<div class=\"node-top\"><span class=\"node-title\">BRAIN · Antigravity</span><span class=\"gate-pill " + brainTone + "\">" + brainLabel + "</span></div>" +
         "<span class=\"node-sub\">产品规划与调度中枢 · 零 Token 后台等待</span>" +
-        "<span class=\"node-id\">dist/wait-jobs.mjs · job watch --interval 1s</span></div>";
+        "<span class=\"node-id\">dist/server.mjs · job watch --interval 1s</span></div>";
       if (!nodes.length) {
         html += "<div class=\"l3-connector\"></div><div class=\"l3-node\" style=\"text-align:center;color:var(--ink-faint)\">暂无活跃节点 · 随时待命</div>";
         return html;

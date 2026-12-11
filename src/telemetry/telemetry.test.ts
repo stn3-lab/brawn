@@ -992,7 +992,8 @@ test("legacy meta.json with gate_status/checks loads without errors", () => {
     assert.equal(details.last_message, "Legacy job finished; see diff.");
 
     // A persisted `review.status = changes_requested` must surface as objective
-    // review evidence on both surfaces, not be swallowed by the normalizer.
+    // review evidence on the summary row and in details, not be swallowed by the
+    // normalizer.
     assert.equal(row.verification.review.status, "changes_requested");
     assert.equal(row.verification.review.reviewer_executor, "codex");
     assert.equal(details.verification.review.cross_reviewed, true);
@@ -1098,24 +1099,6 @@ test("open side panel with empty args", async () => {
   }
 });
 
-test("open dashboard is inline", async () => {
-  const stateDir = tmpDir();
-  try {
-    const srv = new server.MCPServer(new jobs.JobManager(stateDir));
-    const resp = await srv.handleRequest({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name: "open_dashboard", arguments: {} },
-    });
-    assert.ok(resp !== null);
-    assert.equal(resp.result.structuredContent.surface, "inline");
-    assert.equal(JSON.parse(resp.result.content[0].text).dashboard, server.DASHBOARD_URI);
-  } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-  }
-});
-
 test("side panel resource injects surface meta", async () => {
   const stateDir = tmpDir();
   const uiDir = tmpDir();
@@ -1131,30 +1114,13 @@ test("side panel resource injects surface meta", async () => {
       method: "resources/read",
       params: { uri: server.SIDE_PANEL_URI },
     });
-    const inline = await srv.handleRequest({
-      jsonrpc: "2.0",
-      id: 2,
-      method: "resources/read",
-      params: { uri: server.DASHBOARD_URI },
-    });
-    assert.ok(side !== null && inline !== null);
+    assert.ok(side !== null);
     const sideText = side.result.contents[0].text;
-    const inlineText = inline.result.contents[0].text;
     assert.ok(sideText.includes('<head><meta name="agent-flow-surface" content="side_panel">'));
-    assert.ok(inlineText.includes('<head><meta name="agent-flow-surface" content="inline">'));
     const listing = await srv.handleRequest({ jsonrpc: "2.0", id: 3, method: "resources/list" });
     assert.ok(listing !== null);
     const uris = new Set(listing.result.resources.map((resource: Dict) => resource.uri));
-    assert.deepEqual(
-      uris,
-      new Set([server.DASHBOARD_URI, server.SIDE_PANEL_URI]),
-    );
-    // Both URIs resolve to the same single-file bundle, differing only in the
-    // injected surface meta.
-    assert.equal(
-      sideText.replace('<meta name="agent-flow-surface" content="side_panel">', ""),
-      inlineText.replace('<meta name="agent-flow-surface" content="inline">', ""),
-    );
+    assert.deepEqual(uris, new Set([server.SIDE_PANEL_URI]));
   } finally {
     if (saved === undefined) {
       delete process.env.GEMINIRON_DASHBOARD_HTML;

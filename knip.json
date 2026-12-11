@@ -1,0 +1,38 @@
+{
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "include": [
+    "files",
+    "dependencies",
+    "devDependencies",
+    "unlisted",
+    "unresolved",
+    "binaries"
+  ],
+  "workspaces": {
+    ".": {
+      "entry": [
+        "src/mcp/server.ts",
+        "src/guard/hook_guard.ts",
+        "scripts/*.mjs",
+        "src/**/*.test.ts",
+        "shared/**/*.test.ts",
+        "tests/**/*.test.ts"
+      ],
+      "project": [
+        "src/**/*.ts",
+        "shared/**/*.ts",
+        "scripts/**/*.mjs",
+        "tests/**/*.ts"
+      ]
+    },
+    "ui": {
+      "entry": [
+        "dev/fixtures.mjs",
+        "src/main.ts",
+        "src/**/*.test.ts"
+      ],
+      "project": ["dev/**/*.mjs", "src/**/*.ts"]
+    }
+  },
+  "ignoreBinaries": ["sqlite3"]
+}

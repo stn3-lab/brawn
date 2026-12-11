@@ -48,6 +48,9 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
+      - name: Check dead code
+        run: npm run check:dead-code
+
       - name: Build runtime and UI
         run: npm run build:all
 

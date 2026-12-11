@@ -23,7 +23,6 @@ import { buildCockpitState } from "../../src/cockpit/cockpit_bridge";
 import { ContextMonitor } from "../../src/cockpit/context_monitor";
 import { JobManager } from "../../src/jobs/jobs";
 import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
-import { normalizeContextMonitorPayload } from "../../ui/src/monitorContract";
 import { normalizeTrajectoryPayload } from "../../ui/src/trajectoryContract";
 import type { CockpitStateWire } from "./cockpit";
 import type { ContextMonitorPayload } from "./monitor";
@@ -131,246 +130,6 @@ test("no shared module escapes shared/ or imports src/ui/node packages", () => {
 
 const FIXTURE_TIME = "2026-11-29T04:00:00.000Z";
 const FIXTURE_START = "2026-11-29T00:00:00.000Z";
-
-function literalMonitorPayload(): ContextMonitorPayload {
-  return {
-    surface: "context_monitor",
-    generated_at: FIXTURE_TIME,
-    window: "5h",
-    window_label: "5h",
-    window_start_iso: FIXTURE_START,
-    active_conversation_id: "11111111-1111-4111-8111-111111111111",
-    conversations: [
-      {
-        id: "11111111-1111-4111-8111-111111111111",
-        title: "Literal conversation",
-        project_name: "literal-project",
-        project_root: "/tmp/literal-project",
-        model: "gemini-3-pro",
-        total_used_tokens: 50_000,
-        window_limit: 200_000,
-        used_pct: 25,
-        latest_cache_hit_rate: 0.8,
-        turns_count: 1,
-        updated_at: FIXTURE_TIME,
-      },
-    ],
-    context: {
-      conversation_id: "11111111-1111-4111-8111-111111111111",
-      title: "Literal conversation",
-      project_name: "literal-project",
-      model: "gemini-3-pro",
-      model_tier: "high",
-      total_used_tokens: 50_000,
-      window_limit: 200_000,
-      used_pct: 25,
-      autocompact_buffer_tokens: 10_000,
-      autocompact_buffer_pct: 5,
-      free_space_tokens: 140_000,
-      free_space_pct: 70,
-      compaction_count: 1,
-      last_compaction_at: FIXTURE_TIME,
-      last_activity_at: FIXTURE_TIME,
-      idle_sec: 12,
-      buckets: [
-        {
-          key: "messages",
-          label: "Messages",
-          tokens: 50_000,
-          pct: 25,
-          estimated: false,
-          expandable: true,
-          count: 1,
-        },
-      ],
-      deferred: [{ key: "mcp_tools", label: "MCP tools", tokens: 2_000, count: 2 }],
-      details: {
-        mcp_tools: {
-          total_count: 1,
-          loaded_count: 1,
-          servers: [
-            {
-              server: "literal",
-              total_tools: 1,
-              loaded_tools: 1,
-              loaded_tokens: 2_000,
-              deferred_tokens: 0,
-              tools: [{ name: "read_file", loaded: true, tokens: 2_000 }],
-            },
-          ],
-        },
-        skills: {
-          total_count: 1,
-          loaded_count: 1,
-          items: [{ name: "delegate-and-review", source: "skill", loaded: true, tokens: 500 }],
-        },
-        memory_files: {
-          total_count: 1,
-          items: [{ name: "AGENTS.md", kind: "rules", tokens: 300 }],
-        },
-      },
-      turns: [
-        {
-          step_index: 1,
-          turn_number: 1,
-          kind: "turn",
-          created_at: FIXTURE_TIME,
-          model: "gemini-3-pro",
-          model_tier: "high",
-          label: "Turn 1",
-          input_tokens: 1_000,
-          cache_read_tokens: 4_000,
-          output_tokens: 200,
-          total_prompt_tokens: 5_000,
-          cache_hit_rate: 80,
-          is_cold_start: false,
-          gap_sec: 5,
-          in_active_window: true,
-        },
-      ],
-      turn_summary: {
-        active_turns: 1,
-        active_avg_cache_hit_rate: 80,
-        active_cold_starts: 0,
-        all_turns: 1,
-        all_avg_cache_hit_rate: 80,
-        all_cold_starts: 0,
-        all_cold_start_tokens: 0,
-        latest_cache_hit_rate: 80,
-        latest_is_cold_start: false,
-      },
-    },
-    alerts: [
-      {
-        id: "alert-1",
-        severity: "warning",
-        title: "Context warning",
-        detail: "Literal detail",
-        action_hint: "Literal hint",
-      },
-    ],
-    usage: {
-      gemini: {
-        calls: 7,
-        uncached_input_tokens: 1_000,
-        cached_input_tokens: 4_000,
-        output_tokens: 200,
-        total_prompt_tokens: 5_000,
-        total_tokens: 5_200,
-        cache_hit_rate: 80,
-        cold_start_count: 1,
-        cold_start_tokens: 1_000,
-        cold_start_share: 0.19,
-        by_model: [
-          {
-            model: "gemini-3-pro",
-            tier: "high",
-            calls: 7,
-            uncached_input_tokens: 1_000,
-            cached_input_tokens: 4_000,
-            output_tokens: 200,
-            cache_hit_rate: 80,
-          },
-        ],
-        by_conversation: [
-          {
-            conversation_id: "11111111-1111-4111-8111-111111111111",
-            title: "Literal conversation",
-            project_name: "literal-project",
-            calls: 7,
-            uncached_input_tokens: 1_000,
-            cached_input_tokens: 4_000,
-            output_tokens: 200,
-            cache_hit_rate: 80,
-            cold_start_count: 1,
-            last_active_at: FIXTURE_TIME,
-          },
-        ],
-        timeline: [
-          {
-            bucket_key: "bucket-1",
-            label: "Bucket 1",
-            uncached_input_tokens: 1_000,
-            cached_input_tokens: 4_000,
-            output_tokens: 200,
-            cold_start_tokens: 1_000,
-            calls: 7,
-          },
-        ],
-        daily: [
-          {
-            date_key: "2026-11-29",
-            label: "Nov 29",
-            weekday: 6,
-            uncached_input_tokens: 1_000,
-            cached_input_tokens: 4_000,
-            output_tokens: 200,
-            cold_start_tokens: 1_000,
-            cold_start_count: 1,
-            calls: 7,
-            executor_tokens: 500,
-            executor_uncached_tokens: 250,
-          },
-        ],
-      },
-      executors: {
-        total_jobs: 2,
-        offloaded_total_tokens: 3_000,
-        input_tokens: 2_000,
-        uncached_input_tokens: 1_000,
-        cache_creation_tokens: 100,
-        cached_input_tokens: 900,
-        output_tokens: 200,
-        cache_hit_rate: 80,
-        cost_usd: 0.02,
-        by_executor: [
-          {
-            executor: "codex",
-            jobs: 2,
-            input_tokens: 2_000,
-            uncached_input_tokens: 1_000,
-            cache_creation_tokens: 100,
-            total_tokens: 3_000,
-            cached_input_tokens: 900,
-            output_tokens: 200,
-            cache_hit_rate: 80,
-            cost_usd: 0.02,
-          },
-        ],
-        by_model: [
-          {
-            model: "gpt-5-codex",
-            executor: "codex",
-            jobs: 2,
-            input_tokens: 2_000,
-            uncached_input_tokens: 1_000,
-            cache_creation_tokens: 100,
-            cached_input_tokens: 900,
-            output_tokens: 200,
-            total_tokens: 3_000,
-            cache_hit_rate: 80,
-            cost_usd: 0.02,
-          },
-        ],
-      },
-    },
-    settings: {
-      delegation_granularity: "coarse",
-      default_executor: "claude",
-      strict_delegate: false,
-      poll_guard_enabled: false,
-      context_warn_pct: 45,
-      context_critical_pct: 70,
-      ttl_warning_enabled: true,
-      ttl_warning_minutes: 9,
-      language: "en",
-      developer_tools_enabled: true,
-      sidebar_title_status: false,
-      interjected_wake_mode: "auto_after_grace",
-      interjected_wake_grace_sec: 15,
-    },
-  };
-}
 
 function literalTrajectoryPayload(): TrajectoryPayload {
   return {
@@ -573,35 +332,6 @@ function literalTrajectoryPayload(): TrajectoryPayload {
   };
 }
 
-test("literal monitor wire fixture preserves every field through the UI normalizer", () => {
-  const wire = literalMonitorPayload();
-  const normalized = normalizeContextMonitorPayload(wire);
-  assert.ok(normalized, "literal monitor payload was rejected");
-
-  assert.equal(normalized.window, "5h");
-  assert.equal(normalized.active_conversation_id, wire.active_conversation_id);
-  assert.equal(normalized.context.conversation_id, wire.context.conversation_id);
-  assert.equal(normalized.context.title, "Literal conversation");
-  assert.equal(normalized.context.model_tier, "high");
-  assert.equal(normalized.context.total_used_tokens, 50_000);
-  assert.equal(normalized.context.window_limit, 200_000);
-  assert.equal(normalized.context.used_pct, 25);
-  assert.equal(normalized.context.buckets[0].key, "messages");
-  assert.equal(normalized.context.buckets[0].tokens, 50_000);
-  assert.equal(normalized.context.turns[0].input_tokens, 1_000);
-  assert.equal(normalized.context.turns[0].cache_hit_rate, 0.8);
-  assert.equal(normalized.context.turn_summary.all_turns, 1);
-  assert.equal(normalized.alerts[0].severity, "warning");
-  assert.equal(normalized.alerts[0].title, "Context warning");
-  assert.equal(normalized.usage.gemini.calls, 7);
-  assert.equal(normalized.usage.gemini.by_model[0].model, "gemini-3-pro");
-  assert.equal(normalized.usage.executors.total_jobs, 2);
-  assert.equal(normalized.usage.executors.by_executor[0].executor, "codex");
-  assert.equal(normalized.settings.default_executor, "claude");
-  assert.equal(normalized.settings.delegation_granularity, "coarse");
-  assert.equal(normalized.settings.context_warn_pct, 45);
-  assert.equal(normalized.conversations[0].id, wire.conversations[0].id);
-});
 
 test("literal trajectory wire fixture preserves every field through the UI normalizer", () => {
   const wire = literalTrajectoryPayload();
@@ -883,28 +613,25 @@ test("live buildCockpitState wire payload normalizes through the UI contract wit
   assert.equal(hydrated.brain.state, normalized.brain.state);
 });
 
-test("live ContextMonitor payload normalizes through the monitor contract", () => {
+test("live ContextMonitor payload preserves its wire contract", () => {
   const live = buildLiveFixture();
   const wire: ContextMonitorPayload = live.monitorPayload;
-  const normalized = normalizeContextMonitorPayload(wire);
-  assert.ok(normalized, "live monitor payload was rejected");
 
-  assert.equal(normalized.surface, "context_monitor");
-  assert.equal(normalized.window, wire.window);
-  assert.equal(normalized.active_conversation_id, CONVERSATION);
-  assert.equal(normalized.context.conversation_id, CONVERSATION);
-  assert.equal(normalized.context.total_used_tokens, wire.context.total_used_tokens);
-  assert.equal(normalized.context.window_limit, wire.context.window_limit);
-  assert.equal(normalized.context.turns.length, wire.context.turns.length);
-  assert.ok(normalized.context.turns.length >= 1, "live monitor produced no cache turns");
-  assert.equal(normalized.settings.default_executor, "codex");
-  assert.equal(normalized.settings.delegation_granularity, "fine");
-  assert.equal(normalized.settings.context_warn_pct, 55);
-  assert.equal(normalized.settings.context_critical_pct, 75);
-  assert.equal(normalized.settings.language, "en");
-  assert.equal(normalized.usage.gemini.calls, wire.usage.gemini.calls);
-  assert.ok(normalized.usage.executors.total_jobs >= 1, "live monitor lost the seeded executor job");
-  assert.equal(normalized.conversations[0].id, CONVERSATION);
+  assert.equal(wire.surface, "context_monitor");
+  assert.equal(wire.active_conversation_id, CONVERSATION);
+  assert.equal(wire.context.conversation_id, CONVERSATION);
+  assert.equal(wire.context.total_used_tokens, live.monitorPayload.context.total_used_tokens);
+  assert.equal(wire.context.window_limit, live.monitorPayload.context.window_limit);
+  assert.equal(wire.context.turns.length, live.monitorPayload.context.turns.length);
+  assert.ok(wire.context.turns.length >= 1, "live monitor produced no cache turns");
+  assert.equal(wire.settings.default_executor, "codex");
+  assert.equal(wire.settings.delegation_granularity, "fine");
+  assert.equal(wire.settings.context_warn_pct, 55);
+  assert.equal(wire.settings.context_critical_pct, 75);
+  assert.equal(wire.settings.language, "en");
+  assert.equal(wire.usage.gemini.calls, live.monitorPayload.usage.gemini.calls);
+  assert.ok(wire.usage.executors.total_jobs >= 1, "live monitor lost the seeded executor job");
+  assert.equal(wire.conversations[0].id, CONVERSATION);
 });
 
 test("live Trajectory payload normalizes through the trajectory contract", () => {

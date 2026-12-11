@@ -116,7 +116,6 @@ const REQUIRED_INVARIANTS: Array<{ name: string; pattern: RegExp }> = [
   { name: "codex as explicit alternative", pattern: /codex/i },
   { name: "end the turn after dispatch", pattern: /end the turn/i },
   { name: "side panel is the default surface", pattern: /open_side_panel/ },
-  { name: "inline dashboard is opt-in only", pattern: /open_dashboard/ },
   { name: "objective evidence review", pattern: /diff_scope|telemetry|verification/i },
   { name: "cross-engine review", pattern: /different engine|cross-engine/i },
 ];

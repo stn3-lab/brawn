@@ -847,8 +847,7 @@ function projectMatches(intentRoot: string | null, targetRoot: string | null): b
 }
 
 /**
- * Record the conversation that is about to call `open_side_panel` /
- * `open_dashboard`.
+ * Record the conversation that is about to call `open_side_panel`.
  *
  * Antigravity does not attach `_meta.cascadeId` to MCP calls originating from
  * aux panes, and passive tab clicks emit no event at all. The PreToolUse hook

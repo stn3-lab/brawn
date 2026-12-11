@@ -14,7 +14,6 @@ const buildInfo = computeBuildInfo({ rootDir });
 
 const ENTRYPOINTS = [
   ["src/mcp/server.ts", "dist/server.mjs"],
-  ["src/wake/wait_jobs.ts", "dist/wait-jobs.mjs"],
   ["src/guard/hook_guard.ts", "dist/hook-guard.mjs"],
 ];
 

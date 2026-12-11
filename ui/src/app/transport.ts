@@ -12,11 +12,7 @@ import type { AppSurface, DashboardToolName } from "./shell";
 import { applyActiveProject, mergeProjects, scopedBatches, setNotice, state, visibleJobs } from "./state";
 import { conversationRequestId } from "../cockpit/sessionState";
 import { followPanelOpen, readPanelOpen } from "./panelBinding";
-import {
-  commitDashboardSurface,
-  fallbackDashboardTool,
-  preferredDashboardTool,
-} from "./surfacePolicy";
+import { commitDashboardSurface, fallbackDashboardTool } from "./surfacePolicy";
 import { t } from "../i18n";
 import { statusKind } from "../labels";
 import type { Json } from "../model";
@@ -141,8 +137,8 @@ export function commitDashboard(
   const dashboard = normalizeDashboard(value);
   const changed =
     state.dashboard === null || signature !== state.lastDashboardSignature;
-  // Never accept an `inline` surface from a side-panel refresh: that is the
-  // legacy graph-only card and would destroy the mounted Cockpit.
+  // Never accept an `inline` surface from a side-panel refresh: that would
+  // destroy the mounted Cockpit.
   const nextSurface = commitDashboardSurface(
     state.surface,
     dashboard.surface as AppSurface | null,
@@ -198,9 +194,6 @@ export function commitDashboard(
 }
 
 export async function requestDashboard(tool: DashboardToolName): Promise<{ ok: boolean; payload: unknown; message: string }> {
-  // Defence in depth: no caller in side-panel mode may reach the inline
-  // `open_dashboard` entrypoint, even by passing it explicitly.
-  const effectiveTool = preferredDashboardTool(tool, state.surface);
   try {
     const args: Json = { limit: 80 };
     // The side panel is a conversation view: never send batch/project hints,
@@ -219,7 +212,7 @@ export async function requestDashboard(tool: DashboardToolName): Promise<{ ok: b
         else if (state.activeBatchId) args.batch_id = state.activeBatchId;
         if (state.activeProject.projectRoot) args.project_root = state.activeProject.projectRoot;
       }
-    if (effectiveTool === "app_job_action_refresh") {
+    if (tool === "app_job_action_refresh") {
       args.action = "refresh";
       args.surface = state.surface;
       if (state.selectedJobId) {
@@ -230,11 +223,10 @@ export async function requestDashboard(tool: DashboardToolName): Promise<{ ok: b
       if (result.isError) return { ok: false, payload: null, message: toolResultMessage(result) };
       return { ok: true, payload: parseToolResult(result), message: "" };
     }
-    if (effectiveTool === "open_dashboard" && state.selectedJobId) args.job_id = state.selectedJobId;
-    if (effectiveTool === "app_get_dashboard_state" && state.selectedJobId) {
+    if (tool === "app_get_dashboard_state" && state.selectedJobId) {
       args.selected_job_id = state.selectedJobId;
     }
-    const result = await app.callServerTool({ name: effectiveTool, arguments: args });
+    const result = await app.callServerTool({ name: tool, arguments: args });
     if (result.isError) return { ok: false, payload: null, message: toolResultMessage(result) };
     return { ok: true, payload: parseToolResult(result), message: "" };
   } catch (error) {
@@ -274,7 +266,7 @@ export async function fetchDashboard(options: { manual?: boolean; force?: boolea
     reqSeq !== state.dashboardSeq || reqGeneration !== state.sessionGeneration;
   state.polling = true;
   try {
-    const primaryTool = preferredDashboardTool(state.pollTool, state.surface);
+    const primaryTool = state.pollTool;
     const primary = await requestDashboard(primaryTool);
     if (stale()) return;
     if (primary.ok && looksLikeDashboard(primary.payload)) {
@@ -283,7 +275,7 @@ export async function fetchDashboard(options: { manual?: boolean; force?: boolea
       commitDashboard(primary.payload, false, reqGeneration);
       return;
     }
-    const fallbackTool = fallbackDashboardTool(primaryTool, state.surface);
+    const fallbackTool = fallbackDashboardTool(primaryTool);
     const fallback = await requestDashboard(fallbackTool);
     if (stale()) return;
     if (fallback.ok && looksLikeDashboard(fallback.payload)) {
@@ -293,7 +285,7 @@ export async function fetchDashboard(options: { manual?: boolean; force?: boolea
       return;
     }
     // A side-panel failure must leave the mounted Cockpit in place. Keep the
-    // safe poll tool (never `open_dashboard`) and let the next tick retry.
+    // safe poll tool and let the next tick retry.
     if (state.surface !== "side_panel") state.pollTool = primaryTool;
     if (manual) setNotice(t("main.schedulerUnavailable"), "danger");
   } finally {
@@ -327,9 +319,9 @@ export async function pollTick(): Promise<void> {
 
 export function looksLikeDashboard(value: unknown): boolean {
   const data = asRecord(value);
-  // Only commit payloads that actually carry job/batch collections. The compact
-  // `open_dashboard` summary shares `active_project` but has no `jobs` array;
-  // committing it would wipe task titles and leave a blank stage.
+  // Only commit payloads that actually carry job/batch collections. A compact
+  // summary shares `active_project` but has no `jobs` array; committing it
+  // would wipe task titles and leave a blank stage.
   const nested = asRecord(first(data.dashboard, data.state, data.data));
   const source = Object.keys(nested).length ? { ...data, ...nested } : data;
   return Array.isArray(source.jobs) || Array.isArray(source.batches) || Array.isArray(source.projects);

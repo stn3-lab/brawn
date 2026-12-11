@@ -20,7 +20,7 @@ import {
   pruneStalePendingCompletions,
 } from "../wake/pending_completions";
 import { syncAllSidebarTitles } from "../cockpit/sidebar_title";
-import { DASHBOARD_URI, SIDE_PANEL_URI } from "./resources";
+import { SIDE_PANEL_URI } from "./resources";
 
 export type Dict = Record<string, any>;
 
@@ -226,7 +226,6 @@ export function resolvePanelSession(
 export function dashboardPayload(
   manager: JobManager,
   options: {
-    surface?: string;
     projectRoot?: string | null;
     cwd?: string | null;
     batchId?: string | null;
@@ -252,7 +251,7 @@ export function dashboardPayload(
     limit?: number;
   } = {},
 ): Dict {
-  const surface = options.surface ?? "inline";
+  const surface = "side_panel";
   const projectArg = options.projectRoot || options.cwd || null;
   const conversationSource = options.conversationSource;
   const unbound = options.unbound === true;
@@ -397,7 +396,7 @@ export function dashboardPayload(
   state.pending_completions = pending;
   state.pending_completions_count = pending.length;
   const summary = {
-    dashboard: surface === "side_panel" ? SIDE_PANEL_URI : DASHBOARD_URI,
+    dashboard: SIDE_PANEL_URI,
     surface,
     active_project: activeProject,
     focus_batch_id: state.focus_batch_id,
