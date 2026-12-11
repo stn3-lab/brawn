@@ -15,6 +15,7 @@ const buildInfo = computeBuildInfo({ rootDir });
 const ENTRYPOINTS = [
   ["src/mcp/server.ts", "dist/server.mjs"],
   ["src/guard/hook_guard.ts", "dist/hook-guard.mjs"],
+  ["src/daemon/index.ts", "dist/daemon.mjs"],
 ];
 
 function chmodExecutable(filePath) {
@@ -30,7 +31,7 @@ async function buildEntrypoints() {
   for (const [entry, outfile] of ENTRYPOINTS) {
     const entryPath = path.join(rootDir, entry);
     if (!existsSync(entryPath)) {
-      console.log(`Skipping ${entry} (not present in this wave).`);
+      console.log(`Skipping ${entry} (not present in this build).`);
       continue;
     }
     const outPath = path.join(rootDir, outfile);

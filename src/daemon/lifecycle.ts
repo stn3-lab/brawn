@@ -1,0 +1,541 @@
+// Daemon discovery metadata, singleton acquisition, and client-side launch.
+
+import { spawn, type ChildProcess } from "node:child_process";
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import { PLUGIN_ROOT, SERVER_VERSION } from "../shared/constants";
+import { applyPrivateDirMode, applyPrivateFileMode } from "../shared/utils";
+import type { DaemonMetadata, DaemonMode } from "./types";
+
+export const DAEMON_META_FILE = "daemon.json";
+export const DAEMON_LOCK_FILE = "daemon.lock";
+export const DAEMON_ENTRY_ENV = "GEMINIRON_DAEMON_ENTRY";
+export const DAEMON_DATA_DIR_ENV = "GEMINIRON_DAEMON_DATA_DIR";
+export const DAEMON_TOKEN_ENV = "GEMINIRON_DAEMON_TOKEN";
+export const DAEMON_MODE_ENV = "GEMINIRON_DAEMON_MODE";
+
+export type LifecycleFetch = (
+  input: string,
+  init?: {
+    method?: string;
+    headers?: Record<string, string>;
+    body?: string;
+    signal?: AbortSignal;
+  },
+) => Promise<{
+  ok: boolean;
+  status: number;
+  json(): Promise<unknown>;
+}>;
+
+export interface AcquireSingletonOptions {
+  dataDir: string;
+  mode: DaemonMode;
+  version?: string;
+  hostAdapter?: string;
+  fetchImpl?: LifecycleFetch;
+  isPidAlive?: (pid: number) => boolean;
+  handoffTimeoutMs?: number;
+  pollIntervalMs?: number;
+}
+
+export interface AcquireSingletonResult {
+  acquired: boolean;
+  alreadyRunning?: boolean;
+  handoffDeferred?: boolean;
+  meta?: DaemonMetadata;
+  existingMeta?: DaemonMetadata;
+  staleCleaned?: boolean;
+}
+
+export interface EnsureDaemonOptions {
+  dataDir: string;
+  mode?: DaemonMode;
+  env?: Record<string, string | undefined>;
+  token?: string;
+  daemonEntry?: string;
+  startupTimeoutMs?: number;
+  pollIntervalMs?: number;
+  spawnImpl?: typeof spawn;
+  fetchImpl?: LifecycleFetch;
+  isPidAlive?: (pid: number) => boolean;
+}
+
+export function daemonMetaPath(dataDir: string): string {
+  return path.join(dataDir, DAEMON_META_FILE);
+}
+
+export function daemonLockPath(dataDir: string): string {
+  return path.join(dataDir, DAEMON_LOCK_FILE);
+}
+
+export function createDaemonToken(): string {
+  return crypto.randomBytes(32).toString("hex");
+}
+
+function positiveInteger(value: unknown): number | null {
+  const parsed = typeof value === "number" ? value : Number(value);
+  if (!Number.isInteger(parsed) || parsed < 0) return null;
+  return parsed;
+}
+
+function metadataFrom(value: unknown): DaemonMetadata | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return null;
+  }
+  const raw = value as Record<string, unknown>;
+  const pid = positiveInteger(raw.pid);
+  const port = positiveInteger(raw.port);
+  const token = typeof raw.token === "string" ? raw.token : "";
+  const mode = raw.mode === "sidecar" || raw.mode === "standalone" ? raw.mode : null;
+  const version = typeof raw.version === "string" ? raw.version : "";
+  const startedAt = typeof raw.started_at === "string" ? raw.started_at : "";
+  const hostAdapter =
+    typeof raw.host_adapter === "string" ? raw.host_adapter : "generic";
+  if (pid === null || port === null || !token || mode === null) return null;
+  return {
+    pid,
+    port,
+    token,
+    mode,
+    version,
+    started_at: startedAt,
+    host_adapter: hostAdapter,
+  };
+}
+
+/** Atomic, owner-only discovery file write. */
+export function writeDaemonMetadata(
+  dataDir: string,
+  meta: DaemonMetadata,
+): void {
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  applyPrivateDirMode(dataDir);
+  const target = daemonMetaPath(dataDir);
+  const temp = `${target}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
+  try {
+    fs.writeFileSync(temp, `${JSON.stringify(meta, null, 2)}\n`, {
+      encoding: "utf8",
+      mode: 0o600,
+    });
+    applyPrivateFileMode(temp);
+    fs.renameSync(temp, target);
+    applyPrivateFileMode(target);
+  } catch (error) {
+    try {
+      fs.rmSync(temp, { force: true });
+    } catch {
+      // The temp file may never have been created.
+    }
+    throw error;
+  }
+}
+
+export function readDaemonMetadata(dataDir: string): DaemonMetadata | null {
+  try {
+    const parsed: unknown = JSON.parse(
+      fs.readFileSync(daemonMetaPath(dataDir), "utf8"),
+    );
+    return metadataFrom(parsed);
+  } catch {
+    return null;
+  }
+}
+
+/** Remove discovery metadata, optionally only when it still belongs to `pid`. */
+export function removeDaemonMetadata(dataDir: string, pid?: number): boolean {
+  const current = readDaemonMetadata(dataDir);
+  if (pid !== undefined && current !== null && current.pid !== pid) {
+    return false;
+  }
+  try {
+    fs.rmSync(daemonMetaPath(dataDir), { force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function readLockPid(dataDir: string): number | null {
+  try {
+    const parsed: unknown = JSON.parse(
+      fs.readFileSync(daemonLockPath(dataDir), "utf8"),
+    );
+    if (typeof parsed !== "object" || parsed === null) return null;
+    return positiveInteger((parsed as Record<string, unknown>).pid);
+  } catch {
+    return null;
+  }
+}
+
+/** Take the advisory lock file; stale owners are replaced. */
+export function acquireDaemonLock(dataDir: string, pid = process.pid): boolean {
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const target = daemonLockPath(dataDir);
+  const payload = `${JSON.stringify({ pid, at: Date.now() })}\n`;
+  try {
+    fs.writeFileSync(target, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
+    applyPrivateFileMode(target);
+    return true;
+  } catch {
+    const owner = readLockPid(dataDir);
+    if (owner !== null && owner !== pid && isPidAlive(owner)) {
+      return false;
+    }
+    try {
+      fs.writeFileSync(target, payload, { encoding: "utf8", mode: 0o600 });
+      applyPrivateFileMode(target);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+export function releaseDaemonLock(dataDir: string, pid = process.pid): void {
+  const owner = readLockPid(dataDir);
+  if (owner !== null && owner !== pid) return;
+  try {
+    fs.rmSync(daemonLockPath(dataDir), { force: true });
+  } catch {
+    // Lock cleanup is best effort.
+  }
+}
+
+function defaultFetch(): LifecycleFetch {
+  return fetch as unknown as LifecycleFetch;
+}
+
+/** Probe `/api/health`; false on refusal, timeout, or malformed payload. */
+export async function probeDaemonHealth(
+  meta: DaemonMetadata,
+  timeoutMs = 1_000,
+  fetchImpl: LifecycleFetch = defaultFetch(),
+): Promise<boolean> {
+  try {
+    const signal =
+      typeof AbortSignal !== "undefined" &&
+      typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(Math.max(1, timeoutMs))
+        : undefined;
+    const response = await fetchImpl(
+      `http://127.0.0.1:${meta.port}/api/health`,
+      { method: "GET", signal },
+    );
+    if (!response.ok) return false;
+    const payload: unknown = await response.json();
+    return (
+      typeof payload === "object" &&
+      payload !== null &&
+      (payload as Record<string, unknown>).ok === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+async function sleep(ms: number): Promise<void> {
+  await new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, Math.max(1, ms));
+    timer.unref?.();
+  });
+}
+
+interface ShutdownAttempt {
+  status: number;
+  ok: boolean;
+}
+
+async function requestGracefulShutdown(
+  meta: DaemonMetadata,
+  fetchImpl: LifecycleFetch,
+): Promise<ShutdownAttempt | null> {
+  try {
+    const signal =
+      typeof AbortSignal !== "undefined" &&
+      typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(1_500)
+        : undefined;
+    const response = await fetchImpl(
+      `http://127.0.0.1:${meta.port}/api/daemon/shutdown`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${meta.token}`,
+        },
+        body: JSON.stringify({ force: false }),
+        signal,
+      },
+    );
+    return { status: response.status, ok: response.ok };
+  } catch {
+    return null;
+  }
+}
+
+export interface StaleCleanupResult {
+  removedMeta: boolean;
+  removedLock: boolean;
+}
+
+/**
+ * Remove discovery artifacts only when their owner is provably dead.
+ * A live PID always wins, even when its health probe is briefly unavailable.
+ */
+export function cleanStaleDaemonState(
+  dataDir: string,
+  alive: (pid: number) => boolean = isPidAlive,
+): StaleCleanupResult {
+  const result: StaleCleanupResult = { removedMeta: false, removedLock: false };
+  const meta = readDaemonMetadata(dataDir);
+  if (meta === null || !alive(meta.pid)) {
+    try {
+      fs.rmSync(daemonMetaPath(dataDir), { force: true });
+      result.removedMeta = true;
+    } catch {
+      // Metadata cleanup is best effort.
+    }
+  }
+  const lockPid = readLockPid(dataDir);
+  if (lockPid === null || !alive(lockPid)) {
+    try {
+      fs.rmSync(daemonLockPath(dataDir), { force: true });
+      result.removedLock = true;
+    } catch {
+      // Lock cleanup is best effort.
+    }
+  }
+  return result;
+}
+
+async function waitForSingletonRelease(
+  dataDir: string,
+  previousPid: number,
+  alive: (pid: number) => boolean,
+  deadline: number,
+  pollIntervalMs: number,
+): Promise<boolean> {
+  while (Date.now() < deadline) {
+    const meta = readDaemonMetadata(dataDir);
+    const lockPid = readLockPid(dataDir);
+    if (!alive(previousPid)) return true;
+    if (meta === null && lockPid === null) return true;
+    await sleep(pollIntervalMs);
+  }
+  return false;
+}
+
+/**
+ * Decide whether this process may bind the Daemon.
+ *
+ * Standalone never disturbs a live Daemon. Sidecar asks a live standalone
+ * Daemon to hand off, and defers instead when it still has active jobs.
+ */
+export async function acquireSingletonDaemon(
+  options: AcquireSingletonOptions,
+): Promise<AcquireSingletonResult> {
+  const {
+    dataDir,
+    mode,
+    fetchImpl = defaultFetch(),
+    isPidAlive: alive = isPidAlive,
+    pollIntervalMs = 100,
+    handoffTimeoutMs = 3_000,
+  } = options;
+  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const existing = readDaemonMetadata(dataDir);
+  if (existing !== null) {
+    const live = alive(existing.pid);
+    if (live && (await probeDaemonHealth(existing, 1_000, fetchImpl))) {
+      if (mode === "standalone" || existing.mode !== "standalone") {
+        return { acquired: false, alreadyRunning: true, meta: existing };
+      }
+      const shutdown = await requestGracefulShutdown(existing, fetchImpl);
+      if (shutdown === null || (!shutdown.ok && shutdown.status !== 409)) {
+        return {
+          acquired: false,
+          handoffDeferred: true,
+          existingMeta: existing,
+          meta: existing,
+        };
+      }
+      if (shutdown.status === 409) {
+        return {
+          acquired: false,
+          handoffDeferred: true,
+          existingMeta: existing,
+          meta: existing,
+        };
+      }
+      const deadline = Date.now() + Math.max(1, handoffTimeoutMs);
+      let stopped = false;
+      while (Date.now() < deadline) {
+        if (await probeDaemonHealth(existing, 300, fetchImpl)) {
+          await sleep(pollIntervalMs);
+          continue;
+        }
+        stopped = true;
+        break;
+      }
+      if (!stopped) {
+        return {
+          acquired: false,
+          handoffDeferred: true,
+          existingMeta: existing,
+          meta: existing,
+        };
+      }
+      const released = await waitForSingletonRelease(
+        dataDir,
+        existing.pid,
+        alive,
+        Date.now() + Math.max(1, handoffTimeoutMs),
+        pollIntervalMs,
+      );
+      if (!released) {
+        return {
+          acquired: false,
+          handoffDeferred: true,
+          existingMeta: existing,
+          meta: existing,
+        };
+      }
+    }
+    cleanStaleDaemonState(dataDir, alive);
+  }
+
+  if (!acquireDaemonLock(dataDir)) {
+    const owner = readDaemonMetadata(dataDir);
+    if (owner !== null) {
+      return { acquired: false, alreadyRunning: true, meta: owner };
+    }
+    return {
+      acquired: false,
+      handoffDeferred: true,
+    };
+  }
+  return { acquired: true, staleCleaned: existing !== null };
+}
+
+function defaultDaemonEntry(): string {
+  return path.join(PLUGIN_ROOT, "dist", "daemon.mjs");
+}
+
+/**
+ * Ensure a Daemon is reachable, launching `dist/daemon.mjs` when necessary.
+ * Used by the MCP bridge and by gain verification.
+ */
+export async function ensureDaemonRunning(
+  options: EnsureDaemonOptions,
+): Promise<DaemonMetadata> {
+  const {
+    dataDir,
+    mode = "standalone",
+    env = process.env,
+    startupTimeoutMs = 8_000,
+    pollIntervalMs = 100,
+    spawnImpl = spawn,
+    fetchImpl = defaultFetch(),
+    isPidAlive: alive = isPidAlive,
+  } = options;
+  const existing = readDaemonMetadata(dataDir);
+  if (existing !== null && alive(existing.pid)) {
+    const deadline = Date.now() + Math.max(1, startupTimeoutMs);
+    while (Date.now() < deadline) {
+      if (await probeDaemonHealth(existing, 1_000, fetchImpl)) {
+        return existing;
+      }
+      await sleep(pollIntervalMs);
+    }
+    throw new Error(
+      `daemon pid ${existing.pid} is live but did not become healthy within ` +
+        `${startupTimeoutMs}ms; refusing to replace a live process`,
+    );
+  }
+  cleanStaleDaemonState(dataDir, alive);
+
+  const token = options.token ?? createDaemonToken();
+  const entry = options.daemonEntry ?? env[DAEMON_ENTRY_ENV] ?? defaultDaemonEntry();
+  const child: ChildProcess = spawnImpl(process.execPath, [entry], {
+    detached: true,
+    stdio: ["ignore", "ignore", "pipe"],
+    env: {
+      ...process.env,
+      ...env,
+      [DAEMON_DATA_DIR_ENV]: dataDir,
+      [DAEMON_TOKEN_ENV]: token,
+      [DAEMON_MODE_ENV]: mode,
+    },
+  });
+  let spawnError: Error | null = null;
+  let stderrSnippet = "";
+  const appendStderr = (chunk: unknown): void => {
+    stderrSnippet = `${stderrSnippet}${String(chunk)}`.slice(-4_096);
+  };
+  child.stderr?.setEncoding?.("utf8");
+  child.stderr?.on?.("data", appendStderr);
+  child.on?.("error", (error: Error) => {
+    spawnError = error;
+  });
+  child.unref?.();
+
+  const disposePipes = (): void => {
+    child.stderr?.removeListener?.("data", appendStderr);
+    child.stderr?.destroy?.();
+    child.stdout?.destroy?.();
+  };
+  const diagnostics = (): string => {
+    const detail = stderrSnippet.trim();
+    return detail ? `: ${detail}` : "";
+  };
+
+  const spawnFailure = (): Error | null => spawnError;
+  const deadline = Date.now() + Math.max(1, startupTimeoutMs);
+  while (Date.now() < deadline) {
+    const failure = spawnFailure();
+    if (failure !== null) {
+      disposePipes();
+      throw new Error(`failed to spawn daemon ${entry}: ${failure.message}${diagnostics()}`);
+    }
+    if (child.exitCode !== null && child.exitCode !== 0) {
+      disposePipes();
+      throw new Error(`daemon exited with code ${child.exitCode}${diagnostics()}`);
+    }
+    if (child.signalCode) {
+      disposePipes();
+      throw new Error(`daemon exited from signal ${child.signalCode}${diagnostics()}`);
+    }
+    const meta = readDaemonMetadata(dataDir);
+    if (
+      meta !== null &&
+      meta.port > 0 &&
+      (await probeDaemonHealth(meta, 500, fetchImpl))
+    ) {
+      disposePipes();
+      return meta;
+    }
+    await sleep(pollIntervalMs);
+  }
+  disposePipes();
+  throw new Error(
+    `daemon did not become healthy within ${startupTimeoutMs}ms (${entry})${diagnostics()}`,
+  );
+}
+
+/** Version stamped into daemon metadata. */
+export function daemonVersion(): string {
+  return SERVER_VERSION;
+}

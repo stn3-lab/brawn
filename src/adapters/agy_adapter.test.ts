@@ -1,0 +1,548 @@
+import { test } from "vitest";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import {
+  AgyHostAdapter,
+  BRAIN_STATE_DEFAULT_TTL_MS,
+  resolveAgentApiCommand,
+  type AgentApiExecOptions,
+  type AgentApiResultLike,
+  type ExecFileImpl,
+  type FetchLike,
+} from "./agy_adapter";
+import { GenericHostAdapter } from "./generic_adapter";
+import { createHostAdapter } from "./index";
+
+interface RecordedExec {
+  file: string;
+  args: readonly string[];
+  options: AgentApiExecOptions;
+}
+
+function tmp(prefix = "geminiron-adapter-"): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function cleanup(dir: string): void {
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
+function response(payload: unknown, status = 200): Awaited<ReturnType<FetchLike>> {
+  return {
+    ok: status >= 200 && status < 300,
+    status,
+    json: async () => payload,
+    text: async () => JSON.stringify(payload),
+  };
+}
+
+test("AgentAPI invocation prefers ANTIGRAVITY_AGENTAPI_EXE and prefixes the subcommand", async () => {
+  const calls: RecordedExec[] = [];
+  const execFileImpl: ExecFileImpl = (file, args, options, callback) => {
+    calls.push({ file, args, options: { env: options.env, timeoutMs: options.timeout } });
+    callback(null, '{"ok":true}', "");
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_AGENTAPI_EXE: "/opt/antigravity/agentapi",
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9000",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    execFileImpl,
+  });
+
+  const result = await adapter.sendWakeMessage({
+    conversationId: "conv-1",
+    message: "hello",
+    title: "Wake",
+    projectId: "project-1",
+  });
+
+  assert.deepEqual(result, { ok: true, via: "agentapi" });
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].file, "/opt/antigravity/agentapi");
+  assert.deepEqual(calls[0].args, [
+    "agentapi",
+    "send-message",
+    "--title=Wake",
+    "--",
+    "conv-1",
+    "hello",
+  ]);
+  assert.equal(calls[0].options.env?.ANTIGRAVITY_PROJECT_ID, "project-1");
+  assert.ok((calls[0].options.timeoutMs ?? 0) > 0);
+});
+
+test("AgentAPI falls back to PATH and the bundled executable", async () => {
+  const home = tmp("geminiron-home-");
+  const calls: string[] = [];
+  const execFileImpl: ExecFileImpl = (file, _args, _options, callback) => {
+    calls.push(file);
+    callback(null, "", "");
+  };
+  try {
+    const pathAdapter = new AgyHostAdapter({
+      env: {},
+      homeDir: home,
+      execFileImpl,
+    });
+    await pathAdapter.startConversation({ message: "hi" });
+    assert.deepEqual(calls, ["agentapi"]);
+
+    const bundled = path.join(home, ".gemini", "antigravity", "bin", "agentapi");
+    fs.mkdirSync(path.dirname(bundled), { recursive: true });
+    fs.writeFileSync(bundled, "#!/bin/sh\n", { mode: 0o755 });
+    assert.deepEqual(
+      resolveAgentApiCommand(["send-message", "c", "m"], {}, home),
+      { file: bundled, args: ["send-message", "c", "m"] },
+    );
+    assert.deepEqual(
+      resolveAgentApiCommand(["send-message"], { ANTIGRAVITY_AGENTAPI_EXE: "/x" }, home),
+      { file: "/x", args: ["agentapi", "send-message"] },
+    );
+  } finally {
+    cleanup(home);
+  }
+});
+
+test("AgentAPI parses metadata and reports delivery failures without throwing", async () => {
+  const seen: string[][] = [];
+  const adapter = new AgyHostAdapter({
+    env: {},
+    execAgentApi: async (args): Promise<AgentApiResultLike> => {
+      seen.push(args);
+      if (args[0] === "get-conversation-metadata") {
+        return JSON.stringify({ conversationMetadata: { metadata: { projectId: "p" } } });
+      }
+      throw new Error("language server unavailable");
+    },
+  });
+
+  assert.deepEqual(await adapter.getConversationMetadata("c-1"), {
+    conversationMetadata: { metadata: { projectId: "p" } },
+  });
+  assert.deepEqual(await adapter.getConversationMetadata(""), null);
+  const failed = await adapter.sendWakeMessage({
+    conversationId: "c-1",
+    message: "m",
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.via, "agentapi");
+  assert.match(failed.error ?? "", /unavailable/);
+  assert.deepEqual(seen[0], ["get-conversation-metadata", "--", "c-1"]);
+});
+
+test("sidebar title applies running, attention, and idle prefixes once per transition", async () => {
+  const titles: string[] = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (url.endsWith("GetConversation")) {
+      return response({
+        conversation: {
+          annotations: { title: "Base title", pinned: true },
+          state: { summary: "ignored" },
+        },
+      });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      annotations?: { title?: string; pinned?: boolean };
+    };
+    titles.push(String(body.annotations?.title ?? ""));
+    assert.equal(body.annotations?.pinned, true);
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9001",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    fetchImpl,
+    titleDebounceMs: 5,
+  });
+  try {
+    await adapter.updateSidebarTitle("c-1", { runningCount: 1, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.deepEqual(titles, ["⚡ Base title"]);
+
+    await adapter.updateSidebarTitle("c-1", { runningCount: 0, failedCount: 2 });
+    await adapter.flushSidebarTitles();
+    assert.deepEqual(titles, ["⚡ Base title", "🔴 Base title"]);
+
+    await adapter.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 0,
+      needsAttention: false,
+    });
+    await adapter.flushSidebarTitles();
+    assert.deepEqual(titles, ["⚡ Base title", "🔴 Base title", "Base title"]);
+  } finally {
+    adapter.dispose();
+  }
+});
+
+test("sidebar title debounces rapid updates into the latest state", async () => {
+  let updates = 0;
+  const fetchImpl: FetchLike = async (url) => {
+    if (url.endsWith("GetConversation")) {
+      return response({ conversation: { annotations: { title: "Base" } } });
+    }
+    updates += 1;
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9002",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    fetchImpl,
+    titleDebounceMs: 50,
+  });
+  try {
+    await adapter.updateSidebarTitle("c-1", { runningCount: 0, failedCount: 1 });
+    await adapter.updateSidebarTitle("c-1", { runningCount: 1, failedCount: 0 });
+    await adapter.updateSidebarTitle("c-1", { runningCount: 1, failedCount: 2 });
+    assert.equal(updates, 0);
+    await adapter.flushSidebarTitles();
+    assert.equal(updates, 1);
+  } finally {
+    adapter.dispose();
+  }
+});
+
+test("sidebar title is a no-op without LS address or CSRF token", async () => {
+  let calls = 0;
+  const adapter = new AgyHostAdapter({
+    env: {},
+    lsResolver: () => null,
+    fetchImpl: async () => {
+      calls += 1;
+      return response({});
+    },
+    titleDebounceMs: 0,
+  });
+  await adapter.updateSidebarTitle("c-1", { runningCount: 1, failedCount: 0 });
+  await adapter.flushSidebarTitles();
+  assert.equal(calls, 0);
+  adapter.dispose();
+});
+
+test("brain state is cached and in-flight requests are deduplicated", async () => {
+  let requests = 0;
+  const fetchImpl: FetchLike = async (url) => {
+    if (url.endsWith("GetConversation")) {
+      requests += 1;
+      return response({ state: { runState: "RUN_STATE_RUNNING" } });
+    }
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9003",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    fetchImpl,
+    brainCacheTtlMs: 40,
+  });
+  const [first, second] = await Promise.all([
+    adapter.getBrainState("c-1"),
+    adapter.getBrainState("c-1"),
+  ]);
+  assert.equal(requests, 1);
+  assert.equal(first?.brain_active, true);
+  assert.equal(first?.source, "ls_rpc");
+  assert.equal(second, first);
+  assert.equal(await adapter.getBrainState("c-1"), first);
+  assert.equal(requests, 1);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  await adapter.getBrainState("c-1");
+  assert.equal(requests, 2);
+  adapter.dispose();
+});
+
+test("hook events drive brain state without a live request", async () => {
+  let requests = 0;
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9004",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    fetchImpl: async () => {
+      requests += 1;
+      return response({ state: { runState: "RUN_STATE_IDLE" } });
+    },
+  });
+  await adapter.handleHookEvent({ event: "stop", conversationId: "c-1" });
+  const snapshot = await adapter.getBrainState("c-1");
+  assert.equal(snapshot?.brain_active, false);
+  assert.equal(snapshot?.source, "hook");
+  assert.equal(requests, 0);
+  adapter.dispose();
+});
+
+test("idle decoration strips a stale prefix left by an earlier process", async () => {
+  const titles: string[] = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (url.endsWith("GetConversation")) {
+      return response({ conversation: { annotations: { title: "🔴 Stale" } } });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      annotations?: { title?: string };
+    };
+    titles.push(String(body.annotations?.title ?? ""));
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9005",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    fetchImpl,
+    titleDebounceMs: 0,
+  });
+  try {
+    await adapter.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 0,
+      needsAttention: false,
+    });
+    await adapter.flushSidebarTitles();
+    assert.deepEqual(titles, ["Stale"]);
+  } finally {
+    adapter.dispose();
+  }
+});
+
+test("generic adapter is inert and the factory selects by environment or override", async () => {
+  const generic = new GenericHostAdapter();
+  assert.equal(generic.name, "generic");
+  assert.equal(generic.isAvailable(), true);
+  assert.deepEqual(await generic.sendWakeMessage({ conversationId: "c", message: "m" }), {
+    ok: false,
+    via: "noop",
+  });
+  assert.equal(await generic.getBrainState("c"), null);
+  await generic.updateSidebarTitle("c", { runningCount: 1, failedCount: 0 });
+  await generic.handleHookEvent({ event: "stop" });
+  generic.dispose();
+
+  assert.equal(createHostAdapter({ env: {} }).name, "generic");
+  assert.equal(
+    createHostAdapter({ env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:1" } }).name,
+    "agy",
+  );
+  assert.equal(createHostAdapter({ env: {}, host: "agy" }).name, "agy");
+  assert.equal(
+    createHostAdapter({
+      env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:1" },
+      host: "generic",
+    }).name,
+    "generic",
+  );
+  assert.equal(BRAIN_STATE_DEFAULT_TTL_MS, 2_000);
+});
+
+test("coalescing debounce is not starved by rapid updates", async () => {
+  const titles: string[] = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (url.endsWith("GetConversation")) {
+      return response({ conversation: { annotations: { title: "Base" } } });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      annotations?: { title?: string };
+    };
+    titles.push(String(body.annotations?.title ?? ""));
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9010",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    fetchImpl,
+    titleDebounceMs: 100,
+  });
+  try {
+    for (let index = 0; index < 8; index += 1) {
+      await adapter.updateSidebarTitle("c-1", {
+        runningCount: index % 2 === 0 ? 1 : 0,
+        failedCount: index % 2 === 0 ? 0 : 1,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(titles.length, 0);
+    await new Promise((resolve) => setTimeout(resolve, 130));
+    assert.deepEqual(titles, ["🔴 Base"]);
+  } finally {
+    adapter.dispose();
+  }
+});
+
+test("duplicate title states do not issue redundant RPCs", async () => {
+  let updates = 0;
+  const fetchImpl: FetchLike = async (url) => {
+    if (url.endsWith("GetConversation")) {
+      return response({ conversation: { annotations: { title: "Base" } } });
+    }
+    updates += 1;
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9011",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    fetchImpl,
+    titleDebounceMs: 0,
+  });
+  try {
+    await adapter.updateSidebarTitle("c-1", { runningCount: 1, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(updates, 1);
+    await adapter.updateSidebarTitle("c-1", { runningCount: 1, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(updates, 1);
+  } finally {
+    adapter.dispose();
+  }
+});
+
+test("dispose flushes pending title decorations before clearing state", async () => {
+  const titles: string[] = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (url.endsWith("GetConversation")) {
+      return response({ conversation: { annotations: { title: "Base" } } });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      annotations?: { title?: string };
+    };
+    titles.push(String(body.annotations?.title ?? ""));
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9012",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    fetchImpl,
+    titleDebounceMs: 5_000,
+  });
+  await adapter.updateSidebarTitle("c-1", { runningCount: 1, failedCount: 0 });
+  assert.equal(titles.length, 0);
+  await adapter.dispose();
+  assert.deepEqual(titles, ["⚡ Base"]);
+});
+
+test("hook timestamps accept both Unix seconds and milliseconds", async () => {
+  const nowMs = 1_700_000_000_000;
+  const adapter = new AgyHostAdapter({
+    env: {},
+    lsResolver: () => null,
+    now: () => nowMs,
+  });
+  await adapter.handleHookEvent({
+    event: "stop",
+    conversationId: "seconds",
+    timestamp: Math.floor(nowMs / 1000),
+  });
+  const seconds = await adapter.getBrainState("seconds");
+  assert.equal(seconds?.source, "hook");
+  assert.equal(seconds?.brain_active, false);
+
+  await adapter.handleHookEvent({
+    event: "pre_invocation",
+    conversationId: "millis",
+    timestamp: nowMs,
+  });
+  const millis = await adapter.getBrainState("millis");
+  assert.equal(millis?.source, "hook");
+  assert.equal(millis?.brain_active, true);
+  await adapter.dispose();
+});
+
+test("rotated LS credentials are injected into agentapi and RPC calls", async () => {
+  const agentEnvs: Array<Record<string, string | undefined>> = [];
+  const rpc: Array<{ url: string; token: string }> = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    rpc.push({
+      url,
+      token: String(init?.headers?.["x-antigravity-csrf-token"] ?? ""),
+    });
+    if (url.endsWith("GetConversation")) {
+      return response({ conversation: { annotations: { title: "Base" } } });
+    }
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:1111",
+      ANTIGRAVITY_CSRF_TOKEN: "stale-token",
+    },
+    lsResolver: () => ({ address: "127.0.0.1:7777", token: "rotated-token" }),
+    execAgentApi: async (_args, options) => {
+      agentEnvs.push({ ...(options?.env ?? {}) });
+      return "{}";
+    },
+    fetchImpl,
+    titleDebounceMs: 0,
+  });
+  try {
+    await adapter.sendWakeMessage({ conversationId: "c-1", message: "hello" });
+    assert.equal(agentEnvs[0].ANTIGRAVITY_LS_ADDRESS, "http://127.0.0.1:7777");
+    assert.equal(agentEnvs[0].ANTIGRAVITY_CSRF_TOKEN, "rotated-token");
+
+    await adapter.updateSidebarTitle("c-1", { runningCount: 1, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(rpc[0].url, "http://127.0.0.1:7777/product.v1.ConversationService/GetConversation");
+    assert.equal(rpc[0].token, "rotated-token");
+    assert.equal(
+      rpc[1].url,
+      "http://127.0.0.1:7777/product.v1.ConversationService/UpdateConversation",
+    );
+    assert.equal(rpc[1].token, "rotated-token");
+  } finally {
+    await adapter.dispose();
+  }
+});
+
+test("agentapi flags use equals form and -- guard dash-prefixed positionals", async () => {
+  const calls: string[][] = [];
+  const adapter = new AgyHostAdapter({
+    env: {},
+    lsResolver: () => null,
+    execAgentApi: async (args) => {
+      calls.push(args);
+      return "{}";
+    },
+  });
+  try {
+    await adapter.sendWakeMessage({
+      conversationId: "-conversation",
+      message: "-please do not parse this",
+      title: "Wake",
+    });
+    assert.deepEqual(calls[0], [
+      "send-message",
+      "--title=Wake",
+      "--",
+      "-conversation",
+      "-please do not parse this",
+    ]);
+
+    await adapter.startConversation({
+      message: "--help",
+      model: "pro",
+      title: "Start",
+    });
+    assert.deepEqual(calls[1], [
+      "new-conversation",
+      "--model=pro",
+      "--title=Start",
+      "--",
+      "--help",
+    ]);
+  } finally {
+    await adapter.dispose();
+  }
+});

@@ -535,7 +535,7 @@ test("fixed GEMINIRON_BUILT_AT reuses the handoff and keeps bundle build ids pai
 test("dist mjs bundles contain zero non-node imports", () => {
   const dist = path.join(PLUGIN_DIR, "dist");
   const files = fs.readdirSync(dist).filter((name) => name.endsWith(".mjs")).sort();
-  assert.deepEqual(files, ["hook-guard.mjs", "server.mjs"]);
+  assert.deepEqual(files, ["daemon.mjs", "hook-guard.mjs", "server.mjs"]);
   for (const name of files) {
     const filePath = path.join(dist, name);
     const text = fs.readFileSync(filePath, "utf8");
@@ -847,6 +847,7 @@ test("publish script syncs lean runtime and node server works", () => {
         "assets/geminiron-reveal.gif",
         "assets/geminiron-reveal.mp4",
         "assets/logo.svg",
+        "dist/daemon.mjs",
         "dist/hook-guard.mjs",
         "dist/server.mjs",
         "dist/ui/side-panel.html",
