@@ -39,6 +39,10 @@ test("standalone client bootstraps the cookie and maps REST endpoints", async ()
   assert.equal(calls[0]?.path, "/api/auth/session");
   assert.equal(calls[0]?.init.method, "POST");
   assert.equal(calls[0]?.init.credentials, "same-origin");
+  assert.equal(
+    (calls[0]?.init.headers as Record<string, string>)["Content-Type"],
+    "application/json",
+  );
 
   await client.state({ conversation_id: "conv-a", scope: "session" });
   assert.equal(

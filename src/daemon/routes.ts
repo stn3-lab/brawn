@@ -24,6 +24,7 @@ import {
 import { reportPendingCompletions } from "../wake/notifier";
 import type { HostAdapter, HostHookEvent } from "../adapters/types";
 import {
+  cookieMutationViolation,
   handleBrowserSessionBootstrap,
   isAuthorizedRequest,
   isLoopbackAddress,
@@ -313,15 +314,16 @@ function requireMethod(ctx: RouteContext, method: string): void {
 }
 
 function requireAuthorized(ctx: RouteContext): void {
-  if (
-    !isAuthorizedRequest(ctx.req, ctx.url, {
-      token: ctx.deps.token,
-      sidecarToken: ctx.deps.sidecarToken,
-    })
-  ) {
+  const auth = {
+    token: ctx.deps.token,
+    sidecarToken: ctx.deps.sidecarToken,
+  };
+  if (!isAuthorizedRequest(ctx.req, ctx.url, auth)) {
     ctx.res.setHeader("WWW-Authenticate", 'Bearer realm="geminiron"');
     throw new HttpError(401, "unauthorized");
   }
+  const violation = cookieMutationViolation(ctx.req, auth);
+  if (violation) throw new HttpError(violation.status, violation.error);
 }
 
 function inputRecord(value: unknown): Dict {

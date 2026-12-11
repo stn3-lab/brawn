@@ -306,3 +306,70 @@ test("disabling sidebar titles clears applied prefixes and flushes on shutdown",
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("GEMINIRON_NOTIFIER_DISABLE suppresses the terminal-job notifier", async () => {
+  const dir = tmp();
+  const delivered: string[] = [];
+  const hub = {
+    httpPort: 43124,
+    csrfToken: "test-csrf",
+    pid: 4243,
+    httpsPort: null,
+    lsVersion: "test",
+    hubFile: null,
+    projectId: null,
+    workspace: null,
+  };
+  const resolution: HubTargetResolution = {
+    hub,
+    hubs: [hub],
+    target: hub,
+    reason: "single_live",
+    ownerPid: null,
+    lockedByLiveHub: false,
+    liveHubCount: 1,
+    detail: null,
+  };
+  const started = await startDaemon({
+    dataDir: dir,
+    mode: "standalone",
+    port: 0,
+    token: "notifier-disabled-token",
+    env: { GEMINIRON_NOTIFIER_DISABLE: "1" },
+    adapter: new GenericHostAdapter(),
+    notifier: {
+      intervalMs: 10,
+      idleGraceSec: 0,
+      verifyDelivery: false,
+      resolveTarget: () => resolution,
+      deliver: async (conversationId) => {
+        delivered.push(conversationId);
+        return { ok: true, detail: "test" };
+      },
+    },
+  });
+  assert.equal(started.status, "started");
+  if (started.status !== "started") return;
+  const daemon = started.daemon;
+  try {
+    const now = Math.floor(Date.now() / 1000);
+    daemon.manager._save_meta({
+      job_id: "notifier-disabled-job",
+      executor: "codex",
+      role: "implementer",
+      status: "completed",
+      exit_code: 0,
+      task_title: "Do not wake",
+      effective_cwd: dir,
+      project_root: dir,
+      origin_conversation_id: "cccccccc-3333-4333-8333-cccccccccccc",
+      created_at: now - 10,
+      finished_at: now - 5,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.deepEqual(delivered, [], "disabled notifier must not deliver wakes");
+  } finally {
+    await daemon.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

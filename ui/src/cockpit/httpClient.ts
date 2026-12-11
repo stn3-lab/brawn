@@ -275,8 +275,21 @@ export class HttpDaemonClient implements TelemetrySource {
   }
 
   private request(path: string, init: RequestInit = {}): Promise<Response> {
-    if (this.sidecar) return this.sidecar.fetch(path, init) as Promise<Response>;
-    return this.fetchImpl(path, { credentials: "same-origin", ...init });
+    const method = String(init.method ?? "GET").toUpperCase();
+    let next = init;
+    if (method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE") {
+      const headers: Record<string, string> =
+        init.headers instanceof Headers
+          ? Object.fromEntries(init.headers.entries())
+          : { ...(init.headers as Record<string, string> | undefined) };
+      const hasContentType = Object.keys(headers).some(
+        (key) => key.toLowerCase() === "content-type",
+      );
+      if (!hasContentType) headers["Content-Type"] = "application/json";
+      next = { ...init, headers };
+    }
+    if (this.sidecar) return this.sidecar.fetch(path, next) as Promise<Response>;
+    return this.fetchImpl(path, { credentials: "same-origin", ...next });
   }
 
   async json<T = Json>(path: string, init: RequestInit = {}): Promise<T> {

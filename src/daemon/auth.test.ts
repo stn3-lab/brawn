@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import {
   constantTimeTokenEqual,
+  cookieMutationViolation,
   handleBrowserSessionBootstrap,
   isAuthorizedRequest,
   parseCookies,
@@ -227,5 +228,87 @@ test("sidecar token bootstrap upgrades the sidecar UI token too", () => {
       AUTH,
     ),
     true,
+  );
+});
+
+function cookieRequest(
+  headers: Record<string, string>,
+  method = "POST",
+  port = 43100,
+): IncomingMessage {
+  const req = request(headers, "/api/settings", method) as IncomingMessage & {
+    socket: { remoteAddress: string; localPort: number };
+  };
+  req.socket.localPort = port;
+  return req;
+}
+
+test("cookie mutations require JSON, same-origin, and same-origin fetch metadata", () => {
+  const cookie = "geminiron_session=daemon-token";
+  const allowed = {
+    cookie,
+    "content-type": "application/json; charset=utf-8",
+    origin: "http://127.0.0.1:43100",
+    "sec-fetch-site": "same-origin",
+  };
+  assert.equal(cookieMutationViolation(cookieRequest(allowed), AUTH), null);
+
+  assert.equal(
+    cookieMutationViolation(
+      cookieRequest({ ...allowed, "content-type": "text/plain" }),
+      AUTH,
+    )?.status,
+    415,
+  );
+  assert.equal(
+    cookieMutationViolation(
+      cookieRequest({ cookie, origin: allowed.origin, "sec-fetch-site": "same-origin" }),
+      AUTH,
+    )?.status,
+    415,
+  );
+  assert.equal(
+    cookieMutationViolation(
+      cookieRequest({ ...allowed, origin: "http://127.0.0.1:3000" }),
+      AUTH,
+    )?.status,
+    403,
+  );
+  assert.equal(
+    cookieMutationViolation(
+      cookieRequest({ ...allowed, "sec-fetch-site": "same-site" }),
+      AUTH,
+    )?.status,
+    403,
+  );
+  assert.equal(
+    cookieMutationViolation(
+      cookieRequest({ ...allowed, "sec-fetch-site": "cross-site" }),
+      AUTH,
+    )?.status,
+    403,
+  );
+  // A browser cannot attach an explicit header token cross-origin.
+  assert.equal(
+    cookieMutationViolation(
+      cookieRequest({ cookie, "content-type": "text/plain", "x-sidecar-token": "sidecar-token" }),
+      AUTH,
+    ),
+    null,
+  );
+  assert.equal(
+    cookieMutationViolation(
+      cookieRequest({ cookie, "content-type": "text/plain", authorization: "Bearer daemon-token" }),
+      AUTH,
+    ),
+    null,
+  );
+  // Invalid header tokens do not upgrade a cookie request.
+  assert.equal(
+    cookieMutationViolation(
+      cookieRequest({ ...allowed, "content-type": "text/plain", authorization: "Bearer wrong" }),
+      AUTH,
+    )?.status,
+    415,
   );
 });

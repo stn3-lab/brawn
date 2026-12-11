@@ -386,6 +386,77 @@ test("browser token bootstrap sets a cookie that authenticates later requests", 
   assert.equal(authenticated.status, 200);
 });
 
+test("cookie-authenticated mutations reject cross-site and non-JSON requests", async () => {
+  const cookie = "geminiron_session=daemon-secret";
+  const origin = fixture.base;
+  const url = `${fixture.base}/api/settings`;
+  const body = JSON.stringify({ settings: { language: "zh" } });
+
+  const textPlain = await fetch(url, {
+    method: "POST",
+    headers: { Cookie: cookie, "Content-Type": "text/plain" },
+    body,
+  });
+  assert.equal(textPlain.status, 415);
+
+  const missingType = await fetch(url, {
+    method: "POST",
+    headers: { Cookie: cookie },
+    body,
+  });
+  assert.equal(missingType.status, 415);
+
+  const crossPort = await fetch(url, {
+    method: "POST",
+    headers: {
+      Cookie: cookie,
+      "Content-Type": "application/json",
+      Origin: "http://127.0.0.1:3000",
+    },
+    body,
+  });
+  assert.equal(crossPort.status, 403);
+
+  for (const site of ["same-site", "cross-site"]) {
+    const rejected = await fetch(url, {
+      method: "POST",
+      headers: {
+        Cookie: cookie,
+        "Content-Type": "application/json",
+        Origin: origin,
+        "Sec-Fetch-Site": site,
+      },
+      body,
+    });
+    assert.equal(rejected.status, 403, site);
+  }
+
+  const allowed = await fetch(url, {
+    method: "POST",
+    headers: {
+      Cookie: cookie,
+      "Content-Type": "application/json",
+      Origin: origin,
+      "Sec-Fetch-Site": "same-origin",
+    },
+    body,
+  });
+  assert.equal(allowed.status, 200);
+  assert.equal(((await json(allowed)) as Dict).ok, true);
+
+  for (const headers of [
+    auth({ "Content-Type": "text/plain" }),
+    { "X-Sidecar-Token": "sidecar-secret", "Content-Type": "text/plain" },
+  ]) {
+    const explicit = await fetch(url, {
+      method: "POST",
+      headers,
+      body,
+    });
+    assert.equal(explicit.status, 200, JSON.stringify(headers));
+  }
+});
+
 test("POST /api/auth/session exchanges a header token for a session cookie", async () => {
   const response = await fetch(`${fixture.base}/api/auth/session`, {
     method: "POST",

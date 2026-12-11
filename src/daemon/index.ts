@@ -9,6 +9,7 @@ import { buildCockpitState } from "../cockpit/cockpit_bridge";
 import { ContextMonitor } from "../cockpit/context_monitor";
 import { ensureStateDir, JobManager } from "../jobs/jobs";
 import { resolveStateDir, SERVER_VERSION } from "../shared/constants";
+import { normalizeBooleanSetting } from "../shared/settings";
 import {
   DAEMON_DATA_DIR_ENV,
   DAEMON_MODE_ENV,
@@ -279,7 +280,9 @@ export async function startDaemon(
   try {
     const bound = await server.start(port);
     stopBridge = startEventBridge(manager, adapter, server);
-    if (!deferred) {
+    const notifierDisabled =
+      normalizeBooleanSetting(env.GEMINIRON_NOTIFIER_DISABLE) === true;
+    if (!deferred && !notifierDisabled) {
       notifier = startNotifier({
         stateDir: dataDir,
         appDataDir: manager.appDataDir,

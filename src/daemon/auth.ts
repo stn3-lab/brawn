@@ -99,6 +99,90 @@ function tokenMatches(candidate: string, expected: string | null | undefined): b
 }
 
 /** True when the request carries either a Daemon or Sidecar UI token. */
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
+function validHeaderToken(
+  req: IncomingMessage,
+  options: DaemonAuthOptions,
+): boolean {
+  const authorization = headerValue(req.headers, "authorization");
+  if (/^bearer\s+/i.test(authorization)) {
+    if (tokenMatches(authorization.replace(/^bearer\s+/i, "").trim(), options.token)) {
+      return true;
+    }
+  }
+  if (tokenMatches(headerValue(req.headers, DAEMON_TOKEN_HEADER), options.token)) {
+    return true;
+  }
+  return tokenMatches(
+    headerValue(req.headers, SIDECAR_TOKEN_HEADER),
+    options.sidecarToken,
+  );
+}
+
+function cookieTokenAccepted(
+  req: IncomingMessage,
+  options: DaemonAuthOptions,
+): boolean {
+  const cookieToken = readSessionCookie(req);
+  return (
+    tokenMatches(cookieToken, options.token) ||
+    tokenMatches(cookieToken, options.sidecarToken)
+  );
+}
+
+export interface CookieMutationViolation {
+  status: number;
+  error: string;
+}
+
+/**
+ * CSRF defence for cookie-authenticated mutations.
+ *
+ * Loopback ports are same-site, so `SameSite=Strict` does not stop a page on
+ * another 127.0.0.1 port from submitting a simple cross-origin form POST.
+ * Explicit header tokens are immune because a browser cannot attach them
+ * cross-origin without a preflight.
+ */
+export function cookieMutationViolation(
+  req: IncomingMessage,
+  options: DaemonAuthOptions,
+): CookieMutationViolation | null {
+  const method = String(req.method ?? "GET").toUpperCase();
+  if (!MUTATING_METHODS.has(method)) return null;
+  if (validHeaderToken(req, options)) return null;
+  if (!cookieTokenAccepted(req, options)) return null;
+
+  const contentType = headerValue(req.headers, "content-type");
+  const mediaType = contentType.split(";")[0].trim().toLowerCase();
+  if (mediaType !== "application/json") {
+    return { status: 415, error: "cookie-authenticated mutations require application/json" };
+  }
+
+  const origin = headerValue(req.headers, "origin");
+  if (origin) {
+    const allowed = new Set<string>();
+    const host = headerValue(req.headers, "host").toLowerCase();
+    if (host) allowed.add(`http://${host}`);
+    const localPort = req.socket?.localPort;
+    if (typeof localPort === "number" && localPort > 0) {
+      allowed.add(`http://127.0.0.1:${localPort}`);
+      allowed.add(`http://localhost:${localPort}`);
+    }
+    const normalized = origin.trim().replace(/\/+$/, "");
+    if (!allowed.has(normalized)) {
+      return { status: 403, error: "cross-origin cookie mutation rejected" };
+    }
+  }
+
+  const fetchSite = headerValue(req.headers, "sec-fetch-site").toLowerCase();
+  if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+    return { status: 403, error: "cross-site cookie mutation rejected" };
+  }
+  return null;
+}
+
+/** True when the request carries either a Daemon or Sidecar UI token. */
 export function isAuthorizedRequest(
   req: IncomingMessage,
   url: URL,
