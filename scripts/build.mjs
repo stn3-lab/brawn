@@ -58,8 +58,7 @@ async function buildEntrypoints() {
   for (const [entry, outfile] of ENTRYPOINTS) {
     const entryPath = path.join(rootDir, entry);
     if (!existsSync(entryPath)) {
-      console.log(`Skipping ${entry} (not present in this build).`);
-      continue;
+      throw new Error(`required entrypoint is missing: ${entry}`);
     }
     const outPath = path.join(rootDir, outfile);
     mkdirSync(path.dirname(outPath), { recursive: true });

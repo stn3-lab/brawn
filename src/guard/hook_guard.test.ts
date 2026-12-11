@@ -1023,12 +1023,21 @@ test("Stop and PreInvocation push bounded events to the Daemon", async () => {
       assert.equal(pre.status, 0, pre.stderr);
       assert.deepEqual(pre.output, {});
 
-      assert.equal(requests.length, 2);
+      const session = await runHookAsync(
+        JSON.stringify({ hookEventName: "SessionStart", conversationId }),
+        { PLUGIN_DATA: stateDir },
+      );
+      assert.equal(session.status, 0, session.stderr);
+      assert.deepEqual(session.output, {});
+
+      assert.equal(requests.length, 3);
       assert.equal(requests[0].auth, "Bearer hook-token");
       assert.equal(requests[0].body.event, "stop");
       assert.equal(requests[0].body.conversationId, conversationId);
       assert.equal(requests[1].body.event, "pre_invocation");
       assert.equal(requests[1].body.conversationId, conversationId);
+      assert.equal(requests[2].body.event, "session_start");
+      assert.equal(requests[2].body.conversationId, conversationId);
     });
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
@@ -1038,13 +1047,18 @@ test("Stop and PreInvocation push bounded events to the Daemon", async () => {
 test("lifecycle hooks fall back silently when the Daemon is offline", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-hook-offline-"));
   const conversationId = "dddddddd-4444-4444-8444-444444444444";
+  // Accept the connection but never respond: only the 400ms abort budget can
+  // end this hook, so a regression to a longer timeout is visible here.
+  const hanging = http.createServer(() => undefined);
+  await new Promise<void>((resolve) => hanging.listen(0, "127.0.0.1", resolve));
+  const address = hanging.address();
+  const port = typeof address === "object" && address ? address.port : 1;
   try {
-    // A metadata file pointing at a closed port must not delay or fail the hook.
     fs.writeFileSync(
       path.join(stateDir, "daemon.json"),
       JSON.stringify({
         pid: process.pid,
-        port: 1,
+        port,
         token: "offline-token",
         mode: "standalone",
         version: "0.2.0-beta",
@@ -1064,7 +1078,7 @@ test("lifecycle hooks fall back silently when the Daemon is offline", async () =
     );
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(result.output, {});
-    assert.ok(Date.now() - started < 5_000);
+    assert.ok(Date.now() - started < 1_500, "offline hook must respect the 400ms push ceiling");
     const idle = JSON.parse(
       fs.readFileSync(
         path.join(stateDir, "conversation_state", `${conversationId}.json`),
@@ -1073,6 +1087,115 @@ test("lifecycle hooks fall back silently when the Daemon is offline", async () =
     );
     assert.equal(idle.fully_idle, true);
   } finally {
+    hanging.closeAllConnections();
+    await new Promise<void>((resolve) => hanging.close(() => resolve()));
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
+});
+
+/* ------------------------------------------------------------------ *
+ * Colon-prefixed MCP tool names
+ * ------------------------------------------------------------------ */
+
+test("colon-prefixed direct tools receive the authoritative conversation_id", () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-colon-"));
+  const env = { PLUGIN_DATA: stateDir };
+  try {
+    for (const [tool, args] of [
+      ["geminiron_geminiron_bridge:dispatch_task", { prompt: "work" }],
+      ["geminiron_geminiron_bridge:resume_task", { task_id: "job-1", prompt: "more" }],
+      ["geminiron_geminiron_bridge:list_tasks", { batch_id: "batch-1" }],
+    ] as const) {
+      const output = assertAllowed(
+        {
+          ...payload(tool, args),
+          conversationId: AUTHORITATIVE_CONVERSATION,
+        },
+        env,
+      );
+      assert.equal(output.overwrite?.conversation_id, AUTHORITATIVE_CONVERSATION, tool);
+    }
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("colon-prefixed wrapper tools inject conversation_id too", () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-colon-wrap-"));
+  const env = { PLUGIN_DATA: stateDir };
+  try {
+    const output = assertAllowed(
+      geminironWrapper(
+        "geminiron_geminiron_bridge:dispatch_task",
+        { prompt: "work", task_id: "job-1" },
+        AUTHORITATIVE_CONVERSATION,
+      ),
+      env,
+    );
+    assert.equal(
+      output.overwrite?.Arguments?.conversation_id,
+      AUTHORITATIVE_CONVERSATION,
+    );
+    assert.equal(output.overwrite.Arguments.task_id, "job-1");
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("inspect_task repeat guard works for mcp__ and colon tool forms", () => {
+  for (const [prefix, jobId] of [
+    ["mcp__geminiron_geminiron_bridge__", "codex-101010-dd44"],
+    ["geminiron_geminiron_bridge:", "codex-101010-ee55"],
+  ] as const) {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-colon-inspect-"));
+    const env = {
+      PLUGIN_DATA: stateDir,
+      GEMINIRON_POLL_GUARD_STATE: pollStatePath(),
+    };
+    try {
+      writeJobMeta(stateDir, jobId, "running");
+      const call = () => payload(`${prefix}inspect_task`, { task_id: jobId });
+      assertAllowed(call(), env);
+      const denied = assertDenied(call(), env);
+      assert.match(String(denied.reason), /still running/);
+    } finally {
+      fs.rmSync(stateDir, { recursive: true, force: true });
+    }
+  }
+});
+
+/* ------------------------------------------------------------------ *
+ * apply_patch strict delegation
+ * ------------------------------------------------------------------ */
+
+function applyPatchCall(text: string): Record<string, unknown> {
+  return payload("apply_patch", { patch: text });
+}
+
+test("denies apply_patch that targets workspace source files", () => {
+  const output = assertDenied(
+    applyPatchCall(
+      "*** Begin Patch\n" +
+        `*** Update File: ${path.join(PROJECT_ROOT, "src", "app.ts")}\n` +
+        "@@\n-old\n+new\n" +
+        "*** End Patch",
+    ),
+  );
+  assert.match(String(output.reason), /strict delegation|dispatch_task/i);
+});
+
+test("allows apply_patch that only targets brain artifacts", () => {
+  assertAllowed(
+    applyPatchCall(
+      "*** Begin Patch\n" +
+        `*** Add File: ${ARTIFACT}\n` +
+        "+artifact\n" +
+        "*** End Patch",
+    ),
+  );
+});
+
+test("denies apply_patch when no file path can be parsed", () => {
+  const output = assertDenied(applyPatchCall("*** Begin Patch\n*** End Patch"));
+  assert.match(String(output.reason), /could not determine/i);
 });

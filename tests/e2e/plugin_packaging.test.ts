@@ -460,6 +460,24 @@ test("build:all injects one matching build id into the backend and UI bundles", 
   }
 }, 180_000);
 
+test("build and packaging require the daemon bundle", () => {
+  const build = fs.readFileSync(path.join(PLUGIN_DIR, "scripts", "build.mjs"), "utf8");
+  assert.ok(!build.includes("Skipping"), "missing entrypoints must fail the build");
+  assert.match(build, /required entrypoint is missing/);
+
+  const release = fs.readFileSync(
+    path.join(PLUGIN_DIR, "scripts", "package-release.mjs"),
+    "utf8",
+  );
+  assert.ok(
+    (release.match(/"dist\/daemon\.mjs"/g) ?? []).length >= 2,
+    "both release required-file lists must include dist/daemon.mjs",
+  );
+
+  const publish = fs.readFileSync(path.join(PLUGIN_DIR, "scripts", "publish.mjs"), "utf8");
+  assert.match(publish, /"dist\/daemon\.mjs"/);
+});
+
 test("package-release rejects a release tag that does not match the package version", () => {
   const releaseScriptPath = path.join(PLUGIN_DIR, "scripts", "package-release.mjs");
   const mismatch = spawnSync(

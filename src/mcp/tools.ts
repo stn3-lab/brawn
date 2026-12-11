@@ -4,9 +4,11 @@
 // domain state here, so the bridge can restart independently of running jobs.
 
 import { randomUUID } from "node:crypto";
+import { isAbsolute } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
+import { normalizeConversationId } from "../shared/conversation_id";
 import { DaemonClient, DaemonHttpError, DaemonUnavailableError } from "./daemon_client";
 
 export const TOOL_NAMES = [
@@ -32,7 +34,11 @@ const ROLES = ["explorer", "implementer", "reviewer", "tester"] as const;
 const PHASES = ["explore", "plan", "execute", "review", "verify", "other"] as const;
 const dispatchShape = {
   prompt: z.string().describe("Task instruction for the executor."),
-  cwd: z.string().optional().describe("Absolute project working directory."),
+  cwd: z
+    .string()
+    .min(1)
+    .refine((value) => isAbsolute(value), { message: "cwd must be an absolute path" })
+    .describe("Absolute project working directory (required)."),
   conversation_id: z.string().optional().describe(CONVERSATION_DESCRIPTION),
   session_id: z.string().optional().describe("Host session id when conversation_id is omitted."),
   executor: z.enum(EXECUTORS).default("dsh").describe("Executor CLI."),
@@ -46,10 +52,19 @@ const dispatchShape = {
   phase: z.enum(PHASES).optional().describe("Workflow phase for the cockpit topology."),
   depends_on: z.array(z.string()).optional().describe("Task ids that must finish first."),
   assignment_reason: z.string().optional().describe("Why this executor/role was chosen."),
-  timeout_sec: z.number().int().default(14400).describe("Hard wall-clock timeout in seconds."),
-  idle_timeout_sec: z.number().int().default(1080).describe("Idle-output timeout in seconds; 0 disables."),
-  max_consecutive_errors: z.number().int().optional().describe("Abort after this many errors."),
-  max_turns: z.number().int().optional().describe("Maximum executor turns."),
+  timeout_sec: z.number().int().min(30).max(86400).default(14400).describe("Hard wall-clock timeout in seconds (30..86400)."),
+  idle_timeout_sec: z
+    .number()
+    .int()
+    .min(0)
+    .max(7200)
+    .refine((value) => value === 0 || value >= 60, {
+      message: "idle_timeout_sec must be 0 or at least 60 seconds",
+    })
+    .default(1080)
+    .describe("Idle-output timeout in seconds (0 disables, otherwise 60..7200)."),
+  max_consecutive_errors: z.number().int().min(0).max(100).default(12).describe("Abort after this many consecutive errors (0..100)."),
+  max_turns: z.number().int().min(0).max(1000).default(0).describe("Maximum executor turns (0 disables the cap)."),
 } as const;
 const resumeShape = {
   task_id: z.string().describe(TASK_ID_DESCRIPTION),
@@ -57,17 +72,26 @@ const resumeShape = {
   conversation_id: z.string().optional().describe(CONVERSATION_DESCRIPTION),
   session_id: z.string().optional().describe("Host session id when conversation_id is omitted."),
   allowed_paths: z.array(z.string()).optional().describe("Paths the executor may modify."),
-  timeout_sec: z.number().int().default(14400).describe("Hard timeout in seconds."),
-  idle_timeout_sec: z.number().int().default(1080).describe("Idle-output timeout in seconds."),
-  max_consecutive_errors: z.number().int().optional().describe("Abort after this many errors."),
-  max_turns: z.number().int().optional().describe("Maximum executor turns."),
+  timeout_sec: z.number().int().min(30).max(86400).default(14400).describe("Hard timeout in seconds (30..86400)."),
+  idle_timeout_sec: z
+    .number()
+    .int()
+    .min(0)
+    .max(7200)
+    .refine((value) => value === 0 || value >= 60, {
+      message: "idle_timeout_sec must be 0 or at least 60 seconds",
+    })
+    .default(1080)
+    .describe("Idle-output timeout in seconds (0 disables, otherwise 60..7200)."),
+  max_consecutive_errors: z.number().int().min(0).max(100).default(12).describe("Abort after this many consecutive errors (0..100)."),
+  max_turns: z.number().int().min(0).max(1000).default(0).describe("Maximum executor turns (0 disables the cap)."),
 } as const;
 const inspectShape = {
   task_id: z.string().describe(TASK_ID_DESCRIPTION),
   include_diff: z.boolean().default(false).describe("Include the task's bounded diff."),
-  diff_max_lines: z.number().int().default(250).describe("Maximum diff lines."),
+  diff_max_lines: z.number().int().min(1).max(2000).default(250).describe("Maximum diff lines (1..2000)."),
   include_logs: z.boolean().default(false).describe("Include bounded stdout/stderr tails."),
-  log_tail_lines: z.number().int().default(0).describe("Log tail line count; >0 enables logs."),
+  log_tail_lines: z.number().int().min(0).max(500).default(0).describe("Log tail line count (0..500); >0 enables logs."),
 } as const;
 const listShape = {
   conversation_id: z.string().optional().describe(CONVERSATION_DESCRIPTION),
@@ -78,7 +102,7 @@ const listShape = {
     .enum(["queued", "running", "completed", "failed", "canceled", "timed_out", "interrupted"])
     .optional()
     .describe("Filter by status."),
-  limit: z.number().int().default(50).describe("Maximum tasks to return."),
+  limit: z.number().int().min(1).max(200).default(50).describe("Maximum tasks to return (1..200)."),
 } as const;
 const mergeShape = {
   task_id: z.string().describe(TASK_ID_DESCRIPTION),
@@ -122,10 +146,15 @@ export function resolveConversationId(
   fallback: string = connectionSessionId,
   env: Record<string, string | undefined> = process.env,
 ): string {
-  const explicit = [args.conversation_id, args.session_id, env.ANTIGRAVITY_CONVERSATION_ID]
-    .map((value) => (typeof value === "string" ? value.trim() : ""))
-    .find((value) => value.length > 0);
-  return explicit ?? fallback;
+  for (const candidate of [
+    args.conversation_id,
+    args.session_id,
+    env.ANTIGRAVITY_CONVERSATION_ID,
+  ]) {
+    const normalized = normalizeConversationId(candidate);
+    if (normalized !== null) return normalized;
+  }
+  return fallback;
 }
 
 function textResult(payload: Record<string, unknown>) {

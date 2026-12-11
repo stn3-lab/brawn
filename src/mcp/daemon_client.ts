@@ -63,6 +63,16 @@ function isConnectionFailure(error: unknown): boolean {
   return /fetch failed|ECONNREFUSED|socket hang up|connection refused/i.test(message);
 }
 
+/**
+ * A retry is safe when the request either never reached a listener
+ * (`ECONNREFUSED`) or is idempotent (`GET`). A reset/close after connect on a
+ * POST may already have been accepted, so retrying would duplicate work.
+ */
+function shouldRetry(method: "GET" | "POST", error: unknown): boolean {
+  if (connectionCode(error) === "ECONNREFUSED") return true;
+  return method === "GET" && isConnectionFailure(error);
+}
+
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -135,13 +145,25 @@ export class DaemonClient {
         });
       } catch (error) {
         lastFailure = error;
-        if (attempt === 0 && isConnectionFailure(error)) {
+        if (attempt === 0 && shouldRetry(method, error)) {
           this.metadata = null;
           continue;
         }
         throw new DaemonUnavailableError(`GeminIron Daemon request failed: ${errorText(error)}`);
       }
-      const text = await response.text();
+      let text: string;
+      try {
+        text = await response.text();
+      } catch (error) {
+        lastFailure = error;
+        if (attempt === 0 && method === "GET") {
+          this.metadata = null;
+          continue;
+        }
+        throw new DaemonUnavailableError(
+          `GeminIron Daemon response was interrupted: ${errorText(error)}`,
+        );
+      }
       if (!response.ok) throw new DaemonHttpError(response.status, text.trim() || "no response body");
       try {
         return (text.trim() ? JSON.parse(text) : {}) as T;

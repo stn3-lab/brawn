@@ -11,6 +11,7 @@ import type { ContextMonitor } from "../cockpit/context_monitor";
 import type { JobManager } from "../jobs/jobs";
 import { probeEnvironmentCapabilitiesAsync } from "../jobs/capabilities";
 import { ALL_PROJECTS_ROOT } from "../jobs/types";
+import { normalizeConversationId } from "../shared/conversation_id";
 import { resetUnifiedSettings } from "../shared/settings";
 import { PLUGIN_ROOT } from "../shared/constants";
 import { dismissAttention } from "../wake/attention";
@@ -113,6 +114,16 @@ export class HttpError extends Error {
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+/** Validate an incoming conversation id before it reaches job/wake state. */
+function conversationIdFrom(value: unknown): string | null {
+  return normalizeConversationId(asString(value));
+}
+
+/** Clamp a user-supplied integer option to its supported range. */
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
+  return Math.min(max, Math.max(min, Math.trunc(numberFrom(value, fallback))));
 }
 
 function isRecord(value: unknown): value is Dict {
@@ -253,8 +264,8 @@ function taskDetails(
   return manager.getTaskDetails(jobId, {
     includeDiff: options.include_diff === true || options.includeDiff === true,
     includeLogs: options.include_logs === true || options.includeLogs === true,
-    diffMaxLines: numberFrom(options.diff_max_lines ?? options.diffMaxLines, 250),
-    logTailLines: numberFrom(options.log_tail_lines ?? options.logTailLines, 80),
+    diffMaxLines: clampInt(options.diff_max_lines ?? options.diffMaxLines, 1, 2000, 250),
+    logTailLines: clampInt(options.log_tail_lines ?? options.logTailLines, 0, 500, 80),
   });
 }
 
@@ -262,6 +273,13 @@ function numberFrom(value: unknown, fallback: number): number {
   if (value === null || value === undefined || value === "") return fallback;
   const parsed = typeof value === "number" ? value : Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+/** Preserve an explicit 0 while treating an omitted limit as null. */
+function optionalInt(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string" && value.trim() === "") return null;
+  return numberFrom(value, 0);
 }
 
 /** Hook guards emit Unix seconds; browser/host payloads may emit milliseconds. */
@@ -313,7 +331,7 @@ async function handleSidecarRoute(ctx: RouteContext, pathname: string): Promise<
   const { adapter } = ctx.deps;
 
   if (pathname === "/_sidecar/send-message") {
-    const conversationId = asString(body.conversationId ?? body.conversation_id);
+    const conversationId = conversationIdFrom(body.conversationId ?? body.conversation_id) ?? "";
     const message = String(body.message ?? "");
     const result = await adapter.sendWakeMessage({
       conversationId,
@@ -348,7 +366,7 @@ async function handleSidecarRoute(ctx: RouteContext, pathname: string): Promise<
       throw new HttpError(501, "host adapter does not support conversation metadata");
     }
     const metadata = await adapter.getConversationMetadata(
-      asString(body.conversationId ?? body.conversation_id),
+      conversationIdFrom(body.conversationId ?? body.conversation_id) ?? "",
     );
     sendJson(ctx.res, 200, metadata ?? {});
     return true;
@@ -497,8 +515,9 @@ async function handleTasks(ctx: RouteContext, task: { jobId: string; action: str
         : Array.isArray(body.allowedPaths)
           ? body.allowedPaths.map(String)
           : null,
-      originConversationId:
-        asString(body.conversation_id ?? body.origin_conversation_id) || null,
+      originConversationId: conversationIdFrom(
+        body.conversation_id ?? body.origin_conversation_id,
+      ),
     });
     publishTask(deps, result);
     sendJson(res, 200, { ok: true, ...result, task: result });
@@ -534,13 +553,14 @@ async function handleTasks(ctx: RouteContext, task: { jobId: string; action: str
       reason: asString(body.reason) || null,
     });
     publishTask(deps, result);
+    const resolvedConversation =
+      conversationIdFrom(body.conversation_id) ??
+      (asString(result.origin_conversation_id) || null);
     publish(
       deps,
       "brain",
-      await deps.adapter.getBrainState(
-        asString(body.conversation_id) || asString(result.origin_conversation_id) || "",
-      ),
-      asString(body.conversation_id) || asString(result.origin_conversation_id) || null,
+      await deps.adapter.getBrainState(resolvedConversation ?? ""),
+      resolvedConversation,
     );
     sendJson(res, 200, { ok: true, ...result });
     return;
@@ -619,8 +639,9 @@ async function handleActions(ctx: RouteContext, pathname: string): Promise<void>
   if (pathname === "/api/actions/dismiss-attention") {
     const jobId = asString(body.job_id ?? body.jobId);
     if (!jobId) throw new HttpError(400, "job_id is required");
-    const conversationId =
-      asString(body.conversation_id ?? body.conversationId) || null;
+    const conversationId = conversationIdFrom(
+      body.conversation_id ?? body.conversationId,
+    );
     const dismissed = dismissAttention(manager.stateDir, {
       jobId,
       nodeId: asString(body.node_id ?? body.nodeId) || null,
@@ -632,8 +653,9 @@ async function handleActions(ctx: RouteContext, pathname: string): Promise<void>
     return;
   }
 
-  const conversationId =
-    asString(body.conversation_id ?? body.conversationId) || null;
+  const conversationId = conversationIdFrom(
+    body.conversation_id ?? body.conversationId,
+  );
   const pendingId = asString(body.pending_id ?? body.pendingId ?? body.job_id) || null;
   const rawPendingIds = Array.isArray(body.pending_ids)
     ? body.pending_ids
@@ -699,7 +721,7 @@ async function handleHookEvent(ctx: RouteContext): Promise<void> {
     throw new HttpError(400, "event must be stop, pre_invocation, session_start, or tool_use");
   }
   const conversationId =
-    asString(body.conversationId ?? body.conversation_id) || undefined;
+    conversationIdFrom(body.conversationId ?? body.conversation_id) ?? undefined;
   const projectRoot =
     asString(body.projectRoot ?? body.project_root) || undefined;
   const event: HostHookEvent = {
@@ -964,10 +986,10 @@ export async function handleDaemonRequest(
 
   if (pathname === "/api/state/cockpit") {
     requireMethod({ deps, req, res, url }, "GET");
-    const requested = asString(
+    const requested = conversationIdFrom(
       url.searchParams.get("conversation_id") ??
         url.searchParams.get("conversationId"),
-    );
+    ) ?? "";
     const project = asString(url.searchParams.get("project_root"));
     const unbound = !requested && (url.searchParams.get("unbound") === "true" || !project);
     const options: Dict = {
@@ -992,15 +1014,15 @@ export async function handleDaemonRequest(
   if (pathname === "/api/tasks") {
     const { manager } = deps;
     if (req.method === "GET") {
-      const conversation = asString(
+      const conversation = conversationIdFrom(
         url.searchParams.get("conversation_id") ?? url.searchParams.get("conversationId"),
-      );
+      ) ?? "";
       const project = asString(url.searchParams.get("project_root"));
       const batch = asString(url.searchParams.get("batch_id"));
       const status = asString(url.searchParams.get("status")).toLowerCase();
       const limit = Math.max(
         1,
-        Math.min(500, Math.trunc(numberFrom(url.searchParams.get("limit"), 50))),
+        Math.min(200, Math.trunc(numberFrom(url.searchParams.get("limit"), 50))),
       );
       let tasks = manager.loadAllMetas();
       if (conversation) {
@@ -1043,12 +1065,17 @@ export async function handleDaemonRequest(
       const cwd =
         asString(body.cwd) ||
         asString(body.project_root) ||
-        asString(body.projectRoot) ||
-        process.cwd();
+        asString(body.projectRoot);
+      if (!cwd) {
+        throw new HttpError(400, "cwd is required and must be an absolute path");
+      }
+      if (!path.isAbsolute(cwd)) {
+        throw new HttpError(400, "cwd must be an absolute path");
+      }
       const result = manager.dispatchTask({
         executor: asString(body.executor) || undefined,
         prompt,
-        cwd,
+        cwd: path.resolve(cwd),
         role: asString(body.role) || "implementer",
         mode: asString(body.mode) || null,
         useWorktree: body.use_worktree === true || body.useWorktree === true,
@@ -1068,14 +1095,16 @@ export async function handleDaemonRequest(
           body.idle_timeout_sec === undefined && body.idleTimeoutSec === undefined
             ? null
             : numberFrom(body.idle_timeout_sec ?? body.idleTimeoutSec, 0),
-        maxConsecutiveErrors:
-          numberFrom(body.max_consecutive_errors ?? body.maxConsecutiveErrors, 0) || null,
-        maxTurns: numberFrom(body.max_turns ?? body.maxTurns, 0) || null,
+        maxConsecutiveErrors: optionalInt(
+          body.max_consecutive_errors ?? body.maxConsecutiveErrors,
+        ),
+        maxTurns: optionalInt(body.max_turns ?? body.maxTurns),
         allowedPaths: Array.isArray(body.allowed_paths)
           ? body.allowed_paths.map(String)
           : null,
-        originConversationId:
-          asString(body.conversation_id ?? body.origin_conversation_id) || null,
+        originConversationId: conversationIdFrom(
+          body.conversation_id ?? body.origin_conversation_id,
+        ),
       });
       publishTask(deps, result);
       sendJson(res, 201, { ok: true, ...result, task: result });
@@ -1094,10 +1123,10 @@ export async function handleDaemonRequest(
     requireMethod({ deps, req, res, url }, "GET");
     const payload = deps.monitor.trajectorySnapshot({
       conversationId:
-        asString(
+        conversationIdFrom(
           url.searchParams.get("conversation_id") ??
             url.searchParams.get("conversationId"),
-        ) || null,
+        ),
       projectRoot: asString(url.searchParams.get("project_root")) || null,
       limit: numberFrom(url.searchParams.get("limit"), 160),
       beforeStep:
@@ -1111,7 +1140,7 @@ export async function handleDaemonRequest(
 
   if (pathname === "/api/trajectory/step") {
     requireMethod({ deps, req, res, url }, "GET");
-    const conversationId = asString(
+    const conversationId = conversationIdFrom(
       url.searchParams.get("conversation_id") ?? url.searchParams.get("conversationId"),
     );
     if (!conversationId) throw new HttpError(400, "conversation_id is required");
@@ -1145,10 +1174,10 @@ export async function handleDaemonRequest(
     requireMethod({ deps, req, res, url }, "GET");
     const snapshot = deps.monitor.trajectorySnapshot({
       conversationId:
-        asString(
+        conversationIdFrom(
           url.searchParams.get("conversation_id") ??
             url.searchParams.get("conversationId"),
-        ) || null,
+        ),
       projectRoot: asString(url.searchParams.get("project_root")) || null,
     });
     sendJson(res, 200, snapshot.stats);

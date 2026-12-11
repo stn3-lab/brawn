@@ -134,12 +134,6 @@ const CONVERSATION_ID_RE = CONVERSATION_UUID_RE;
 const GEMINIRON_TOOL_RE =
   /^(?:dispatch_task|resume_task|inspect_task|list_tasks|merge_task|cancel_task)$/;
 
-// Read-only status/detail polls must never move the panel tracker. Only real
-// orchestration/open actions may adopt an explicit conversation id, so a model
-// (or wrapped UI call) polling status cannot overwrite the live hook focus.
-const PANEL_RECORD_TOOL_RE =
-  /^(?:dispatch_task|resume_task|merge_task|cancel_task)$/;
-
 /**
  * Resolve the GeminIron tool name for an MCP wrapper or a direct tool call.
  *
@@ -147,14 +141,15 @@ const PANEL_RECORD_TOOL_RE =
  * keeps it at the top level. Only these two shapes may record a panel intent.
  */
 function panelToolName(tool: string, args: Dict): string {
-  if (PANEL_RECORD_TOOL_RE.test(tool)) return tool;
+  const direct = normalizeTool(tool);
+  if (GEMINIRON_TOOL_RE.test(direct)) return direct;
   const nested = firstPyTruthy(
     args.ToolName,
     args.toolName,
     args.tool_name,
     args.name,
   );
-  return typeof nested === "string" ? plainString(nested) : "";
+  return typeof nested === "string" ? normalizeTool(nested) : "";
 }
 
 // Tools that create/resume a job and therefore need a fresh dispatch origin.
@@ -177,7 +172,7 @@ function isGeminironInvocation(tool: string, args: Dict): boolean {
       return true;
     }
     const nested = firstPyTruthy(args.ToolName, args.toolName, args.tool_name, args.name);
-    return typeof nested === "string" && GEMINIRON_TOOL_RE.test(plainString(nested));
+    return typeof nested === "string" && GEMINIRON_TOOL_RE.test(normalizeTool(nested));
   }
   // Direct MCP tool name (`mcp__<server>__dispatch_task`) or a bare tool name.
   return GEMINIRON_TOOL_RE.test(tool);
@@ -687,6 +682,24 @@ export function plainString(value: unknown): string {
   return text;
 }
 
+/** Collect values for known keys, without the all-nested-strings fallback. */
+function collectKnown(args: Dict, keys: string[]): string[] {
+  const out: string[] = [];
+  for (const key of keys) {
+    const value = args[key];
+    if (typeof value === "string") {
+      out.push(value);
+    } else if (Array.isArray(value)) {
+      for (const item of value) {
+        if (["string", "number", "boolean"].includes(typeof item)) out.push(String(item));
+      }
+    } else if (isDict(value)) {
+      out.push(...stringValues(value));
+    }
+  }
+  return out;
+}
+
 /** Collect values for known keys, falling back to all nested strings. */
 function collect(args: Dict, keys: string[]): string[] {
   let out: string[] = [];
@@ -723,13 +736,16 @@ export function normalizeTool(name: string | null | undefined): string {
       tool = tool.slice(prefix.length);
     }
   }
-  // Direct MCP tool calls arrive as `mcp__<server>__<tool>`; the guard must
-  // reason about the bare GeminIron tool name, not the transport prefix.
+  // Direct MCP tool calls arrive as `mcp__<server>__<tool>` or
+  // `<geminiron-server>:<tool>`; reason about the bare tool name.
   if (tool.startsWith("mcp__")) {
     const marker = tool.indexOf("__", "mcp__".length);
     if (marker > 0 && marker + 2 < tool.length) {
       tool = tool.slice(marker + 2);
     }
+  }
+  if (/^geminiron[^:]*:/.test(tool)) {
+    tool = tool.slice(tool.indexOf(":") + 1);
   }
   return tool;
 }
@@ -806,27 +822,72 @@ function checkLogRead(
   return null;
 }
 
-function checkEdit(args: Dict, payload: Dict, env: Record<string, string | undefined>): Dict | null {
+function deniedEditPath(rawPath: string, payload: Dict): Dict | null {
+  const norm = normPath(rawPath);
+  if (!norm || underBrain(norm, payload)) return null;
+  // Relative paths are compared by suffix, not resolved, so a scratch name
+  // such as "notes.md" never collides with a protected source file.
+  return CODE_EXTENSIONS.has(path.extname(norm).toLowerCase())
+    ? deny(editReason(norm))
+    : null;
+}
+
+/** Paths named by an apply_patch payload's file headers. */
+function patchFilePaths(args: Dict): string[] {
+  const texts: string[] = [];
+  for (const key of ["patch", "Patch", "input", "Input", "text", "Text", "content", "Content"]) {
+    const value = args[key];
+    if (typeof value === "string") texts.push(value);
+  }
+  const paths: string[] = [];
+  for (const text of texts) {
+    for (const match of text.matchAll(/^\s*\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$/gim)) {
+      paths.push(match[1].replace(/^["'`]|["'`]$/g, ""));
+    }
+    for (const match of text.matchAll(/^\s*\*\*\*\s+Move\s+to:\s*(.+?)\s*$/gim)) {
+      paths.push(match[1].replace(/^["'`]|["'`]$/g, ""));
+    }
+  }
+  return paths;
+}
+
+function applyPatchReason(): string {
+  return (
+    "Blocked apply_patch because strict delegation could not determine which files it " +
+    "would touch. Include *** Update File:, *** Add File:, or *** Delete File: headers " +
+    "with real paths, or dispatch the edit via dispatch_task. Explicit opt-out: " +
+    "GEMINIRON_STRICT_DELEGATE=0. Emergency bypass: GEMINIRON_DIRECT_EDIT_EMERGENCY=1."
+  );
+}
+
+function checkEdit(
+  args: Dict,
+  payload: Dict,
+  env: Record<string, string | undefined>,
+  tool: string,
+): Dict | null {
   if (!strictDelegationEnabled(env)) {
     return null;
   }
   if (env.GEMINIRON_DIRECT_EDIT_EMERGENCY === "1" || env.AGY_DIRECT_EDIT_EMERGENCY === "1") {
     return null;
   }
-  for (const rawPath of collect(args, PATH_KEYS)) {
-    const norm = normPath(rawPath);
-    if (!norm) {
-      continue;
-    }
-    if (underBrain(norm, payload)) {
-      continue;
-    }
-    // Relative paths are compared by suffix, not resolved, so a scratch name
-    // such as "notes.md" never collides with a protected source file.
-    const suffix = path.extname(norm).toLowerCase();
-    if (CODE_EXTENSIONS.has(suffix)) {
-      return deny(editReason(norm));
-    }
+  const declaredPaths =
+    tool === "apply_patch" ? collectKnown(args, PATH_KEYS) : collect(args, PATH_KEYS);
+  for (const rawPath of declaredPaths) {
+    const denial = deniedEditPath(rawPath, payload);
+    if (denial !== null) return denial;
+  }
+  if (tool !== "apply_patch") {
+    return null;
+  }
+  const patchPaths = patchFilePaths(args);
+  if (declaredPaths.length === 0 && patchPaths.length === 0) {
+    return deny(applyPatchReason());
+  }
+  for (const rawPath of patchPaths) {
+    const denial = deniedEditPath(rawPath, payload);
+    if (denial !== null) return denial;
   }
   return null;
 }
@@ -896,7 +957,7 @@ function isInspectTask(args: Dict): boolean {
   const candidates = [nested, args.Tool, args.tool].filter(
     (value): value is string => typeof value === "string",
   );
-  return candidates.some((value) => /(^|[^a-z0-9])inspect_task$/i.test(plainString(value)));
+  return candidates.some((value) => normalizeTool(value) === "inspect_task");
 }
 
 function pollStatePath(env: Record<string, string | undefined>): string {
@@ -1108,7 +1169,7 @@ export function decide(payload: Dict, env: Record<string, string | undefined> = 
     return checkLogRead(args, env);
   }
   if (EDIT_TOOLS.has(tool)) {
-    return checkEdit(args, payload, env);
+    return checkEdit(args, payload, env, tool);
   }
   return authoritativeConversationDecision(payload, tool, args);
 }

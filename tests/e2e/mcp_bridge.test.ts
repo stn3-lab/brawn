@@ -13,7 +13,7 @@ import type { DaemonMetadata } from "../../src/daemon/types";
 import type { JobManager } from "../../src/jobs/jobs";
 import { DaemonClient, type FetchLike } from "../../src/mcp/daemon_client";
 import { createGeminIronServer } from "../../src/mcp/server";
-import { TOOL_NAMES } from "../../src/mcp/tools";
+import { resolveConversationId, TOOL_NAMES } from "../../src/mcp/tools";
 
 type Dict = Record<string, any>;
 
@@ -141,6 +141,7 @@ async function withBridge(
     server: DaemonServer;
     manager: FakeManager;
     stateDir: string;
+    base: string;
   }) => Promise<void>,
 ): Promise<void> {
   const stateDir = tmp();
@@ -171,7 +172,7 @@ async function withBridge(
   const client = new Client({ name: "bridge-test", version: "1.0.0" });
   await client.connect(clientTransport);
   try {
-    await fn({ client, server, manager, stateDir });
+    await fn({ client, server, manager, stateDir, base: bound.url });
   } finally {
     await client.close();
     await mcp.close();
@@ -184,6 +185,17 @@ function parsed(result: Dict): Dict {
   assert.notEqual(result.isError, true, JSON.stringify(result.content));
   assert.ok(result.structuredContent, "expected structuredContent");
   return result.structuredContent;
+}
+
+async function daemonPost(base: string, pathname: string, body: Dict): Promise<Response> {
+  return fetch(`${base}${pathname}`, {
+    method: "POST",
+    headers: {
+      Authorization: "Bearer bridge-token",
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
 }
 
 test("tools/list exposes exactly the six flat tools", async () => {
@@ -200,6 +212,11 @@ test("tools/list exposes exactly the six flat tools", async () => {
     const dispatcher = listed.tools.find((tool) => tool.name === "dispatch_task");
     assert.ok(dispatcher);
     const properties = Object.keys(dispatcher.inputSchema.properties ?? {});
+    assert.ok(
+      Array.isArray(dispatcher.inputSchema.required) &&
+        dispatcher.inputSchema.required.includes("cwd"),
+      "dispatch_task must require cwd",
+    );
     for (const key of [
       "prompt",
       "cwd",
@@ -223,6 +240,52 @@ test("tools/list exposes exactly the six flat tools", async () => {
     ]) {
       assert.ok(properties.includes(key), `dispatch_task missing ${key}`);
     }
+    const props = dispatcher.inputSchema.properties as Dict;
+    assert.deepEqual(
+      {
+        min: props.timeout_sec.minimum,
+        max: props.timeout_sec.maximum,
+        default: props.timeout_sec.default,
+      },
+      { min: 30, max: 86400, default: 14400 },
+    );
+    assert.deepEqual(
+      {
+        min: props.idle_timeout_sec.minimum,
+        max: props.idle_timeout_sec.maximum,
+        default: props.idle_timeout_sec.default,
+      },
+      { min: 0, max: 7200, default: 1080 },
+    );
+    assert.deepEqual(
+      {
+        min: props.max_consecutive_errors.minimum,
+        max: props.max_consecutive_errors.maximum,
+        default: props.max_consecutive_errors.default,
+      },
+      { min: 0, max: 100, default: 12 },
+    );
+    assert.deepEqual(
+      {
+        min: props.max_turns.minimum,
+        max: props.max_turns.maximum,
+        default: props.max_turns.default,
+      },
+      { min: 0, max: 1000, default: 0 },
+    );
+    const inspectTask = listed.tools.find((tool) => tool.name === "inspect_task");
+    assert.ok(inspectTask);
+    const inspectProps = inspectTask.inputSchema.properties as Dict;
+    assert.equal(inspectProps.diff_max_lines.minimum, 1);
+    assert.equal(inspectProps.diff_max_lines.maximum, 2000);
+    assert.equal(inspectProps.log_tail_lines.minimum, 0);
+    assert.equal(inspectProps.log_tail_lines.maximum, 500);
+    const listTask = listed.tools.find((tool) => tool.name === "list_tasks");
+    assert.ok(listTask);
+    const listProps = listTask.inputSchema.properties as Dict;
+    assert.equal(listProps.limit.minimum, 1);
+    assert.equal(listProps.limit.maximum, 200);
+    assert.equal(listProps.limit.default, 50);
   });
 });
 
@@ -414,4 +477,225 @@ test("HTTP failures surface as structured tool errors", async () => {
     await sdkClient.close();
     await mcp.close();
   }
+});
+
+function connectionError(code: string): Error {
+  const error = new TypeError("fetch failed");
+  (error as { cause?: unknown }).cause = { code };
+  return error;
+}
+
+test("POST is never retried after ECONNRESET or a truncated response", async () => {
+  let calls = 0;
+  let ensures = 0;
+  const resetClient = new DaemonClient({
+    dataDir: "/tmp/geminiron-bridge-post-reset",
+    env: {},
+    ensureDaemon: async () => {
+      ensures += 1;
+      return metadata(5555);
+    },
+    fetchImpl: async () => {
+      calls += 1;
+      throw connectionError("ECONNRESET");
+    },
+  });
+  await assert.rejects(resetClient.post("/api/tasks", { prompt: "once" }), /request failed/);
+  assert.equal(calls, 1);
+  assert.equal(ensures, 1);
+
+  calls = 0;
+  ensures = 0;
+  const truncatedClient = new DaemonClient({
+    dataDir: "/tmp/geminiron-bridge-post-truncated",
+    env: {},
+    ensureDaemon: async () => {
+      ensures += 1;
+      return metadata(6666);
+    },
+    fetchImpl: async () => {
+      calls += 1;
+      return {
+        ok: true,
+        status: 200,
+        text: async () => {
+          throw new Error("terminated");
+        },
+        json: async () => ({}),
+      };
+    },
+  });
+  await assert.rejects(truncatedClient.post("/api/tasks", { prompt: "once" }), /interrupted/);
+  assert.equal(calls, 1);
+  assert.equal(ensures, 1);
+});
+
+test("POST retries once after ECONNREFUSED by re-discovering the Daemon", async () => {
+  const urls: string[] = [];
+  let ensures = 0;
+  let calls = 0;
+  const client = new DaemonClient({
+    dataDir: "/tmp/geminiron-bridge-post-refused",
+    env: {},
+    ensureDaemon: async () => {
+      ensures += 1;
+      return ensures === 1 ? metadata(7777, "old-token") : metadata(8888, "new-token");
+    },
+    fetchImpl: async (url, init) => {
+      calls += 1;
+      urls.push(`${url}|${init?.headers?.Authorization}`);
+      if (calls === 1) throw connectionError("ECONNREFUSED");
+      return {
+        ok: true,
+        status: 200,
+        text: async () => JSON.stringify({ ok: true }),
+        json: async () => ({ ok: true }),
+      };
+    },
+  });
+  const result = await client.post("/api/tasks", { prompt: "once" });
+  assert.equal(result.ok, true);
+  assert.equal(calls, 2);
+  assert.equal(ensures, 2);
+  assert.match(urls[0], /127\.0\.0\.1:7777/);
+  assert.match(urls[1], /127\.0\.0\.1:8888/);
+  assert.ok(urls[1].endsWith("Bearer new-token"));
+});
+
+test("direct HTTP dispatch rejects missing or relative cwd", async () => {
+  await withBridge(async ({ base }) => {
+    for (const body of [
+      { prompt: "missing cwd" },
+      { prompt: "relative cwd", cwd: "relative/project" },
+    ]) {
+      const response = await daemonPost(base, "/api/tasks", body);
+      assert.equal(response.status, 400, JSON.stringify(body));
+      assert.match(String((await response.json() as Dict).error), /cwd/);
+    }
+  });
+});
+
+test("direct HTTP dispatch drops traversal and auto conversation ids", async () => {
+  await withBridge(async ({ base, manager }) => {
+    for (const conversationId of ["../etc/passwd", "a/b", "auto"]) {
+      const response = await daemonPost(base, "/api/tasks", {
+        prompt: `dispatch ${conversationId}`,
+        cwd: "/tmp/project",
+        conversation_id: conversationId,
+      });
+      assert.equal(response.status, 201, conversationId);
+      const dispatch = manager.calls
+        .filter((call) => call.method === "dispatchTask")
+        .at(-1)?.args as Dict;
+      assert.equal(dispatch.originConversationId, null, conversationId);
+    }
+  });
+});
+
+test("conversation normalization rejects traversal, slashes, and auto", () => {
+  assert.equal(
+    resolveConversationId(
+      { conversation_id: "../etc/passwd" },
+      "fallback",
+      { ANTIGRAVITY_CONVERSATION_ID: "a/b" },
+    ),
+    "fallback",
+  );
+  assert.equal(
+    resolveConversationId({ conversation_id: "auto", session_id: "safe-session" }, "fallback", {}),
+    "safe-session",
+  );
+  assert.equal(
+    resolveConversationId({}, "fallback", { ANTIGRAVITY_CONVERSATION_ID: "auto" }),
+    "fallback",
+  );
+});
+
+test("MCP dispatch falls through invalid ids to a safe session or fallback", async () => {
+  await withBridge(async ({ client }) => {
+    const withSession = parsed(
+      await client.callTool({
+        name: "dispatch_task",
+        arguments: {
+          prompt: "work",
+          cwd: "/tmp/project",
+          conversation_id: "../etc/passwd",
+          session_id: "safe-session",
+        },
+      }),
+    );
+    assert.equal(withSession.task.conversation_id, "safe-session");
+
+    const withFallback = parsed(
+      await client.callTool({
+        name: "dispatch_task",
+        arguments: { prompt: "work", cwd: "/tmp/project", conversation_id: "auto" },
+      }),
+    );
+    assert.equal(withFallback.task.conversation_id, "mcp-fallback-session");
+
+    const invalidSession = parsed(
+      await client.callTool({
+        name: "dispatch_task",
+        arguments: { prompt: "work", cwd: "/tmp/project", session_id: "a/b" },
+      }),
+    );
+    assert.equal(invalidSession.task.conversation_id, "mcp-fallback-session");
+  });
+});
+
+test("daemon preserves explicit zero loop limits", async () => {
+  await withBridge(async ({ base, manager }) => {
+    const response = await daemonPost(base, "/api/tasks", {
+      prompt: "work",
+      cwd: "/tmp/project",
+      max_consecutive_errors: 0,
+      max_turns: 0,
+    });
+    assert.equal(response.status, 201);
+    const dispatch = manager.calls
+      .filter((call) => call.method === "dispatchTask")
+      .at(-1)?.args as Dict;
+    assert.equal(dispatch.maxConsecutiveErrors, 0);
+    assert.equal(dispatch.maxTurns, 0);
+  });
+});
+
+test("daemon clamps inspect diff and log tails server-side", async () => {
+  await withBridge(async ({ base, manager }) => {
+    const dispatched = await daemonPost(base, "/api/tasks", {
+      prompt: "work",
+      cwd: "/tmp/project",
+    });
+    const task = (await dispatched.json() as Dict).task as Dict;
+    const response = await fetch(
+      `${base}/api/tasks/${task.job_id}/details?include_diff=true&diff_max_lines=99999` +
+        "&include_logs=true&log_tail_lines=9999",
+      { headers: { Authorization: "Bearer bridge-token" } },
+    );
+    assert.equal(response.status, 200);
+    const details = manager.calls
+      .filter((call) => call.method === "getTaskDetails")
+      .at(-1)?.args as Dict;
+    assert.equal(details.options.diffMaxLines, 2000);
+    assert.equal(details.options.logTailLines, 500);
+  });
+});
+
+test("MCP rejects a relative cwd before forwarding", async () => {
+  await withBridge(async ({ client, manager }) => {
+    const before = manager.calls.length;
+    let rejected = false;
+    try {
+      const result = await client.callTool({
+        name: "dispatch_task",
+        arguments: { prompt: "work", cwd: "relative/project" },
+      });
+      rejected = result.isError === true;
+    } catch {
+      rejected = true;
+    }
+    assert.equal(rejected, true);
+    assert.equal(manager.calls.length, before);
+  });
 });

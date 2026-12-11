@@ -399,13 +399,15 @@ export function getTaskDetails(
   options: TaskDetailsOptions = {},
 ): Dict {
   const includeDiff = options.includeDiff ?? options.include_diff ?? false;
-  const diffMaxLines = options.diffMaxLines ?? options.diff_max_lines ?? 250;
+  const requestedDiff = Number(options.diffMaxLines ?? options.diff_max_lines ?? 250);
+  const diffMaxLines = Math.max(1, Math.min(2000, Math.trunc(requestedDiff) || 250));
   const includeLogs = options.includeLogs ?? options.include_logs ?? false;
   const explicitTail = options.logTailLines ?? options.log_tail_lines;
   // Logs are opt-in: either `include_logs: true` or an explicit
   // `log_tail_lines > 0`. Bare `get_task_details(job_id)` stays ~2-4KB.
   const withLogs = includeLogs || (explicitTail !== undefined && Number(explicitTail) > 0);
-  const logTailLines = Math.max(1, Math.trunc(Number(explicitTail ?? (includeLogs ? 60 : 0))) || 60);
+  const requestedTail = Number(explicitTail ?? (includeLogs ? 60 : 0));
+  const logTailLines = Math.max(1, Math.min(500, Math.trunc(requestedTail) || 60));
 
   const meta = host.loadMeta(jobId);
   const lastMsgPath = String(meta.last_msg_path);

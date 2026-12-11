@@ -55,6 +55,7 @@ const REQUIRED_SOURCE_FILES = [
   "README.md",
   "LICENSE",
   "dist/server.mjs",
+  "dist/daemon.mjs",
   "dist/hook-guard.mjs",
   "dist/ui/side-panel.html",
   `dist/${NOTICE_FILE}`,
@@ -67,6 +68,7 @@ const REQUIRED_ARCHIVE_FILES = [
   "LICENSE",
   NOTICE_FILE,
   "dist/server.mjs",
+  "dist/daemon.mjs",
   "dist/hook-guard.mjs",
   "dist/ui/side-panel.html",
 ];

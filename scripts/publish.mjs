@@ -31,6 +31,12 @@ const RUNTIME_ENTRIES = new Set([...RUNTIME_FILES, ...RUNTIME_DIRS]);
 // The notice is generated inside dist/ by the build; publish promotes it to the
 // plugin root so the installed layout mirrors a release archive.
 const NOTICE_FILE = "THIRD_PARTY_LICENSES.txt";
+const REQUIRED_BUNDLES = [
+  "dist/server.mjs",
+  "dist/daemon.mjs",
+  "dist/hook-guard.mjs",
+  "dist/ui/side-panel.html",
+];
 const NOTICE_SOURCE = path.join(REPO_ROOT, "dist", NOTICE_FILE);
 
 const IGNORED_NAMES = new Set([".DS_Store", "node_modules", ".git"]);
@@ -304,6 +310,11 @@ function syncPayload(target) {
   for (const entry of RUNTIME_ENTRIES) {
     if (!fs.existsSync(path.join(REPO_ROOT, entry))) {
       fail(`missing required runtime payload: ${entry}`);
+    }
+  }
+  for (const bundle of REQUIRED_BUNDLES) {
+    if (!fs.existsSync(path.join(REPO_ROOT, bundle))) {
+      fail(`missing required runtime payload: ${bundle}; run npm run build:all first`);
     }
   }
   if (!fs.existsSync(NOTICE_SOURCE)) {
