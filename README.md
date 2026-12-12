@@ -19,7 +19,7 @@ keep control of the work without paying to re-read every file in your most expen
   no opinion about the model behind them. Ask for a specific executor when you want one.
 - **Review what changed.** Every job returns an outcome and a diff, and independent review is
   strongest when the reviewer runs on a different engine than the implementer.
-- **One live cockpit.** The **Agent Flow** side panel keeps the task graph, Brain Orb, and
+- **One live cockpit.** The **GeminIron** side panel keeps the task graph, Brain Orb, and
   **Context & Usage** telemetry visible while work runs.
 
 ## Architecture
@@ -45,7 +45,7 @@ MCP App HTML resources; the side panel is served by the Daemon.
 
 ## Open the cockpit
 
-The Agent Flow cockpit is a plain HTTP + SSE web app served by the Daemon. It
+The GeminIron cockpit is a plain HTTP + SSE web app served by the Daemon. It
 supports two hosting modes with the same UI bundle:
 
 ### Antigravity Sidecar
@@ -204,7 +204,7 @@ npm run publish:local
 - **Get a second opinion** — "Have Claude review what Codex just wrote." The reviewer runs on a
   different engine than the implementer.
 
-GeminIron opens in Antigravity's **Agent Flow** side panel and binds it to the current workspace.
+GeminIron opens in Antigravity's **GeminIron** side panel and binds it to the current workspace.
 
 ## Privacy and security
 

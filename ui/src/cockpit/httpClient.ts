@@ -25,6 +25,7 @@ export interface UiCapabilities {
 export interface SidecarApi {
   fetch: typeof fetch;
   conversationId?: string | null;
+  getWorkspaceUris?: () => Promise<string[]>;
   onWorkspaceChange?: (handler: (uris: string[]) => void) => (() => void) | void;
   agent?: {
     sendMessage?: (message: string, conversationId?: string | null) => unknown;
@@ -38,6 +39,10 @@ export interface SidecarApi {
 declare global {
   interface Window {
     sidecar?: SidecarApi;
+    /** Host-injected search string for SafeContentFrame/blob documents. */
+    __ANTIGRAVITY_SIDECAR_SEARCH__?: string;
+    /** Host-injected bootstrap config with the sidecar UI token. */
+    __ANTIGRAVITY_SIDECAR_CONFIG__?: { token?: string } | null;
   }
 }
 
@@ -101,11 +106,31 @@ export interface HttpDaemonClientOptions {
   eventSourceFactory?: EventSourceFactory;
   /** Base delay for bounded SSE reconnect backoff (tests use a small value). */
   reconnectBaseMs?: number;
+  /** Hard ceiling for one REST request so the UI can never spin forever. */
+  requestTimeoutMs?: number;
+  /** Tiny ceiling for the optional host workspace probe at boot. */
+  workspaceProbeTimeoutMs?: number;
 }
 
 type Json = Record<string, unknown>;
 
 const STATE_PATH = "/api/state/cockpit";
+const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+const DEFAULT_WORKSPACE_PROBE_TIMEOUT_MS = 150;
+
+/** Read `token` from a URL search string without requiring a real `window`. */
+export function sidecarTokenFromSearch(
+  search: string | null | undefined,
+): string {
+  const raw = typeof search === "string" ? search.trim() : "";
+  if (!raw) return "";
+  const normalized = raw.startsWith("?") ? raw : `?${raw}`;
+  try {
+    return new URLSearchParams(normalized).get("token") ?? "";
+  } catch {
+    return "";
+  }
+}
 
 function asSidecar(): SidecarApi | null {
   if (typeof window === "undefined") return null;
@@ -176,6 +201,8 @@ export class HttpDaemonClient implements TelemetrySource {
   private readonly fetchImpl: typeof fetch;
   private readonly eventSourceFactory: EventSourceFactory | null;
   private readonly reconnectBaseMs: number;
+  private readonly requestTimeoutMs: number;
+  private readonly workspaceProbeTimeoutMs: number;
   private workspaceUnsubscribe: (() => void) | null = null;
   private workspaceHandlers = new Set<(projectRoot: string) => void>();
   private readonly activeStreams = new Set<EventStream>();
@@ -193,6 +220,11 @@ export class HttpDaemonClient implements TelemetrySource {
         ? (url: string) => new EventSource(url)
         : null);
     this.reconnectBaseMs = Math.max(1, options.reconnectBaseMs ?? 1_000);
+    this.requestTimeoutMs = Math.max(1, options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
+    this.workspaceProbeTimeoutMs = Math.max(
+      1,
+      options.workspaceProbeTimeoutMs ?? DEFAULT_WORKSPACE_PROBE_TIMEOUT_MS,
+    );
     this.capabilities = {
       serverTools: true,
       // The instruction action always has a fallback: copy the prompt.
@@ -219,7 +251,14 @@ export class HttpDaemonClient implements TelemetrySource {
     return this.workspaceRoot;
   }
 
-  /** Establish the HttpOnly session cookie before opening the SSE stream. */
+  /**
+   * Establish the HttpOnly session cookie before opening the SSE stream.
+   *
+   * This deliberately never awaits `getWorkspaceUris()`: Antigravity's host
+   * only settles that promise after a `workspace-change` push, which may never
+   * arrive on a repeated aux-pane toggle. The workspace probe is bounded and
+   * runs in the background so first paint is never held hostage.
+   */
   async connect(): Promise<void> {
     const response = await this.request("/api/auth/session", {
       method: "POST",
@@ -232,28 +271,68 @@ export class HttpDaemonClient implements TelemetrySource {
     this.ready = true;
   }
 
+  /**
+   * Ask the host for its workspace URIs without blocking the panel.
+   *
+   * `getWorkspaceUris()` awaits the host's first `workspace-change` message
+   * with no timeout of its own, so a missing push would hang forever. Race it
+   * with a tiny ceiling and fall back to the non-blocking listener below.
+   */
+  async refreshWorkspaceFromHost(): Promise<void> {
+    const probe = this.sidecar?.getWorkspaceUris;
+    if (typeof probe !== "function") return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const bounded = new Promise<string[]>((resolve) => {
+      timer = setTimeout(() => resolve([]), this.workspaceProbeTimeoutMs);
+    });
+    try {
+      const pending = Promise.resolve()
+        .then(() => probe.call(this.sidecar))
+        .catch(() => [] as string[]);
+      this.applyWorkspaceUris(await Promise.race([pending, bounded]));
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
+  private applyWorkspaceUris(uris: unknown): void {
+    const roots = (Array.isArray(uris) ? uris : [])
+      .map((uri) => fileUriToPath(String(uri)))
+      .filter((root): root is string => Boolean(root));
+    const nextRoot = roots[0] ?? "";
+    const changed = nextRoot !== this.workspaceRoot;
+    if (nextRoot) this.workspaceRoot = nextRoot;
+    // The host owns the active conversation: re-read it after a workspace
+    // switch instead of interpreting URIs as conversation ids.
+    const live = this.sidecar?.conversationId;
+    if (typeof live === "string" && live.trim()) {
+      this.conversation = live.trim();
+    }
+    if (!changed) return;
+    for (const callback of [...this.workspaceHandlers]) {
+      try {
+        callback(this.workspaceRoot);
+      } catch {
+        // One listener must not break the others.
+      }
+    }
+  }
+
+  private sidecarQueryToken(): string {
+    if (!this.sidecar || typeof window === "undefined") return "";
+    const injected = window.__ANTIGRAVITY_SIDECAR_CONFIG__?.token;
+    if (typeof injected === "string" && injected.trim()) return injected.trim();
+    return sidecarTokenFromSearch(
+      window.__ANTIGRAVITY_SIDECAR_SEARCH__ ?? window.location?.search ?? "",
+    );
+  }
+
   onWorkspaceChange(handler: (projectRoot: string) => void): void {
     this.workspaceHandlers.add(handler);
     if (this.workspaceUnsubscribe || !this.sidecar?.onWorkspaceChange) return;
     try {
       const unsubscribe = this.sidecar.onWorkspaceChange((uris) => {
-        const roots = (Array.isArray(uris) ? uris : [])
-          .map((uri) => fileUriToPath(uri))
-          .filter((root): root is string => Boolean(root));
-        if (roots.length > 0) this.workspaceRoot = roots[0];
-        // The host owns the active conversation: re-read it after a workspace
-        // switch instead of interpreting URIs as conversation ids.
-        const live = this.sidecar?.conversationId;
-        if (typeof live === "string" && live.trim()) {
-          this.conversation = live.trim();
-        }
-        for (const callback of [...this.workspaceHandlers]) {
-          try {
-            callback(this.workspaceRoot);
-          } catch {
-            // One listener must not break the others.
-          }
-        }
+        this.applyWorkspaceUris(uris);
       });
       if (typeof unsubscribe === "function") this.workspaceUnsubscribe = unsubscribe;
     } catch {
@@ -288,8 +367,49 @@ export class HttpDaemonClient implements TelemetrySource {
       if (!hasContentType) headers["Content-Type"] = "application/json";
       next = { ...init, headers };
     }
-    if (this.sidecar) return this.sidecar.fetch(path, next) as Promise<Response>;
-    return this.fetchImpl(path, { credentials: "same-origin", ...next });
+
+    // Bound every request. A host bridge that never settles (or a daemon that
+    // stops answering) must reject and let the caller leave its loading state.
+    const controller = new AbortController();
+    let detach: (() => void) | null = null;
+    const external = init.signal;
+    if (external) {
+      if (external.aborted) {
+        controller.abort();
+      } else {
+        const onAbort = (): void => controller.abort();
+        external.addEventListener("abort", onAbort, { once: true });
+        detach = () => external.removeEventListener("abort", onAbort);
+      }
+    }
+    next = { ...next, signal: controller.signal };
+
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    const timeout = new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+        reject(new Error(`request timed out after ${this.requestTimeoutMs}ms`));
+      }, this.requestTimeoutMs);
+    });
+    const run = Promise.resolve().then(() =>
+      this.sidecar
+        ? (this.sidecar.fetch(path, next) as Promise<Response>)
+        : this.fetchImpl(path, { credentials: "same-origin", ...next }),
+    );
+
+    return Promise.race([run, timeout])
+      .catch((error: unknown) => {
+        if (timedOut) {
+          throw new Error(`request timed out after ${this.requestTimeoutMs}ms`);
+        }
+        throw error;
+      })
+      .finally(() => {
+        if (timer !== undefined) clearTimeout(timer);
+        detach?.();
+      });
   }
 
   async json<T = Json>(path: string, init: RequestInit = {}): Promise<T> {
@@ -381,6 +501,10 @@ export class HttpDaemonClient implements TelemetrySource {
         `/api/events${queryString({
           conversation_id: filter.conversationId,
           project_root: filter.projectRoot,
+          // EventSource cannot attach X-Sidecar-Token. If the sidecar iframe
+          // partitions/blocks cookies (SafeContentFrame/blob:), the query token
+          // is the last auth path that still works.
+          token: this.mode === "sidecar" ? this.sidecarQueryToken() : "",
         })}`,
       );
       source = next;

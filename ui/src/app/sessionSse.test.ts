@@ -50,11 +50,91 @@ test("hidden pauses the SSE stream and visible resumes it with the active scope"
     assert.equal(first.closed, true);
     assert.equal(session.activeEventStreamKey(), null);
 
+    // Rapid hidden -> visible -> hidden -> visible toggles must always open a
+    // fresh scoped stream and close the previous one, never wedge the panel.
+    for (let toggle = 0; toggle < 4; toggle += 1) {
+      session.resumeEventStream();
+      assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
+      const opened = FakeEventSource.instances.at(-1);
+      assert.ok(opened);
+      assert.equal(opened.closed, false);
+      session.pauseEventStream();
+      assert.equal(opened.closed, true);
+      assert.equal(session.activeEventStreamKey(), null);
+    }
     session.resumeEventStream();
-    assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
-    assert.equal(FakeEventSource.instances.length, 2);
-    assert.equal(FakeEventSource.instances[1]?.closed, false);
+    assert.equal(FakeEventSource.instances.at(-1)?.closed, false);
     session.pauseEventStream();
+  } finally {
+    (globalThis as { EventSource?: unknown }).EventSource = originalEventSource;
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("a failed cockpit read exits loading with a retry action and recovers", async () => {
+  const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource;
+  const originalFetch = globalThis.fetch;
+  (globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
+  globalThis.fetch = (async () => ({
+    ok: true,
+    status: 200,
+    json: async () => ({ ok: true }),
+    text: async () => "",
+  })) as unknown as typeof fetch;
+  try {
+    const { installMiniDom, MiniElement } = await import("../../../tests/helpers/miniDom");
+    const dom = installMiniDom();
+    // The real panel relies on inline `style` and event listeners on document;
+    // add just those browser primitives to the minimal shim.
+    (MiniElement.prototype as unknown as { style: Record<string, string> }).style = {};
+    const documentShim = dom.document as unknown as {
+      addEventListener: () => void;
+      removeEventListener: () => void;
+    };
+    documentShim.addEventListener = () => undefined;
+    documentShim.removeEventListener = () => undefined;
+    const app = dom.document.createElement("div");
+    app.setAttribute("id", "app");
+    dom.document.body.append(app);
+
+    const session = await import("./session");
+    const { state } = await import("./state");
+    const { client } = await import("./shell");
+    const { SidePanel } = await import("../sidePanel");
+    state.connected = true;
+    state.autoRefresh = false;
+    state.surface = "side_panel";
+    state.activeConversationId = "conv-a";
+    state.sessionProjectRoot = "/work/a";
+    state.cockpitState = null;
+    state.toolError = "";
+
+    const originalState = client.state;
+    client.state = async () => {
+      throw new Error("daemon is unreachable");
+    };
+    await session.refreshTelemetryAndDashboard();
+    assert.match(state.toolError, /daemon is unreachable/);
+    assert.equal(state.cockpitState, null);
+
+    const panel = new SidePanel(app as unknown as HTMLElement);
+    panel.update(session.sidePanelView());
+    const loading = app.querySelector("[data-side-loading]");
+    assert.equal(loading?.hidden, true, "a failed boot must hide the spinner");
+    const retry = app.querySelector("[data-side-retry]");
+    assert.ok(retry, "the error banner exposes an actionable Retry button");
+
+    client.state = async () => ({
+      ok: true,
+      session: { conversation_id: "conv-a", title: "Recovered" },
+      context: { conversation_id: "conv-a" },
+      nodes: [],
+    });
+    await session.refreshTelemetryAndDashboard();
+    assert.equal(state.toolError, "");
+    assert.ok(state.cockpitState, "a successful retry commits a cockpit snapshot");
+    client.state = originalState;
+    panel.dispose();
   } finally {
     (globalThis as { EventSource?: unknown }).EventSource = originalEventSource;
     globalThis.fetch = originalFetch;

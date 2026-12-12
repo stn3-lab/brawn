@@ -111,12 +111,15 @@ const htmlHead = `<!doctype html>
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
   <title>GeminIron</title>
+  <!-- Execute the host bridge before the app bundle, exactly like Antigravity's
+       built-in swarm_board/index.html. Sidecar fetch calls and the initial
+       ?token= read depend on window.sidecar existing. -->
+  <script src="/preload.js"></script>
   <style>`;
 const htmlTail = `</style>
 </head>
 <body>
   <div id="app" class="app"></div>
-  <script src="/preload.js"></script>
   <script>`;
 
 const html = `${htmlHead}${inlineSafe(minifiedStyles)}${htmlTail}${inlineSafe(javascript)}</script>

@@ -2,22 +2,24 @@
  * Live tab titles for the Antigravity aux pane.
  *
  * The running/error badges mirror the Daemon state, so a collapsed pane still
- * tells the user whether work is in flight or needs attention.
+ * tells the user whether work is in flight or needs attention. The product
+ * brand leads every title; the session title is secondary context.
  */
 
-export const RUNNING_TITLE_PREFIX = "⚡ ";
-export const ERROR_TITLE_PREFIX = "🔴 ";
-export const DEFAULT_TAB_TITLE = "Agent Flow";
+export const DEFAULT_TAB_TITLE = "GeminIron";
 
 function base(title: string | null | undefined): string {
   const trimmed = typeof title === "string" ? title.trim() : "";
-  return trimmed || DEFAULT_TAB_TITLE;
+  if (!trimmed || trimmed === DEFAULT_TAB_TITLE) return DEFAULT_TAB_TITLE;
+  return `${DEFAULT_TAB_TITLE} · ${trimmed}`;
 }
 
 export function runningTabTitle(running: number, title?: string | null): string {
-  return running > 0 ? `${RUNNING_TITLE_PREFIX}${base(title)}` : base(title);
+  const label = base(title);
+  return running > 0 ? `${label} (${running} running)` : label;
 }
 
 export function errorTabTitle(failed: number, title?: string | null): string {
-  return failed > 0 ? `${ERROR_TITLE_PREFIX}${base(title)}` : base(title);
+  const label = base(title);
+  return failed > 0 ? `${label} (${failed} failed)` : label;
 }

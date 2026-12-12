@@ -199,7 +199,7 @@ test("Antigravity sidecar manifest launches the daemon root UI", () => {
   assert.equal(manifest.command, "node");
   assert.deepEqual(manifest.args, ["../../dist/daemon.mjs"]);
   assert.equal(manifest.restart_policy, "always");
-  assert.equal(manifest.display_name, "Agent Flow");
+  assert.equal(manifest.display_name, "GeminIron");
   assert.equal(manifest.has_web_ui, true);
   assert.equal(manifest.agent_permissions.allows_user_interactions, false);
   assert.equal(manifest.ui_config.views[0].path, "/");
@@ -207,7 +207,7 @@ test("Antigravity sidecar manifest launches the daemon root UI", () => {
     manifest.ui_config.views[0].entrypoint,
     "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
   );
-  assert.equal(manifest.ui_config.views[0].title, "Agent Flow");
+  assert.equal(manifest.ui_config.views[0].title, "GeminIron");
 });
 
 test("plugin manifest", () => {

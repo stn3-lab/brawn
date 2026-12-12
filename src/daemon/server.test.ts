@@ -844,6 +844,62 @@ test("sidecar mode serves Antigravity's preload bundle", async () => {
   }
 });
 
+test("sidecar mode serves /?token=... as 200 with a cookie and never redirects", async () => {
+  const sidecarToken = "sidecar-ui-secret";
+  const sidecar = createDaemonServer({
+    manager: fixture.manager,
+    monitor: fixture.monitor,
+    adapter: fixture.adapter,
+    mode: "sidecar",
+    token: "sidecar-daemon-secret",
+    sidecarToken,
+    version: "0.3.0",
+    uiDir: fixture.uiDir,
+    cockpitStateBuilder: () => ({
+      priority_state: "calm",
+      dashboard: { summary: { total: 0, running: 0 } },
+    }),
+  });
+  const bound = await sidecar.start(0);
+  try {
+    const url = `${bound.url}/?token=${sidecarToken}&conversationId=c-1`;
+    const page = await fetch(url, { redirect: "manual" });
+    assert.equal(page.status, 200, "sidecar boot must not 302-strip the token");
+    assert.equal(page.headers.get("location"), null);
+    assert.match(
+      page.headers.get("set-cookie") ?? "",
+      /geminiron_session=sidecar-ui-secret; HttpOnly; SameSite=Strict; Path=\//,
+    );
+    assert.match(await page.text(), /GeminIron/);
+
+    // The cookie attached to the 200 document authenticates the SSE stream.
+    const state = await fetch(`${bound.url}/api/state/cockpit`, {
+      headers: { Cookie: `geminiron_session=${sidecarToken}` },
+    });
+    assert.equal(state.status, 200);
+    assert.equal(((await json(state)) as Dict).ok, true);
+
+    // An X-Sidecar-Token request from a SafeContentFrame (Origin: null) must
+    // never be rejected by the cookie-mutation CSRF guard.
+    const session = await fetch(`${bound.url}/api/auth/session`, {
+      method: "POST",
+      headers: {
+        "X-Sidecar-Token": sidecarToken,
+        "Content-Type": "text/plain",
+        Origin: "null",
+      },
+      body: "{}",
+    });
+    assert.equal(session.status, 200);
+    assert.match(
+      session.headers.get("set-cookie") ?? "",
+      /geminiron_session=sidecar-ui-secret/,
+    );
+  } finally {
+    await sidecar.stop();
+  }
+});
+
 test("handoff mode proxies protected API calls with the existing daemon token", async () => {
   const seen: Array<{ url: string; authorization: string }> = [];
   const upstream = http.createServer((req, res) => {

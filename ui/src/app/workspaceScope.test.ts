@@ -1,6 +1,8 @@
 import { afterEach, test } from "vitest";
 import assert from "node:assert/strict";
 
+import { HttpDaemonClient } from "../cockpit/httpClient";
+
 type SessionModule = typeof import("./session");
 type StateModule = typeof import("./state");
 let session: SessionModule | null = null;
@@ -32,4 +34,35 @@ test("a host workspace switch reconciles the active project even after a session
   assert.equal(state.activeProject.projectName, "b");
   assert.equal(state.sessionGeneration, generation + 1);
   assert.equal(state.cockpitState, null, "stale scoped state must be dropped");
+});
+
+test("a never-settling host workspace probe cannot block a live workspace switch", async () => {
+  const bridge: { emit: ((uris: string[]) => void) | null } = { emit: null };
+  const client = new HttpDaemonClient({
+    sidecar: {
+      fetch: (async () =>
+        new Response(JSON.stringify({ ok: true }), { status: 200 })) as typeof fetch,
+      // Antigravity only resolves this after a workspace-change push.
+      getWorkspaceUris: () => new Promise<string[]>(() => undefined),
+      onWorkspaceChange: (handler) => {
+        bridge.emit = handler;
+        return () => {
+          bridge.emit = null;
+        };
+      },
+    },
+    workspaceProbeTimeoutMs: 10,
+  });
+  await client.connect();
+  const roots: string[] = [];
+  client.onWorkspaceChange((root) => roots.push(root));
+
+  // A host push still lands immediately while the probe promise is pending.
+  bridge.emit?.(["file:///work/one"]);
+  assert.equal(client.projectRoot, "/work/one");
+  assert.deepEqual(roots, ["/work/one"]);
+
+  const started = Date.now();
+  await client.refreshWorkspaceFromHost();
+  assert.ok(Date.now() - started < 500, "the probe must be bounded");
 });

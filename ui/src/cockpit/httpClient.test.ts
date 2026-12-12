@@ -1,7 +1,7 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 
-import { fileUriToPath, HttpDaemonClient } from "./httpClient";
+import { fileUriToPath, HttpDaemonClient, sidecarTokenFromSearch } from "./httpClient";
 
 interface Call {
   path: string;
@@ -238,5 +238,65 @@ test("standalone host-only actions degrade without throwing", async () => {
   const result = await client.sendInstruction("continue");
   assert.deepEqual(result, { delivered: false, copied: false });
   assert.equal(await client.toggleAuxPane({ tabType: "fileView" }), false);
-  await client.setTabTitle("Agent Flow");
+  await client.setTabTitle("GeminIron");
+});
+
+test("connect never waits for a host getWorkspaceUris that never settles", async () => {
+  let fetchCalls = 0;
+  const client = new HttpDaemonClient({
+    sidecar: {
+      fetch: (async () => {
+        fetchCalls += 1;
+        return response({ ok: true });
+      }) as typeof fetch,
+      getWorkspaceUris: () => new Promise<string[]>(() => undefined),
+    },
+    workspaceProbeTimeoutMs: 10,
+  });
+  const started = Date.now();
+  await client.connect();
+  assert.equal(fetchCalls, 1);
+  assert.ok(Date.now() - started < 500, "boot must not await the host workspace probe");
+
+  const probeStarted = Date.now();
+  await client.refreshWorkspaceFromHost();
+  assert.ok(Date.now() - probeStarted < 500, "the workspace probe itself is bounded");
+  assert.equal(client.projectRoot, "");
+});
+
+test("a hung REST request rejects at the configured timeout", async () => {
+  const client = new HttpDaemonClient({
+    sidecar: null,
+    fetchImpl: (() => new Promise<Response>(() => undefined)) as typeof fetch,
+    requestTimeoutMs: 25,
+  });
+  await assert.rejects(() => client.connect(), /request timed out after 25ms/);
+});
+
+test("sidecar EventSource carries the ?token= fallback when cookies are blocked", async () => {
+  FakeEventSource.instances = [];
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    location: { search: "?token=side-token&conversationId=c-1" },
+  };
+  try {
+    const client = new HttpDaemonClient({
+      sidecar: {
+        fetch: (async () => response({ ok: true })) as typeof fetch,
+      },
+      eventSourceFactory: (url) => new FakeEventSource(url) as unknown as EventSource,
+    });
+    const stream = client.subscribeEvents({ conversationId: "conv-a" }, {
+      onEvent: () => undefined,
+    });
+    const source = FakeEventSource.instances[0];
+    assert.ok(source.url.includes("token=side-token"));
+    assert.ok(source.url.includes("conversation_id=conv-a"));
+    stream.close();
+  } finally {
+    (globalThis as { window?: unknown }).window = originalWindow;
+  }
+  assert.equal(sidecarTokenFromSearch("?token=abc&x=1"), "abc");
+  assert.equal(sidecarTokenFromSearch("token=def"), "def");
+  assert.equal(sidecarTokenFromSearch(""), "");
 });

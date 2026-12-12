@@ -11,6 +11,7 @@ import {
   REALTIME_DEBOUNCE_MS,
   asRecord,
   client,
+  describeError,
   first,
   requestFullRender,
   requestRefresh,
@@ -36,6 +37,7 @@ import {
   conversationRequestId,
   isSessionRequestCurrent,
 } from "../cockpit/sessionState";
+import { t } from "../i18n";
 import type { SessionRequestToken } from "../cockpit/sessionState";
 import { HttpCockpitAdapter } from "../cockpit/httpAdapter";
 import { errorTabTitle, runningTabTitle } from "../cockpit/tabTitle";
@@ -105,6 +107,8 @@ export function applyCockpitSession(
   if (token && !isSessionRequestCurrent(token, currentSessionSelection())) {
     return false;
   }
+  // Any committed snapshot proves the transport recovered.
+  state.toolError = "";
   const transition = applySessionResponseWithTransient(
     {
       activeConversationId: state.activeConversationId,
@@ -236,6 +240,9 @@ export function sidePanelView(): SidePanelView {
       state.sidePanelTab = tab;
     },
     telemetry: client,
+    onRetry: () => {
+      void retryPanel();
+    },
   };
 }
 
@@ -278,19 +285,26 @@ export const cockpitFetcher = createFetchCoordinator<CockpitState>({
   current: () => state.cockpitState,
   run: async (context) => {
     const token = captureSessionRequest(currentSessionSelection());
-    const payload = await client.state(cockpitRequestArgs(token));
-    if (context.superseded() || !isSessionRequestCurrent(token, currentSessionSelection())) {
+    try {
+      const payload = await client.state(cockpitRequestArgs(token));
+      if (context.superseded() || !isSessionRequestCurrent(token, currentSessionSelection())) {
+        return state.cockpitState;
+      }
+      state.toolError = "";
+      const dashboard = asRecord(payload.dashboard);
+      if (Object.keys(dashboard).length > 0) commitDashboard(dashboard, true);
+      const raw = asRecord(first(payload.cockpit_state, payload.cockpit, payload.state, payload));
+      if (Object.keys(raw).length === 0) return state.cockpitState;
+      const normalized = normalizeCockpitState(
+        state.dashboard ? { ...raw, dashboard: state.dashboard } : raw,
+      );
+      applyCockpitSession(normalized, token);
       return state.cockpitState;
+    } catch (error) {
+      // Surface a retryable error instead of leaving the panel spinning.
+      state.toolError = t("main.hostConnectFailed", { error: describeError(error) });
+      throw error;
     }
-    const dashboard = asRecord(payload.dashboard);
-    if (Object.keys(dashboard).length > 0) commitDashboard(dashboard, true);
-    const raw = asRecord(first(payload.cockpit_state, payload.cockpit, payload.state, payload));
-    if (Object.keys(raw).length === 0) return state.cockpitState;
-    const normalized = normalizeCockpitState(
-      state.dashboard ? { ...raw, dashboard: state.dashboard } : raw,
-    );
-    applyCockpitSession(normalized, token);
-    return state.cockpitState;
   },
 });
 
@@ -303,10 +317,37 @@ export async function fetchCockpitState(
 }
 
 export async function refreshTelemetryAndDashboard(): Promise<void> {
-  await fetchCockpitState({ force: true });
+  try {
+    await fetchCockpitState({ force: true });
+  } catch {
+    // `cockpitFetcher` already recorded the actionable error; refresh anyway so
+    // the banner/Retry button paints over the spinner.
+  } finally {
+    requestRefresh();
+    schedulePolling();
+    scheduleCockpitPolling();
+  }
+}
+
+/**
+ * Retry from the panel's error banner. Re-attempts the cookie bootstrap (the
+ * sidecar header path still works if it fails) and always re-runs one state
+ * read so the loading state is resolved in either direction.
+ */
+export async function retryPanel(): Promise<void> {
+  state.toolError = "";
+  requestFullRender();
+  try {
+    await client.connect();
+  } catch (error) {
+    state.toolError = t("main.hostConnectFailed", { error: describeError(error) });
+  }
+  state.connected = true;
+  state.hostCapabilities = client.capabilities;
+  void client.refreshWorkspaceFromHost();
+  await refreshTelemetryAndDashboard();
+  subscribeEventStream();
   requestRefresh();
-  schedulePolling();
-  scheduleCockpitPolling();
 }
 
 export function scheduleCockpitPolling(): void {
@@ -323,7 +364,9 @@ export function scheduleRealtimeRefresh(): void {
   if (realtimeTimer !== undefined) return;
   realtimeTimer = window.setTimeout(() => {
     realtimeTimer = undefined;
-    void fetchCockpitState({ force: true }).then(() => requestRefresh());
+    void fetchCockpitState({ force: true })
+      .then(() => requestRefresh())
+      .catch(() => requestRefresh());
   }, REALTIME_DEBOUNCE_MS);
 }
 
@@ -369,8 +412,13 @@ export function subscribeEventStream(): void {
 
 export async function cockpitPollTick(): Promise<void> {
   if (!state.autoRefresh || document.hidden) return;
-  const next = await fetchCockpitState({ force: true });
-  if (next) requestRefresh();
+  try {
+    const next = await fetchCockpitState({ force: true });
+    if (next) requestRefresh();
+  } catch {
+    // The fetcher records the error; never leave an unhandled rejection.
+    requestRefresh();
+  }
 }
 
 let cockpitVisibilityInstalled = false;
@@ -388,6 +436,8 @@ export function installCockpitVisibilityRefresh(): void {
     schedulePolling();
     scheduleCockpitPolling();
     resumeEventStream();
-    if (state.connected) void refreshTelemetryAndDashboard();
+    if (state.connected) {
+      void refreshTelemetryAndDashboard().catch(() => requestRefresh());
+    }
   });
 }

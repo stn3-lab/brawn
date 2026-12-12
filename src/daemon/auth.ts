@@ -3,6 +3,8 @@
 import * as crypto from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
+import type { DaemonMode } from "./types";
+
 export const SESSION_COOKIE_NAME = "geminiron_session";
 export const SESSION_COOKIE_HEADER = `${SESSION_COOKIE_NAME}=`;
 export const DAEMON_TOKEN_HEADER = "x-geminiron-token";
@@ -223,26 +225,41 @@ export function tokenStrippedLocation(url: URL): string {
   return query ? `${url.pathname}?${query}` : url.pathname;
 }
 
+export type BrowserSessionBootstrap = "none" | "redirected" | "cookie";
+
 /**
  * Upgrade a browser `?token=` visit into an HttpOnly session cookie.
- * Returns true when the response was already written.
+ *
+ * Standalone browser tabs are redirected to the token-free URL. A Sidecar
+ * iframe must never be redirected: Antigravity's `preload.js` reads the token
+ * from `window.location.search` and `secureFetch` needs it for
+ * `X-Sidecar-Token`. Redirecting strips the query string and leaves the panel
+ * permanently unauthenticated. In Sidecar mode we therefore keep the URL
+ * intact, attach the cookie to the `200` document response, and let the static
+ * route serve the HTML.
  */
 export function handleBrowserSessionBootstrap(
   req: IncomingMessage,
   res: ServerResponse,
   url: URL,
   options: DaemonAuthOptions,
-): boolean {
-  if (req.method !== "GET" || url.pathname !== "/") return false;
+  mode: DaemonMode = "standalone",
+): BrowserSessionBootstrap {
+  if (req.method !== "GET" || url.pathname !== "/") return "none";
   const candidate = url.searchParams.get("token");
-  if (!candidate) return false;
+  if (!candidate) return "none";
   const valid =
     tokenMatches(candidate, options.token) ||
     tokenMatches(candidate, options.sidecarToken);
-  if (!valid) return false;
+  if (!valid) return "none";
   res.setHeader("Set-Cookie", sessionCookie(candidate));
+  // A sidecar token must survive in the visible URL. The same applies when a
+  // standalone daemon is handed a sidecar UI token (mixed-mode debugging).
+  if (mode === "sidecar" || tokenMatches(candidate, options.sidecarToken)) {
+    return "cookie";
+  }
   res.setHeader("Location", tokenStrippedLocation(url));
   res.statusCode = 302;
   res.end();
-  return true;
+  return "redirected";
 }

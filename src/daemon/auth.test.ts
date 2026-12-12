@@ -154,8 +154,9 @@ test("browser token bootstrap sets an HttpOnly cookie and preserves other params
     res,
     url,
     AUTH,
+    "standalone",
   );
-  assert.equal(handled, true);
+  assert.equal(handled, "redirected");
   assert.equal(captured.statusCode, 302);
   assert.equal(
     captured.headers["set-cookie"],
@@ -178,7 +179,7 @@ test("browser bootstrap ignores invalid tokens and non-bootstrap routes", () => 
       new URL("http://127.0.0.1/?token=wrong"),
       AUTH,
     ),
-    false,
+    "none",
   );
   assert.equal(invalid.captured.ended, false);
 
@@ -190,7 +191,7 @@ test("browser bootstrap ignores invalid tokens and non-bootstrap routes", () => 
       new URL("http://127.0.0.1/"),
       AUTH,
     ),
-    false,
+    "none",
   );
 
   const post = response();
@@ -201,26 +202,29 @@ test("browser bootstrap ignores invalid tokens and non-bootstrap routes", () => 
       new URL("http://127.0.0.1/?token=daemon-token"),
       AUTH,
     ),
-    false,
+    "none",
   );
 });
 
-test("sidecar token bootstrap upgrades the sidecar UI token too", () => {
+test("sidecar bootstrap never redirects and keeps the token in the URL", () => {
   const { res, captured } = response();
   assert.equal(
     handleBrowserSessionBootstrap(
-      request({}, "/?token=sidecar-token", "GET"),
+      request({}, "/?token=sidecar-token&conversationId=c-1", "GET"),
       res,
-      new URL("http://127.0.0.1/?token=sidecar-token"),
+      new URL("http://127.0.0.1/?token=sidecar-token&conversationId=c-1"),
       AUTH,
+      "sidecar",
     ),
-    true,
+    "cookie",
   );
+  assert.equal(captured.statusCode, 200, "the HTML response stays 200");
+  assert.equal(captured.ended, false, "the static route must serve the document");
   assert.equal(
     captured.headers["set-cookie"],
     "geminiron_session=sidecar-token; HttpOnly; SameSite=Strict; Path=/",
   );
-  assert.equal(captured.headers.location, "/");
+  assert.equal(captured.headers.location, undefined);
   assert.equal(
     isAuthorizedRequest(
       request({ cookie: "geminiron_session=sidecar-token" }),
@@ -229,6 +233,21 @@ test("sidecar token bootstrap upgrades the sidecar UI token too", () => {
     ),
     true,
   );
+  // A sidecar token handed to a standalone daemon is still not stripped: it is
+  // the UI token the iframe's preload must keep reading.
+  const mixed = response();
+  assert.equal(
+    handleBrowserSessionBootstrap(
+      request({}, "/?token=sidecar-token", "GET"),
+      mixed.res,
+      new URL("http://127.0.0.1/?token=sidecar-token"),
+      AUTH,
+      "standalone",
+    ),
+    "cookie",
+  );
+  assert.equal(mixed.captured.statusCode, 200);
+  assert.equal(mixed.captured.headers.location, undefined);
 });
 
 function cookieRequest(

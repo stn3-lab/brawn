@@ -922,7 +922,14 @@ export async function handleDaemonRequest(
     return;
   }
   if (pathname === "/" || pathname.startsWith("/assets/")) {
-    if (handleBrowserSessionBootstrap(req, res, url, auth)) return;
+    const bootstrap = handleBrowserSessionBootstrap(
+      req,
+      res,
+      url,
+      auth,
+      deps.mode,
+    );
+    if (bootstrap === "redirected") return;
     if (serveStaticUi({ deps, req, res, url }, pathname)) return;
   }
   if (pathname === "/favicon.ico") {

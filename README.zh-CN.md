@@ -17,7 +17,7 @@ GeminIron 是一个 Antigravity 插件，把读代码、改代码和跑测试交
 - **复用你信任的 CLI。** GeminIron 按 `dsh` → `claude` → `codex` 的顺序自动探测，不限定底层模型；
   需要时也可以明确指定执行器。
 - **看清改了什么。** 每个任务都返回结果摘要和 diff；让实现者和审查者使用不同引擎，独立审查最有价值。
-- **一个实时驾驶舱。** **Agent Flow** 侧边栏展示任务图、Brain Orb 和 **Context & Usage** 遥测，
+- **一个实时驾驶舱。** **GeminIron** 侧边栏展示任务图、Brain Orb 和 **Context & Usage** 遥测，
   任务运行期间始终可见。
 
 ## 架构
@@ -42,7 +42,7 @@ Daemon、携带 Bearer token，并把调用转发过去。重启桥进程不会�
 
 ## 打开驾驶舱
 
-Agent Flow 驾驶舱是由 Daemon 提供的普通 HTTP + SSE Web 应用，同一份 UI 支持两种宿主方式：
+GeminIron 驾驶舱是由 Daemon 提供的普通 HTTP + SSE Web 应用，同一份 UI 支持两种宿主方式：
 
 ### Antigravity Sidecar
 
@@ -193,7 +193,7 @@ npm run publish:local
 - **理解代码库** —— “动任何代码之前，先梳理认证逻辑在哪里。” 一个只读探索任务会返回路径、约束和风险。
 - **获得第二意见** —— “让 Claude 审查 Codex 刚写的东西。” 审查者与实现者使用不同引擎。
 
-GeminIron 在 Antigravity 的 **Agent Flow** 侧边栏中打开，并绑定到当前工作区。
+GeminIron 在 Antigravity 的 **GeminIron** 侧边栏中打开，并绑定到当前工作区。
 
 ## 隐私与安全
 

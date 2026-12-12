@@ -2,19 +2,19 @@
   "command": "node",
   "args": ["../../dist/daemon.mjs"],
   "restart_policy": "always",
-  "display_name": "Agent Flow",
+  "display_name": "GeminIron",
   "description": "Live single-instance task orchestration cockpit, worktree review, and context telemetry for GeminIron.",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": false
   },
   "ui_config": {
-    "display_name": "Agent Flow",
+    "display_name": "GeminIron",
     "views": [
       {
         "path": "/",
         "entrypoint": "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
-        "title": "Agent Flow"
+        "title": "GeminIron"
       }
     ]
   }

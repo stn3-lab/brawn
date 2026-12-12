@@ -1,5 +1,5 @@
 /* ============================================================
-   Agent Flow · inline conversation card
+   GeminIron · inline conversation card
    Thinking-orb pills, vertical Bezier flow, zero outer chrome.
    ============================================================ */
 
@@ -236,6 +236,21 @@ button:focus-visible,
 .canvas-banner.danger {
   border-color: rgba(239, 68, 68, 0.34);
   color: #fca5a5;
+}
+
+.canvas-retry {
+  margin-left: 8px;
+  padding: 2px 9px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.canvas-retry:hover {
+  background: color-mix(in srgb, currentColor 14%, transparent);
 }
 
 .canvas-banner.success {

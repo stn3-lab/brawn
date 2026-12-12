@@ -39,7 +39,7 @@ reviewed by `codex`).
 
 Every dispatch carries `conversation_id` (AGY's own id from `<user_information>`), a human-readable
 `task_title` in the user's language plus `batch_id`, `phase`, `depends_on`, and `assignment_reason`.
-Open the **Agent Flow** side panel from Antigravity so the user can follow live progress, scoped to the
+Open the **GeminIron** side panel from Antigravity so the user can follow live progress, scoped to the
 current workspace root. The panel is a Daemon surface, not an MCP tool, and the cross-project view is
 opt-in only.
 
@@ -137,7 +137,7 @@ the dashboard payload.
 
 ## Side Panel
 
-The side panel has exactly one GeminIron entrypoint: **Agent Flow**, served by the Daemon at `/`.
+The side panel has exactly one entrypoint, the **GeminIron** cockpit served by the Daemon at `/`.
 It is a plain HTTP + SSE browser app: REST calls go to `/api/*`, live invalidations arrive on
 `/api/events`, and the page bootstraps `/api/auth/session` before opening the stream.
 
@@ -158,7 +158,7 @@ switching, message/system/MCP/skills/memory breakdown, alert cards, the full per
 historical cost/usage for `5h`, `since_reset`, `today`, `7d`, and `all`. The panel talks to the Daemon's
 HTTP/SSE API; the MCP bridge exposes no app-only tools and no HTML resources for it.
 
-Open **Agent Flow** from Antigravity to switch it to the current workspace and isolate it. A panel
+Open **GeminIron** from Antigravity to switch it to the current workspace and isolate it. A panel
 without an owner is an honest **unbound** panel that waits for the user to pick a session instead of
 borrowing another conversation's jobs. Use the cross-project view only on explicit request:
 
@@ -172,7 +172,7 @@ dashboard payload also includes top-level `active_project`, `capabilities` (`dsh
 `agentapi`), `default_executor`, and `projects` (`project_root`, `project_name`, `running`, `total`,
 `updated_at`), and each job carries `project_root`/`project_name`. Older `meta.json` files without
 `project_root` are backfilled from `worktree.repo_root`/`original_cwd`. The Daemon serves the single
-**Agent Flow** panel at `/` from the `dist/ui/side-panel.html` bundle. If that bundle is absent, it
+**GeminIron** panel at `/` from the `dist/ui/side-panel.html` bundle. If that bundle is absent, it
 returns a build hint instead of a blank page.
 
 ### Activity Payload
@@ -236,7 +236,7 @@ panel polls the dashboard on its own without any model calls. The notifier is di
 
 `dispatch_task` and `resume_task` default to a 4-hour wall-clock budget (`timeout_sec=14400`) and
 accept up to 24 hours (`86400`). A two-tier silent heartbeat watches output: 3–5 minutes without new
-output raises an amber warning on the Agent Flow canvas, and 15–20 minutes without output triggers a
+output raises an amber warning on the GeminIron canvas, and 15–20 minutes without output triggers a
 stall wakeup/termination (`idle_timeout_sec=1080` by default). Idle termination records
 `status="timed_out"` and `timeout_reason="idle"`; wall-clock expiry records
 `timeout_reason="wall_clock"`.
@@ -337,9 +337,9 @@ top, so global harness configuration is preserved.
 
 ## Standalone Mode
 
-The MCP server, Agent Flow dashboard, and Context & Usage monitor run without DeepSeek Harness, Claude
-Code, Codex CLI, or AgentAPI. When none of `dsh`, `claude`, and `codex` is on `PATH`, the idle Agent
-Flow standby strip shows a calm hint (`仅上下文监控 · 未检测到 dsh / claude / codex CLI`) while the 1:1
+The MCP server, GeminIron dashboard, and Context & Usage monitor run without DeepSeek Harness, Claude
+Code, Codex CLI, or AgentAPI. When none of `dsh`, `claude`, and `codex` is on `PATH`, the idle GeminIron
+standby strip shows a calm hint (`仅上下文监控 · 未检测到 dsh / claude / codex CLI`) while the 1:1
 Context card, history, and telemetry remain fully functional. Dispatching to a missing executor fails
 before any job state is created and returns an installation hint; it never silently falls back to
 another executor. AgentAPI is only needed for automatic completion wake-ups; manual waiting and the
@@ -347,7 +347,7 @@ dashboard still work without it.
 
 ## Cockpit Mode
 
-The upgraded **Agent Flow** surface defaults to Cockpit mode: an Orb topology (AGY brain → workers →
+The upgraded **GeminIron** surface defaults to Cockpit mode: an Orb topology (AGY brain → workers →
 cross-engine review), a priority pulse with hotspot drill-down, objective diff/review evidence and
 changed-file cards, plus a **Context / Token Savings** tab with the live context meter, cache TTL
 countdown, and a brain-vs-local savings ledger. The unified side panel embeds the same component
@@ -372,7 +372,7 @@ The cockpit is delivered exclusively through `dist/ui/side-panel.html`.
   "cwd": "/path/to/repo",
   "role": "implementer",
   "task_title": "实现流式任务解析",
-  "batch_id": "agent-flow-streaming",
+  "batch_id": "geminiron-streaming",
   "phase": "execute",
   "depends_on": ["dsh-101000-abc123"],
   "assignment_reason": "Default DSH executor; the exploration already ran here",

@@ -4,7 +4,7 @@ description: >-
   Use this skill for coding, debugging, refactoring, UI, or codebase exploration
   work when AGY should stay product-facing while delegating all execution to local
   DeepSeek Harness (default), Claude Code, and Codex CLI workers through GeminIron's
-  geminiron_bridge MCP server and Agent Flow.
+  geminiron_bridge MCP server and the GeminIron side panel.
 ---
 
 # Product-First Delegation Workflow
@@ -37,7 +37,7 @@ is omitted, so normal delegation needs no executor argument. Override the defaul
 2. Dispatch a read-only explorer:
    - `dispatch_task(conversation_id="<your id from <user_information>>", role="explorer", cwd="<repo>", prompt="...", task_title="<用户语言标题>", batch_id="<feature>", phase="explore", depends_on=[], assignment_reason="Read-only codebase mapping")` — `executor` is omitted and defaults to `dsh`.
    - Ask for relevant paths, current behavior, constraints, and risks under 400 words.
-3. Open the **Agent Flow** side panel from Antigravity so the user can watch the batch. The panel is the
+3. Open the **GeminIron** side panel from Antigravity so the user can watch the batch. The panel is the
    primary surface and scopes itself to the current workspace root; it is not an MCP tool and needs no
    model call. Use the project root, not a subdirectory; switch to the cross-project view only when the
    user explicitly asks for it.

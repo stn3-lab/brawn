@@ -61,8 +61,8 @@ function ensureFreshUiBundle(force = false) {
 
 function injectSurfaceMeta(html, surface) {
   const safeSurface = surface === "inline" ? "inline" : "side_panel";
-  const tag = `<meta name="agent-flow-surface" content="${safeSurface}">`;
-  const existing = /<meta\s+name=["']agent-flow-surface["'][^>]*>/i.exec(html);
+  const tag = `<meta name="geminiron-surface" content="${safeSurface}">`;
+  const existing = /<meta\s+name=["']geminiron-surface["'][^>]*>/i.exec(html);
   if (existing) {
     return html.slice(0, existing.index) + tag + html.slice(existing.index + existing[0].length);
   }

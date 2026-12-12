@@ -52,6 +52,8 @@ function authHeaders(extra: Record<string, string> = {}): Record<string, string>
 test("built side panel boots from /preload.js with no MCP App transport", () => {
   const html = fs.readFileSync(path.resolve("dist/ui/side-panel.html"), "utf8");
   assert.match(html, /<script src="\/preload\.js"><\/script>/);
+  assert.match(html, /<title>GeminIron<\/title>/);
+  assert.equal(html.includes("Agent Flow"), false);
   for (const forbidden of [
     "@modelcontextprotocol/ext-apps",
     "app_get_dashboard_state",

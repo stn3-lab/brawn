@@ -62,6 +62,8 @@ export interface SidePanelView {
     conversationId: string | null,
     projectRoot?: string | null,
   ) => void;
+  /** Error-banner action: re-run boot/session reconciliation. */
+  onRetry?: () => void;
 }
 
 /* ------------------------------------------------------------------ *
@@ -459,6 +461,7 @@ export class SidePanel {
   private developerToolsEnabled = false;
   private settingsOpen = false;
   private onTabChange: ((tab: SidePanelTab) => void) | undefined;
+  private onRetry: (() => void) | undefined;
   private trajectory: TrajectoryView | null = null;
   private stats: StatsView | null = null;
   private lastView: SidePanelView | null = null;
@@ -518,6 +521,13 @@ export class SidePanel {
     this.trajectorySlot = trajectorySlot;
     this.statsSlot = statsSlot;
     settingsBtn.addEventListener("click", () => this.cockpit?.toggleSettings());
+    messages.addEventListener("click", (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLElement)) return;
+      if (!target.closest("[data-side-retry]")) return;
+      event.preventDefault?.();
+      this.onRetry?.();
+    });
     this.unsubscribeLanguage = onLanguageChange(() => this.syncChromeLanguage());
     tabBar.addEventListener("click", (event) => {
       const button = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-side-tab]");
@@ -579,10 +589,10 @@ export class SidePanel {
       this.applyCockpitVisibility();
       return;
     }
-    // No adapter yet (first paint before the host boots): keep the page blank
-    // rather than falling back to a per-batch node list.
+    // No adapter/state yet. A failed boot must never leave the spinner up:
+    // hide it and let the error banner (with its Retry action) own the body.
     this.cockpitSlot.hidden = true;
-    this.loading.hidden = Boolean(view.selectedJob);
+    this.loading.hidden = Boolean(view.selectedJob) || Boolean(view.toolError);
     this.applyCockpitVisibility();
   }
 
@@ -691,6 +701,7 @@ export class SidePanel {
 
   update(view: SidePanelView): void {
     this.lastView = view;
+    this.onRetry = view.onRetry;
     this.developerToolsEnabled = view.cockpitState?.settings.developerToolsEnabled === true;
     this.syncMessages(view);
     this.syncCockpit(view);
@@ -739,8 +750,11 @@ export class SidePanel {
   }
 
   private syncMessages(view: SidePanelView): void {
+    const retry = view.toolError && view.onRetry
+      ? ` <button class="canvas-retry" type="button" data-side-retry>${escapeHtml(t("common.retry"))}</button>`
+      : "";
     const html = view.toolError
-      ? `<div class="canvas-banner danger" role="alert">${escapeHtml(view.toolError)}</div>`
+      ? `<div class="canvas-banner danger" role="alert">${escapeHtml(view.toolError)}${retry}</div>`
       : view.notice
         ? `<div class="canvas-banner ${view.noticeKind}" role="status">${escapeHtml(view.notice)}</div>`
         : "";

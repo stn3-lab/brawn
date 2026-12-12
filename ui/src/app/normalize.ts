@@ -13,7 +13,7 @@ import { statusKind } from "../labels";
 import { normalizeOrbState, normalizeProvider, normalizeStage, vendorFrom } from "../orbs";
 
 export function readInitialSurface(): AppSurface {
-  const meta = document.querySelector('meta[name="agent-flow-surface"]')?.getAttribute("content");
+  const meta = document.querySelector('meta[name="geminiron-surface"]')?.getAttribute("content");
   const surface = asString(meta).trim().toLowerCase();
   // The Daemon serves one cockpit document; only the dev workbench injects an
   // `inline` meta tag for the compact preview surface.
