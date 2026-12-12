@@ -36,10 +36,12 @@ export const CODE_EXTENSIONS = new Set([
   ".c", ".cpp", ".h", ".sh", ".sql", ".json", ".yaml", ".yml", ".toml",
 ]);
 
+// AGY emits snake_case names; the bare `read`/`write`/`edit`/`bash` aliases keep
+// this guard usable by other hosts that reuse the same hook payload shape.
 export const READ_TOOLS = new Set(["read_file", "view_file", "readfile", "viewfile", "read", "view"]);
 export const EDIT_TOOLS = new Set([
   "edit_file", "write_file", "write_to_file", "editfile", "writefile",
-  "writetofile",
+  "writetofile", "write", "edit",
   "apply_patch", "replace_file_content", "multi_replace_file_content",
 ]);
 export const RUN_TOOLS = new Set([
@@ -47,6 +49,8 @@ export const RUN_TOOLS = new Set([
   "execute_command",
 ]);
 export const SCHEDULE_TOOLS = new Set(["schedule"]);
+export const NATIVE_BOARD_TOOLS = new Set(["read_board", "swarm_wait", "post_board"]);
+const NATIVE_COMPLEMENTARY_SUBAGENTS = new Set(["browser", "research", "image-generator"]);
 export const MCP_CALL_TOOLS = new Set([
   "call_mcp_tool", "callmcptool", "call_mcp", "mcp_call", "mcp_tool_call",
   "usemcptool",
@@ -172,11 +176,6 @@ function isGeminironInvocation(tool: string, args: Dict): boolean {
   return GEMINIRON_TOOL_RE.test(tool);
 }
 
-/** The argument object actually addressed by a wrapper or direct MCP call. */
-function invocationArguments(tool: string, args: Dict): Dict {
-  return MCP_CALL_TOOLS.has(tool) ? mcpArgumentBody(args) : args;
-}
-
 /**
  * Remember which conversation just ran a tool.
  *
@@ -251,27 +250,6 @@ function hookConversationId(payload: Dict): string {
     payload.cascade_id,
   );
   return typeof raw === "string" ? raw.trim() : "";
-}
-
-/** Unwrap MCP-call arguments that are sent as a JSON string literal. */
-function mcpArgumentBody(args: Dict): Dict {
-  const raw = firstPyTruthy(
-    args.Arguments,
-    args.arguments,
-    args.Params,
-    args.params,
-    args.Input,
-    args.input,
-  );
-  if (typeof raw === "string") {
-    try {
-      const parsed = JSON.parse(raw);
-      return isDict(parsed) ? parsed : {};
-    } catch {
-      return {};
-    }
-  }
-  return isDict(raw) ? raw : {};
 }
 
 /** True for Antigravity's internal artifact directory, never a project root. */
@@ -453,8 +431,13 @@ function hookProjectRoot(payload: Dict): string | null {
   for (const value of candidates) {
     if (typeof value !== "string") continue;
     const trimmed = value.trim();
-    if (!trimmed || isArtifactDirectoryPath(trimmed)) continue;
-    return trimmed;
+    if (!trimmed) continue;
+    // Native enum values such as workspace "share" | "branch" | "inherit" are
+    // not paths. Only an expanded absolute path can ever become a project root.
+    const expanded = expandUserString(trimmed);
+    if (!path.isAbsolute(expanded)) continue;
+    if (isArtifactDirectoryPath(trimmed)) continue;
+    return expanded;
   }
   return null;
 }
@@ -614,6 +597,133 @@ function pollGuardEnabled(env: Record<string, string | undefined>): boolean {
     return false;
   }
   return readHookGuardConfig(env).poll_guard_enabled;
+}
+
+/** Explicit falsy values bypass the native Orchestrator conflict prompt. */
+function nativeConflictPromptEnabled(env: Record<string, string | undefined>): boolean {
+  return normalizeBooleanSetting(env.GEMINIRON_NATIVE_CONFLICT_PROMPT) !== false;
+}
+
+const NATIVE_CONFLICT_REASON =
+  "GeminIron's global rules, MCP tools, and strict delegation hook conflict with " +
+  "Antigravity's native /swarm, run_workflow, and write-capable subagents: they can " +
+  "block writes, cause rule conflicts, or trigger nested GeminIron calls. Reject this " +
+  "call and temporarily disable GeminIron in the left-sidebar Customizations, or click " +
+  "Allow to proceed anyway (disable Strict Delegate in GeminIron Settings if workers " +
+  "need write access).";
+
+function normalizedArg(args: Dict, keys: string[]): string {
+  const value = firstPyTruthy(...keys.map((key) => args[key]));
+  return typeof value === "string" ? plainString(value).trim().toLowerCase() : "";
+}
+
+/**
+ * Ask before a native Antigravity Orchestrator surface runs beside GeminIron.
+ *
+ * Read-only `/swarm` status/model queries and complementary non-coding subagents
+ * cannot write files, so they coexist silently. Everything else can race
+ * GeminIron's rules or nested execution, so the user decides.
+ */
+function nativeConflictDecision(
+  tool: string,
+  args: Dict,
+  env: Record<string, string | undefined>,
+): Dict | null {
+  if (tool !== "swarm" && tool !== "run_workflow" && tool !== "invoke_subagent") {
+    return null;
+  }
+  if (!nativeConflictPromptEnabled(env)) {
+    return { decision: "allow" };
+  }
+  if (tool === "swarm") {
+    const action = normalizedArg(args, ["action", "Action"]);
+    return action === "status" || action === "models"
+      ? { decision: "allow" }
+      : { decision: "ask", reason: NATIVE_CONFLICT_REASON };
+  }
+  if (tool === "run_workflow") {
+    return { decision: "ask", reason: NATIVE_CONFLICT_REASON };
+  }
+  const typeName = normalizedArg(args, ["TypeName", "typeName", "type_name"]);
+  return NATIVE_COMPLEMENTARY_SUBAGENTS.has(typeName)
+    ? { decision: "allow" }
+    : { decision: "ask", reason: NATIVE_CONFLICT_REASON };
+}
+
+/** Antigravity's daemon schedule (swarm monitor / user cron) bypasses polling guard. */
+function daemonFlag(value: unknown): boolean {
+  if (value === true || value === 1) return true;
+  if (typeof value === "string") {
+    const normalized = value.trim().toLowerCase();
+    return normalized === "true" || normalized === "1";
+  }
+  return false;
+}
+
+function isDaemonSchedule(args: Dict): boolean {
+  // Check every alias: a literal `"false"` on one key must never mask a real
+  // daemon flag on another.
+  return (
+    daemonFlag(args.IsDaemon) ||
+    daemonFlag(args.isDaemon) ||
+    daemonFlag(args.is_daemon)
+  );
+}
+
+/** Read the per-conversation lifecycle record written by Stop and board calls. */
+function readConversationState(
+  conversationId: string,
+  stateDir: string,
+): Dict {
+  try {
+    const raw = JSON.parse(fs.readFileSync(conversationIdlePath(conversationId, stateDir), "utf8"));
+    return isDict(raw) ? raw : {};
+  } catch {
+    return {};
+  }
+}
+
+/** Merge one patch into `conversation_state/<id>.json` without dropping Stop fields. */
+function writeConversationState(
+  conversationId: string,
+  stateDir: string,
+  patch: Dict,
+): boolean {
+  const target = conversationIdlePath(conversationId, stateDir);
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const document = { ...readConversationState(conversationId, stateDir), ...patch };
+    const tmp = `${target}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, `${JSON.stringify(document)}\n`, { mode: 0o600 });
+    fs.renameSync(tmp, target);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Persist deterministic board-member focus for exactly this conversation.
+ *
+ * A native board tool already owns the user's attention, so a later
+ * PreInvocation in the same conversation must not move the panel/wake focus.
+ * There is no TTL and no cross-conversation lookup.
+ */
+function recordNativeBoardFocus(
+  payload: Dict,
+  env: Record<string, string | undefined>,
+): void {
+  const conversationId = hookConversationId(payload);
+  if (!CONVERSATION_ID_RE.test(conversationId)) return;
+  writeConversationState(conversationId, resolveStateDir(env), {
+    conversation_id: conversationId,
+    native_board: true,
+  });
+}
+
+function isNativeBoardConversation(conversationId: string, stateDir: string): boolean {
+  if (!CONVERSATION_ID_RE.test(conversationId)) return false;
+  return readConversationState(conversationId, stateDir).native_board === true;
 }
 
 function normPath(value: unknown): string {
@@ -1101,16 +1211,22 @@ export function processPreInvocation(
   env: Record<string, string | undefined> = process.env,
 ): void {
   recordBrainLifecycle(payload, "running", env);
+  const stateDir = resolveStateDir(env);
+  const conversationId = hookConversationId(payload);
   if (!isWakeInvocation(payload, env)) {
     // A real human turn is the freshest possible evidence of the window's
     // current conversation. Refreshing the wake binding here keeps MCP-only
     // sessions from being hidden by a stale (>2h) `active_conversation.json`.
-    recordHumanPrompt(payload, env);
+    // A native board call in this exact conversation already owns focus, so it
+    // is never overwritten by later prompts until another surface claims it.
+    if (!isNativeBoardConversation(conversationId, stateDir)) {
+      recordHumanPrompt(payload, env);
+    }
     // A human prompt supersedes an earlier completion wake: clear its
     // 5-minute marker so this turn's panel state is not misclassified.
-    clearWakeActivity(resolveStateDir(env), hookConversationId(payload));
+    clearWakeActivity(stateDir, conversationId);
   } else {
-    recordWakeActivity(resolveStateDir(env), hookConversationId(payload));
+    recordWakeActivity(stateDir, conversationId);
   }
 }
 
@@ -1135,21 +1251,25 @@ export function decide(payload: Dict, env: Record<string, string | undefined> = 
     return null;
   }
   recordConversation(payload, env, tool, args);
-  // An explicit `conversation_id` argument is fresher than the hook payload.
-  // MCP wrappers nest the real arguments under `Arguments` as a JSON string.
-  //
-  // NOTE: tool calls are model activity, never human prompts, so they must not
+  // Tool calls are model activity, never human prompts, so they must not
   // refresh the human-prompt binding.
-  const explicitArgs = invocationArguments(tool, args);
-  const explicitConversation = firstPyTruthy(
-    explicitArgs.conversation_id,
-    explicitArgs.conversationId,
-    explicitArgs.cascade_id,
-    explicitArgs.cascadeId,
-    explicitArgs.session_id,
-    explicitArgs.sessionId,
-  );
+  if (NATIVE_BOARD_TOOLS.has(tool)) {
+    // The board is native and already owns the conversation's focus. Record it
+    // for this exact conversation so later PreInvocation hooks do not move the
+    // panel/wake binding, then allow the read/interaction through.
+    recordNativeBoardFocus(payload, env);
+    return { decision: "allow" };
+  }
+  const nativeDecision = nativeConflictDecision(tool, args, env);
+  if (nativeDecision !== null) {
+    return nativeDecision;
+  }
   if (SCHEDULE_TOOLS.has(tool)) {
+    // Daemon schedules (`swarm_monitor`, user cron) are not model polling and
+    // are always legitimate, regardless of any running GeminIron job.
+    if (isDaemonSchedule(args)) {
+      return null;
+    }
     // The schedule guard is part of the poll guard: disabling polling also
     // allows `schedule` timers (its own running-jobs check still applies when
     // the guard is enabled).
@@ -1236,13 +1356,15 @@ export function recordStopState(
     return false;
   }
   const fullyIdle = payload.fullyIdle === true || payload.fully_idle === true;
-  const target = conversationIdlePath(conversationId, resolveStateDir(env));
+  const stateDir = resolveStateDir(env);
+  const target = conversationIdlePath(conversationId, stateDir);
   try {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const tmp = `${target}.${process.pid}.tmp`;
     fs.writeFileSync(
       tmp,
       `${JSON.stringify({
+        ...readConversationState(conversationId, stateDir),
         conversation_id: conversationId,
         fully_idle: fullyIdle,
         term: firstPyTruthy(payload.terminationReason, payload.termination_reason) ?? null,

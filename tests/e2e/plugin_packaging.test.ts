@@ -259,6 +259,21 @@ test("hooks use geminiron node guard", () => {
   const command = guard.PreToolUse[0].hooks[0].command;
   assert.equal(command, "node ./dist/hook-guard.mjs");
   assert.ok(!command.includes(".py"));
+  // The guard must observe native Orchestrator surfaces as well as GeminIron's
+  // own tool set, otherwise conflicts with /swarm or run_workflow go unseen.
+  for (const tool of [
+    "swarm",
+    "run_workflow",
+    "invoke_subagent",
+    "read_board",
+    "swarm_wait",
+    "post_board",
+  ]) {
+    assert.ok(
+      guard.PreToolUse[0].matcher.split("|").includes(tool),
+      `PreToolUse matcher must observe ${tool}`,
+    );
+  }
   // AGY rejects the whole hooks file when a handler is malformed ("command
   // hook must specify 'command'"), which silently disables PreToolUse too.
   // Stop handlers are a flat list, not PreToolUse's matcher/hooks grouping.

@@ -44,6 +44,7 @@ function runHook(
   delete env.AGY_DIRECT_EDIT_EMERGENCY;
   delete env.GEMINIRON_DIRECT_EDIT_EMERGENCY;
   delete env.GEMINIRON_STRICT_DELEGATE;
+  delete env.GEMINIRON_NATIVE_CONFLICT_PROMPT;
   if (envOverrides) {
     Object.assign(env, envOverrides);
   }
@@ -714,6 +715,229 @@ test("B4 project_root comes from workspace fields and exact values are preserved
     env,
   );
   assert.equal(readPanelSession(stateDir)?.latest?.project_root, null);
+});
+
+/* ------------------------------------------------------------------ *
+ * Native Orchestrator / swarm coexistence
+ * ------------------------------------------------------------------ */
+
+function assertAsked(
+  value: Record<string, unknown>,
+  envOverrides?: Record<string, string>,
+): Record<string, any> {
+  const result = runPayload(value, envOverrides);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.output.decision, "ask", JSON.stringify(result.output));
+  assert.ok(result.output.reason, JSON.stringify(result.output));
+  return result.output;
+}
+
+function assertAllowedExact(
+  value: Record<string, unknown>,
+  envOverrides?: Record<string, string>,
+): void {
+  const result = runPayload(value, envOverrides);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.output.decision, "allow", JSON.stringify(result.output));
+}
+
+test("native swarm write/control actions ask before running beside GeminIron", () => {
+  for (const action of ["add", "title", "model", "kill", "restart", "ADD"]) {
+    assertAsked(payload("swarm", { action }));
+  }
+  // Missing action is ambiguous, so it asks rather than guessing.
+  assertAsked(payload("swarm", {}));
+  for (const action of ["status", "models", "STATUS", " Models "]) {
+    assertAllowedExact(payload("swarm", { action }));
+  }
+});
+
+test("native run_workflow always asks before running beside GeminIron", () => {
+  assertAsked(payload("run_workflow", { prompt: "implement the feature" }));
+});
+
+test("complementary native subagents coexist silently", () => {
+  for (const typeName of ["self", "custom-worker", "", "coding"]) {
+    const args = typeName === "" ? {} : { TypeName: typeName };
+    assertAsked(payload("invoke_subagent", args));
+  }
+  const allowed: Array<[string, string]> = [
+    ["TypeName", "browser"],
+    ["typeName", "RESEARCH"],
+    ["type_name", " Image-Generator "],
+  ];
+  for (const [key, typeName] of allowed) {
+    assertAllowedExact(payload("invoke_subagent", { [key]: typeName }));
+  }
+});
+
+test("GEMINIRON_NATIVE_CONFLICT_PROMPT falsy values bypass the conflict prompt", () => {
+  for (const value of ["0", "false", "off", "no", "FALSE"]) {
+    const env = { GEMINIRON_NATIVE_CONFLICT_PROMPT: value };
+    assertAllowedExact(payload("swarm", { action: "add" }), env);
+    assertAllowedExact(payload("run_workflow", {}), env);
+    assertAllowedExact(payload("invoke_subagent", { TypeName: "self" }), env);
+  }
+  assertAsked(payload("swarm", { action: "add" }), {
+    GEMINIRON_NATIVE_CONFLICT_PROMPT: "1",
+  });
+});
+
+test("workspace enum values never become project_root", () => {
+  for (const workspace of ["share", "branch", "inherit"]) {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-workspace-enum-"));
+    const conversation = "cccccccc-3333-4333-8333-333333333333";
+    assertAllowed(
+      {
+        hookEventName: "PreInvocation",
+        conversationId: conversation,
+        workspace,
+      },
+      { PLUGIN_DATA: stateDir },
+    );
+    assert.equal(
+      readPanelSession(stateDir)?.latest?.project_root,
+      null,
+      `workspace "${workspace}" must never be recorded as project_root`,
+    );
+
+    // A real absolute workspace alongside the enum still wins.
+    assertAllowed(
+      {
+        hookEventName: "PreInvocation",
+        conversationId: conversation,
+        workspace,
+        cwd: PROJECT_ROOT,
+      },
+      { PLUGIN_DATA: stateDir },
+    );
+    assert.equal(readPanelSession(stateDir)?.latest?.project_root, PROJECT_ROOT);
+  }
+});
+
+test("tilde workspace roots become absolute project roots", () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-workspace-tilde-"));
+  const conversation = "abababab-9999-4999-8999-999999999999";
+  assertAllowed(
+    {
+      hookEventName: "PreInvocation",
+      conversationId: conversation,
+      workspaceRoot: "~/proj",
+    },
+    { PLUGIN_DATA: stateDir },
+  );
+  assert.equal(
+    readPanelSession(stateDir)?.latest?.project_root,
+    path.join(os.homedir(), "proj"),
+  );
+  for (const workspace of ["share", "branch", "inherit"]) {
+    assertAllowed(
+      { hookEventName: "PreInvocation", conversationId: conversation, workspace },
+      { PLUGIN_DATA: stateDir },
+    );
+    assert.equal(
+      readPanelSession(stateDir)?.latest?.project_root,
+      null,
+      `workspace "${workspace}" must never be recorded as project_root`,
+    );
+  }
+});
+
+test("daemon schedules are exempt even while a GeminIron job runs", () => {
+  const env = stateWithRunningJob();
+  const prompt = "Poll job claude-010423-064c21 via inspect_task every 30s";
+  for (const key of ["IsDaemon", "isDaemon", "is_daemon"]) {
+    for (const value of [true, 1, "true", "TRUE", "1"]) {
+      const result = runPayload(
+        payload("schedule", { DurationSeconds: 30, Prompt: prompt, [key]: value }),
+        env,
+      );
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(result.output.decision, "allow", JSON.stringify(result.output));
+    }
+    for (const value of [false, 0, "false", "0", "no"]) {
+      assertDenied(
+        payload("schedule", { DurationSeconds: 30, Prompt: prompt, [key]: value }),
+        env,
+      );
+    }
+  }
+  // A literal "false" on one alias must never mask a real flag on another.
+  for (const args of [
+    { IsDaemon: "false", isDaemon: true },
+    { IsDaemon: false, is_daemon: 1 },
+    { isDaemon: "0", is_daemon: "TRUE" },
+  ]) {
+    assertAllowedExact(payload("schedule", { DurationSeconds: 30, Prompt: prompt, ...args }), env);
+  }
+  // The same poller prompt without any daemon flag is still rejected.
+  assertDenied(payload("schedule", { DurationSeconds: 30, Prompt: prompt }), env);
+});
+
+test("native board tools own focus for exactly their conversation", () => {
+  const boardId = "dddddddd-4444-4444-8444-444444444444";
+  const otherId = "eeeeeeee-5555-4555-8555-555555555555";
+  const freshId = "ffffffff-6666-4666-8666-666666666666";
+  for (const tool of ["read_board", "swarm_wait", "post_board"]) {
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-native-board-"));
+    const env = { PLUGIN_DATA: stateDir };
+
+    // Another conversation currently owns the panel/wake focus.
+    assertAllowed(
+      { hookEventName: "PreInvocation", conversationId: otherId, prompt: "hello" },
+      env,
+    );
+    assert.equal(readBinding(stateDir), otherId);
+
+    const board = runPayload({ ...payload(tool, {}), conversationId: boardId }, env);
+    assert.equal(board.status, 0, board.stderr);
+    assert.equal(board.output.decision, "allow", JSON.stringify(board.output));
+    assert.equal(readStopState(stateDir, boardId)?.native_board, true);
+
+    // A later Stop write must merge, not erase, the persistent board flag.
+    assertAllowed(
+      { hookEventName: "Stop", conversationId: boardId, fullyIdle: true },
+      env,
+    );
+    assert.equal(readStopState(stateDir, boardId)?.native_board, true);
+    assert.equal(readStopState(stateDir, boardId)?.fully_idle, true);
+
+    // The exact same conversation must not move the focus on later prompts.
+    assertAllowed(
+      { hookEventName: "PreInvocation", conversationId: boardId, prompt: "continue" },
+      env,
+    );
+    assert.equal(readBinding(stateDir), otherId, `${tool} must protect the board focus`);
+
+    // A conversation without the flag still claims focus normally.
+    assertAllowed(
+      { hookEventName: "PreInvocation", conversationId: freshId, prompt: "new chat" },
+      env,
+    );
+    assert.equal(readBinding(stateDir), freshId);
+  }
+});
+
+test("normal conversation turn-1 strict delegation remains intact", () => {
+  const result = runPayload({
+    ...payload("write_file", { Path: path.join(PROJECT_ROOT, "src", "flow.ts") }),
+    conversationId: "abababab-7777-4777-8777-777777777777",
+  });
+  assert.equal(result.output.decision, "deny", JSON.stringify(result.output));
+  assert.match(String(result.output.reason), /dispatch_task/);
+});
+
+test("host-neutral tool aliases stay guarded", () => {
+  assertDenied(payload("read", { Path: JOBS_LOG }));
+  assertDenied(payload("view", { path: JOBS_LOG }));
+  for (const tool of ["bash", "run_shell_command", "execute_command"]) {
+    assertDenied(payload(tool, { command: `cat ${JOBS_LOG}` }));
+  }
+  for (const tool of ["write", "edit"]) {
+    assertDenied(
+      payload(tool, { path: path.join(PROJECT_ROOT, "src", "flow.ts") }),
+    );
+  }
 });
 
 /* ------------------------------------------------------------------ *

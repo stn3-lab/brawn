@@ -129,6 +129,7 @@ the dashboard payload.
 | `GEMINIRON_DSH_PROFILE` | Harness profile passed as `--profile` | `headless` |
 | `GEMINIRON_DSH_PATCH` | Extra `.yml` overlay appended to the generated model patch | none |
 | `GEMINIRON_STRICT_DELEGATE` | Hook guard: allow direct AGY code/config edits when `0` / `false` / `off` / `no` | strict (deny) |
+| `GEMINIRON_NATIVE_CONFLICT_PROMPT` | Hook guard: skip the native `/swarm` / `run_workflow` / `invoke_subagent` conflict prompt when `0` / `false` / `off` / `no` | prompt enabled |
 | `GEMINIRON_DIRECT_EDIT_EMERGENCY` / `AGY_DIRECT_EDIT_EMERGENCY` | Emergency bypass of the edit rule for MCP bridge recovery | unset |
 | `GEMINIRON_POLL_GUARD_DISABLE` | Turn off the poll rules only | unset |
 | `GEMINIRON_POLL_GUARD_STATE` | Inspect/poll dedup state file | `$TMPDIR/geminiron-agy-guard/polls.json` |
@@ -293,8 +294,8 @@ honestly as `verification.diff_scope.outside_allowed_paths`.
 
 `hooks.json` registers a `PreToolUse` hook (`node ./dist/hook-guard.mjs`, id `geminiron-agy-guard`)
 for the read, edit, run, `schedule`, `call_mcp_tool`, `dispatch_task`, `resume_task`, `inspect_task`,
-`list_tasks`, `merge_task`, and `cancel_task` tool sets. It returns `{"decision":"deny"}` when AGY tries
-to:
+`list_tasks`, `merge_task`, `cancel_task`, `swarm`, `run_workflow`, `invoke_subagent`, `read_board`,
+`swarm_wait`, and `post_board` tool sets. It returns `{"decision":"deny"}` when AGY tries to:
 
 - read `jobs/<id>/stdout.log` or `stderr.log` directly;
 - edit or write code/config files outside `~/.gemini/antigravity/brain/` — **denied by default** under
@@ -305,6 +306,21 @@ to:
   are not polling and pass through;
 - re-read `inspect_task` for the *same* task while it is still `running` (3-minute cooldown). This is
   the loop that costs a full context replay each time. Details for a finished task are always allowed.
+
+For Antigravity's native Orchestrator, `/swarm` write/control actions, `run_workflow`, and any
+`invoke_subagent` type outside the non-coding allowlist return `{"decision":"ask"}`: their global rules
+and worker writes can conflict with GeminIron's MCP tools and strict delegation, or nest GeminIron calls.
+Read-only `/swarm` `status`/`models` and the complementary `browser`, `research`, and `image-generator`
+subagents pass silently. `GEMINIRON_NATIVE_CONFLICT_PROMPT=0` (`false` / `off` / `no`) bypasses the prompt.
+
+Board tools persist deterministic focus per exact conversation: `read_board`, `swarm_wait`, and
+`post_board` allow the call and write `native_board: true` into
+`<state>/conversation_state/<conversationId>.json`, so later `PreInvocation` hooks in that conversation
+do not move `active_conversation.json` or `by_project` focus. The rule is a persistent flag, not a
+lease or TTL. `schedule` calls carrying `IsDaemon: true` are always allowed (swarm monitors and user
+daemon crons are not model polling). A workspace/project candidate must be an absolute path before it
+can be recorded as `project_root`, so native enum values such as `workspace: "share" | "branch" |
+"inherit"` can never become a path.
 
 The same hook records `conversationId` into `<state>/active_conversation.json`, which is how a
 dispatch learns where to deliver its completion wake-up. Only GeminIron MCP calls (`ServerName`

@@ -207,6 +207,15 @@ npm run publish:local
 
 GeminIron opens in Antigravity's **GeminIron** side panel and binds it to the current workspace.
 
+### Native Antigravity Orchestrator
+
+Complementary native subagents (`browser`, `research`, `image-generator`) work directly alongside
+GeminIron's normal delegation. Before `/swarm` (except read-only `status`/`models`), `run_workflow`, or an
+`invoke_subagent` type outside the non-coding allowlist (`browser`, `research`, `image-generator`), the hook
+guard asks first because those surfaces can conflict with GeminIron's rules, block writes, or nest GeminIron
+calls; reject and temporarily disable GeminIron in the left-sidebar **Customizations**, or allow anyway. Opt
+out with `GEMINIRON_NATIVE_CONFLICT_PROMPT=0` (`false`/`off`/`no`).
+
 ## Privacy and security
 
 - **100% local execution.** The plugin talks to the coding CLIs installed on your machine. It runs

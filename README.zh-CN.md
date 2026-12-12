@@ -195,6 +195,14 @@ npm run publish:local
 
 GeminIron 在 Antigravity 的 **GeminIron** 侧边栏中打开，并绑定到当前工作区。
 
+### Antigravity 原生 Orchestrator
+
+原生互补子代理（`browser`、`research`、`image-generator`）可与 GeminIron 的常规委派并行工作。调用
+`/swarm`（只读的 `status`/`models` 除外）、`run_workflow`，或非编码允许列表（`browser`、`research`、
+`image-generator`）之外的 `invoke_subagent` 前，hook guard 会先询问：这些入口可能与 GeminIron 规则冲突、
+阻断写入或嵌套 GeminIron 调用；拒绝该调用并在左侧栏 **Customizations** 中暂时停用 GeminIron，或选择仍然
+允许。设置 `GEMINIRON_NATIVE_CONFLICT_PROMPT=0`（`false`/`off`/`no`）可绕过该提示。
+
 ## 隐私与安全
 
 - **100% 本地执行。** 插件只与本机安装的编码 CLI 通信，不运行外部服务器，也不发送任何遥测或分析数据。

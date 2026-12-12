@@ -19,6 +19,18 @@ The MCP bridge is a thin stdio server in front of one local Daemon. It exposes e
 `dispatch_task`, `resume_task`, `inspect_task`, `list_tasks`, `merge_task`, and `cancel_task`. Every
 task-addressing call uses `task_id`; there is no polling tool and no app-only tool multiplexer.
 
+## Native Antigravity Orchestrator
+
+Normal coding uses GeminIron delegation, while complementary native subagents (`browser`, `research`,
+`image-generator`) work directly alongside. Before `/swarm` (except read-only `status`/`models`),
+`run_workflow`, or an `invoke_subagent` type outside that non-coding allowlist, the PreToolUse guard
+returns `decision: "ask"` because those surfaces conflict with GeminIron's global rules, MCP tools, and
+strict delegation hook; rejecting
+and temporarily disabling **GeminIron** in the left-sidebar **Customizations** keeps the session clean
+(Allow proceeds anyway, and disable Strict Delegate in GeminIron Settings if workers need write
+access). Set `GEMINIRON_NATIVE_CONFLICT_PROMPT=0` (`false`/`off`/`no`) only when you deliberately want
+to bypass that prompt.
+
 A failed attempt has two clean exits. `resume_task` continues its session and marks the parent `resumed`.
 To replace it with a fresh dispatch, pass `supersedes=[<failed task ids>]` (max 20): only terminal failures
 in the same conversation/project are marked `superseded`. Use `cancel_task(task_id=..., reason="...")` to
