@@ -11,7 +11,7 @@ esbuild with the Node built-ins as its only externals, and `dist/ui/side-panel.h
 inlined HTML file (the small frontend package `thinking-orbs` is bundled and inlined by
 esbuild at build time, never loaded at runtime).
 
-`dist/daemon.mjs` is the single-instance Daemon that owns jobs, worktrees, logs, settings, the HTTP/SSE
+`dist/daemon.mjs` is the single-instance Daemon that owns jobs, worktrees, logs, settings, the HTTP/WebSocket
 API, and the static side panel. `dist/server.mjs` is the MCP bridge: a thin official-SDK stdio server
 that discovers the Daemon through `daemon.json`, sends bearer-authenticated loopback HTTP requests, and
 forwards the six model-facing tools. `dist/hook-guard.mjs` enforces the PreToolUse/Stop/PreInvocation
@@ -48,7 +48,7 @@ opt-in only.
 - `src/` + `dist/`: self-contained TypeScript/Node.js (**^20.19.0 || >=22.12.0**) runtime bundled to
   `dist/server.mjs`, `dist/daemon.mjs`, and `dist/hook-guard.mjs` (Node built-ins only). `src/` is
   layered by domain — `mcp/` (thin official-SDK bridge: `daemon_client.ts`, `tools.ts`, `server.ts`),
-  `daemon/` (single-instance lifecycle, HTTP/SSE routes, auth), `jobs/` (dispatch, executors, git),
+  `daemon/` (single-instance lifecycle, HTTP/WebSocket routes, auth), `jobs/` (dispatch, executors, git),
   `telemetry/` (usage, stream parsing), `wake/` (completion notifier, attention), `guard/` (hook guard),
   `cockpit/` (dashboard aggregation, host-neutral actions), and `shared/` (constants,
   settings, utils) — with tests co-located next to the module they cover
@@ -138,8 +138,9 @@ the dashboard payload.
 ## Side Panel
 
 The side panel has exactly one entrypoint, the **GeminIron** cockpit served by the Daemon at `/`.
-It is a plain HTTP + SSE browser app: REST calls go to `/api/*`, live invalidations arrive on
-`/api/events`, and the page bootstraps `/api/auth/session` before opening the stream.
+It is a plain HTTP + WebSocket browser app: REST calls go to `/api/*`, live invalidations arrive on
+`ws://127.0.0.1:<port>/api/events`, and the page bootstraps `/api/auth/session` before opening
+the socket.
 
 Two hosting modes share that bundle:
 
@@ -156,7 +157,7 @@ routes, so the panel can be exercised without a live host.
 It is the unified cockpit for scheduling topology and live Context & Usage telemetry: conversation
 switching, message/system/MCP/skills/memory breakdown, alert cards, the full per-turn cache list, and
 historical cost/usage for `5h`, `since_reset`, `today`, `7d`, and `all`. The panel talks to the Daemon's
-HTTP/SSE API; the MCP bridge exposes no app-only tools and no HTML resources for it.
+HTTP/WebSocket API; the MCP bridge exposes no app-only tools and no HTML resources for it.
 
 Open **GeminIron** from Antigravity to switch it to the current workspace and isolate it. A panel
 without an owner is an honest **unbound** panel that waits for the user to pick a session instead of

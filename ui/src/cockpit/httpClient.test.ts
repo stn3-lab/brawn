@@ -129,20 +129,22 @@ test("workspace file URIs reconcile the active project root", () => {
   assert.equal(fileUriToPath("https://example.com/repo"), null);
 });
 
-class FakeEventSource {
-  static instances: FakeEventSource[] = [];
+class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
   closed = false;
+  closeCode?: number;
+  closeReason?: string;
   onopen: ((event: Event) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
-  private listeners = new Map<string, (event: MessageEvent) => void>();
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
   constructor(readonly url: string) {
-    FakeEventSource.instances.push(this);
+    FakeWebSocket.instances.push(this);
   }
-  addEventListener(type: string, listener: EventListener): void {
-    this.listeners.set(type, listener as (event: MessageEvent) => void);
-  }
-  close(): void {
+  close(code = 1000, reason = ""): void {
     this.closed = true;
+    this.closeCode = code;
+    this.closeReason = reason;
   }
   emitOpen(): void {
     this.onopen?.(new Event("open"));
@@ -150,17 +152,18 @@ class FakeEventSource {
   emitError(): void {
     this.onerror?.(new Event("error"));
   }
-  emit(type: string, data: unknown): void {
-    this.listeners.get(type)?.({ data: JSON.stringify(data) } as MessageEvent);
+  emitMessage(data: unknown): void {
+    this.onmessage?.({ data: JSON.stringify(data) } as MessageEvent);
   }
 }
 
-test("SSE opens, delivers events, backs off on error, and always closes", async () => {
-  FakeEventSource.instances = [];
+test("WebSocket opens, delivers events, backs off on error, and always closes", async () => {
+  FakeWebSocket.instances = [];
   const client = new HttpDaemonClient({
     sidecar: null,
     fetchImpl: fakeFetch([], []),
-    eventSourceFactory: (url) => new FakeEventSource(url) as unknown as EventSource,
+    webSocketFactory: (url) => new FakeWebSocket(url),
+    daemonBaseUrl: "http://127.0.0.1",
     reconnectBaseMs: 5,
   });
   await client.connect();
@@ -179,10 +182,18 @@ test("SSE opens, delivers events, backs off on error, and always closes", async 
       },
     },
   );
-  const first = FakeEventSource.instances[0];
-  assert.ok(first.url.includes("/api/events?conversation_id=conv-a&project_root=%2Fwork%2Fa"));
+  const first = FakeWebSocket.instances[0];
+  assert.match(
+    first.url,
+    /^ws:\/\/127\.0\.0\.1\/api\/events\?conversation_id=conv-a&project_root=%2Fwork%2Fa$/,
+  );
   first.emitOpen();
-  first.emit("task", { type: "task", conversation_id: "conv-a", data: { job_id: "j1" } });
+  first.emitMessage({
+    id: 7,
+    type: "task",
+    conversation_id: "conv-a",
+    data: { job_id: "j1" },
+  });
   assert.equal(opened, 1);
   assert.deepEqual(events, ["task"]);
 
@@ -190,18 +201,176 @@ test("SSE opens, delivers events, backs off on error, and always closes", async 
   assert.equal(first.closed, true);
   assert.equal(errors, 1);
   await new Promise((resolve) => setTimeout(resolve, 30));
-  assert.equal(FakeEventSource.instances.length, 2, "error reconnects after bounded backoff");
+  assert.equal(FakeWebSocket.instances.length, 2, "error reconnects after bounded backoff");
 
-  const second = FakeEventSource.instances[1];
+  const second = FakeWebSocket.instances[1];
+  assert.match(second.url, /last_event_id=7/, "reconnect asks for lossless replay");
+  second.emitOpen();
+  second.emitError();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  assert.equal(FakeWebSocket.instances.length, 3, "open resets the backoff before the next error");
+
+  const third = FakeWebSocket.instances[2];
   stream.close();
-  assert.equal(second.closed, true, "teardown always closes the active source");
+  assert.equal(third.closed, true, "teardown always closes the active socket");
+  assert.equal(third.closeCode, 1000);
+  assert.equal(third.closeReason, "client closed");
 
   const switched = client.subscribeEvents({ conversationId: "conv-b" }, {
     onEvent: () => undefined,
   });
-  const third = FakeEventSource.instances[2];
+  const fourth = FakeWebSocket.instances[3];
   switched.close();
-  assert.equal(third.closed, true);
+  assert.equal(fourth.closed, true);
+});
+
+test("pagehide closes the socket immediately and pageshow reconnects", async () => {
+  FakeWebSocket.instances = [];
+  const listeners = new Map<string, EventListener>();
+  const removed: string[] = [];
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    location: { href: "http://127.0.0.1:7777/" },
+    addEventListener(type: string, listener: EventListener) {
+      listeners.set(type, listener);
+    },
+    removeEventListener(type: string) {
+      removed.push(type);
+      listeners.delete(type);
+    },
+  };
+  try {
+    const client = new HttpDaemonClient({
+      sidecar: null,
+      fetchImpl: fakeFetch([]),
+      webSocketFactory: (url) => new FakeWebSocket(url),
+      daemonBaseUrl: "http://127.0.0.1:7777",
+      reconnectBaseMs: 5,
+    });
+    await client.connect();
+    const stream = client.subscribeEvents({ conversationId: "conv-page" }, {
+      onEvent: () => undefined,
+    });
+    const first = FakeWebSocket.instances[0];
+    assert.match(
+      first.url,
+      /^ws:\/\/127\.0\.0\.1:7777\/api\/events\?conversation_id=conv-page$/,
+    );
+
+    listeners.get("pagehide")?.(new Event("pagehide"));
+    assert.equal(first.closed, true);
+    assert.equal(first.closeCode, 1000);
+    assert.equal(first.closeReason, "pagehide");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(FakeWebSocket.instances.length, 1, "pagehide must not schedule a reconnect");
+
+    listeners.get("pageshow")?.(new Event("pageshow"));
+    assert.equal(FakeWebSocket.instances.length, 2, "a restored page reopens immediately");
+    assert.equal(FakeWebSocket.instances[1]?.closed, false);
+
+    listeners.get("beforeunload")?.(new Event("beforeunload"));
+    assert.equal(FakeWebSocket.instances[1]?.closed, true);
+    assert.equal(FakeWebSocket.instances[1]?.closeReason, "beforeunload");
+
+    stream.close();
+    assert.ok(removed.includes("pagehide"));
+    assert.ok(removed.includes("beforeunload"));
+    assert.ok(removed.includes("pageshow"));
+  } finally {
+    (globalThis as { window?: unknown }).window = originalWindow;
+  }
+});
+
+test("in-flight reopen is superseded by a pagehide/pageshow flip", async () => {
+  FakeWebSocket.instances = [];
+  const listeners = new Map<string, EventListener>();
+  const pending: Array<(value: Response) => void> = [];
+  let fetchCalls = 0;
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    location: { href: "http://127.0.0.1:7777/" },
+    addEventListener(type: string, listener: EventListener) {
+      listeners.set(type, listener);
+    },
+    removeEventListener(type: string) {
+      listeners.delete(type);
+    },
+  };
+  try {
+    const client = new HttpDaemonClient({
+      sidecar: null,
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        if (fetchCalls === 1) return response({ ok: true });
+        return new Promise<Response>((resolve) => pending.push(resolve));
+      }) as typeof fetch,
+      webSocketFactory: (url) => new FakeWebSocket(url),
+      daemonBaseUrl: "http://127.0.0.1:7777",
+      reconnectBaseMs: 5,
+    });
+    await client.connect();
+    const stream = client.subscribeEvents({ conversationId: "conv-race" }, {
+      onEvent: () => undefined,
+    });
+    FakeWebSocket.instances[0]?.emitError();
+
+    for (let attempt = 0; attempt < 50 && pending.length < 1; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    assert.equal(pending.length, 1, "the reconnect is awaiting the session bootstrap");
+
+    listeners.get("pagehide")?.(new Event("pagehide"));
+    listeners.get("pageshow")?.(new Event("pageshow"));
+    for (let attempt = 0; attempt < 50 && pending.length < 2; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 2));
+    }
+    assert.equal(pending.length, 2, "pageshow starts a second reopen while the first is pending");
+
+    pending[0]?.(response({ ok: true }));
+    pending[1]?.(response({ ok: true }));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    assert.equal(FakeWebSocket.instances.length, 2, "the superseded attempt must not open a socket");
+    assert.equal(
+      FakeWebSocket.instances.filter((candidate) => !candidate.closed).length,
+      1,
+      "exactly one live WebSocket remains",
+    );
+    stream.close();
+  } finally {
+    (globalThis as { window?: unknown }).window = originalWindow;
+  }
+});
+
+test("opaque documents without a Daemon origin fail cleanly instead of retrying port 80", async () => {
+  FakeWebSocket.instances = [];
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    location: { origin: "null", href: "about:blank" },
+  };
+  try {
+    let errors = 0;
+    const client = new HttpDaemonClient({
+      sidecar: null,
+      fetchImpl: fakeFetch([]),
+      webSocketFactory: (url) => new FakeWebSocket(url),
+      reconnectBaseMs: 5,
+    });
+    const stream = client.subscribeEvents({ conversationId: "conv-opaque" }, {
+      onEvent: () => undefined,
+      onError: () => {
+        errors += 1;
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(FakeWebSocket.instances.length, 0);
+    assert.equal(errors, 1, "the missing origin surfaces one diagnostic");
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(FakeWebSocket.instances.length, 0, "no endless port-80 reconnect loop");
+    stream.close();
+  } finally {
+    (globalThis as { window?: unknown }).window = originalWindow;
+  }
 });
 
 test("task, trajectory, and pending actions map to their REST endpoints", async () => {
@@ -278,8 +447,8 @@ test("a hung REST request rejects at the configured timeout", async () => {
   await assert.rejects(() => client.connect(), /request timed out after 25ms/);
 });
 
-test("sidecar EventSource carries the ?token= fallback when cookies are blocked", async () => {
-  FakeEventSource.instances = [];
+test("sidecar WebSocket carries the ?token= fallback when cookies are blocked", async () => {
+  FakeWebSocket.instances = [];
   const originalWindow = (globalThis as { window?: unknown }).window;
   (globalThis as { window?: unknown }).window = {
     location: { search: "?token=side-token&conversationId=c-1" },
@@ -289,12 +458,13 @@ test("sidecar EventSource carries the ?token= fallback when cookies are blocked"
       sidecar: {
         fetch: (async () => response({ ok: true })) as typeof fetch,
       },
-      eventSourceFactory: (url) => new FakeEventSource(url) as unknown as EventSource,
+      webSocketFactory: (url) => new FakeWebSocket(url),
+      daemonBaseUrl: "http://127.0.0.1",
     });
     const stream = client.subscribeEvents({ conversationId: "conv-a" }, {
       onEvent: () => undefined,
     });
-    const source = FakeEventSource.instances[0];
+    const source = FakeWebSocket.instances[0];
     assert.ok(source.url.includes("token=side-token"));
     assert.ok(source.url.includes("conversation_id=conv-a"));
     stream.close();
@@ -307,7 +477,7 @@ test("sidecar EventSource carries the ?token= fallback when cookies are blocked"
 });
 
 test("captures the sidecar token once and scrubs it from the URL bar", () => {
-  FakeEventSource.instances = [];
+  FakeWebSocket.instances = [];
   const originalWindow = (globalThis as { window?: unknown }).window;
   const location = {
     pathname: "/",
@@ -333,7 +503,8 @@ test("captures the sidecar token once and scrubs it from the URL bar", () => {
       sidecar: {
         fetch: (async () => response({ ok: true })) as typeof fetch,
       },
-      eventSourceFactory: (url) => new FakeEventSource(url) as unknown as EventSource,
+      webSocketFactory: (url) => new FakeWebSocket(url),
+      daemonBaseUrl: "http://127.0.0.1",
     });
     assert.equal(
       location.search,
@@ -347,8 +518,8 @@ test("captures the sidecar token once and scrubs it from the URL bar", () => {
       { conversationId: "conv-a" },
       { onEvent: () => undefined },
     );
-    const source = FakeEventSource.instances[0];
-    assert.ok(source.url.includes("token=secret-token"), "SSE keeps the in-memory token");
+    const source = FakeWebSocket.instances[0];
+    assert.ok(source.url.includes("token=secret-token"), "the WebSocket keeps the in-memory token");
     assert.ok(source.url.includes("conversation_id=conv-a"));
     stream.close();
   } finally {

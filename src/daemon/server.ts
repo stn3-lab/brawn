@@ -2,6 +2,7 @@
 
 import * as http from "node:http";
 import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
 
 import type { ContextMonitor } from "../cockpit/context_monitor";
 import type { JobManager } from "../jobs/jobs";
@@ -9,8 +10,22 @@ import type { HostAdapter } from "../adapters/types";
 import { SERVER_VERSION } from "../shared/constants";
 import type { DaemonMetadata, DaemonMode } from "./types";
 import { createDaemonToken } from "./lifecycle";
-import { DaemonEventBus } from "./sse";
 import {
+  constantTimeTokenEqual,
+  DAEMON_TOKEN_HEADER,
+  isLoopbackAddress,
+  readSessionCookie,
+  SIDECAR_TOKEN_HEADER,
+} from "./auth";
+import {
+  DaemonEventBus,
+  EVENT_MAX_CLIENTS,
+  isAllowedWebSocketOrigin,
+  rejectWebSocketUpgrade,
+  upgradeLastEventId,
+} from "./websocket";
+import {
+  DEFAULT_PROXY_TIMEOUT_MS,
   handleDaemonRequest,
   sendJson,
   type CockpitStateBuilder,
@@ -37,7 +52,6 @@ export interface CreateDaemonServerDeps {
   onShutdown?: () => void;
   startedAt?: number;
   proxyTimeoutMs?: number;
-  proxySseTimeoutMs?: number;
 }
 
 export interface DaemonAddress {
@@ -60,15 +74,259 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function headerValue(req: http.IncomingMessage, name: string): string {
+  const raw = req.headers[name.toLowerCase()];
+  if (Array.isArray(raw)) return raw[0]?.trim() ?? "";
+  return typeof raw === "string" ? raw.trim() : "";
+}
+
+function tokenMatches(candidate: string, expected: string | null | undefined): boolean {
+  if (!candidate || !expected) return false;
+  return constantTimeTokenEqual(candidate, expected);
+}
+
+interface UpgradeDecision {
+  ok: boolean;
+  status?: number;
+  error?: string;
+}
+
+/**
+ * WebSocket upgrades accept a valid explicit token (query or header) or the
+ * HttpOnly session cookie. Cookie-only upgrades additionally require a
+ * same-origin `Origin` so another loopback port cannot open a CSWSH channel.
+ */
+function authorizeUpgrade(
+  req: http.IncomingMessage,
+  url: URL,
+  token: string,
+  sidecarToken: string | null,
+): UpgradeDecision {
+  const expected = [token, sidecarToken ?? ""];
+  const queryToken = url.searchParams.get("token") ?? "";
+  const authorization = headerValue(req, "authorization");
+  const bearer = /^bearer\s+/i.test(authorization)
+    ? authorization.replace(/^bearer\s+/i, "").trim()
+    : "";
+  const explicit = [
+    queryToken,
+    bearer,
+    headerValue(req, DAEMON_TOKEN_HEADER),
+    headerValue(req, SIDECAR_TOKEN_HEADER),
+  ];
+  if (explicit.some((candidate) => expected.some((value) => tokenMatches(candidate, value)))) {
+    return { ok: true };
+  }
+
+  const cookieToken = readSessionCookie(req);
+  if (!expected.some((value) => tokenMatches(cookieToken, value))) {
+    return { ok: false, status: 401, error: "unauthorized" };
+  }
+  const localPort = req.socket.localPort ?? 0;
+  if (!isAllowedWebSocketOrigin(req, localPort)) {
+    return { ok: false, status: 403, error: "cross-origin WebSocket upgrade rejected" };
+  }
+  return { ok: true };
+}
+
+function writeUpgradeResponse(
+  socket: Duplex,
+  response: http.IncomingMessage,
+): void {
+  const lines = [`HTTP/1.1 ${response.statusCode ?? 502} ${response.statusMessage ?? "Bad Gateway"}`];
+  for (let index = 0; index < response.rawHeaders.length; index += 2) {
+    lines.push(`${response.rawHeaders[index]}: ${response.rawHeaders[index + 1]}`);
+  }
+  if (socket.destroyed) return;
+  try {
+    socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+  } catch {
+    socket.destroy();
+  }
+}
+
+const MAX_HANDOFF_RESPONSE_BYTES = 1024 * 1024;
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "transfer-encoding",
+  "content-length",
+]);
+
+/**
+ * Relay a decoded non-101 HTTP response with clean framing.
+ *
+ * The upstream body has already been de-chunked by Node's HTTP client, so
+ * copying `Transfer-Encoding: chunked` would corrupt the client response.
+ */
+function writeRelayResponse(
+  socket: Duplex,
+  statusCode: number,
+  statusMessage: string,
+  headers: http.IncomingHttpHeaders,
+  body: Buffer,
+): void {
+  if (socket.destroyed) return;
+  const lines = [`HTTP/1.1 ${statusCode} ${statusMessage || "Error"}`];
+  for (const [name, value] of Object.entries(headers)) {
+    if (value === undefined || HOP_BY_HOP_HEADERS.has(name.toLowerCase())) continue;
+    for (const entry of Array.isArray(value) ? value : [value]) {
+      lines.push(`${name}: ${entry}`);
+    }
+  }
+  lines.push(`Content-Length: ${body.length}`, "Connection: close");
+  try {
+    socket.write(`${lines.join("\r\n")}\r\n\r\n`);
+    socket.end(body);
+  } catch {
+    socket.destroy();
+  }
+}
+
+/** Forward a browser WebSocket upgrade to the live handoff daemon. */
+function proxyWebSocketUpgrade(
+  req: http.IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+  handoff: DaemonMetadata,
+  timeoutMs: number,
+): void {
+  const headers: http.OutgoingHttpHeaders = {
+    ...req.headers,
+    host: `127.0.0.1:${handoff.port}`,
+    authorization: `Bearer ${handoff.token}`,
+  };
+  delete headers["x-geminiron-token"];
+  let settled = false;
+  let timer: NodeJS.Timeout | null = null;
+  let upstream: http.ClientRequest | null = null;
+  let upstreamSocket: Duplex | null = null;
+
+  const clearTimer = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+  const destroyAll = (): void => {
+    settled = true;
+    clearTimer();
+    upstreamSocket?.destroy();
+    upstream?.destroy();
+    socket.destroy();
+  };
+  // Attach before the upstream request so an ECONNRESET/abort on the raw
+  // upgraded socket can never surface as an unhandled `'error'` event.
+  socket.on("error", destroyAll);
+  socket.on("close", () => {
+    clearTimer();
+    if (upstreamSocket !== null) upstreamSocket.destroy();
+    else if (!settled) upstream?.destroy();
+  });
+
+  timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    upstream?.destroy();
+    rejectWebSocketUpgrade(socket, 504, "handoff daemon did not open the WebSocket in time");
+  }, Math.max(1, timeoutMs));
+  timer.unref?.();
+
+  upstream = http.request({
+    host: "127.0.0.1",
+    port: handoff.port,
+    path: req.url ?? "/",
+    method: req.method,
+    headers,
+  });
+  const request = upstream;
+
+  const fail = (status: number, message: string): void => {
+    if (settled) return;
+    settled = true;
+    clearTimer();
+    request.destroy();
+    rejectWebSocketUpgrade(socket, status, message);
+  };
+
+  request.on("upgrade", (response, upstreamPeer, upstreamHead) => {
+    if (settled) {
+      upstreamPeer.destroy();
+      return;
+    }
+    settled = true;
+    clearTimer();
+    upstreamSocket = upstreamPeer;
+    writeUpgradeResponse(socket, response);
+    if (upstreamHead.length > 0) socket.write(upstreamHead);
+    if (head.length > 0) upstreamPeer.write(head);
+    const destroyBoth = (): void => {
+      upstreamPeer.destroy();
+      socket.destroy();
+    };
+    upstreamPeer.on("error", destroyBoth);
+    upstreamPeer.on("close", () => socket.destroy());
+    socket.on("close", () => upstreamPeer.destroy());
+    upstreamPeer.pipe(socket);
+    socket.pipe(upstreamPeer);
+  });
+  request.on("response", (response) => {
+    if (settled) {
+      response.resume();
+      return;
+    }
+    settled = true;
+    clearTimer();
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    let done = false;
+    const finish = (status: number, message: string, body: Buffer): void => {
+      if (done) return;
+      done = true;
+      writeRelayResponse(socket, status, message, response.headers, body);
+    };
+    response.on("data", (chunk: Buffer | string) => {
+      if (done) return;
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buffer.length;
+      if (bytes > MAX_HANDOFF_RESPONSE_BYTES) {
+        response.destroy();
+        finish(502, "Bad Gateway", Buffer.from(
+          `${JSON.stringify({ ok: false, error: "handoff response is too large" })}\n`,
+        ));
+        return;
+      }
+      chunks.push(buffer);
+    });
+    response.on("end", () => {
+      finish(
+        response.statusCode ?? 502,
+        response.statusMessage ?? "Bad Gateway",
+        Buffer.concat(chunks),
+      );
+    });
+    response.on("error", () => {
+      if (done) return;
+      finish(502, "Bad Gateway", Buffer.from(
+        `${JSON.stringify({ ok: false, error: "handoff response failed" })}\n`,
+      ));
+    });
+  });
+  request.on("error", () => fail(502, "handoff daemon is unreachable"));
+  request.end();
+}
+
 /** Build the Daemon HTTP server without starting it. */
 export function createDaemonServer(
   deps: CreateDaemonServerDeps,
 ): DaemonServer {
   const eventBus = deps.eventBus ?? new DaemonEventBus();
   const token = deps.token ?? createDaemonToken();
+  const sidecarToken = deps.sidecarToken ?? null;
   const startedAt = deps.startedAt ?? Date.now();
   let stopping: Promise<void> | null = null;
   let started = false;
+  const proxiedUpgrades = new Set<Duplex>();
 
   const routeDeps: DaemonServerDeps = {
     manager: deps.manager,
@@ -76,7 +334,7 @@ export function createDaemonServer(
     adapter: deps.adapter,
     mode: deps.mode,
     token,
-    sidecarToken: deps.sidecarToken ?? null,
+    sidecarToken,
     version: deps.version ?? SERVER_VERSION,
     dataDir: deps.dataDir,
     uiDir: deps.uiDir,
@@ -86,7 +344,6 @@ export function createDaemonServer(
     cockpitStateBuilder: deps.cockpitStateBuilder,
     startedAt,
     proxyTimeoutMs: deps.proxyTimeoutMs,
-    proxySseTimeoutMs: deps.proxySseTimeoutMs,
     onShutdown: () => {
       void stop().finally(() => deps.onShutdown?.());
     },
@@ -107,6 +364,57 @@ export function createDaemonServer(
         error: status === 500 ? "internal daemon error" : describe(error),
       });
     });
+  });
+
+  server.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url ?? "/", "http://127.0.0.1");
+    if (req.socket.remoteAddress && !isLoopbackAddress(req.socket.remoteAddress)) {
+      rejectWebSocketUpgrade(socket, 403, "loopback clients only");
+      return;
+    }
+    if (url.pathname !== "/api/events") {
+      rejectWebSocketUpgrade(socket, 404, "not found");
+      return;
+    }
+    const decision = authorizeUpgrade(req, url, token, sidecarToken);
+    if (!decision.ok) {
+      rejectWebSocketUpgrade(socket, decision.status ?? 401, decision.error ?? "unauthorized");
+      return;
+    }
+    if (deps.handoff) {
+      if (eventBus.subscriberCount + proxiedUpgrades.size >= EVENT_MAX_CLIENTS) {
+        rejectWebSocketUpgrade(socket, 503, "too many event clients");
+        return;
+      }
+      proxiedUpgrades.add(socket);
+      const release = (): void => {
+        proxiedUpgrades.delete(socket);
+      };
+      socket.once("close", release);
+      socket.once("error", release);
+      proxyWebSocketUpgrade(
+        req,
+        socket,
+        head,
+        deps.handoff,
+        Math.max(1, deps.proxyTimeoutMs ?? DEFAULT_PROXY_TIMEOUT_MS),
+      );
+      return;
+    }
+    eventBus.handleUpgrade(
+      req,
+      socket,
+      head,
+      {
+        conversationId:
+          url.searchParams.get("conversation_id") ??
+          url.searchParams.get("conversationId"),
+        projectRoot:
+          url.searchParams.get("project_root") ??
+          url.searchParams.get("projectRoot"),
+      },
+      upgradeLastEventId(req, url),
+    );
   });
 
   function address(): DaemonAddress | null {
@@ -148,10 +456,19 @@ export function createDaemonServer(
     if (stopping !== null) return stopping;
     stopping = (async () => {
       eventBus.closeAll();
+      for (const upgrade of proxiedUpgrades) {
+        try {
+          upgrade.destroy();
+        } catch {
+          // The peer may already be gone.
+        }
+      }
+      proxiedUpgrades.clear();
       if (!server.listening) return;
       await new Promise<void>((resolve) => {
         server.close(() => resolve());
         server.closeAllConnections?.();
+        server.closeIdleConnections?.();
       });
     })();
     return stopping;

@@ -44,7 +44,7 @@ export interface NodeMetric {
 }
 
 export const POLL_MS = 45_000;
-/** Micro-debounce for coalescing a burst of SSE invalidations. */
+/** Micro-debounce for coalescing a burst of WebSocket invalidations. */
 export const REALTIME_DEBOUNCE_MS = 100;
 export const ALL_PROJECTS = "__all__";
 export const ALL_BATCHES = "__all__";

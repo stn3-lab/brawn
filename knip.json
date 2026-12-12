@@ -12,6 +12,7 @@
     ".": {
       "entry": [
         "src/mcp/server.ts!",
+        "src/daemon/websocket.ts!",
         "src/daemon/index.ts!",
         "src/guard/hook_guard.ts!",
         "scripts/*.mjs",

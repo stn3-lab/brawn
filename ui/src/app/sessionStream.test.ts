@@ -1,28 +1,33 @@
 import { afterEach, test } from "vitest";
 import assert from "node:assert/strict";
 
-class FakeEventSource {
-  static instances: FakeEventSource[] = [];
+class FakeWebSocket {
+  static instances: FakeWebSocket[] = [];
   closed = false;
+  closeCode?: number;
+  closeReason?: string;
   onopen: ((event: Event) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
+  onclose: ((event: CloseEvent) => void) | null = null;
+  onmessage: ((event: MessageEvent) => void) | null = null;
   constructor(readonly url: string) {
-    FakeEventSource.instances.push(this);
+    FakeWebSocket.instances.push(this);
   }
-  addEventListener(): void {}
-  close(): void {
+  close(code = 1000, reason = ""): void {
     this.closed = true;
+    this.closeCode = code;
+    this.closeReason = reason;
   }
 }
 
 afterEach(() => {
-  FakeEventSource.instances = [];
+  FakeWebSocket.instances = [];
 });
 
-test("hidden pauses the SSE stream and visible resumes it with the active scope", async () => {
-  const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource;
+test("hidden pauses the WebSocket stream and visible resumes it with the active scope", async () => {
+  const originalWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
   const originalFetch = globalThis.fetch;
-  (globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
+  (globalThis as { WebSocket?: unknown }).WebSocket = FakeWebSocket;
   globalThis.fetch = (async () => ({
     ok: true,
     status: 200,
@@ -32,6 +37,7 @@ test("hidden pauses the SSE stream and visible resumes it with the active scope"
   try {
     const { installMiniDom } = await import("../../../tests/helpers/miniDom");
     const dom = installMiniDom();
+    ((globalThis as unknown as { window: Record<string, unknown> }).window).location = { href: "http://127.0.0.1:7777/" };
     const app = dom.document.createElement("div");
     app.setAttribute("id", "app");
     dom.document.body.append(app);
@@ -43,7 +49,7 @@ test("hidden pauses the SSE stream and visible resumes it with the active scope"
 
     session.syncEventStream();
     assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
-    const first = FakeEventSource.instances[0];
+    const first = FakeWebSocket.instances[0];
     assert.ok(first);
 
     session.pauseEventStream();
@@ -55,7 +61,7 @@ test("hidden pauses the SSE stream and visible resumes it with the active scope"
     for (let toggle = 0; toggle < 4; toggle += 1) {
       session.resumeEventStream();
       assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
-      const opened = FakeEventSource.instances.at(-1);
+      const opened = FakeWebSocket.instances.at(-1);
       assert.ok(opened);
       assert.equal(opened.closed, false);
       session.pauseEventStream();
@@ -63,20 +69,21 @@ test("hidden pauses the SSE stream and visible resumes it with the active scope"
       assert.equal(session.activeEventStreamKey(), null);
     }
     session.resumeEventStream();
-    assert.equal(FakeEventSource.instances.at(-1)?.closed, false);
+    assert.equal(FakeWebSocket.instances.at(-1)?.closed, false);
     session.pauseEventStream();
   } finally {
-    (globalThis as { EventSource?: unknown }).EventSource = originalEventSource;
+    (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
     globalThis.fetch = originalFetch;
   }
 });
 
-test("hidden -> visible resumes SSE even when autoRefresh is off", async () => {
-  const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource;
-  (globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
+test("hidden -> visible resumes the WebSocket even when autoRefresh is off", async () => {
+  const originalWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+  (globalThis as { WebSocket?: unknown }).WebSocket = FakeWebSocket;
   try {
     const { installMiniDom } = await import("../../../tests/helpers/miniDom");
     const dom = installMiniDom();
+    ((globalThis as unknown as { window: Record<string, unknown> }).window).location = { href: "http://127.0.0.1:7777/" };
     const visibilityListeners: Array<() => void> = [];
     const documentShim = dom.document as unknown as {
       hidden: boolean;
@@ -100,12 +107,12 @@ test("hidden -> visible resumes SSE even when autoRefresh is off", async () => {
     state.sessionProjectRoot = "/work/a";
     state.pollTimer = undefined;
     state.cockpitPollTimer = undefined;
-    FakeEventSource.instances = [];
+    FakeWebSocket.instances = [];
 
     session.installCockpitVisibilityRefresh();
     assert.equal(visibilityListeners.length, 1, "the visibility listener is installed once");
     session.syncEventStream();
-    const first = FakeEventSource.instances[0];
+    const first = FakeWebSocket.instances[0];
     assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
     assert.ok(first);
 
@@ -117,7 +124,7 @@ test("hidden -> visible resumes SSE even when autoRefresh is off", async () => {
     documentShim.hidden = false;
     visibilityListeners[0]?.();
     assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
-    const resumed = FakeEventSource.instances.at(-1);
+    const resumed = FakeWebSocket.instances.at(-1);
     assert.ok(resumed);
     assert.equal(resumed.closed, false);
     // Polling stays off, but real-time invalidation is restored.
@@ -125,14 +132,14 @@ test("hidden -> visible resumes SSE even when autoRefresh is off", async () => {
     assert.equal(state.cockpitPollTimer, undefined);
     session.pauseEventStream();
   } finally {
-    (globalThis as { EventSource?: unknown }).EventSource = originalEventSource;
+    (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
   }
 });
 
 test("a failed cockpit read exits loading with a retry action and recovers", async () => {
-  const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource;
+  const originalWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
   const originalFetch = globalThis.fetch;
-  (globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
+  (globalThis as { WebSocket?: unknown }).WebSocket = FakeWebSocket;
   globalThis.fetch = (async () => ({
     ok: true,
     status: 200,
@@ -194,7 +201,7 @@ test("a failed cockpit read exits loading with a retry action and recovers", asy
     client.state = originalState;
     panel.dispose();
   } finally {
-    (globalThis as { EventSource?: unknown }).EventSource = originalEventSource;
+    (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
     globalThis.fetch = originalFetch;
   }
 });

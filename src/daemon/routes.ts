@@ -1,4 +1,4 @@
-// HTTP routes for the local Daemon: REST, SSE, static UI, and Sidecar API.
+// HTTP routes for the local Daemon: REST, WebSocket upgrades, static UI, and Sidecar API.
 
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -34,7 +34,7 @@ import {
   constantTimeTokenEqual,
 } from "./auth";
 
-import type { DaemonEventBus } from "./sse";
+import type { DaemonEventBus } from "./websocket";
 import type {
   DaemonEventType,
   DaemonMetadata,
@@ -44,7 +44,6 @@ import type {
 export const DAEMON_VERSION_FALLBACK = "0.0.0";
 export const DEFAULT_BODY_LIMIT_BYTES = 1024 * 1024;
 export const DEFAULT_PROXY_TIMEOUT_MS = 30_000;
-export const DEFAULT_PROXY_SSE_TIMEOUT_MS = 10_000;
 
 export type Dict = Record<string, unknown>;
 
@@ -69,7 +68,6 @@ export interface DaemonServerDeps {
   onShutdown?: () => void;
   startedAt?: number;
   proxyTimeoutMs?: number;
-  proxySseTimeoutMs?: number;
 }
 
 interface RouteContext {
@@ -795,10 +793,7 @@ function proxyToHandoff(
   handoff: DaemonMetadata,
 ): Promise<void> {
   const { req, res, deps, url } = ctx;
-  const isSse = url.pathname === "/api/events";
-  const timeoutMs = isSse
-    ? Math.max(1, deps.proxySseTimeoutMs ?? DEFAULT_PROXY_SSE_TIMEOUT_MS)
-    : Math.max(1, deps.proxyTimeoutMs ?? DEFAULT_PROXY_TIMEOUT_MS);
+  const timeoutMs = Math.max(1, deps.proxyTimeoutMs ?? DEFAULT_PROXY_TIMEOUT_MS);
   return new Promise<void>((resolve) => {
     let settled = false;
     let upstreamEnded = false;
@@ -830,7 +825,7 @@ function proxyToHandoff(
         headers,
       },
       (upstreamRes) => {
-        if (isSse) clearTimer();
+        clearTimer();
         res.statusCode = upstreamRes.statusCode ?? 502;
         for (const [key, value] of Object.entries(upstreamRes.headers)) {
           if (
@@ -873,12 +868,7 @@ function proxyToHandoff(
       finish();
     };
     timer = setTimeout(() => {
-      fail(
-        504,
-        isSse
-          ? "handoff daemon did not open the SSE stream in time"
-          : "handoff daemon timed out",
-      );
+      fail(504, "handoff daemon timed out");
     }, timeoutMs);
     upstream.on("error", () => {
       fail(502, "handoff daemon is unreachable");
@@ -982,13 +972,11 @@ export async function handleDaemonRequest(
 
   if (pathname === "/api/events") {
     requireMethod({ deps, req, res, url }, "GET");
-    if (!deps.eventBus) throw new HttpError(503, "event bus unavailable");
-    deps.eventBus.subscribe(req, res, {
-      conversationId:
-        url.searchParams.get("conversation_id") ??
-        url.searchParams.get("conversationId"),
-      projectRoot:
-        url.searchParams.get("project_root") ?? url.searchParams.get("projectRoot"),
+    res.setHeader("Connection", "Upgrade");
+    res.setHeader("Upgrade", "websocket");
+    sendJson(res, 426, {
+      ok: false,
+      error: "WebSocket upgrade required",
     });
     return;
   }

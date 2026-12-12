@@ -12,7 +12,7 @@
  *   stage.ts              shell mount, orb reconciliation, banner + focus/scroll
  *   render.ts             render/refresh, detail drawer and the repaint channel
  *   transport.ts          dashboard commit and slow reconciliation polling
- *   session.ts            cockpit session application, SSE and side-panel view
+ *   session.ts            cockpit session application, live updates, and side-panel view
  *   actions.ts            job actions, drawer, retry, cross-review, root routing
  *
  * `main.ts` itself stays a thin entry: it starts the app and re-exports the

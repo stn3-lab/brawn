@@ -1,5 +1,5 @@
 /**
- * Browser transport for the Daemon HTTP + SSE API.
+ * Browser transport for the Daemon HTTP + WebSocket API.
  *
  * Two hosting modes share one contract:
  *
@@ -9,9 +9,9 @@
  * - `standalone`: a normal browser tab authenticates with the HttpOnly
  *   `geminiron_session` cookie, so plain same-origin `fetch` is enough.
  *
- * `EventSource` always authenticates through that cookie. The session
- * bootstrap is posted before the stream opens, so no token ever appears in a
- * URL.
+ * The session bootstrap is posted before the socket opens. Standalone tabs
+ * authenticate the socket with that cookie; a sidecar frame also appends its
+ * in-memory UI token so cookie partitioning cannot break real-time updates.
  */
 
 export type UiMode = "sidecar" | "standalone";
@@ -47,9 +47,9 @@ declare global {
 }
 
 export interface DaemonEvent {
-  id: number;
+  id?: number;
   type: string;
-  timestamp: string;
+  timestamp?: string;
   conversation_id?: string;
   project_root?: string;
   data: unknown;
@@ -66,7 +66,15 @@ export interface EventStream {
   key: string;
 }
 
-export type EventSourceFactory = (url: string) => EventSource;
+export interface CockpitWebSocket {
+  onopen: ((event: Event) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  onclose: ((event: CloseEvent) => void) | null;
+  onmessage: ((event: MessageEvent) => void) | null;
+  close(code?: number, reason?: string): void;
+}
+
+export type WebSocketFactory = (url: string) => CockpitWebSocket;
 
 export interface EventFilter {
   conversationId?: string | null;
@@ -103,8 +111,10 @@ export interface SendInstructionResult {
 export interface HttpDaemonClientOptions {
   fetchImpl?: typeof fetch;
   sidecar?: SidecarApi | null;
-  eventSourceFactory?: EventSourceFactory;
-  /** Base delay for bounded SSE reconnect backoff (tests use a small value). */
+  webSocketFactory?: WebSocketFactory;
+  /** Explicit Daemon origin for opaque/sandboxed documents. */
+  daemonBaseUrl?: string;
+  /** Base delay for bounded WebSocket reconnect backoff (tests use a small value). */
   reconnectBaseMs?: number;
   /** Hard ceiling for one REST request so the UI can never spin forever. */
   requestTimeoutMs?: number;
@@ -205,6 +215,46 @@ function queryString(params: Record<string, unknown>): string {
   return encoded ? `?${encoded}` : "";
 }
 
+function originFrom(value: string | null | undefined): string | null {
+  if (!value) return null;
+  const unwrapped = value.startsWith("blob:") ? value.slice(5) : value;
+  try {
+    const parsed = new URL(unwrapped);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.host ? `${parsed.protocol}//${parsed.host}` : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Resolve the WebSocket URL from an explicit Daemon base, the page origin, the
+ * blob URL's inner origin, or `document.baseURI`. Returns null instead of
+ * fabricating a port-less fallback that would hammer port 80 forever.
+ */
+function webSocketUrl(path: string, daemonBaseUrl: string): string | null {
+  const candidates: Array<string | null | undefined> = [daemonBaseUrl];
+  if (typeof window !== "undefined") {
+    candidates.push(window.location?.origin, window.location?.href);
+  }
+  if (typeof document !== "undefined") {
+    candidates.push(document.baseURI);
+  }
+  let origin: string | null = null;
+  for (const candidate of candidates) {
+    origin = originFrom(candidate);
+    if (origin) break;
+  }
+  if (!origin) return null;
+  try {
+    const url = new URL(path, origin);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -241,7 +291,8 @@ export class HttpDaemonClient implements TelemetrySource {
   readonly capabilities: UiCapabilities;
   private readonly sidecar: SidecarApi | null;
   private readonly fetchImpl: typeof fetch;
-  private readonly eventSourceFactory: EventSourceFactory | null;
+  private readonly webSocketFactory: WebSocketFactory | null;
+  private readonly daemonBaseUrl: string;
   private readonly reconnectBaseMs: number;
   private readonly requestTimeoutMs: number;
   private readonly workspaceProbeTimeoutMs: number;
@@ -260,11 +311,14 @@ export class HttpDaemonClient implements TelemetrySource {
     this.sidecar = options.sidecar === undefined ? asSidecar() : options.sidecar;
     this.mode = this.sidecar ? "sidecar" : "standalone";
     this.fetchImpl = options.fetchImpl ?? (typeof fetch === "function" ? fetch.bind(globalThis) : fetch);
-    this.eventSourceFactory =
-      options.eventSourceFactory ??
-      (typeof EventSource === "function"
-        ? (url: string) => new EventSource(url)
+    this.webSocketFactory =
+      options.webSocketFactory ??
+      (typeof WebSocket === "function"
+        ? (url: string) => new WebSocket(url)
         : null);
+    this.daemonBaseUrl = typeof options.daemonBaseUrl === "string"
+      ? options.daemonBaseUrl.trim()
+      : "";
     this.reconnectBaseMs = Math.max(1, options.reconnectBaseMs ?? 1_000);
     this.requestTimeoutMs = Math.max(1, options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS);
     this.workspaceProbeTimeoutMs = Math.max(
@@ -310,7 +364,7 @@ export class HttpDaemonClient implements TelemetrySource {
   }
 
   /**
-   * Establish the HttpOnly session cookie before opening the SSE stream.
+   * Establish the HttpOnly session cookie before opening the WebSocket stream.
    *
    * This deliberately never awaits `getWorkspaceUris()`: Antigravity's host
    * only settles that promise after a `workspace-change` push, which may never
@@ -531,80 +585,183 @@ export class HttpDaemonClient implements TelemetrySource {
     return this.post<Json>("/api/settings", { reset: true });
   }
 
-  /** Subscribe to the scoped Daemon stream; cookies authenticate the stream. */
+  /**
+   * Subscribe to the scoped Daemon stream. The socket is same-origin and uses
+   * the session cookie, plus the sidecar's in-memory token when present.
+   */
   subscribeEvents(filter: EventFilter, handlers: EventStreamHandlers): EventStream {
     const key = `${filter.conversationId ?? ""}|${filter.projectRoot ?? ""}`;
-    const factory = this.eventSourceFactory;
+    const factory = this.webSocketFactory;
     let closed = false;
-    let source: EventSource | null = null;
+    let pageSuspended = false;
+    let unloading = false;
+    let socket: CockpitWebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
+    let lastEventId = 0;
+    let openSeq = 0;
+
+    const clearReconnect = (): void => {
+      if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
+      reconnectTimer = undefined;
+    };
+
+    const closeSocket = (code: number, reason: string): void => {
+      const current = socket;
+      socket = null;
+      if (!current) return;
+      try {
+        current.close(code, reason);
+      } catch {
+        // The peer may already be gone.
+      }
+    };
 
     const scheduleReconnect = (): void => {
-      if (closed || reconnectTimer !== undefined) return;
+      if (closed || pageSuspended || unloading || reconnectTimer !== undefined) return;
       const delay = Math.min(30_000, this.reconnectBaseMs * 2 ** attempt);
       attempt += 1;
       reconnectTimer = setTimeout(() => {
         reconnectTimer = undefined;
-        void connect();
+        void openSocket();
       }, delay);
     };
 
-    const connect = async (): Promise<void> => {
-      if (closed || !factory) return;
+    const openSocket = async (): Promise<void> => {
+      if (closed || pageSuspended || unloading || !factory) return;
+      const seq = ++openSeq;
       if (attempt > 0) {
         // The session cookie may have expired while the tab was hidden.
         try {
           await this.connect();
         } catch {
-          scheduleReconnect();
+          if (seq === openSeq) scheduleReconnect();
           return;
         }
       }
-      if (closed) return;
-      const next = factory(
-        `/api/events${queryString({
-          conversation_id: filter.conversationId,
-          project_root: filter.projectRoot,
-          // EventSource cannot attach X-Sidecar-Token. If the sidecar iframe
-          // partitions/blocks cookies (SafeContentFrame/blob:), the query token
-          // is the last auth path that still works.
-          token: this.mode === "sidecar" ? this.sidecarQueryToken() : "",
-        })}`,
-      );
-      source = next;
-      const dispatch = (event: MessageEvent): void => {
-        try {
-          handlers.onEvent(JSON.parse(String(event.data)) as DaemonEvent);
-        } catch {
-          // A malformed frame must not tear the stream down.
-        }
-      };
-      for (const type of ["task", "pending", "brain", "settings", "snapshot"]) {
-        next.addEventListener(type, dispatch as EventListener);
+      // A hide/show flip or a second reconnect may have superseded this
+      // continuation while the session bootstrap was pending.
+      if (closed || pageSuspended || unloading || seq !== openSeq) return;
+      const path = `/api/events${queryString({
+        conversation_id: filter.conversationId,
+        project_root: filter.projectRoot,
+        token: this.mode === "sidecar" ? this.sidecarQueryToken() : "",
+        last_event_id: lastEventId > 0 ? lastEventId : undefined,
+      })}`;
+      const target = webSocketUrl(path, this.daemonBaseUrl);
+      if (!target) {
+        // An opaque document with no discoverable Daemon origin must surface
+        // the failure instead of reconnecting against port 80 forever.
+        handlers.onError?.();
+        return;
       }
+      // Never leave a previous open/connecting socket behind.
+      closeSocket(1000, "superseded");
+      let next: CockpitWebSocket;
+      try {
+        next = factory(target);
+      } catch {
+        if (seq === openSeq) scheduleReconnect();
+        return;
+      }
+      socket = next;
+      let errorSeen = false;
+
       next.onopen = () => {
-        if (closed) return;
+        if (closed || next !== socket) return;
         attempt = 0;
         handlers.onOpen?.();
       };
+      next.onmessage = (event: MessageEvent) => {
+        if (closed || next !== socket) return;
+        let parsed: DaemonEvent | null = null;
+        try {
+          parsed = JSON.parse(String(event.data)) as DaemonEvent | null;
+        } catch {
+          // A malformed frame must not tear the socket down.
+        }
+        if (!parsed || typeof parsed.type !== "string") return;
+        if (typeof parsed.id === "number" && parsed.id > lastEventId) {
+          lastEventId = parsed.id;
+        }
+        try {
+          handlers.onEvent(parsed);
+        } catch {
+          // A throwing listener must not break message dispatch.
+        }
+      };
       next.onerror = () => {
-        next.close();
-        if (closed) return;
+        if (closed || next !== socket) return;
+        errorSeen = true;
         handlers.onError?.();
+        try {
+          next.close();
+        } catch {
+          // Closing an already-failed socket is harmless.
+        }
+        scheduleReconnect();
+      };
+      next.onclose = () => {
+        if (next !== socket) return;
+        socket = null;
+        if (closed || pageSuspended || unloading) return;
+        if (!errorSeen) handlers.onError?.();
         scheduleReconnect();
       };
     };
 
-    void connect();
+    const pageWindow = typeof window !== "undefined" ? window : null;
+    const addPageListener = (type: string, listener: () => void): void => {
+      try {
+        pageWindow?.addEventListener(type, listener as EventListener);
+      } catch {
+        // A minimal test/document shim may not expose window listeners.
+      }
+    };
+    const removePageListener = (type: string, listener: () => void): void => {
+      try {
+        pageWindow?.removeEventListener(type, listener as EventListener);
+      } catch {
+        // Ignore a shim without removal support.
+      }
+    };
+    const suspendForPage = (reason: "pagehide" | "beforeunload"): void => {
+      if (closed) return;
+      if (reason === "beforeunload") unloading = true;
+      if (!unloading) pageSuspended = true;
+      openSeq += 1;
+      clearReconnect();
+      closeSocket(1000, reason);
+    };
+    const resumeAfterPage = (): void => {
+      if (closed || unloading || !pageSuspended) return;
+      pageSuspended = false;
+      void openSocket();
+    };
+    const onPageHide = (): void => suspendForPage("pagehide");
+    const onBeforeUnload = (): void => suspendForPage("beforeunload");
+    const onPageShow = (): void => resumeAfterPage();
+    const onVisibility = (): void => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      resumeAfterPage();
+    };
+    addPageListener("pagehide", onPageHide);
+    addPageListener("beforeunload", onBeforeUnload);
+    addPageListener("pageshow", onPageShow);
+    addPageListener("visibilitychange", onVisibility);
+
+    void openSocket();
     const stream: EventStream = {
       key,
       close: () => {
         closed = true;
-        if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
-        reconnectTimer = undefined;
-        source?.close();
-        source = null;
+        openSeq += 1;
+        clearReconnect();
+        removePageListener("pagehide", onPageHide);
+        removePageListener("beforeunload", onBeforeUnload);
+        removePageListener("pageshow", onPageShow);
+        removePageListener("visibilitychange", onVisibility);
+        closeSocket(1000, "client closed");
         this.activeStreams.delete(stream);
       },
     };

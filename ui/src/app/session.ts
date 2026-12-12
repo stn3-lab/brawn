@@ -1,5 +1,5 @@
 /**
- * Cockpit session state, HTTP reads, and the real-time SSE subscription.
+ * Cockpit session state, HTTP reads, and the real-time WebSocket subscription.
  *
  * The Daemon owns every payload. This module decides which conversation the
  * panel follows, coalesces event bursts into one refresh, and keeps a slow
@@ -370,7 +370,7 @@ export function scheduleCockpitPolling(): void {
 
 let realtimeTimer: number | undefined;
 
-/** Coalesce a burst of SSE invalidations into one state read. */
+/** Coalesce a burst of WebSocket invalidations into one state read. */
 export function scheduleRealtimeRefresh(): void {
   if (realtimeTimer !== undefined) return;
   realtimeTimer = window.setTimeout(() => {
@@ -394,7 +394,7 @@ export function resumeEventStream(): void {
   syncEventStream();
 }
 
-/** (Re)open the SSE stream when the active conversation or project changes. */
+/** (Re)open the WebSocket stream when the active conversation or project changes. */
 export function syncEventStream(): void {
   if (!state.connected) return;
   const filter = {
@@ -444,7 +444,7 @@ export function installCockpitVisibilityRefresh(): void {
       return;
     }
     // Real-time invalidation is independent of the periodic poll. Even with
-    // autoRefresh off, a hidden -> visible transition must restore SSE.
+    // autoRefresh off, a hidden -> visible transition must restore live updates.
     resumeEventStream();
     if (!state.autoRefresh) return;
     schedulePolling();

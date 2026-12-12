@@ -1,7 +1,7 @@
 /**
  * Dashboard transport: state commit, server reconciliation and slow polling.
  *
- * The Daemon is the source of truth. SSE invalidation is handled by
+ * The Daemon is the source of truth. WebSocket invalidation is handled by
  * `session.ts`; this module only owns the dashboard projection and the slow
  * safety poll used when the stream is the primary signal.
  */
@@ -208,7 +208,7 @@ export async function fetchDashboard(
 
 export function schedulePolling(): void {
   if (state.pollTimer) window.clearInterval(state.pollTimer);
-  // SSE drives live updates. A slow reconciliation poll only covers a dropped
+  // WebSocket events drive live updates. A slow reconciliation poll only covers a dropped
   // stream or a browser that reconnected while hidden.
   const shouldPoll =
     state.autoRefresh && visibleJobs().some((job) => statusKind(job.status) === "running");

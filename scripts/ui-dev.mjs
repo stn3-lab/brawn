@@ -14,6 +14,8 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { WebSocketServer } from "ws";
+
 import { createFixtureResponder } from "../ui/dev/fixtures.mjs";
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
@@ -287,17 +289,12 @@ export function createWorkbenchServer(options = {}) {
         return;
       }
       if (url.pathname === "/api/events" && req.method === "GET") {
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
+        res.writeHead(426, {
+          "Content-Type": "application/json; charset=utf-8",
+          Connection: "Upgrade",
+          Upgrade: "websocket",
         });
-        res.write(": connected\n\n");
-        const heartbeat = setInterval(() => {
-          if (!res.writableEnded) res.write(": heartbeat\n\n");
-        }, 20_000);
-        heartbeat.unref?.();
-        req.on("close", () => clearInterval(heartbeat));
+        res.end(JSON.stringify({ ok: false, error: "WebSocket upgrade required" }));
         return;
       }
       if (url.pathname === "/api/workbench" && req.method === "POST") {
@@ -336,6 +333,20 @@ export function createWorkbenchServer(options = {}) {
       }
     }
   });
+
+  const events = new WebSocketServer({ noServer: true, clientTracking: false });
+  server.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url || "/", "http://127.0.0.1");
+    if (url.pathname !== "/api/events") {
+      socket.destroy();
+      return;
+    }
+    events.handleUpgrade(req, socket, head, (client) => {
+      client.on("error", () => undefined);
+      client.send(JSON.stringify({ type: "connected", data: { ok: true } }));
+    });
+  });
+  server.on("close", () => events.close());
 
   server.on("listening", () => {
     const addr = server.address();

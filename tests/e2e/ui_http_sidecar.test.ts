@@ -1,9 +1,10 @@
 import { afterAll, beforeAll, test } from "vitest";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
-import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
+
+import WebSocket from "ws";
 
 import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
 import { ContextMonitor } from "../../src/cockpit/context_monitor";
@@ -96,45 +97,44 @@ test("Daemon serves the UI, preload shim, session cookie and cockpit state", asy
   assert.ok(payload.dashboard, "cockpit payload must carry its dashboard");
 });
 
-test("SSE stream delivers scoped live task events", async () => {
+test("WebSocket stream delivers scoped live task events", async () => {
   const url = new URL(`${base}/api/events`);
-  url.searchParams.set("conversation_id", "conv-sse");
-  const chunks: string[] = [];
-  const ready = new Promise<void>((resolve, reject) => {
-    const request = http.get(
-      url,
-      { headers: authHeaders(), agent: false },
-      (response) => {
-        assert.equal(response.statusCode, 200);
-        assert.match(
-          String(response.headers["content-type"]),
-          /text\/event-stream/,
-        );
-        response.setEncoding("utf8");
-        response.on("data", (chunk: string) => {
-          chunks.push(chunk);
-          if (chunks.join("").includes("event: task")) resolve();
-        });
-        response.on("error", reject);
-      },
-    );
-    request.on("error", reject);
-    request.setTimeout(5_000, () => {
-      request.destroy(new Error("SSE stream timed out"));
-    });
-    setTimeout(() => {
-      server.eventBus.publish({
-        type: "task",
-        conversation_id: "conv-sse",
-        data: { job_id: "job-live", status: "running" },
+  url.searchParams.set("conversation_id", "conv-live");
+  url.searchParams.set("token", TOKEN);
+  const socket = new WebSocket(url);
+  try {
+    const frames: Array<Record<string, unknown>> = [];
+    const task = new Promise<Record<string, unknown>>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("WebSocket stream timed out")), 5_000);
+      socket.on("message", (raw) => {
+        const frame = JSON.parse(raw.toString()) as Record<string, unknown>;
+        frames.push(frame);
+        if (frame.type === "task") {
+          clearTimeout(timer);
+          resolve(frame);
+        }
       });
-    }, 30);
-  });
-  await ready;
-  const stream = chunks.join("");
-  assert.match(stream, /event: task/);
-  assert.match(stream, /job-live/);
-  assert.match(stream, /"conversation_id":"conv-sse"/);
+      socket.on("error", reject);
+    });
+    await new Promise<void>((resolve, reject) => {
+      socket.once("open", resolve);
+      socket.once("error", reject);
+    });
+    server.eventBus.publish({
+      type: "task",
+      conversation_id: "conv-live",
+      data: { job_id: "job-live", status: "running" },
+    });
+    const frame = await task;
+    assert.equal(typeof frame.id, "number");
+    assert.deepEqual({ type: frame.type, data: frame.data }, {
+      type: "task",
+      data: { job_id: "job-live", status: "running" },
+    });
+    assert.equal((frames[0] as { type?: string }).type, "connected");
+  } finally {
+    socket.close(1000, "test complete");
+  }
 });
 
 test("HTTP contract covers settings reset, tasks, telemetry, and pending actions", async () => {

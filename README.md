@@ -25,7 +25,7 @@ keep control of the work without paying to re-read every file in your most expen
 ## Architecture
 
 GeminIron runs one local **Daemon** (`dist/daemon.mjs`) that owns jobs, worktrees, logs, settings, and
-the HTTP/SSE API. The MCP bridge (`dist/server.mjs`) is a thin official-SDK stdio server: it discovers
+the HTTP/WebSocket API. The MCP bridge (`dist/server.mjs`) is a thin official-SDK stdio server: it discovers
 the Daemon over loopback HTTP, attaches a bearer token, and forwards calls. Restarting the bridge
 never disturbs running work.
 
@@ -45,7 +45,7 @@ MCP App HTML resources; the side panel is served by the Daemon.
 
 ## Open the cockpit
 
-The GeminIron cockpit is a plain HTTP + SSE web app served by the Daemon. It
+The GeminIron cockpit is a plain HTTP + WebSocket web app served by the Daemon. It
 supports two hosting modes with the same UI bundle:
 
 ### Antigravity Sidecar
@@ -55,9 +55,10 @@ mounts it, the Daemon runs in `sidecar` mode and the host injects
 `/preload.js`, which exposes `window.sidecar`. The UI then uses
 `window.sidecar.fetch` for REST calls, follows
 `window.sidecar.onWorkspaceChange(...)`, and drives the host tab title and
-aux-pane actions through the sidecar API. No token is ever placed in a URL:
-the page posts `/api/auth/session` first so the HttpOnly `geminiron_session`
-cookie authenticates the `EventSource('/api/events')` stream.
+aux-pane actions through the sidecar API. The URL bar never carries a token:
+the page posts `/api/auth/session` first, and the HttpOnly `geminiron_session`
+cookie authenticates the `WebSocket('ws://.../api/events')` stream. A sidecar
+frame also appends its in-memory UI token to the socket URL.
 
 ### Standalone browser
 
@@ -74,7 +75,7 @@ open "http://127.0.0.1:<port>/?token=<token>"
 
 After the first visit the cookie is enough. Standalone mode degrades host-only
 actions gracefully: clipboard copy with a toast hint instead of sending a chat
-message or opening an aux pane. Live updates come from the same SSE stream,
+message or opening an aux pane. Live updates come from the same WebSocket,
 with a slow 45-second reconciliation poll while the tab is visible.
 
 ## Prerequisites

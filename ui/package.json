@@ -3,7 +3,7 @@
   "version": "0.2.0-beta",
   "private": true,
   "type": "module",
-  "description": "GeminIron (com.stn3.geminiron) HTTP/SSE cockpit UI for GeminIron.",
+  "description": "GeminIron (com.stn3.geminiron) HTTP/WebSocket cockpit UI for GeminIron.",
   "scripts": {
     "build": "node build.mjs",
     "dev": "node ../scripts/ui-dev.mjs",

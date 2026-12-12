@@ -91,7 +91,7 @@ export function presentedSidecarToken(
 ): string {
   const headerToken = headerValue(req.headers, SIDECAR_TOKEN_HEADER);
   if (headerToken) return headerToken;
-  // The sidecar frontend may authenticate its SSE stream by query parameter.
+  // The sidecar frontend may authenticate its real-time stream by query parameter.
   return url.searchParams.get("token") ?? "";
 }
 

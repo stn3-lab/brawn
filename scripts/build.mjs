@@ -39,6 +39,23 @@ const ajvShimPlugin = {
   },
 };
 
+// `ws` probes these optional native accelerators behind `try/catch`. Published
+// bundles ship without `node_modules`, so resolve them to harmless empty
+// modules and let ws use its pure-JavaScript mask/UTF-8 fallbacks.
+const wsOptionalNativeStub = {
+  name: "ws-optional-native-stub",
+  setup(build) {
+    build.onResolve({ filter: /^(?:bufferutil|utf-8-validate)$/ }, (args) => ({
+      path: args.path,
+      namespace: "ws-optional-native-stub",
+    }));
+    build.onLoad(
+      { filter: /.*/, namespace: "ws-optional-native-stub" },
+      () => ({ loader: "js", contents: "module.exports = {};" }),
+    );
+  },
+};
+
 const ENTRYPOINTS = [
   ["src/mcp/server.ts", "dist/server.mjs"],
   ["src/guard/hook_guard.ts", "dist/hook-guard.mjs"],
@@ -72,12 +89,17 @@ async function buildEntrypoints() {
       sourcemap: false,
       minify: true,
       legalComments: "none",
-      banner: { js: "#!/usr/bin/env node" },
+      banner: {
+        js:
+          "#!/usr/bin/env node\n" +
+          'import { createRequire as __geminironCreateRequire } from "node:module";\n' +
+          "const require = __geminironCreateRequire(import.meta.url);",
+      },
       define: {
         __GEMINIRON_BUILD_INFO__: JSON.stringify(buildInfo),
       },
       logLevel: "warning",
-      plugins: [ajvShimPlugin],
+      plugins: [ajvShimPlugin, wsOptionalNativeStub],
     });
     chmodExecutable(outPath);
     console.log(`Built ${outfile}`);

@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, test } from "vitest";
 import assert from "node:assert/strict";
-import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as http from "node:http";
-import type { IncomingMessage, ServerResponse } from "node:http";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+
+import WebSocket from "ws";
 
 import { GenericHostAdapter } from "../adapters/generic_adapter";
 import type { HostAdapter, HostHookEvent } from "../adapters/types";
@@ -14,6 +14,7 @@ import type { ContextMonitor } from "../cockpit/context_monitor";
 import type { JobManager } from "../jobs/jobs";
 import { startDaemon } from "./index";
 import { createDaemonServer, type DaemonServer } from "./server";
+import type { DaemonEventType } from "./types";
 
 type Dict = Record<string, unknown>;
 
@@ -73,58 +74,133 @@ function makeAdapter(store: {
   };
 }
 
-interface FakeResponse {
-  writes: string[];
-  ended: boolean;
-  statusCode: number;
-  setHeader: ServerResponse["setHeader"];
-  flushHeaders: ServerResponse["flushHeaders"];
-  write: ServerResponse["write"];
-  end: ServerResponse["end"];
-  on: EventEmitter["on"];
+interface EventClient {
+  ws: WebSocket;
+  frames: Dict[];
+  next: (predicate?: (frame: Dict) => boolean, timeoutMs?: number) => Promise<Dict>;
+  closed: Promise<{ code: number; reason: string }>;
+  close: () => Promise<void>;
 }
 
-class FakeRequest extends EventEmitter {
-  headers: Record<string, string> = {};
-  url = "/api/events";
-  method = "GET";
+function wsUrl(base: string, path: string): string {
+  return `${base.replace(/^http/, "ws")}${path}`;
 }
 
-function subscribe(
-  server: DaemonServer,
-  filter: { conversationId?: string; projectRoot?: string } = {},
-): { req: FakeRequest; res: FakeResponse; chunks: () => string[] } {
-  const req = new FakeRequest();
-  const writes: string[] = [];
-  const res = new EventEmitter() as unknown as FakeResponse;
-  res.statusCode = 200;
-  res.writes = writes;
-  res.ended = false;
-  res.setHeader = (() => res) as unknown as ServerResponse["setHeader"];
-  res.flushHeaders = (() => {}) as unknown as ServerResponse["flushHeaders"];
-  res.write = ((chunk: string) => {
-    writes.push(String(chunk));
-    return true;
-  }) as unknown as ServerResponse["write"];
-  res.end = (() => {
-    res.ended = true;
-    return res;
-  }) as unknown as ServerResponse["end"];
-  server.eventBus.subscribe(
-    req as unknown as IncomingMessage,
-    res as unknown as ServerResponse,
-    filter,
-  );
-  return { req, res, chunks: () => writes.slice() };
-}
-
-function eventData(chunks: string[]): Dict[] {
-  return chunks
-    .filter((chunk) => chunk.startsWith("id: "))
-    .map((chunk) => {
-      const line = chunk.split("\n").find((entry) => entry.startsWith("data: "));
-      return JSON.parse(String(line).slice("data: ".length)) as Dict;
+function connectEvents(
+  url: string,
+  headers: Record<string, string> = {},
+): Promise<EventClient> {
+  const ws = new WebSocket(url, { headers });
+  const frames: Dict[] = [];
+  const waiters: Array<{
+    predicate: (frame: Dict) => boolean;
+    resolve: (frame: Dict) => void;
+    reject: (error: Error) => void;
+    timer: NodeJS.Timeout;
+  }> = [];
+  let cursor = 0;
+  const closed = new Promise<{ code: number; reason: string }>((resolve) => {
+    ws.once("close", (code, reason) => resolve({ code, reason: reason.toString() }));
+  });
+  ws.on("message", (raw) => {
+    const frame = JSON.parse(raw.toString()) as Dict;
+    frames.push(frame);
+    for (let index = 0; index < waiters.length; index += 1) {
+      const waiter = waiters[index];
+      if (!waiter.predicate(frame)) continue;
+      waiters.splice(index, 1);
+      clearTimeout(waiter.timer);
+      cursor = frames.length;
+      waiter.resolve(frame);
+      break;
+    }
+  });
+  const next = (
+    predicate: (frame: Dict) => boolean = () => true,
+    timeoutMs = 2_000,
+  ): Promise<Dict> => {
+    for (let index = cursor; index < frames.length; index += 1) {
+      if (!predicate(frames[index])) continue;
+      cursor = index + 1;
+      return Promise.resolve(frames[index]);
+    }
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const index = waiters.findIndex((entry) => entry.resolve === resolve);
+        if (index >= 0) waiters.splice(index, 1);
+        reject(new Error(`timed out waiting for an event; saw ${JSON.stringify(frames)}`));
+      }, timeoutMs);
+      timer.unref?.();
+      waiters.push({ predicate, resolve, reject, timer });
     });
+  };
+  return new Promise((resolve, reject) => {
+    ws.once("open", () => {
+      resolve({
+        ws,
+        frames,
+        next,
+        closed,
+        close: () =>
+          new Promise<void>((closed) => {
+            if (ws.readyState === WebSocket.CLOSED) {
+              closed();
+              return;
+            }
+            ws.once("close", () => closed());
+            ws.close(1000, "test complete");
+          }),
+      });
+    });
+    ws.once("error", reject);
+  });
+}
+
+async function upgradeStatus(
+  url: string,
+  headers: Record<string, string> = {},
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, { headers });
+    ws.once("unexpected-response", (_request, response) => {
+      response.resume();
+      resolve(response.statusCode ?? 0);
+    });
+    ws.once("error", reject);
+    ws.once("open", () => {
+      ws.close();
+      reject(new Error("upgrade unexpectedly succeeded"));
+    });
+  });
+}
+
+async function rejectedUpgrade(
+  url: string,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; body: string; headers: http.IncomingHttpHeaders }> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, { headers });
+    ws.once("unexpected-response", (_request, response) => {
+      response.setEncoding("utf8");
+      let body = "";
+      response.on("data", (chunk: string) => {
+        body += chunk;
+      });
+      response.on("end", () => {
+        resolve({
+          status: response.statusCode ?? 0,
+          body,
+          headers: response.headers,
+        });
+      });
+      response.on("error", reject);
+    });
+    ws.once("error", reject);
+    ws.once("open", () => {
+      ws.close();
+      reject(new Error("upgrade unexpectedly succeeded"));
+    });
+  });
 }
 
 async function buildFixture(): Promise<Fixture> {
@@ -303,22 +379,6 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-async function readSseUntil(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  needle: string,
-  controller: AbortController,
-): Promise<string> {
-  const decoder = new TextDecoder();
-  let text = "";
-  while (!text.includes(needle)) {
-    const result = await reader.read();
-    if (result.done) break;
-    text += decoder.decode(result.value, { stream: true });
-  }
-  controller.abort();
-  return text;
-}
-
 let fixture: Fixture;
 
 beforeAll(async () => {
@@ -368,6 +428,124 @@ test("accepts bearer, daemon header, query token, and sidecar token", async () =
     `${fixture.base}/api/tasks?token=sidecar-secret`,
   );
   assert.equal(sidecarQuery.status, 200);
+});
+
+test("WebSocket upgrades enforce token/cookie auth and CSWSH origins", async () => {
+  const endpoint = wsUrl(fixture.base, "/api/events");
+  const cookie = "geminiron_session=daemon-secret";
+
+  assert.equal(await upgradeStatus(endpoint), 401);
+  assert.equal(
+    await upgradeStatus(endpoint, {
+      Cookie: cookie,
+      Origin: "http://127.0.0.1:1",
+    }),
+    403,
+  );
+  assert.equal(
+    await upgradeStatus(endpoint, {
+      Cookie: cookie,
+      Origin: "http://localhost:1",
+    }),
+    403,
+  );
+
+  const queryClient = await connectEvents(`${endpoint}?token=daemon-secret`, {
+    Origin: "http://127.0.0.1:1",
+  });
+  assert.equal((await queryClient.next((frame) => frame.type === "connected")).type, "connected");
+  await queryClient.close();
+
+  const sidecarHeaderClient = await connectEvents(endpoint, {
+    "X-Sidecar-Token": "sidecar-secret",
+    Origin: "http://evil.example",
+  });
+  await sidecarHeaderClient.next((frame) => frame.type === "connected");
+  await sidecarHeaderClient.close();
+
+  const cookieClient = await connectEvents(endpoint, {
+    Cookie: cookie,
+    Origin: fixture.base,
+  });
+  await cookieClient.next((frame) => frame.type === "connected");
+  await cookieClient.close();
+
+  const localhostClient = await connectEvents(endpoint, {
+    Cookie: cookie,
+    Origin: fixture.base.replace("//127.0.0.1", "//localhost"),
+  });
+  await localhostClient.next((frame) => frame.type === "connected");
+  await localhostClient.close();
+
+  const nonBrowserClient = await connectEvents(endpoint, { Cookie: cookie });
+  await nonBrowserClient.next((frame) => frame.type === "connected");
+  await nonBrowserClient.close();
+
+  const http = await fetch(`${fixture.base}/api/events?token=daemon-secret`);
+  assert.equal(http.status, 426);
+  assert.deepEqual(await json(http), {
+    ok: false,
+    error: "WebSocket upgrade required",
+  });
+});
+
+test("concurrent WebSocket clients coexist with HTTP work and receive every event type", async () => {
+  const endpoint = wsUrl(fixture.base, "/api/events?token=daemon-secret");
+  const clients = await Promise.all(
+    Array.from({ length: 12 }, (_, index) =>
+      connectEvents(`${endpoint}&conversation_id=conv-${index % 3}`),
+    ),
+  );
+  try {
+    const responses = await Promise.all(
+      Array.from({ length: 30 }, () =>
+        fetch(`${fixture.base}/api/tasks`, { headers: auth() }),
+      ),
+    );
+    assert.deepEqual(responses.map((response) => response.status), Array(30).fill(200));
+
+    const types: DaemonEventType[] = [
+      "snapshot",
+      "task",
+      "pending",
+      "brain",
+      "settings",
+      "heartbeat",
+    ];
+    for (const type of types) {
+      fixture.server.eventBus.publish({ type, data: { type } });
+    }
+    for (const type of types) {
+      const frame = await clients[0].next((candidate) => candidate.type === type);
+      assert.deepEqual(frame.data, { type });
+    }
+    assert.equal(fixture.server.eventBus.subscriberCount, 12);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+  }
+});
+
+test("daemon stop closes live WebSocket clients promptly", async () => {
+  const local = createDaemonServer({
+    manager: fixture.manager,
+    monitor: fixture.monitor,
+    adapter: fixture.adapter,
+    mode: "standalone",
+    token: "shutdown-secret",
+    uiDir: fixture.uiDir,
+  });
+  const bound = await local.start(0);
+  const client = await connectEvents(
+    wsUrl(bound.url, "/api/events?token=shutdown-secret"),
+  );
+  await client.next((frame) => frame.type === "connected");
+
+  const started = Date.now();
+  await local.stop();
+  assert.ok(Date.now() - started < 1_000, "stop must not wait for a WebSocket peer");
+  const closed = await client.closed;
+  assert.equal(closed.code, 1001);
+  assert.equal(local.eventBus.subscriberCount, 0);
 });
 
 test("browser token bootstrap sets a cookie that authenticates later requests", async () => {
@@ -530,8 +708,10 @@ test("lists and filters tasks and exposes details", async () => {
   assert.equal(missing.status, 404);
 });
 
-test("dispatches tasks and publishes task SSE events", async () => {
-  const subscription = subscribe(fixture.server);
+test("dispatches tasks and publishes task WebSocket events", async () => {
+  const events = await connectEvents(
+    wsUrl(fixture.base, "/api/events?token=daemon-secret"),
+  );
   const response = await fetch(`${fixture.base}/api/tasks`, {
     method: "POST",
     headers: auth({ "Content-Type": "application/json" }),
@@ -547,12 +727,9 @@ test("dispatches tasks and publishes task SSE events", async () => {
   assert.equal((body.task as Dict).job_id, "job-new");
   assert.equal(body.ok, true);
 
-  const events = eventData(subscription.chunks());
-  const taskEvent = events.find((event) => event.type === "task");
-  assert.ok(taskEvent, JSON.stringify(events));
+  const taskEvent = await events.next((event) => event.type === "task");
   assert.equal((taskEvent.data as Dict).job_id, "job-new");
-  assert.equal(taskEvent.conversation_id, "c-1");
-  subscription.req.emit("close");
+  await events.close();
 });
 
 test("resume, merge, cancel, resolve, and cleanup route through the manager", async () => {
@@ -664,7 +841,9 @@ test("settings read, write, and publish a settings event", async () => {
   );
   assert.equal(current.default_executor, "dsh");
 
-  const subscription = subscribe(fixture.server);
+  const events = await connectEvents(
+    wsUrl(fixture.base, "/api/events?token=daemon-secret"),
+  );
   const updated = await fetch(`${fixture.base}/api/settings`, {
     method: "POST",
     headers: auth({ "Content-Type": "application/json" }),
@@ -675,12 +854,9 @@ test("settings read, write, and publish a settings event", async () => {
   assert.equal(settings.ok, true);
   assert.equal((settings.settings as Dict).language, "zh");
   assert.equal((settings.settings as Dict).context_warn_pct, 55);
-  const event = eventData(subscription.chunks()).find(
-    (entry) => entry.type === "settings",
-  );
-  assert.ok(event);
+  const event = await events.next((entry) => entry.type === "settings");
   assert.equal((event.data as Dict).language, "zh");
-  subscription.req.emit("close");
+  await events.close();
 
   const reset = await fetch(`${fixture.base}/api/settings`, {
     method: "POST",
@@ -730,7 +906,9 @@ test("unbound cockpit never borrows another conversation's brain state", async (
 });
 
 test("hook events delegate to the adapter and publish brain plus pending events", async () => {
-  const subscription = subscribe(fixture.server, { conversationId: "c-1" });
+  const events = await connectEvents(
+    wsUrl(fixture.base, "/api/events?token=daemon-secret&conversation_id=c-1"),
+  );
   const response = await fetch(`${fixture.base}/api/host/hook-event`, {
     method: "POST",
     headers: auth({ "Content-Type": "application/json" }),
@@ -749,10 +927,9 @@ test("hook events delegate to the adapter and publish brain plus pending events"
   assert.equal(fixture.hookEvents[0].event, "pre_invocation");
   assert.equal(fixture.hookEvents[0].timestamp, 1_700_000_000_000);
 
-  const types = eventData(subscription.chunks()).map((entry) => entry.type);
-  assert.ok(types.includes("brain"));
-  assert.ok(types.includes("pending"));
-  subscription.req.emit("close");
+  await events.next((entry) => entry.type === "brain");
+  await events.next((entry) => entry.type === "pending");
+  await events.close();
 
   const millis = await fetch(`${fixture.base}/api/host/hook-event`, {
     method: "POST",
@@ -872,7 +1049,7 @@ test("sidecar mode serves /?token=... as 200 with a cookie and never redirects",
     );
     assert.match(await page.text(), /GeminIron/);
 
-    // The cookie attached to the 200 document authenticates the SSE stream.
+    // The cookie attached to the 200 document authenticates the live stream.
     const state = await fetch(`${bound.url}/api/state/cockpit`, {
       headers: { Cookie: `geminiron_session=${sidecarToken}` },
     });
@@ -952,7 +1129,7 @@ test("handoff mode proxies protected API calls with the existing daemon token", 
   }
 });
 
-test("deferred sidecar daemon proxies HTTP and SSE to the live standalone daemon", async () => {
+test("deferred sidecar daemon proxies HTTP and WebSocket events to the live standalone daemon", async () => {
   const dir = tmp("geminiron-handoff-integration-");
   let first: Awaited<ReturnType<typeof startDaemon>> | null = null;
   let second: Awaited<ReturnType<typeof startDaemon>> | null = null;
@@ -987,6 +1164,11 @@ test("deferred sidecar daemon proxies HTTP and SSE to the live standalone daemon
 
     const baseB = second.daemon.server.address()?.url;
     assert.ok(baseB);
+    assert.equal(
+      await upgradeStatus(wsUrl(baseB, "/api/events")),
+      401,
+      "the handoff daemon still authenticates upgrades locally",
+    );
     const tasks = await json(
       await fetch(`${baseB}/api/tasks?conversation_id=c-1`, {
         headers: { Authorization: "Bearer sidecar-token" },
@@ -995,28 +1177,185 @@ test("deferred sidecar daemon proxies HTTP and SSE to the live standalone daemon
     assert.equal(tasks.total, 1);
     assert.equal((tasks.tasks as Dict[])[0].job_id, "job-active");
 
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 3_000);
-    const sse = await fetch(`${baseB}/api/events?token=sidecar-token`, {
-      headers: { Accept: "text/event-stream" },
-      signal: controller.signal,
-    });
-    assert.equal(sse.status, 200);
-    assert.match(sse.headers.get("content-type") ?? "", /text\/event-stream/);
-    assert.ok(sse.body);
-    const reader = sse.body.getReader();
+    const events = await connectEvents(
+      wsUrl(baseB, "/api/events?token=sidecar-token&conversation_id=c-1"),
+    );
     first.daemon.server.eventBus.publish({
       type: "task",
       conversation_id: "c-1",
       project_root: "/tmp/project",
       data: { ping: true },
     });
-    const streamed = await readSseUntil(reader, '"ping":true', controller);
-    clearTimeout(timeout);
-    assert.match(streamed, /event: task/);
-    assert.match(streamed, /"ping":true/);
+    const frame = await events.next((event) => event.type === "task");
+    assert.equal(typeof frame.id, "number");
+    assert.deepEqual({ type: frame.type, data: frame.data }, {
+      type: "task",
+      data: { ping: true },
+    });
+    await events.close();
 
-    for (let attempt = 0; attempt < 60; attempt += 1) {
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      if (first.daemon.server.eventBus.subscriberCount === 0) break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(first.daemon.server.eventBus.subscriberCount, 0);
+  } finally {
+    if (second?.status === "started" || second?.status === "handoff-deferred") {
+      await second.daemon.close();
+    }
+    if (first?.status === "started") await first.daemon.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("handoff upgrade relays a chunked non-101 response with clean framing", async () => {
+  const upstream = http.createServer((_req, res) => {
+    res.writeHead(500, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Transfer-Encoding": "chunked",
+    });
+    res.write("chunk-one");
+    setTimeout(() => res.end("chunk-two"), 5);
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const address = upstream.address();
+  assert.ok(address !== null && typeof address !== "string");
+  const local = createDaemonServer({
+    manager: fixture.manager,
+    monitor: fixture.monitor,
+    adapter: fixture.adapter,
+    mode: "sidecar",
+    token: "local-token",
+    handoff: {
+      pid: process.pid,
+      port: address.port,
+      token: "upstream-token",
+      mode: "standalone",
+      version: "0.3.0",
+      started_at: new Date().toISOString(),
+      host_adapter: "agy",
+    },
+    proxyTimeoutMs: 1_000,
+  });
+  const bound = await local.start(0);
+  try {
+    const relayed = await rejectedUpgrade(
+      wsUrl(bound.url, "/api/events?token=local-token"),
+    );
+    assert.equal(relayed.status, 500);
+    assert.equal(relayed.body, "chunk-onechunk-two");
+    assert.equal(relayed.headers["transfer-encoding"], undefined);
+    assert.equal(
+      relayed.headers["content-length"],
+      String(Buffer.byteLength("chunk-onechunk-two")),
+    );
+  } finally {
+    await local.stop();
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+});
+
+test("an aborted handoff upgrade handshake neither crashes nor leaks the daemon", async () => {
+  const upstream = http.createServer((_req, _res) => {
+    // Intentionally never answers the upgrade handshake.
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const address = upstream.address();
+  assert.ok(address !== null && typeof address !== "string");
+  const local = createDaemonServer({
+    manager: fixture.manager,
+    monitor: fixture.monitor,
+    adapter: fixture.adapter,
+    mode: "sidecar",
+    token: "local-token",
+    handoff: {
+      pid: process.pid,
+      port: address.port,
+      token: "upstream-token",
+      mode: "standalone",
+      version: "0.3.0",
+      started_at: new Date().toISOString(),
+      host_adapter: "agy",
+    },
+    proxyTimeoutMs: 5_000,
+  });
+  const bound = await local.start(0);
+  const port = Number(new URL(bound.url).port);
+  try {
+    const raw = net.connect(port, "127.0.0.1");
+    raw.on("error", () => undefined);
+    await new Promise<void>((resolve, reject) => {
+      raw.once("connect", resolve);
+      raw.once("error", reject);
+    });
+    raw.write(
+      "GET /api/events?token=local-token HTTP/1.1\r\n" +
+        `Host: 127.0.0.1:${port}\r\n` +
+        "Connection: Upgrade\r\n" +
+        "Upgrade: websocket\r\n" +
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+        "Sec-WebSocket-Version: 13\r\n\r\n",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    raw.destroy(new Error("client abort"));
+
+    const started = Date.now();
+    await local.stop();
+    assert.ok(Date.now() - started < 1_000, "aborted proxy sockets must not block stop");
+  } finally {
+    await local.stop();
+    upstream.closeAllConnections();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+  }
+});
+
+test("stopping a handoff daemon disconnects live proxied WebSocket clients", async () => {
+  const dir = tmp("geminiron-handoff-stop-");
+  let first: Awaited<ReturnType<typeof startDaemon>> | null = null;
+  let second: Awaited<ReturnType<typeof startDaemon>> | null = null;
+  try {
+    seedRunningJob(dir);
+    first = await startDaemon({
+      dataDir: dir,
+      mode: "standalone",
+      port: 0,
+      token: "primary-token",
+      env: {},
+      adapter: new GenericHostAdapter(),
+      uiDir: fixture.uiDir,
+    });
+    assert.equal(first.status, "started");
+    if (first.status !== "started") return;
+
+    const portB = await freePort();
+    assert.notEqual(portB, first.daemon.meta?.port ?? 0);
+    second = await startDaemon({
+      dataDir: dir,
+      mode: "sidecar",
+      port: portB,
+      token: "sidecar-token",
+      env: {},
+      adapter: new GenericHostAdapter(),
+      uiDir: fixture.uiDir,
+    });
+    assert.equal(second.status, "handoff-deferred");
+    if (second.status !== "handoff-deferred") return;
+
+    const baseB = second.daemon.server.address()?.url;
+    assert.ok(baseB);
+    const client = await connectEvents(
+      wsUrl(baseB, "/api/events?token=sidecar-token"),
+    );
+    await client.next((frame) => frame.type === "connected");
+
+    const started = Date.now();
+    await second.daemon.close();
+    assert.ok(Date.now() - started < 1_000, "handoff stop must destroy proxied upgrades");
+    const closed = await client.closed;
+    assert.ok(closed.code === 1001 || closed.code === 1006, `close code ${closed.code}`);
+
+    for (let attempt = 0; attempt < 100; attempt += 1) {
       if (first.daemon.server.eventBus.subscriberCount === 0) break;
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -1053,7 +1392,6 @@ test("handoff proxy returns 504 when the upstream never answers", async () => {
       host_adapter: "agy",
     },
     proxyTimeoutMs: 60,
-    proxySseTimeoutMs: 60,
   });
   const bound = await local.start(0);
   try {
@@ -1063,8 +1401,12 @@ test("handoff proxy returns 504 when the upstream never answers", async () => {
     assert.equal(api.status, 504);
     assert.equal((await json(api)).ok, false);
 
-    const sse = await fetch(`${bound.url}/api/events?token=timeout-token`);
-    assert.equal(sse.status, 504);
+    const events = await fetch(`${bound.url}/api/events?token=timeout-token`);
+    assert.equal(events.status, 504);
+    assert.equal(
+      await upgradeStatus(wsUrl(bound.url, "/api/events?token=timeout-token")),
+      504,
+    );
   } finally {
     await local.stop();
     upstream.closeAllConnections();
