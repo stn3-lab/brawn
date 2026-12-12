@@ -40,6 +40,7 @@ export const DEFAULT_SETTINGS: MonitorSettingsV2 = {
   dsh_reasoning_effort: DEFAULT_UNIFIED_SETTINGS.dsh_reasoning_effort,
   dsh_explorer_reasoning_effort:
     DEFAULT_UNIFIED_SETTINGS.dsh_explorer_reasoning_effort,
+  auto_open_panel: DEFAULT_UNIFIED_SETTINGS.auto_open_panel,
 };
 
 export type Dict = Record<string, any>;

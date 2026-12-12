@@ -14,6 +14,7 @@ import { ALL_PROJECTS_ROOT } from "../jobs/types";
 import { isTerminalFailureStatus } from "../jobs/resolution";
 import { normalizeConversationId } from "../shared/conversation_id";
 import { resetUnifiedSettings } from "../shared/settings";
+import { readPanelPillState } from "../shared/panel_pill";
 import { PLUGIN_ROOT } from "../shared/constants";
 import { dismissAttention } from "../wake/attention";
 import {
@@ -70,6 +71,8 @@ export interface DaemonServerDeps {
   onShutdown?: () => void;
   startedAt?: number;
   proxyTimeoutMs?: number;
+  /** Open the standalone cockpit at most once per daemon session/conversation. */
+  openPanelOnce?: (conversationId: string) => void;
 }
 
 interface RouteContext {
@@ -522,6 +525,28 @@ function servePreload(ctx: RouteContext): void {
   ctx.res.end(ctx.req.method === "HEAD" ? undefined : shim);
 }
 
+/** Effective auto-panel toggle; a settings read failure keeps the default on. */
+function autoOpenPanelEnabled(deps: DaemonServerDeps): boolean {
+  try {
+    return deps.manager.getSettings().auto_open_panel !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** Sidecar pill state echoed on a dispatch response; null for other modes. */
+function panelPillMetadata(deps: DaemonServerDeps, conversationId: string): Dict | null {
+  if (deps.mode !== "sidecar") return null;
+  try {
+    return {
+      mode: "sidecar",
+      ...readPanelPillState(conversationId, deps.manager.stateDir),
+    };
+  } catch {
+    return { mode: "sidecar", pending: false, shown: false };
+  }
+}
+
 function healthPayload(deps: DaemonServerDeps): Dict {
   return {
     ok: true,
@@ -693,7 +718,9 @@ async function handleSettings(ctx: RouteContext): Promise<void> {
     sendJson(res, 200, deps.manager.getSettings());
     return;
   }
-  if (req.method !== "POST") throw new HttpError(405, "method not allowed");
+  if (req.method !== "POST" && req.method !== "PATCH") {
+    throw new HttpError(405, "method not allowed");
+  }
   const body = await readJsonBody(req);
   const options = {
     env: deps.manager.environment?.() ?? process.env,
@@ -1287,7 +1314,26 @@ export async function handleDaemonRequest(
           asString((result as Dict).origin_conversation_id) ||
           null,
       );
-      sendJson(res, 201, { ok: true, ...result, task: result });
+      const autoOpenPanel = autoOpenPanelEnabled(deps);
+      const dispatchedConversation =
+        conversationIdFrom(body.conversation_id ?? body.origin_conversation_id) ??
+        (asString(saved?.origin_conversation_id) || "");
+      // Standalone hosts open the authenticated local cockpit once per
+      // conversation; sidecar hosts get a PreInvocation pill instead.
+      if (
+        autoOpenPanel &&
+        deps.mode === "standalone" &&
+        deps.openPanelOnce !== undefined
+      ) {
+        deps.openPanelOnce(dispatchedConversation);
+      }
+      sendJson(res, 201, {
+        ok: true,
+        ...result,
+        task: result,
+        auto_open_panel: autoOpenPanel,
+        panel_pill: panelPillMetadata(deps, dispatchedConversation),
+      });
       return;
     }
     throw new HttpError(405, "method not allowed");

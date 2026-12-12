@@ -194,6 +194,10 @@ npm run publish:local
 - **获得第二意见** —— “让 Claude 审查 Codex 刚写的东西。” 审查者与实现者使用不同引擎。
 
 GeminIron 在 Antigravity 的 **GeminIron** 侧边栏中打开，并绑定到当前工作区。
+默认会在每个会话中自动展示一次驾驶舱（`auto_open_panel`）：Antigravity Sidecar 模式会在会话首次派发
+任务后的下一个回合注入一键 `[GeminIron](sidecar://geminiron/cockpit/)` 药丸；独立浏览器模式则每个会话
+自动打开一次带鉴权的本地驾驶舱 URL。可在 **设置 → 自动打开驾驶舱** 中关闭，或设置
+`GEMINIRON_AUTO_OPEN_PANEL=0`（`false`/`off`/`no`）。
 
 ### Antigravity 原生 Orchestrator
 

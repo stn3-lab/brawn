@@ -60,6 +60,7 @@ export interface SettingsEnvOverrides {
   sidebar_title_status?: "GEMINIRON_SIDEBAR_TITLE_STATUS";
   dsh_reasoning_effort?: "GEMINIRON_DSH_REASONING_EFFORT";
   dsh_explorer_reasoning_effort?: "GEMINIRON_DSH_EXPLORER_REASONING_EFFORT";
+  auto_open_panel?: "GEMINIRON_AUTO_OPEN_PANEL";
 }
 
 export interface UnifiedSettings {
@@ -89,6 +90,12 @@ export interface UnifiedSettings {
   dsh_reasoning_effort: DshReasoningEffort;
   /** `dsh` explorer effort; `inherit` falls back to `dsh_reasoning_effort`. */
   dsh_explorer_reasoning_effort: DshReasoningEffort;
+  /**
+   * Surface the cockpit automatically once per conversation: a one-click
+   * sidecar pill on the first task dispatch in Antigravity Sidecar mode, or a
+   * single local browser tab in standalone mode.
+   */
+  auto_open_panel: boolean;
   env_overrides: SettingsEnvOverrides;
 }
 
@@ -110,6 +117,7 @@ export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   retention_max_days: 14,
   dsh_reasoning_effort: "inherit",
   dsh_explorer_reasoning_effort: "inherit",
+  auto_open_panel: true,
   env_overrides: {},
 };
 
@@ -484,6 +492,26 @@ export function resolveSidebarTitleStatus(
 }
 
 /**
+ * Resolve the automatic cockpit-panel toggle:
+ *
+ *   1. explicit `GEMINIRON_AUTO_OPEN_PANEL` override
+ *   2. the user's persisted `<stateDir>/config.json`
+ *   3. built-in `true`
+ */
+export function resolveAutoOpenPanel(
+  stateDir: string,
+  options: SettingsReadOptions = {},
+): boolean {
+  const env = options.env ?? process.env;
+  const envValue = normalizeBooleanSetting(env.GEMINIRON_AUTO_OPEN_PANEL);
+  if (envValue !== null) return envValue;
+  const stateValue = readConfig(stateDir).auto_open_panel;
+  return typeof stateValue === "boolean"
+    ? stateValue
+    : DEFAULT_UNIFIED_SETTINGS.auto_open_panel;
+}
+
+/**
  * Describe which read-only environment overrides are currently winning.
  * Detection mirrors the resolvers above so the UI never disables a control
  * for a malformed/empty env value that the resolver ignores.
@@ -516,6 +544,9 @@ export function settingsEnvOverrides(
   ) {
     overrides.dsh_explorer_reasoning_effort =
       "GEMINIRON_DSH_EXPLORER_REASONING_EFFORT";
+  }
+  if (normalizeBooleanSetting(env.GEMINIRON_AUTO_OPEN_PANEL) !== null) {
+    overrides.auto_open_panel = "GEMINIRON_AUTO_OPEN_PANEL";
   }
   return overrides;
 }
@@ -636,6 +667,7 @@ export function readUnifiedSettings(
       normalizeDshReasoningEffort(env.GEMINIRON_DSH_EXPLORER_REASONING_EFFORT) ??
       normalizeDshReasoningEffort(config.dsh_explorer_reasoning_effort) ??
       DEFAULT_UNIFIED_SETTINGS.dsh_explorer_reasoning_effort,
+    auto_open_panel: resolveAutoOpenPanel(stateDir, options),
     env_overrides: settingsEnvOverrides(options.env ?? process.env),
   };
 }
@@ -658,6 +690,7 @@ export interface SettingsPatch {
   retention_max_days?: unknown;
   dsh_reasoning_effort?: unknown;
   dsh_explorer_reasoning_effort?: unknown;
+  auto_open_panel?: unknown;
 }
 
 const UNIFIED_KEYS = new Set([
@@ -678,6 +711,7 @@ const UNIFIED_KEYS = new Set([
   "retention_max_days",
   "dsh_reasoning_effort",
   "dsh_explorer_reasoning_effort",
+  "auto_open_panel",
 ]);
 
 const ENV_LOCKED_KEYS: Record<string, keyof SettingsEnvOverrides> = {
@@ -688,6 +722,7 @@ const ENV_LOCKED_KEYS: Record<string, keyof SettingsEnvOverrides> = {
   sidebar_title_status: "sidebar_title_status",
   dsh_reasoning_effort: "dsh_reasoning_effort",
   dsh_explorer_reasoning_effort: "dsh_explorer_reasoning_effort",
+  auto_open_panel: "auto_open_panel",
 };
 
 export function isUnifiedSettingsKey(key: string): boolean {
@@ -896,6 +931,12 @@ export function validateSettingsPatch(
       );
     }
     updated.dsh_explorer_reasoning_effort = value;
+  }
+  if ("auto_open_panel" in patch) {
+    updated.auto_open_panel = requireBoolean(
+      patch.auto_open_panel,
+      "auto_open_panel",
+    );
   }
   return updated;
 }

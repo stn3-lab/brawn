@@ -411,6 +411,7 @@ function emptyState(): CockpitState {
       sidebarTitleStatus: true,
       dshReasoningEffort: "inherit",
       dshExplorerReasoningEffort: "inherit",
+      autoOpenPanel: true,
       envOverrides: {},
     },
     executors: [],
@@ -622,6 +623,13 @@ export class CockpitController {
       this.state = {
         ...this.state,
         settings: { ...this.state.settings, sidebarTitleStatus: enabled },
+      };
+    }
+    if ("auto_open_panel" in patch) {
+      const enabled = patch.auto_open_panel === true;
+      this.state = {
+        ...this.state,
+        settings: { ...this.state.settings, autoOpenPanel: enabled },
       };
     }
     this.options.onSettingsChanged?.(patch);

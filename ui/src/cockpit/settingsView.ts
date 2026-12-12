@@ -25,6 +25,7 @@ export const SETTINGS_SECTION_KEYS = [
   "appearance",
   "granularity",
   "guards",
+  "panel",
   "context",
   "ttl",
   "interjected",
@@ -238,21 +239,36 @@ export function renderDshEffortSection(settings: CockpitUiSettings): string {
           `<button class="gi-seg-btn${selected === level.value ? " is-active" : ""}" type="button" role="radio" aria-checked="${selected === level.value}" data-effort="${kind}" data-effort-value="${level.value}"${lockedBy ? " disabled" : ""}>${escapeHtml(t(level.key))}</button>`,
       )
       .join("");
+    const lockHint = lockedBy
+      ? `<p class="gi-settings-hint" data-effort-lock="${kind}">${escapeHtml(t("settings.env.locked", { env: lockedBy }))}</p>`
+      : "";
     return `<div class="gi-settings-line gi-settings-effort" data-effort-row="${kind}">
       <span>${escapeHtml(t(labelKey))}</span>
       <div class="gi-seg-control" role="radiogroup" aria-label="${escapeHtml(t(labelKey))}">${buttons}</div>
-    </div>`;
+    </div>${lockHint}`;
   };
   const baseLocked = settings.envOverrides?.dshReasoningEffort;
   const explorerLocked = settings.envOverrides?.dshExplorerReasoningEffort;
-  const lockHint = baseLocked ?? explorerLocked;
   return sectionHeading(
     t("settings.dsh.title"),
     `<div class="gi-settings-efforts">
       ${row("dsh", "settings.dsh.base", settings.dshReasoningEffort ?? "inherit", baseLocked)}
       ${row("explorer", "settings.dsh.explorer", settings.dshExplorerReasoningEffort ?? "inherit", explorerLocked)}
     </div>
-    <p class="gi-settings-hint">${escapeHtml(lockHint ? t("settings.env.locked", { env: lockHint }) : t("settings.dsh.hint"))}</p>`,
+    <p class="gi-settings-hint">${escapeHtml(t("settings.dsh.hint"))}</p>`,
+  );
+}
+
+export function renderAutoOpenPanelSection(settings: CockpitUiSettings): string {
+  const enabled = settings.autoOpenPanel !== false;
+  const lockedBy = settings.envOverrides?.autoOpenPanel;
+  return sectionHeading(
+    t("settings.panel.title"),
+    `<div class="gi-settings-line gi-settings-auto-panel">
+      <span>${escapeHtml(t("settings.panel.toggle"))}</span>
+      <button class="gi-switch${enabled ? " is-on" : ""}" type="button" role="switch" aria-checked="${enabled}" data-setting="auto-open-panel" aria-label="${escapeHtml(t("settings.panel.toggle"))}"${lockedBy ? " disabled" : ""}><span></span></button>
+    </div>
+    <p class="gi-settings-hint">${escapeHtml(lockedBy ? t("settings.env.locked", { env: lockedBy }) : t("settings.panel.hint"))}</p>`,
   );
 }
 
@@ -473,6 +489,7 @@ export function renderSettingsMarkup(
     interjectedWakeGraceSec: 15,
     dshReasoningEffort: "inherit",
     dshExplorerReasoningEffort: "inherit",
+    autoOpenPanel: true,
     envOverrides: {},
   };
   const settings = state?.settings ?? fallbackSettings;
@@ -500,6 +517,7 @@ export function renderSettingsMarkup(
       )}
       ${renderGranularitySection(settings)}
       ${renderGuardsSection(settings)}
+      ${renderAutoOpenPanelSection(settings)}
       ${renderContextSection(settings)}
       ${renderTtlSection(settings)}
       ${renderInterjectedSection(settings)}
@@ -536,6 +554,7 @@ export const SETTINGS_PATCH_TO_FIELD: Record<string, keyof CockpitUiSettings> = 
   interjected_wake_grace_sec: "interjectedWakeGraceSec",
   dsh_reasoning_effort: "dshReasoningEffort",
   dsh_explorer_reasoning_effort: "dshExplorerReasoningEffort",
+  auto_open_panel: "autoOpenPanel",
 };
 
 export type OptimisticSettings = ReadonlyMap<
@@ -1194,6 +1213,20 @@ export class SettingsView {
       setting.classList.toggle("is-on", enabled);
       this.options.onSettingChange?.({ sidebar_title_status: enabled });
       await this.persist({ sidebar_title_status: enabled });
+      return;
+    }
+    if (setting?.dataset.setting === "auto-open-panel") {
+      if (
+        this.state?.settings.envOverrides?.autoOpenPanel ||
+        (setting as HTMLButtonElement).disabled
+      ) {
+        return;
+      }
+      const enabled = setting.getAttribute("aria-checked") !== "true";
+      setting.setAttribute("aria-checked", String(enabled));
+      setting.classList.toggle("is-on", enabled);
+      this.options.onSettingChange?.({ auto_open_panel: enabled });
+      await this.persist({ auto_open_panel: enabled });
       return;
     }
     if (setting?.dataset.setting === "developer-tools") {

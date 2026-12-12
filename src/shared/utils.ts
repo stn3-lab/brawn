@@ -260,19 +260,33 @@ export function __testReclaimStaleLock(
   return reclaimStaleLock(lockPath, observed);
 }
 
+export interface WithFileLockOptions {
+  /** Bound the wait so a hook hot path can fail open instead of stalling. */
+  maxWaitMs?: number;
+}
+
 /**
  * Serialize a read-modify-write across processes with an exclusive sibling
  * lock file. The lock is released even when `action` throws. Ownership is
  * token-checked before unlinking so a process whose stale lock was reclaimed
  * cannot delete the next writer's live lock.
  */
-export function withFileLock<T>(filePath: string, action: () => T): T {
+export function withFileLock<T>(
+  filePath: string,
+  action: () => T,
+  options: WithFileLockOptions = {},
+): T {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE });
   applyPrivateDirMode(dir);
   const lockPath = `${filePath}.lock`;
   const token = `${process.pid}:${Date.now()}:${Math.random().toString(16).slice(2)}`;
-  const deadline = Date.now() + LOCK_WAIT_DEADLINE_MS;
+  const requestedWait = options.maxWaitMs;
+  const waitMs =
+    typeof requestedWait === "number" && Number.isFinite(requestedWait)
+      ? Math.max(0, Math.trunc(requestedWait))
+      : LOCK_WAIT_DEADLINE_MS;
+  const deadline = Date.now() + waitMs;
   for (;;) {
     try {
       const fd = fs.openSync(lockPath, "wx", PRIVATE_FILE_MODE);

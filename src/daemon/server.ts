@@ -31,6 +31,11 @@ import {
   type CockpitStateBuilder,
   type DaemonServerDeps,
 } from "./routes";
+import {
+  browserOpenSuppressed,
+  daemonPanelUrl,
+  openBrowser,
+} from "./browser";
 
 export const DAEMON_BIND_HOST = "127.0.0.1";
 
@@ -52,12 +57,59 @@ export interface CreateDaemonServerDeps {
   onShutdown?: () => void;
   startedAt?: number;
   proxyTimeoutMs?: number;
+  /** Deterministic test seam; replaces the platform browser opener. */
+  openBrowser?: (url: string) => void;
 }
 
 export interface DaemonAddress {
   host: string;
   port: number;
   url: string;
+}
+
+/** Bound the per-process conversation dedupe set (FIFO eviction). */
+export const OPENED_PANELS_MAX = 500;
+
+export interface PanelOpenerOptions {
+  mode: DaemonMode;
+  token: string;
+  /** Resolved lazily so an unstarted server never consumes a slot. */
+  address: () => DaemonAddress | null;
+  /** Deterministic test seam; replaces the platform browser opener. */
+  openBrowser?: (url: string) => void;
+}
+
+/**
+ * Build the standalone-cockpit opener.
+ *
+ * Preconditions (mode, listening address, available opener) are checked before
+ * the conversation is remembered, so an early miss can never permanently
+ * consume that conversation's one slot.
+ */
+export function createPanelOpener(
+  options: PanelOpenerOptions,
+): (conversationId: string) => void {
+  const opened = new Set<string>();
+  return (conversationId: string): void => {
+    if (options.mode !== "standalone") return;
+    const current = options.address();
+    if (current === null) return;
+    const opener =
+      options.openBrowser ?? (browserOpenSuppressed() ? null : openBrowser);
+    if (opener === null) return;
+    const id = conversationId.trim() || "__session__";
+    if (opened.has(id)) return;
+    if (opened.size >= OPENED_PANELS_MAX) {
+      const oldest = opened.values().next().value;
+      if (oldest !== undefined) opened.delete(oldest);
+    }
+    opened.add(id);
+    try {
+      opener(daemonPanelUrl(current.port, options.token));
+    } catch {
+      // Opening a browser is best-effort and never fails a dispatch.
+    }
+  };
 }
 
 export interface DaemonServer {
@@ -327,6 +379,13 @@ export function createDaemonServer(
   let stopping: Promise<void> | null = null;
   let started = false;
   const proxiedUpgrades = new Set<Duplex>();
+  // At most one synthetic browser open per conversation for this Daemon process.
+  const openPanelOnce = createPanelOpener({
+    mode: deps.mode,
+    token,
+    address,
+    openBrowser: deps.openBrowser,
+  });
 
   const routeDeps: DaemonServerDeps = {
     manager: deps.manager,
@@ -344,6 +403,7 @@ export function createDaemonServer(
     cockpitStateBuilder: deps.cockpitStateBuilder,
     startedAt,
     proxyTimeoutMs: deps.proxyTimeoutMs,
+    openPanelOnce,
     onShutdown: () => {
       void stop().finally(() => deps.onShutdown?.());
     },

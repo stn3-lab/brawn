@@ -46,6 +46,8 @@ export interface StartDaemonOptions {
   preloadPath?: string | null;
   handoff?: DaemonMetadata | null;
   startedAt?: number;
+  /** Deterministic test seam; replaces the platform browser opener. */
+  openBrowser?: (url: string) => void;
   /** Test/embedding seam for the terminal-job wake watcher. */
   notifier?: NotifierOptions & { intervalMs?: number };
 }
@@ -225,6 +227,7 @@ export async function startDaemon(
     preloadPath: options.preloadPath,
     handoff: deferred ? existingMeta : null,
     startedAt: options.startedAt,
+    openBrowser: options.openBrowser,
   });
 
   manager.startRetentionSweeper();

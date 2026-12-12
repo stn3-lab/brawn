@@ -144,23 +144,6 @@ function yamlDoubleQuote(value: string): string {
   return JSON.stringify(value);
 }
 
-/** Build the patch-list YAML for a per-job model override. */
-export function buildDshModelPatch(model: string): string | null {
-  const parsed = parseDshModel(model);
-  if (!parsed) {
-    return null;
-  }
-  const lines = [
-    "- id: agent-default-model",
-    "  config:",
-  ];
-  if (parsed.provider) {
-    lines.push(`    provider: ${yamlDoubleQuote(parsed.provider)}`);
-  }
-  lines.push(`    model: ${yamlDoubleQuote(parsed.model)}`);
-  return `${lines.join("\n")}\n`;
-}
-
 interface DshAgentPatchOptions {
   model?: string | null;
   /** `dsh` 0.2.2-rc.5 exposes `reasoningEffort` on `agent-default-model`. */
@@ -209,7 +192,11 @@ export function writeDshModelPatch(
     return null;
   }
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
-  fs.writeFileSync(outputPath, patch, "utf8");
+  fs.writeFileSync(outputPath, patch, {
+    encoding: "utf8",
+    mode: PRIVATE_FILE_MODE,
+  });
+  applyPrivateFileMode(outputPath);
   return outputPath;
 }
 

@@ -41,6 +41,9 @@ export function readEnvOverrides(source: Json, settings: Json): CockpitEnvOverri
   const dshExplorerEffort = firstText(
     pick(value, "dsh_explorer_reasoning_effort", "dshExplorerReasoningEffort"),
   );
+  const autoOpenPanel = firstText(
+    pick(value, "auto_open_panel", "autoOpenPanel"),
+  );
   return {
     ...(granularity ? { delegationGranularity: granularity } : {}),
     ...(executor ? { defaultExecutor: executor } : {}),
@@ -51,6 +54,7 @@ export function readEnvOverrides(source: Json, settings: Json): CockpitEnvOverri
     ...(dshExplorerEffort
       ? { dshExplorerReasoningEffort: dshExplorerEffort }
       : {}),
+    ...(autoOpenPanel ? { autoOpenPanel } : {}),
   };
 }
 
@@ -122,6 +126,10 @@ export function normalizeSettings(source: Json, context: CockpitContext): Cockpi
           "dshExplorerReasoningEffort",
         ),
       ) ?? "inherit",
+    autoOpenPanel:
+      raw.auto_open_panel === undefined
+        ? bool(pick(source, "auto_open_panel", "autoOpenPanel"), true)
+        : bool(pick(raw, "auto_open_panel", "autoOpenPanel"), true),
     envOverrides: readEnvOverrides(source, raw),
   };
 }
@@ -180,6 +188,8 @@ export function normalizeSettingsPatch(value: unknown): Partial<CockpitUiSetting
     pick(raw, "dsh_explorer_reasoning_effort", "dshExplorerReasoningEffort"),
   );
   if (dshExplorerEffort) out.dshExplorerReasoningEffort = dshExplorerEffort;
+  const autoOpenPanel = pick(raw, "auto_open_panel", "autoOpenPanel");
+  if (typeof autoOpenPanel === "boolean") out.autoOpenPanel = autoOpenPanel;
   return out;
 }
 

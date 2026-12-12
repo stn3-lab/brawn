@@ -135,6 +135,8 @@ the dashboard payload.
 | `GEMINIRON_POLL_GUARD_STATE` | Inspect/poll dedup state file | `$TMPDIR/geminiron-agy-guard/polls.json` |
 | `GEMINIRON_NOTIFIER_DISABLE` | Disable the completion notifier | unset |
 | `GEMINIRON_SIDEBAR_TITLE_STATUS` | Override the sidebar status-prefix setting | setting value |
+| `GEMINIRON_AUTO_OPEN_PANEL` | Override the automatic cockpit-panel toggle (`0` / `false` / `off` / `no` disables it) | setting value (`true`) |
+| `GEMINIRON_NO_BROWSER_OPEN` | Never launch a real browser from the standalone Daemon | unset |
 
 ## Side Panel
 
@@ -346,6 +348,20 @@ the flat shape. `PreInvocation` and `SessionStart` are registered the same flat 
 Every lifecycle handler also fires a best-effort `POST /api/host/hook-event` to the Daemon with a hard
 400ms timeout and `Authorization: Bearer <daemon token>` from `daemon.json`. If the Daemon is absent or
 slow, the hook silently keeps its local file state and never blocks or fails the host turn.
+
+### Automatic cockpit panel
+
+`auto_open_panel` (default `true`) decides whether the cockpit surfaces itself. In **sidecar** mode
+(`daemon.json` carries `mode: "sidecar"`) a `PreToolUse` for `dispatch_task` sets
+`panel_pill_pending: true` in `conversation_state/<id>.json`; the very next `PreInvocation` for that
+exact conversation atomically flips `panel_pill_shown: true` and returns the protojson-shaped
+`{"injectSteps":[{"systemMessage":{"systemMessage":"","metadata":{"user_markdown":"[GeminIron](sidecar://geminiron/cockpit/)"}}}]}`.
+The empty message text costs zero model tokens and the pill is emitted at most once per conversation;
+both writes preserve `native_board` and `fully_idle`. In **standalone** mode the Daemon's first
+`POST /api/tasks` dispatch per conversation launches `open` / `xdg-open` / `cmd /c start` on
+`http://127.0.0.1:<port>/?token=<token>` via a detached `spawn` (no shell interpolation). Tests and
+CI never launch a browser (`VITEST`, `NODE_ENV=test`, `GEMINIRON_NO_BROWSER_OPEN=1`), and
+`createDaemonServer({ openBrowser })` injects a deterministic opener.
 
 MCP arguments reach the hook double-encoded: `ToolName` and `ServerName` arrive as JSON string
 literals (`"\"inspect_task\""`), so the guard unwraps them before matching.

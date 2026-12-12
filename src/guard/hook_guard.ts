@@ -9,18 +9,28 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { expandHomePath } from "../shared/utils";
-import { CONVERSATION_UUID_RE } from "../shared/conversation_id";
-import { conversationIdlePath, resolveStateDir } from "../shared/constants";
+import { normalizeConversationId } from "../shared/conversation_id";
+import { resolveStateDir } from "../shared/constants";
 import {
   recordScopedConversationBinding,
   resolveBindingScope,
 } from "../wake/conversation_binding";
-import { readDaemonMetadata } from "../daemon/lifecycle";
+import { isPidAlive, readDaemonMetadata } from "../daemon/lifecycle";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   normalizeBooleanSetting,
   readConfig,
+  resolveAutoOpenPanel,
 } from "../shared/settings";
+import {
+  buildPanelPillInjection,
+  claimPanelPillShown,
+  markPanelPillPending,
+} from "../shared/panel_pill";
+import {
+  mergeConversationState,
+  readConversationState,
+} from "../shared/conversation_state";
 import { recordBrainIdle, recordBrainRunning } from "../cockpit/brain_state";
 import {
   clearWakeActivity,
@@ -126,7 +136,10 @@ function deny(reason: string): Dict {
   return { decision: "deny", reason };
 }
 
-const CONVERSATION_ID_RE = CONVERSATION_UUID_RE;
+/** True for UUIDs and the conservative non-UUID ids the Daemon accepts. */
+function validConversationId(conversationId: string): boolean {
+  return normalizeConversationId(conversationId) !== null;
+}
 // Tools whose calls actually need an origin conversation (dispatch is the one
 // that reads the binding); recording on every unrelated tool call let a second
 // open conversation steal the wake-up target.
@@ -203,7 +216,7 @@ function recordConversation(
   // The host's stdin `conversationId` is authoritative; model-supplied args are
   // advisory and may name a different (or stale) conversation.
   const conversationId = hookConversationId(payload);
-  if (!CONVERSATION_ID_RE.test(conversationId)) {
+  if (!validConversationId(conversationId)) {
     return;
   }
   // Scope the binding to this window's LS instance. Otherwise a tool call in
@@ -230,7 +243,7 @@ function recordHumanPrompt(
   env: Record<string, string | undefined>,
 ): void {
   const conversationId = hookConversationId(payload);
-  if (!CONVERSATION_ID_RE.test(conversationId)) return;
+  if (!validConversationId(conversationId)) return;
   recordScopedConversationBinding(resolveStateDir(env), {
     conversationId,
     at: Math.floor(Date.now() / 1000),
@@ -271,7 +284,7 @@ function authoritativeConversationDecision(
   const geminironTool = panelToolName(tool, args);
   if (!CONVERSATION_INJECT_TOOL_RE.test(geminironTool)) return null;
   const conversationId = hookConversationId(payload);
-  if (!CONVERSATION_ID_RE.test(conversationId)) return null;
+  if (!validConversationId(conversationId)) return null;
   if (MCP_CALL_TOOLS.has(tool)) {
     const raw = args.Arguments ?? args.arguments;
     // Preserve the caller's wire type: production `call_mcp_tool` carries
@@ -670,38 +683,6 @@ function isDaemonSchedule(args: Dict): boolean {
   );
 }
 
-/** Read the per-conversation lifecycle record written by Stop and board calls. */
-function readConversationState(
-  conversationId: string,
-  stateDir: string,
-): Dict {
-  try {
-    const raw = JSON.parse(fs.readFileSync(conversationIdlePath(conversationId, stateDir), "utf8"));
-    return isDict(raw) ? raw : {};
-  } catch {
-    return {};
-  }
-}
-
-/** Merge one patch into `conversation_state/<id>.json` without dropping Stop fields. */
-function writeConversationState(
-  conversationId: string,
-  stateDir: string,
-  patch: Dict,
-): boolean {
-  const target = conversationIdlePath(conversationId, stateDir);
-  try {
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    const document = { ...readConversationState(conversationId, stateDir), ...patch };
-    const tmp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(document)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, target);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Persist deterministic board-member focus for exactly this conversation.
  *
@@ -714,16 +695,73 @@ function recordNativeBoardFocus(
   env: Record<string, string | undefined>,
 ): void {
   const conversationId = hookConversationId(payload);
-  if (!CONVERSATION_ID_RE.test(conversationId)) return;
-  writeConversationState(conversationId, resolveStateDir(env), {
+  if (!validConversationId(conversationId)) return;
+  mergeConversationState(conversationId, resolveStateDir(env), {
     conversation_id: conversationId,
     native_board: true,
   });
 }
 
 function isNativeBoardConversation(conversationId: string, stateDir: string): boolean {
-  if (!CONVERSATION_ID_RE.test(conversationId)) return false;
+  if (!validConversationId(conversationId)) return false;
   return readConversationState(conversationId, stateDir).native_board === true;
+}
+
+/** Host mode recorded by the running Daemon, or an explicit env override. */
+function resolveDaemonMode(
+  stateDir: string,
+  env: Record<string, string | undefined>,
+): string | null {
+  const forced = env.GEMINIRON_DAEMON_MODE;
+  if (forced === "sidecar" || forced === "standalone") return forced;
+  const metadata = readDaemonMetadata(stateDir);
+  if (metadata === null) return null;
+  // A crashed sidecar leaves discovery metadata behind; never arm a pill that
+  // points at a dead Daemon. The env override above is authoritative.
+  if (!isPidAlive(metadata.pid)) return null;
+  return metadata.mode;
+}
+
+/**
+ * Arm the sidecar cockpit pill when this PreToolUse dispatches the first task
+ * of a conversation.
+ *
+ * Only Antigravity's sidecar can inject a `PreInvocationHookResult`; standalone
+ * hosts open the panel from the Daemon instead.
+ */
+export function recordPanelPillPending(
+  payload: Dict,
+  tool: string,
+  args: Dict,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  if (panelToolName(tool, args) !== "dispatch_task") return false;
+  const conversationId = hookConversationId(payload);
+  if (!validConversationId(conversationId)) return false;
+  const stateDir = resolveStateDir(env);
+  if (resolveDaemonMode(stateDir, env) !== "sidecar") return false;
+  if (!resolveAutoOpenPanel(stateDir, { env })) return false;
+  return markPanelPillPending(conversationId, stateDir);
+}
+
+/**
+ * Claim the pending sidecar pill for this exact PreInvocation.
+ *
+ * Returns the strict `PreInvocationHookResult` once per conversation, or null
+ * when there is nothing to inject (disabled, wrong mode, no pending pill, or
+ * already shown).
+ */
+export function preInvocationPanelPill(
+  payload: Dict,
+  env: Record<string, string | undefined> = process.env,
+): Dict | null {
+  const conversationId = hookConversationId(payload);
+  if (!validConversationId(conversationId)) return null;
+  const stateDir = resolveStateDir(env);
+  if (resolveDaemonMode(stateDir, env) !== "sidecar") return null;
+  if (!resolveAutoOpenPanel(stateDir, { env })) return null;
+  if (!claimPanelPillShown(conversationId, stateDir)) return null;
+  return buildPanelPillInjection();
 }
 
 function normPath(value: unknown): string {
@@ -1251,6 +1289,9 @@ export function decide(payload: Dict, env: Record<string, string | undefined> = 
     return null;
   }
   recordConversation(payload, env, tool, args);
+  // Sidecar mode surfaces the cockpit as a one-click pill on the first task
+  // dispatch of a conversation; the very next PreInvocation emits it.
+  recordPanelPillPending(payload, tool, args, env);
   // Tool calls are model activity, never human prompts, so they must not
   // refresh the human-prompt binding.
   if (NATIVE_BOARD_TOOLS.has(tool)) {
@@ -1319,7 +1360,7 @@ export function recordBrainLifecycle(
     payload.session_id,
   );
   const conversationId = typeof raw === "string" ? raw.trim() : "";
-  if (!CONVERSATION_ID_RE.test(conversationId)) {
+  if (!validConversationId(conversationId)) {
     return false;
   }
   const stateDir = resolveStateDir(env);
@@ -1352,33 +1393,17 @@ export function recordStopState(
 ): boolean {
   const raw = firstPyTruthy(payload.conversationId, payload.conversation_id, payload.session_id);
   const conversationId = typeof raw === "string" ? raw.trim() : "";
-  if (!CONVERSATION_ID_RE.test(conversationId)) {
+  if (!validConversationId(conversationId)) {
     return false;
   }
   const fullyIdle = payload.fullyIdle === true || payload.fully_idle === true;
-  const stateDir = resolveStateDir(env);
-  const target = conversationIdlePath(conversationId, stateDir);
-  try {
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    const tmp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(
-      tmp,
-      `${JSON.stringify({
-        ...readConversationState(conversationId, stateDir),
-        conversation_id: conversationId,
-        fully_idle: fullyIdle,
-        term: firstPyTruthy(payload.terminationReason, payload.termination_reason) ?? null,
-        execution_num: payload.executionNum ?? payload.execution_num ?? null,
-        at: Date.now() / 1000,
-      })}\n`,
-      { mode: 0o600 },
-    );
-    fs.renameSync(tmp, target);
-    return true;
-  } catch {
-    // Losing the hint only costs one extra idle-grace check.
-    return false;
-  }
+  return mergeConversationState(conversationId, resolveStateDir(env), {
+    conversation_id: conversationId,
+    fully_idle: fullyIdle,
+    term: firstPyTruthy(payload.terminationReason, payload.termination_reason) ?? null,
+    execution_num: payload.executionNum ?? payload.execution_num ?? null,
+    at: Date.now() / 1000,
+  });
 }
 
 /** Fail-open hook evaluator returning an explicit decision object. */
@@ -1488,9 +1513,10 @@ export async function main(): Promise<number> {
       lifecyclePayload = payload;
     } else if (isDict(payload) && isPreInvocationHook(payload)) {
       // PreInvocation answers `{}` as well: it is an observation hook, not a
-      // PreToolUse decision, and any decision value would be rejected.
+      // PreToolUse decision, and any decision value would be rejected. The
+      // sidecar cockpit pill is the one supported exception.
       processPreInvocation(payload, process.env);
-      output = {};
+      output = preInvocationPanelPill(payload, process.env) ?? {};
       lifecyclePayload = payload;
     } else if (isDict(payload) && isSessionStartHook(payload)) {
       recordBrainLifecycle(payload, "running");

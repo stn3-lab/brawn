@@ -206,6 +206,11 @@ npm run publish:local
   different engine than the implementer.
 
 GeminIron opens in Antigravity's **GeminIron** side panel and binds it to the current workspace.
+It surfaces the cockpit automatically once per conversation by default (`auto_open_panel`): in
+Antigravity Sidecar mode the next turn injects a one-click
+`[GeminIron](sidecar://geminiron/cockpit/)` pill after a conversation's first task dispatch; in
+standalone browser mode it opens the authenticated local cockpit URL once per conversation. Disable it
+in **Settings → Auto-open Cockpit** or with `GEMINIRON_AUTO_OPEN_PANEL=0` (`false`/`off`/`no`).
 
 ### Native Antigravity Orchestrator
 

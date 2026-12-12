@@ -433,6 +433,11 @@ export interface CockpitSettingsWire {
   dsh_reasoning_effort?: "inherit" | "low" | "high" | "max";
   /** `dsh` explorer effort; `inherit` falls back to `dsh_reasoning_effort`. */
   dsh_explorer_reasoning_effort?: "inherit" | "low" | "high" | "max";
+  /**
+   * Surface the cockpit automatically once per conversation: a sidecar pill in
+   * Antigravity or a single local browser tab in standalone mode.
+   */
+  auto_open_panel?: boolean;
   env_overrides?: Record<string, any>;
   /** Unknown persisted keys are preserved by the backend. */
   [key: string]: any;

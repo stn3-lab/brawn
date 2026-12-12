@@ -449,7 +449,7 @@ test("settings exposes every section and switches zh/en live", async () => {
   setLanguage("zh");
   const zh = renderSettingsMarkup(state);
   for (const key of SETTINGS_SECTION_KEYS) assert.ok(key.length > 0);
-  assert.equal((zh.match(/class="gi-settings-section"/g) ?? []).length, 12);
+  assert.equal((zh.match(/class="gi-settings-section"/g) ?? []).length, 13);
   assert.match(zh, /外观/);
   assert.match(zh, /DSH 推理强度/);
   assert.match(zh, /data-effort="dsh"/);
@@ -1598,6 +1598,7 @@ test("settings guard blocks stale poll rollbacks during save and the hold window
     sidebarTitleStatus: true,
     dshReasoningEffort: "inherit",
     dshExplorerReasoningEffort: "inherit",
+    autoOpenPanel: true,
     envOverrides: {},
   };
   const now = Date.now();

@@ -204,6 +204,7 @@ test("cockpit nodes expose effective_cwd and context exposes project/settings fi
       assert.ok(key in state.context, `missing context.${key}`);
     }
     assert.deepEqual(Object.keys(state.settings).sort(), [
+      "auto_open_panel",
       "context_critical_pct",
       "context_warn_pct",
       "default_executor",

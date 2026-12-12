@@ -354,6 +354,8 @@ export interface CockpitEnvOverrides {
   dshReasoningEffort?: string;
   /** Env var name that currently locks the explorer `dsh` effort control. */
   dshExplorerReasoningEffort?: string;
+  /** Env var name that currently locks the automatic cockpit-panel toggle. */
+  autoOpenPanel?: string;
 }
 
 export interface CockpitUiSettings {
@@ -381,6 +383,11 @@ export interface CockpitUiSettings {
   dshReasoningEffort: "inherit" | "low" | "high" | "max";
   /** `dsh` explorer effort; `inherit` falls back to the default effort. */
   dshExplorerReasoningEffort: "inherit" | "low" | "high" | "max";
+  /**
+   * Automatically surface the cockpit once per conversation: a one-click
+   * sidecar pill in Antigravity, or one local browser tab in standalone mode.
+   */
+  autoOpenPanel: boolean;
   /** Explicit read-only env overrides, so settings controls can lock visibly. */
   envOverrides: CockpitEnvOverrides;
 }
