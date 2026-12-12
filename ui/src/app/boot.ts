@@ -53,6 +53,15 @@ async function runBoot(): Promise<void> {
   applyStoredLanguageOnBoot();
   requestFullRender();
 
+  if (client.hostBridgeError) {
+    // Antigravity injected sidecar bootstrap globals but preload.js did not
+    // install window.sidecar. Fail loudly instead of quietly booting in
+    // standalone mode without host authentication.
+    state.toolError = client.hostBridgeError;
+    requestFullRender();
+    return;
+  }
+
   // Subscribe before the first await: a host may push `workspace-change`
   // before the session bootstrap resolves, and the sidecar SDK replays the
   // current workspace on subscription.

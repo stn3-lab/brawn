@@ -147,14 +147,20 @@ export function applyCockpitSession(
   return true;
 }
 
+let lastTabTitle = "";
+
 function updateTabTitle(next: CockpitState): void {
   const running = next.nodes.filter((node) => node.tone === "run").length;
   const failed = next.nodes.filter((node) => node.tone === "fail").length;
-  void client.setTabTitle(
+  const nextTitle =
     failed > 0
       ? errorTabTitle(failed, next.session.title)
-      : runningTabTitle(running, next.session.title),
-  );
+      : runningTabTitle(running, next.session.title);
+  // Periodic cockpit refreshes reuse the same snapshot; don't postMessage the
+  // host on every poll when the title cannot have changed.
+  if (nextTitle === lastTabTitle) return;
+  lastTabTitle = nextTitle;
+  void client.setTabTitle(nextTitle);
 }
 
 /**
@@ -337,6 +343,11 @@ export async function refreshTelemetryAndDashboard(): Promise<void> {
 export async function retryPanel(): Promise<void> {
   state.toolError = "";
   requestFullRender();
+  if (client.hostBridgeError) {
+    state.toolError = client.hostBridgeError;
+    requestFullRender();
+    return;
+  }
   try {
     await client.connect();
   } catch (error) {
@@ -432,10 +443,12 @@ export function installCockpitVisibilityRefresh(): void {
       pauseEventStream();
       return;
     }
+    // Real-time invalidation is independent of the periodic poll. Even with
+    // autoRefresh off, a hidden -> visible transition must restore SSE.
+    resumeEventStream();
     if (!state.autoRefresh) return;
     schedulePolling();
     scheduleCockpitPolling();
-    resumeEventStream();
     if (state.connected) {
       void refreshTelemetryAndDashboard().catch(() => requestRefresh());
     }

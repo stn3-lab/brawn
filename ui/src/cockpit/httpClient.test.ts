@@ -1,7 +1,12 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 
-import { fileUriToPath, HttpDaemonClient, sidecarTokenFromSearch } from "./httpClient";
+import {
+  fileUriToPath,
+  HttpDaemonClient,
+  SIDECAR_BRIDGE_UNAVAILABLE,
+  sidecarTokenFromSearch,
+} from "./httpClient";
 
 interface Call {
   path: string;
@@ -299,4 +304,73 @@ test("sidecar EventSource carries the ?token= fallback when cookies are blocked"
   assert.equal(sidecarTokenFromSearch("?token=abc&x=1"), "abc");
   assert.equal(sidecarTokenFromSearch("token=def"), "def");
   assert.equal(sidecarTokenFromSearch(""), "");
+});
+
+test("captures the sidecar token once and scrubs it from the URL bar", () => {
+  FakeEventSource.instances = [];
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const location = {
+    pathname: "/",
+    search: "?token=secret-token&conversationId=c-1",
+    hash: "#cockpit",
+  };
+  const replacements: string[] = [];
+  (globalThis as { window?: unknown }).window = {
+    location,
+    history: {
+      state: { keep: true },
+      replaceState(_state: unknown, _title: string, url: string): void {
+        replacements.push(url);
+        const parsed = new URL(url, "http://localhost");
+        location.pathname = parsed.pathname;
+        location.search = parsed.search;
+        location.hash = parsed.hash;
+      },
+    },
+  };
+  try {
+    const client = new HttpDaemonClient({
+      sidecar: {
+        fetch: (async () => response({ ok: true })) as typeof fetch,
+      },
+      eventSourceFactory: (url) => new FakeEventSource(url) as unknown as EventSource,
+    });
+    assert.equal(
+      location.search,
+      "?conversationId=c-1",
+      "token is scrubbed but every other query param survives",
+    );
+    assert.equal(location.hash, "#cockpit");
+    assert.deepEqual(replacements, ["/?conversationId=c-1#cockpit"]);
+
+    const stream = client.subscribeEvents(
+      { conversationId: "conv-a" },
+      { onEvent: () => undefined },
+    );
+    const source = FakeEventSource.instances[0];
+    assert.ok(source.url.includes("token=secret-token"), "SSE keeps the in-memory token");
+    assert.ok(source.url.includes("conversation_id=conv-a"));
+    stream.close();
+  } finally {
+    (globalThis as { window?: unknown }).window = originalWindow;
+  }
+});
+
+test("sidecar host globals without window.sidecar surface an explicit diagnostic", () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    __ANTIGRAVITY_SIDECAR_SEARCH__: "?token=host-token&conversationId=c-1",
+  };
+  try {
+    const client = new HttpDaemonClient({
+      sidecar: undefined,
+      fetchImpl: fakeFetch([]),
+    });
+    assert.equal(client.mode, "standalone");
+    assert.equal(client.hostBridgeError, SIDECAR_BRIDGE_UNAVAILABLE);
+  } finally {
+    (globalThis as { window?: unknown }).window = originalWindow;
+  }
+  const normal = new HttpDaemonClient({ sidecar: null, fetchImpl: fakeFetch([]) });
+  assert.equal(normal.hostBridgeError, "");
 });

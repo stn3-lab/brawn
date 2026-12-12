@@ -118,6 +118,48 @@ const STATE_PATH = "/api/state/cockpit";
 const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
 const DEFAULT_WORKSPACE_PROBE_TIMEOUT_MS = 150;
 
+export const SIDECAR_BRIDGE_UNAVAILABLE = "Sidecar host bridge unavailable";
+
+/** Antigravity injects these only inside a sidecar frame. */
+function hasSidecarHostGlobals(): boolean {
+  if (typeof window === "undefined") return false;
+  if (
+    window.__ANTIGRAVITY_SIDECAR_CONFIG__ &&
+    typeof window.__ANTIGRAVITY_SIDECAR_CONFIG__ === "object"
+  ) {
+    return true;
+  }
+  const injectedSearch = window.__ANTIGRAVITY_SIDECAR_SEARCH__;
+  return typeof injectedSearch === "string" && injectedSearch.trim() !== "";
+}
+
+/** Read the Sidecar UI token once, before any URL scrub. */
+function readSidecarUiToken(): string {
+  if (typeof window === "undefined") return "";
+  const injected = window.__ANTIGRAVITY_SIDECAR_CONFIG__?.token;
+  if (typeof injected === "string" && injected.trim()) return injected.trim();
+  return sidecarTokenFromSearch(
+    window.__ANTIGRAVITY_SIDECAR_SEARCH__ ?? window.location?.search ?? "",
+  );
+}
+
+/** Keep every other query parameter while removing `token` from the URL bar. */
+function scrubSidecarTokenFromUrl(): void {
+  if (typeof window === "undefined") return;
+  const location = window.location;
+  if (!location?.search) return;
+  const params = new URLSearchParams(location.search);
+  if (!params.has("token")) return;
+  params.delete("token");
+  const query = params.toString();
+  const next = `${location.pathname || "/"}${query ? `?${query}` : ""}${location.hash || ""}`;
+  try {
+    window.history?.replaceState(window.history.state ?? null, "", next);
+  } catch {
+    // `blob:`, sandboxed, and opaque origins can reject history mutations.
+  }
+}
+
 /** Read `token` from a URL search string without requiring a real `window`. */
 export function sidecarTokenFromSearch(
   search: string | null | undefined,
@@ -203,6 +245,10 @@ export class HttpDaemonClient implements TelemetrySource {
   private readonly reconnectBaseMs: number;
   private readonly requestTimeoutMs: number;
   private readonly workspaceProbeTimeoutMs: number;
+  /** Captured once because the URL bar is scrubbed right after construction. */
+  private readonly sidecarUiToken: string;
+  /** Advances on every live `workspace-change` push. */
+  private workspacePushGeneration = 0;
   private workspaceUnsubscribe: (() => void) | null = null;
   private workspaceHandlers = new Set<(projectRoot: string) => void>();
   private readonly activeStreams = new Set<EventStream>();
@@ -225,6 +271,9 @@ export class HttpDaemonClient implements TelemetrySource {
       1,
       options.workspaceProbeTimeoutMs ?? DEFAULT_WORKSPACE_PROBE_TIMEOUT_MS,
     );
+    const sidecarContext = Boolean(this.sidecar) || hasSidecarHostGlobals();
+    this.sidecarUiToken = sidecarContext ? readSidecarUiToken() : "";
+    if (sidecarContext) scrubSidecarTokenFromUrl();
     this.capabilities = {
       serverTools: true,
       // The instruction action always has a fallback: copy the prompt.
@@ -249,6 +298,15 @@ export class HttpDaemonClient implements TelemetrySource {
 
   get projectRoot(): string {
     return this.workspaceRoot;
+  }
+
+  /**
+   * Explicit host-contract diagnostic: Antigravity globals without
+   * `window.sidecar` mean preload.js failed to install the bridge.
+   */
+  get hostBridgeError(): string {
+    if (this.sidecar) return "";
+    return hasSidecarHostGlobals() ? SIDECAR_BRIDGE_UNAVAILABLE : "";
   }
 
   /**
@@ -281,15 +339,26 @@ export class HttpDaemonClient implements TelemetrySource {
   async refreshWorkspaceFromHost(): Promise<void> {
     const probe = this.sidecar?.getWorkspaceUris;
     if (typeof probe !== "function") return;
+    const generation = this.workspacePushGeneration;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const bounded = new Promise<string[]>((resolve) => {
       timer = setTimeout(() => resolve([]), this.workspaceProbeTimeoutMs);
     });
+    const pending = Promise.resolve()
+      .then(() => probe.call(this.sidecar))
+      .catch(() => [] as string[]);
+    // The host promise may resolve after the boot race. Apply that late value
+    // only if no live workspace push arrived in the meantime; a push is newer
+    // truth and must win.
+    void pending.then((uris) => {
+      if (this.workspacePushGeneration !== generation) return;
+      this.applyWorkspaceUris(uris);
+    });
     try {
-      const pending = Promise.resolve()
-        .then(() => probe.call(this.sidecar))
-        .catch(() => [] as string[]);
-      this.applyWorkspaceUris(await Promise.race([pending, bounded]));
+      const immediate = await Promise.race([pending, bounded]);
+      if (this.workspacePushGeneration === generation) {
+        this.applyWorkspaceUris(immediate);
+      }
     } finally {
       if (timer !== undefined) clearTimeout(timer);
     }
@@ -319,12 +388,7 @@ export class HttpDaemonClient implements TelemetrySource {
   }
 
   private sidecarQueryToken(): string {
-    if (!this.sidecar || typeof window === "undefined") return "";
-    const injected = window.__ANTIGRAVITY_SIDECAR_CONFIG__?.token;
-    if (typeof injected === "string" && injected.trim()) return injected.trim();
-    return sidecarTokenFromSearch(
-      window.__ANTIGRAVITY_SIDECAR_SEARCH__ ?? window.location?.search ?? "",
-    );
+    return this.sidecar ? this.sidecarUiToken : "";
   }
 
   onWorkspaceChange(handler: (projectRoot: string) => void): void {
@@ -332,6 +396,7 @@ export class HttpDaemonClient implements TelemetrySource {
     if (this.workspaceUnsubscribe || !this.sidecar?.onWorkspaceChange) return;
     try {
       const unsubscribe = this.sidecar.onWorkspaceChange((uris) => {
+        this.workspacePushGeneration += 1;
         this.applyWorkspaceUris(uris);
       });
       if (typeof unsubscribe === "function") this.workspaceUnsubscribe = unsubscribe;

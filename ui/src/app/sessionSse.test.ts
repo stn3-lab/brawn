@@ -71,6 +71,64 @@ test("hidden pauses the SSE stream and visible resumes it with the active scope"
   }
 });
 
+test("hidden -> visible resumes SSE even when autoRefresh is off", async () => {
+  const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource;
+  (globalThis as { EventSource?: unknown }).EventSource = FakeEventSource;
+  try {
+    const { installMiniDom } = await import("../../../tests/helpers/miniDom");
+    const dom = installMiniDom();
+    const visibilityListeners: Array<() => void> = [];
+    const documentShim = dom.document as unknown as {
+      hidden: boolean;
+      addEventListener: (type: string, listener: () => void) => void;
+      removeEventListener: () => void;
+    };
+    documentShim.hidden = false;
+    documentShim.addEventListener = (type, listener) => {
+      if (type === "visibilitychange") visibilityListeners.push(listener);
+    };
+    documentShim.removeEventListener = () => undefined;
+
+    const app = dom.document.createElement("div");
+    app.setAttribute("id", "app");
+    dom.document.body.append(app);
+    const session = await import("./session");
+    const { state } = await import("./state");
+    state.connected = true;
+    state.autoRefresh = false;
+    state.activeConversationId = "conv-a";
+    state.sessionProjectRoot = "/work/a";
+    state.pollTimer = undefined;
+    state.cockpitPollTimer = undefined;
+    FakeEventSource.instances = [];
+
+    session.installCockpitVisibilityRefresh();
+    assert.equal(visibilityListeners.length, 1, "the visibility listener is installed once");
+    session.syncEventStream();
+    const first = FakeEventSource.instances[0];
+    assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
+    assert.ok(first);
+
+    documentShim.hidden = true;
+    visibilityListeners[0]?.();
+    assert.equal(session.activeEventStreamKey(), null);
+    assert.equal(first.closed, true);
+
+    documentShim.hidden = false;
+    visibilityListeners[0]?.();
+    assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
+    const resumed = FakeEventSource.instances.at(-1);
+    assert.ok(resumed);
+    assert.equal(resumed.closed, false);
+    // Polling stays off, but real-time invalidation is restored.
+    assert.equal(state.pollTimer, undefined);
+    assert.equal(state.cockpitPollTimer, undefined);
+    session.pauseEventStream();
+  } finally {
+    (globalThis as { EventSource?: unknown }).EventSource = originalEventSource;
+  }
+});
+
 test("a failed cockpit read exits loading with a retry action and recovers", async () => {
   const originalEventSource = (globalThis as { EventSource?: unknown }).EventSource;
   const originalFetch = globalThis.fetch;

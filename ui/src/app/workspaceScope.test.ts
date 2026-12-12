@@ -66,3 +66,69 @@ test("a never-settling host workspace probe cannot block a live workspace switch
   await client.refreshWorkspaceFromHost();
   assert.ok(Date.now() - started < 500, "the probe must be bounded");
 });
+
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((next) => {
+    resolve = next;
+  });
+  return { promise, resolve };
+}
+
+function bridgeClient(getWorkspaceUris: () => Promise<string[]>): {
+  client: HttpDaemonClient;
+  emit: (uris: string[]) => void;
+} {
+  const bridge: { emit: ((uris: string[]) => void) | null } = { emit: null };
+  const client = new HttpDaemonClient({
+    sidecar: {
+      fetch: (async () =>
+        new Response(JSON.stringify({ ok: true }), { status: 200 })) as typeof fetch,
+      getWorkspaceUris,
+      onWorkspaceChange: (handler) => {
+        bridge.emit = handler;
+        return () => {
+          bridge.emit = null;
+        };
+      },
+    },
+    workspaceProbeTimeoutMs: 30,
+  });
+  return {
+    client,
+    emit: (uris) => bridge.emit?.(uris),
+  };
+}
+
+test("a slow getWorkspaceUris resolution applies once the boot race expires", async () => {
+  const probe = deferred<string[]>();
+  const { client } = bridgeClient(() => probe.promise);
+  await client.connect();
+  const roots: string[] = [];
+  client.onWorkspaceChange((root) => roots.push(root));
+
+  await client.refreshWorkspaceFromHost();
+  assert.equal(client.projectRoot, "", "the 30ms boot race must not block first paint");
+
+  probe.resolve(["file:///workspace/late"]);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(client.projectRoot, "/workspace/late");
+  assert.deepEqual(roots, ["/workspace/late"]);
+});
+
+test("a live workspace push supersedes a slower getWorkspaceUris resolution", async () => {
+  const probe = deferred<string[]>();
+  const { client, emit } = bridgeClient(() => probe.promise);
+  await client.connect();
+  const roots: string[] = [];
+  client.onWorkspaceChange((root) => roots.push(root));
+
+  const refresh = client.refreshWorkspaceFromHost();
+  emit(["file:///workspace/live"]);
+  probe.resolve(["file:///workspace/late"]);
+  await refresh;
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  assert.equal(client.projectRoot, "/workspace/live");
+  assert.deepEqual(roots, ["/workspace/live"], "the stale probe must not clobber the push");
+});
