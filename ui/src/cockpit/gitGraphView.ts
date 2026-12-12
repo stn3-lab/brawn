@@ -9,7 +9,7 @@
 import { escapeHtml } from "../format";
 import { getLanguage, t } from "../i18n";
 import { modelDisplayName } from "../orbFamily";
-import { failureBannerMarkup } from "./failureDiagnostics";
+import { failureBannerMarkup, resolutionNoteMarkup } from "./failureDiagnostics";
 import type {
   CockpitAdapter,
   CockpitAttempt,
@@ -90,6 +90,7 @@ export function brainGraphStatus(
 function statusLabel(node: CockpitNode): string {
   if (node.attention.active) return t("status.attention");
   if (node.attention.resolved) {
+    if (node.attention.resolvedBy === "resumed") return t("status.resumed");
     if (node.attention.resolvedBy === "retry") return t("status.retry");
     if (node.attention.resolvedBy === "downstream") return t("status.brainFixed");
     if (node.attention.resolvedBy === "superseded") return t("status.superseded");
@@ -280,8 +281,11 @@ function accordionMarkup(
       : node.attention.resolved
         ? `<span class="gi-graph-resolved">${escapeHtml(statusLabel(node))}</span>`
         : "";
+  const failureMarkup = node.attention.resolved
+    ? resolutionNoteMarkup(node)
+    : failureBannerMarkup(node, "graph");
   return `<div class="gi-graph-accordion" data-graph-accordion ${open ? "" : "hidden"}>
-    ${failureBannerMarkup(node, "graph")}
+    ${failureMarkup}
     <p class="gi-graph-summary">${escapeHtml(node.summary || node.activity || t("popover.noSummary"))}</p>
     ${attemptsMarkup(node, selectedAttempt)}
     <div class="gi-graph-section-title">${escapeHtml(t("graph.files"))} <span class="mono">+${add.add} -${add.del}</span></div>
@@ -552,7 +556,7 @@ export class GitGraphView {
     const status = brainStatus?.label ?? statusLabel(shown);
     const statusClasses = brainStatus
       ? `gi-graph-status is-brain${brainStatus.className}`
-      : `gi-graph-status is-${shown.tone}${node.attention.active ? " is-alert" : ""}`;
+      : `gi-graph-status ${node.attention.resolved ? "is-resolved" : `is-${shown.tone}`}${node.attention.active ? " is-alert" : ""}`;
     const rowClasses = [
       "gi-graph-row",
       isOpen ? "is-open" : "",
@@ -750,6 +754,12 @@ export class GitGraphView {
       } catch {
         /* host may not expose an auxiliary pane */
       }
+      return;
+    }
+    const reveal = target.closest<HTMLElement>("[data-graph-reveal]");
+    if (reveal?.dataset.graphReveal) {
+      event.preventDefault();
+      this.revealTask(reveal.dataset.graphReveal);
       return;
     }
     const dismiss = target.closest<HTMLElement>("[data-graph-dismiss]");

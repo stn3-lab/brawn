@@ -301,10 +301,18 @@ export class HttpCockpitAdapter implements CockpitAdapter {
   }
 
   async dismissAttention(jobId: string): Promise<void> {
-    const payload = await this.host.client.taskActionList("dismiss-attention", {
-      job_id: jobId,
+    // Dismissing a failed task resolves it on the Daemon so its red badge,
+    // counters, and sidebar prefix clear everywhere, not just in this view.
+    const payload = await this.host.client.taskAction("resolve", jobId, {
       node_id: this.foldedNodeId(jobId),
+      reason: "dismissed in cockpit",
+      dismiss: true,
+      // A panel action targets a known job id; never attach another session's
+      // conversation/project scope to a cross-scope mutation.
       ...this.scopedArgs(),
+      conversation_id: undefined,
+      origin_conversation_id: undefined,
+      project_root: undefined,
     });
     if (payload.ok === false) throw new Error(describeError(payload));
     this.host.notify(t("toast.attentionResolved"), "success");

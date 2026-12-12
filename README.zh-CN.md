@@ -30,12 +30,12 @@ Daemon、携带 Bearer token，并把调用转发过去。重启桥进程不会�
 
 | 工具 | 用途 |
 | --- | --- |
-| `dispatch_task` | 在 `dsh`、`claude` 或 `codex` 上启动任务。 |
+| `dispatch_task` | 在 `dsh`、`claude` 或 `codex` 上启动任务，可用 `supersedes` 接替已失败任务。 |
 | `resume_task` | 带着执行器会话继续任务。 |
 | `inspect_task` | 读取有界的状态、diff 和日志尾部。 |
 | `list_tasks` | 按会话、项目、批次或状态列出任务。 |
 | `merge_task` | 把 worktree 任务的改动合回仓库。 |
-| `cancel_task` | 取消任务，可选择删除其 worktree。 |
+| `cancel_task` | 取消任务，或带原因归档已失败任务；可选择删除其 worktree。 |
 
 任务寻址统一使用 `task_id`。桥不提供轮询工具、app 专用多路复用工具，也不提供 MCP App HTML
 资源；侧边栏由 Daemon 提供。

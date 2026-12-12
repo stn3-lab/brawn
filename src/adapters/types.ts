@@ -3,7 +3,10 @@
 /** Sidebar decoration state for one conversation. */
 export interface SidebarTitleState {
   runningCount: number;
+  /** Unresolved failures only; resolved history must not light the red badge. */
   failedCount: number;
+  /** Unconfirmed completion notifications waiting in the inbox. */
+  pendingCount?: number;
   needsAttention?: boolean;
 }
 
@@ -76,6 +79,9 @@ export interface HostAdapter {
 
   /** Remove every managed status prefix this adapter applied. */
   clearSidebarTitles?(conversationIds?: readonly string[]): Promise<void>;
+
+  /** Conversations currently carrying a managed status prefix (if known). */
+  listDecoratedConversations?(): string[];
 
   dispose(): Promise<void> | void;
 }

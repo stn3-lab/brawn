@@ -7,6 +7,7 @@ import * as stream_parser from "../telemetry/stream_parser";
 import * as telemetry from "../telemetry/telemetry";
 import { roundHalfEven, safeRealpath } from "../shared/utils";
 import { ALL_PROJECTS_ROOT, type Dict, type JobManagerHost } from "./types";
+import { normalizeTaskResolution } from "./resolution";
 import {
   expandUser,
   idleState,
@@ -302,9 +303,13 @@ export function dashboardJob(
     failure_duration_sec: failureCode === null ? null : elapsed,
     failure_touched_files: failureCode !== null && changedFilesCount > 0,
     failure_detail: failureDetail,
-    // Persisted Main-Brain resolution. `cockpit_bridge` reads these to clear
-    // attention (resolved_by = "brain") on every later poll.
+    // Persisted resolution. `cockpit_bridge` and sidebar badges read this to
+    // clear attention (resumed / superseded / dismissed) on every later poll.
+    resolution: normalizeTaskResolution(meta.resolution),
     resolved_by_brain: meta.resolved_by_brain === true,
+    resolved_by: typeof meta.resolved_by === "string" ? meta.resolved_by : null,
+    resolved_by_job_id:
+      typeof meta.resolved_by_job_id === "string" ? meta.resolved_by_job_id : null,
     resolved_reason:
       typeof meta.resolved_reason === "string" ? meta.resolved_reason : null,
     resolved_at:

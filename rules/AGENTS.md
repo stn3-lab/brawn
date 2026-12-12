@@ -27,16 +27,16 @@ writable.
 ## 3. The six-tool contract
 
 The MCP bridge exposes exactly `dispatch_task`, `resume_task`, `inspect_task`, `list_tasks`, `merge_task`,
-and `cancel_task`. Every task-addressing call uses `task_id`; there is no polling tool, no job-action
+and `cancel_task`. Task calls use `task_id`; there is no polling tool, no job-action
 multiplexer, and no panel-opening tool.
 
 Every `dispatch_task` includes `conversation_id` (your id from `<user_information>`), `task_title` (user's
 language), `batch_id` (stable per feature), `phase`, `depends_on`, and `assignment_reason`; set
-`use_worktree: true` when writes may overlap and `timeout_sec=14400` by default. `resume_task` binds to the
-calling conversation via `PreToolUse`; non-hook callers inherit the parent's origin, depends_on, batch, title, and phase.
-Open the **GeminIron** side panel from Antigravity when a batch is dispatched and whenever its state changes:
-it is the **primary, default** surface, scoped to the workspace root (not a subdirectory); `__all__` is
-cross-project only.
+`use_worktree: true` when writes may overlap and `timeout_sec=14400` by default. `resume_task` auto-resolves
+the failed parent as `resumed`; to replace it with a fresh dispatch use `supersedes=[<failed ids>]` (max 20).
+Archive a terminal failure with `cancel_task(task_id=..., reason="...")`, plus `cleanup_worktree=true` if needed. `resume_task` inherits origin, depends_on, batch, title, and phase.
+Open the **GeminIron** side panel when a batch is dispatched and whenever its state changes: it is the
+**primary, default** surface, scoped to the workspace root (not a subdirectory); `__all__` is cross-project only.
 ## 4. Dispatch, then end the turn
 
 After **every** `dispatch_task` / `resume_task`, end the turn immediately: GeminIron injects one short

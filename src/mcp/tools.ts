@@ -51,6 +51,11 @@ const dispatchShape = {
   batch_id: z.string().optional().describe("Scheduling batch id."),
   phase: z.enum(PHASES).optional().describe("Workflow phase for the cockpit topology."),
   depends_on: z.array(z.string()).optional().describe("Task ids that must finish first."),
+  supersedes: z
+    .array(z.string())
+    .max(20)
+    .optional()
+    .describe("Terminal failed task ids this dispatch replaces (max 20)."),
   assignment_reason: z.string().optional().describe("Why this executor/role was chosen."),
   timeout_sec: z.number().int().min(30).max(86400).default(14400).describe("Hard wall-clock timeout in seconds (30..86400)."),
   idle_timeout_sec: z
@@ -112,6 +117,11 @@ const mergeShape = {
 const cancelShape = {
   task_id: z.string().describe(TASK_ID_DESCRIPTION),
   cleanup_worktree: z.boolean().default(false).describe("Remove the temporary worktree."),
+  reason: z
+    .string()
+    .max(500)
+    .optional()
+    .describe("Why this failed task is being dismissed (max 500 chars; also recorded when canceling a live task)."),
 } as const;
 
 export interface ToolSpec {
@@ -126,12 +136,12 @@ function spec(name: ToolName, description: string, shape: z.ZodRawShape): ToolSp
 }
 
 export const TOOL_SPECS: ToolSpec[] = [
-  spec("dispatch_task", "Dispatch a coding task asynchronously to a local executor (dsh, claude, or codex). Returns immediately with a task id; the Daemon owns the job and the host is woken when it reaches a terminal state.", dispatchShape),
+  spec("dispatch_task", "Dispatch a coding task asynchronously to a local executor (dsh, claude, or codex). Optionally supersede already-failed task ids so their red state clears. Returns immediately with a task id; the Daemon owns the job and the host is woken when it reaches a terminal state.", dispatchShape),
   spec("resume_task", "Continue an existing task with its recorded executor session so the follow-up keeps prior context.", resumeShape),
   spec("inspect_task", "Read bounded details for one task: status, exit code, telemetry, loop health, optional diff, and optional log tails.", inspectShape),
   spec("list_tasks", "List tasks for a conversation, project, batch, or status. Read-only.", listShape),
   spec("merge_task", "Apply a finished worktree task's changes back onto its target repository without rewriting git history.", mergeShape),
-  spec("cancel_task", "Cancel a running task and optionally remove its worktree.", cancelShape),
+  spec("cancel_task", "Cancel a running task, or dismiss an already-failed task with an optional reason; optionally remove its worktree.", cancelShape),
 ];
 
 export const TOOL_DEFINITIONS = TOOL_SPECS.map((spec) => {
@@ -255,7 +265,10 @@ export function registerTools(
   register("cancel_task", TOOL_SPECS[5], async (args) => {
     try {
       return textResult(
-        await client.post(taskPath(args.task_id, "cancel"), { cleanup_worktree: args.cleanup_worktree === true }),
+        await client.post(taskPath(args.task_id, "cancel"), {
+          cleanup_worktree: args.cleanup_worktree === true,
+          reason: args.reason,
+        }),
       );
     } catch (error) {
       return errorResult(error);

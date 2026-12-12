@@ -751,4 +751,65 @@ test("strictly sequential batches supersede an earlier clean-phase failure", () 
 // ---------------------------------------------------------------------------
 // Settings + topology metadata + hooks.json
 // ---------------------------------------------------------------------------
+
+test("unified resolution kinds clear attention and lifecycle alarms", () => {
+  const jobs: Dict[] = [
+    {
+      job_id: "resumed-parent",
+      status: "failed",
+      role: "implementer",
+      mode: "workspace_write",
+      created_at: NOW_SEC - 100,
+      finished_at: NOW_SEC - 90,
+      resolution: {
+        kind: "resumed",
+        at: new Date((NOW_SEC - 80) * 1000).toISOString(),
+        by_task_id: "resumed-child",
+      },
+    },
+    {
+      job_id: "resumed-child",
+      status: "completed",
+      exit_code: 0,
+      role: "implementer",
+      mode: "workspace_write",
+      parent_job_id: "resumed-parent",
+      created_at: NOW_SEC - 80,
+      finished_at: NOW_SEC - 70,
+    },
+    {
+      job_id: "superseded-old",
+      status: "timed_out",
+      role: "implementer",
+      mode: "workspace_write",
+      created_at: NOW_SEC - 60,
+      finished_at: NOW_SEC - 50,
+      resolution: {
+        kind: "superseded",
+        at: new Date((NOW_SEC - 40) * 1000).toISOString(),
+        by_task_id: "new-dispatch",
+      },
+    },
+    {
+      job_id: "dismissed-old",
+      status: "failed",
+      role: "implementer",
+      mode: "workspace_write",
+      created_at: NOW_SEC - 30,
+      finished_at: NOW_SEC - 20,
+      resolution: {
+        kind: "dismissed",
+        at: new Date((NOW_SEC - 10) * 1000).toISOString(),
+        reason: "handled",
+      },
+    },
+  ];
+  const attention = attentionForJobs(jobs, { now: NOW_SEC });
+  assert.equal(attention.get("resumed-parent")?.resolved, true);
+  assert.equal(attention.get("resumed-parent")?.resolved_by, "resumed");
+  assert.equal(attention.get("resumed-parent")?.resolved_by_job_id, "resumed-child");
+  assert.equal(attention.get("superseded-old")?.resolved_by, "superseded");
+  assert.equal(attention.get("dismissed-old")?.resolved_by, "dismissed");
+  assert.equal(lifecycleFor(jobs, attention), "done");
+});
 })();

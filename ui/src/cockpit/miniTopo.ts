@@ -392,6 +392,7 @@ export function statusLabel(node: CockpitNode): string {
   const attention = node.attention;
   if (attention.active) return attention.code === "stalled" ? t("status.attention") : t("status.attention");
   if (attention.resolved) {
+    if (attention.resolvedBy === "resumed") return t("status.resumed");
     if (attention.resolvedBy === "superseded") return t("status.superseded");
     if (attention.resolvedBy === "dismissed") return t("status.archived");
     if (attention.resolvedBy === "retry") return t("status.retry");

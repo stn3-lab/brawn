@@ -14,6 +14,7 @@ import type {
 import type { UnifiedSettings } from "../shared/settings";
 import type { LsIdentity, OriginLs } from "../wake/ls_hub";
 import type { DiskUsageSummary, RetentionReport } from "./retention";
+import { TERMINAL_FAILURE_STATUSES } from "./status";
 
 export type Dict = Record<string, any>;
 
@@ -34,14 +35,7 @@ export const PHASE_SET = new Set<string>(VALID_PHASES);
  * A running/completed job has nothing to resolve; refusing keeps a stray
  * `manage_job(resolve)` from silently masking a live task.
  */
-export const TERMINAL_RESOLVABLE_STATUSES = new Set([
-  "failed",
-  "timed_out",
-  "timeout",
-  "interrupted",
-  "canceled",
-  "cancelled",
-]);
+export const TERMINAL_RESOLVABLE_STATUSES = TERMINAL_FAILURE_STATUSES;
 
 export const ALL_PROJECTS_ROOT = "__all__";
 export const ALL_PROJECTS_NAME = "全部项目";
@@ -158,6 +152,8 @@ export interface DispatchTaskOptions {
   phase?: string | null;
   dependsOn?: string[] | null;
   depends_on?: string[] | null;
+  /** Terminal failed task ids this dispatch supersedes (bounded to 20). */
+  supersedes?: string[] | null;
   assignmentReason?: string | null;
   assignment_reason?: string | null;
   idleTimeoutSec?: number | null;

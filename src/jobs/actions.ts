@@ -18,6 +18,14 @@ import {
   type JobManagerHost,
   type TaskDetailsOptions,
 } from "./types";
+import {
+  isTaskResolved,
+  isTerminalFailureStatus,
+  markTaskResolved,
+  normalizeResolutionReason,
+  normalizeTaskResolution,
+} from "./resolution";
+import { ACTIVE_TASK_STATUSES } from "./status";
 import { roundHalfEven, terminateProcessGroup as terminatePidGroup } from "../shared/utils";
 import { delayMs, isDict } from "./helpers";
 import {
@@ -562,13 +570,18 @@ export function manageJob(
   if (action === "cancel") {
     const proc = host.procs.get(jobId);
     const latest = host.loadMeta(jobId);
+    const status = String(latest.status ?? "").trim().toLowerCase();
+    const reason = normalizeResolutionReason(options.reason);
     let canceled: boolean;
-    if (latest.status === "running") {
+    let justCanceled = false;
+    if (ACTIVE_TASK_STATUSES.has(status)) {
       latest.status = "canceled";
+      latest.cancel_reason = reason;
       host._save_meta(latest);
       canceled = true;
+      justCanceled = true;
     } else {
-      canceled = latest.status === "canceled";
+      canceled = status === "canceled" || status === "cancelled";
     }
     if (proc && proc.exitCode === null && proc.signalCode === null) {
       void terminateProcessGroup(proc);
@@ -580,6 +593,31 @@ export function manageJob(
       if (Number.isInteger(pid) && pid > 0) {
         void terminatePidGroup(pid);
       }
+    }
+    // Canceling an already-terminal failure is the "archive / dismiss"
+    // gesture: keep the job record for audit, but clear its live red state.
+    if (!justCanceled && isTerminalFailureStatus(status)) {
+      const existing = normalizeTaskResolution(latest.resolution);
+      if (existing !== null || isTaskResolved(latest, host.loadAllMetas())) {
+        return {
+          job_id: jobId,
+          status: latest.status,
+          resolved: true,
+          resolution: existing ?? latest.resolution ?? null,
+        };
+      }
+      const resolution = markTaskResolved(latest, {
+        kind: "dismissed",
+        nowSec: host.clock(),
+        reason,
+      });
+      host._save_meta(latest);
+      return {
+        job_id: jobId,
+        status: latest.status,
+        resolved: true,
+        resolution,
+      };
     }
     return { job_id: jobId, status: canceled ? "canceled" : latest.status };
   }
@@ -608,23 +646,36 @@ export function manageJob(
   if (action === "resolve") {
     // Main Brain owns resolution: only a terminal failed/timed-out/canceled
     // job can be marked resolved, and the flag persists in meta so every later
-    // cockpit poll treats its attention as cleared (resolved_by = "brain").
+    // cockpit poll treats its attention as cleared.
     if (!TERMINAL_RESOLVABLE_STATUSES.has(String(meta.status ?? "").trim().toLowerCase())) {
       throw new Error(
         `Cannot resolve job ${jobId} while its status is '${meta.status ?? "unknown"}'; ` +
           "only failed, timed_out, interrupted, or canceled jobs can be resolved.",
       );
     }
-    const reasonRaw = options.reason;
-    const reason =
-      typeof reasonRaw === "string" && reasonRaw.trim()
-        ? reasonRaw.trim()
-        : null;
+    const reason = normalizeResolutionReason(options.reason);
     const latest = host.loadMeta(jobId);
+    const existing = normalizeTaskResolution(latest.resolution);
+    if (existing !== null || latest.resolved_by_brain === true) {
+      return {
+        job_id: jobId,
+        status: latest.status,
+        resolved: true,
+        already_resolved: true,
+        resolved_by_brain: latest.resolved_by_brain === true,
+        resolved_reason: latest.resolved_reason ?? null,
+        resolved_at: latest.resolved_at ?? null,
+        resolution: existing,
+      };
+    }
+    const resolution = markTaskResolved(latest, {
+      kind: "dismissed",
+      nowSec: host.clock(),
+      reason,
+    });
+    // Keep the legacy flag for older readers; `resolution` is canonical.
     latest.resolved_by_brain = true;
-    latest.resolved_reason = reason;
-    latest.resolved_at = host.clock();
-    if (!latest.resolved_by) latest.resolved_by = "brain";
+    latest.resolved_by = "brain";
     host._save_meta(latest);
     return {
       job_id: jobId,
@@ -633,6 +684,7 @@ export function manageJob(
       resolved_by_brain: true,
       resolved_reason: reason,
       resolved_at: latest.resolved_at,
+      resolution,
     };
   }
 

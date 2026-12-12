@@ -25,7 +25,9 @@ interface Fixture {
   settings: Dict;
   adapterCalls: Dict[];
   hookEvents: HostHookEvent[];
-  managed: Array<{ action: string; jobId: string | null }>;
+  managed: Array<{ action: string; jobId: string | null; options?: Dict }>;
+  dispatchOptions: Dict[];
+  resumeOptions: Dict[];
   manager: JobManager;
   monitor: ContextMonitor;
   adapter: HostAdapter;
@@ -237,7 +239,9 @@ async function buildFixture(): Promise<Fixture> {
   };
   const adapterCalls: Dict[] = [];
   const hookEvents: HostHookEvent[] = [];
-  const managed: Array<{ action: string; jobId: string | null }> = [];
+  const managed: Array<{ action: string; jobId: string | null; options?: Dict }> = [];
+  const dispatchOptions: Dict[] = [];
+  const resumeOptions: Dict[] = [];
 
   const manager = {
     stateDir: dir,
@@ -256,6 +260,7 @@ async function buildFixture(): Promise<Fixture> {
       options,
     }),
     dispatchTask: (options: Dict) => {
+      dispatchOptions.push(options);
       const task = {
         job_id: "job-new",
         status: "queued",
@@ -267,18 +272,22 @@ async function buildFixture(): Promise<Fixture> {
       tasks.push(task);
       return task;
     },
-    resumeTask: (options: Dict) => ({
-      job_id: options.jobId,
-      status: "running",
-      resumed: true,
-    }),
+    resumeTask: (options: Dict) => {
+      resumeOptions.push(options);
+      return {
+        job_id: "job-resumed",
+        status: "running",
+        origin_conversation_id: options.originConversationId,
+        resumed: true,
+      };
+    },
     mergeWorktree: (jobId: string, cleanup: boolean) => ({
       job_id: jobId,
       merged: true,
       cleanup,
     }),
-    manageJob: (action: string, jobId: string | null) => {
-      managed.push({ action, jobId });
+    manageJob: (action: string, jobId: string | null, _limit?: number, options?: Dict) => {
+      managed.push({ action, jobId, options });
       const task = tasks.find((entry) => entry.job_id === jobId);
       if (task && action === "cancel") task.status = "canceled";
       if (task && action === "resolve") task.status = "failed";
@@ -337,6 +346,8 @@ async function buildFixture(): Promise<Fixture> {
     adapterCalls,
     hookEvents,
     managed,
+    dispatchOptions,
+    resumeOptions,
     manager,
     monitor,
     adapter,
@@ -729,6 +740,25 @@ test("dispatches tasks and publishes task WebSocket events", async () => {
 
   const taskEvent = await events.next((event) => event.type === "task");
   assert.equal((taskEvent.data as Dict).job_id, "job-new");
+  assert.equal((taskEvent.data as Dict).origin_conversation_id, "c-1");
+  assert.equal((taskEvent.data as Dict).project_root, "/tmp/project-a");
+  await events.close();
+});
+
+test("resume publishes a task event with the parent's conversation scope", async () => {
+  const events = await connectEvents(
+    wsUrl(fixture.base, "/api/events?token=daemon-secret"),
+  );
+  const response = await fetch(`${fixture.base}/api/tasks/job-1/resume`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ prompt: "continue", conversation_id: "c-1" }),
+  });
+  assert.equal(response.status, 200);
+  const taskEvent = await events.next(
+    (event) => event.type === "task" && (event.data as Dict).job_id === "job-resumed",
+  );
+  assert.equal((taskEvent.data as Dict).origin_conversation_id, "c-1");
   await events.close();
 });
 
@@ -755,10 +785,11 @@ test("resume, merge, cancel, resolve, and cleanup route through the manager", as
     await fetch(`${fixture.base}/api/tasks/job-1/cancel`, {
       method: "POST",
       headers: auth({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ cleanup_worktree: true }),
+      body: JSON.stringify({ cleanup_worktree: true, reason: "no longer needed" }),
     }),
   );
   assert.equal(cancel.status, "canceled");
+  assert.ok(cancel.cleanup !== null && cancel.cleanup !== undefined, "cleanup outcome is reported");
 
   const resolve = await json(
     await fetch(`${fixture.base}/api/tasks/job-1/resolve`, {
@@ -778,6 +809,11 @@ test("resume, merge, cancel, resolve, and cleanup route through the manager", as
     fixture.managed.map((entry) => entry.action),
     ["cancel", "cleanup_worktree", "resolve", "cleanup_worktree"],
   );
+  assert.equal(
+    fixture.managed[0]?.options?.reason,
+    "no longer needed",
+    "cancel_task reason reaches the manager",
+  );
 
   const invalidResume = await fetch(`${fixture.base}/api/tasks/job-1/resume`, {
     method: "POST",
@@ -785,6 +821,133 @@ test("resume, merge, cancel, resolve, and cleanup route through the manager", as
     body: JSON.stringify({}),
   });
   assert.equal(invalidResume.status, 400);
+});
+
+test("mutations reject cross-conversation/project scope; resume preserves the parent origin", async () => {
+  const beforeResumes = fixture.resumeOptions.length;
+  for (const [action, body] of [
+    ["cancel", { conversation_id: "c-other", reason: "spoof" }],
+    ["resolve", { conversation_id: "c-other", reason: "spoof" }],
+    ["resume", { prompt: "continue", conversation_id: "c-other" }],
+  ] as const) {
+    const response = await fetch(`${fixture.base}/api/tasks/job-1/${action}`, {
+      method: "POST",
+      headers: auth({ "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+    });
+    assert.equal(response.status, 403, `${action} must reject another conversation`);
+  }
+  assert.equal(fixture.resumeOptions.length, beforeResumes, "rejected resume never runs");
+
+  const wrongProject = await fetch(`${fixture.base}/api/tasks/job-1/cancel`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ project_root: "/tmp/another-project" }),
+  });
+  assert.equal(wrongProject.status, 403);
+
+  const resumed = await fetch(`${fixture.base}/api/tasks/job-1/resume`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ prompt: "continue", conversation_id: "c-1" }),
+  });
+  assert.equal(resumed.status, 200);
+  assert.equal(fixture.resumeOptions.at(-1)?.originConversationId, "c-1");
+});
+
+test("cancel reason longer than 500 characters is rejected", async () => {
+  const response = await fetch(`${fixture.base}/api/tasks/job-1/cancel`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ reason: "x".repeat(501) }),
+  });
+  assert.equal(response.status, 400);
+});
+
+test("cancel surfaces a worktree cleanup failure instead of swallowing it", async () => {
+  const manager = fixture.manager as unknown as {
+    manageJob: (...args: any[]) => any;
+  };
+  const original = manager.manageJob;
+  manager.manageJob = (action: string, ...rest: any[]) => {
+    if (action === "cleanup_worktree") throw new Error("worktree is busy");
+    return original(action, ...rest);
+  };
+  try {
+    const response = await json(
+      await fetch(`${fixture.base}/api/tasks/job-2/cancel`, {
+        method: "POST",
+        headers: auth({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ cleanup_worktree: true }),
+      }),
+    );
+    assert.equal(response.ok, true);
+    assert.match(String(response.cleanup_error), /worktree is busy/);
+  } finally {
+    manager.manageJob = original;
+  }
+});
+
+test("resolve with dismiss semantics archives a terminal failure instead of marking it brain-resolved", async () => {
+  const task = fixture.tasks.find((entry) => entry.job_id === "job-2") as Dict;
+  const originalStatus = task.status;
+  task.status = "failed";
+  try {
+    const response = await json(
+      await fetch(`${fixture.base}/api/tasks/job-2/resolve`, {
+        method: "POST",
+        headers: auth({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ reason: "archive it", dismiss: true }),
+      }),
+    );
+    assert.equal(response.ok, true);
+    assert.equal(fixture.managed.at(-1)?.action, "cancel");
+    assert.equal(fixture.managed.at(-1)?.options?.reason, "archive it");
+  } finally {
+    task.status = originalStatus;
+  }
+});
+
+test("dispatch accepts bounded supersedes ids and rejects malformed lists", async () => {
+  const baselineTasks = fixture.tasks.length;
+  try {
+  const dispatched = await fetch(`${fixture.base}/api/tasks`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      prompt: "replace the old failure",
+      cwd: fixture.dir,
+      supersedes: ["old-failed", "old-timeout"],
+    }),
+  });
+  assert.equal(dispatched.status, 201);
+  const sent = fixture.dispatchOptions.at(-1) as Dict;
+  assert.deepEqual(sent.supersedes, ["old-failed", "old-timeout"]);
+
+  const tooMany = await fetch(`${fixture.base}/api/tasks`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      prompt: "replace too many",
+      cwd: fixture.dir,
+      supersedes: Array.from({ length: 21 }, (_, index) => `job-${index}`),
+    }),
+  });
+  assert.equal(tooMany.status, 400);
+
+  const malformed = await fetch(`${fixture.base}/api/tasks`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      prompt: "bad supersedes",
+      cwd: fixture.dir,
+      supersedes: "not-an-array",
+    }),
+  });
+  assert.equal(malformed.status, 400);
+  } finally {
+    fixture.tasks.length = baselineTasks;
+  }
 });
 
 test("cockpit, trajectory, step/executor detail, and stats payloads stay intact", async () => {

@@ -583,3 +583,99 @@ test("agentapi flags use equals form and -- guard dash-prefixed positionals", as
     await adapter.dispose();
   }
 });
+
+test("sidebar title precedence: running > unresolved failure > pending bell > clean", async () => {
+  const titles: string[] = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (url.endsWith("GetConversation")) {
+      return response({ conversation: { annotations: { title: "Base title" } } });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      annotations?: { title?: string };
+    };
+    titles.push(String(body.annotations?.title ?? ""));
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9002",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    fetchImpl,
+    titleDebounceMs: 0,
+  });
+  try {
+    // Running wins even when a failure and a pending notification coexist.
+    await adapter.updateSidebarTitle("c-1", {
+      runningCount: 1,
+      failedCount: 1,
+      pendingCount: 1,
+    });
+    await adapter.flushSidebarTitles();
+    assert.deepEqual(titles, ["⚡ Base title"]);
+
+    // No active work: the unresolved failure is the louder badge.
+    await adapter.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 1,
+      pendingCount: 1,
+    });
+    await adapter.flushSidebarTitles();
+    assert.deepEqual(titles, ["⚡ Base title", "🔴 Base title"]);
+
+    // No live failure: pending completion shows the calm bell.
+    await adapter.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 0,
+      pendingCount: 1,
+    });
+    await adapter.flushSidebarTitles();
+    assert.deepEqual(titles, ["⚡ Base title", "🔴 Base title", "🔔 Base title"]);
+
+    // Everything settled: the original title is restored.
+    await adapter.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 0,
+      pendingCount: 0,
+    });
+    await adapter.flushSidebarTitles();
+    assert.deepEqual(titles, [
+      "⚡ Base title",
+      "🔴 Base title",
+      "🔔 Base title",
+      "Base title",
+    ]);
+  } finally {
+    adapter.dispose();
+  }
+});
+
+test("clearSidebarTitles cancels a queued update so it cannot re-add a prefix", async () => {
+  const titles: string[] = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (url.endsWith("GetConversation")) {
+      return response({ conversation: { annotations: { title: "Base title" } } });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      annotations?: { title?: string };
+    };
+    titles.push(String(body.annotations?.title ?? ""));
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9003",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    fetchImpl,
+    titleDebounceMs: 40,
+  });
+  try {
+    await adapter.updateSidebarTitle("c-1", { runningCount: 1, failedCount: 0 });
+    await adapter.clearSidebarTitles(["c-1"]);
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.deepEqual(titles, [], "the canceled timer must not write a stale prefix");
+  } finally {
+    adapter.dispose();
+  }
+});

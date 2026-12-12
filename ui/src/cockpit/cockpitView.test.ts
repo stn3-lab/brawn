@@ -84,6 +84,7 @@ import { createFetchCoordinator } from "./fetchCoordinator";
 import {
   failureBannerMarkup,
   failureReasonText,
+  resolutionNoteMarkup,
 } from "./failureDiagnostics";
 
 (() => {
@@ -1802,4 +1803,50 @@ test("cockpit typography uses host-tunable 14px tokens and no micro text", () =>
   assert.match(css, /\.gi-graph-title \{[\s\S]*?font-size: var\(--gi-text-md\)/);
 });
 
+
+test("resolved failures render a calm linked pill and lose the alarm styling", () => {
+  const node = {
+    ...failureNode("failed", 120, false, "AssertionError: boom"),
+    attention: {
+      active: false,
+      code: "failed" as const,
+      sourceJobId: "old-failed",
+      resolved: true,
+      resolvedBy: "resumed" as const,
+      resolvedByJobId: "child-task",
+      resolvedAt: 1_700_000_000,
+    },
+  };
+  const note = resolutionNoteMarkup(node);
+  assert.match(note, /gi-resolution-pill/);
+  assert.match(note, /已续跑|Resumed/);
+  assert.match(note, /data-graph-reveal="child-task"/);
+  assert.match(note, /AssertionError: boom/);
+  assert.doesNotMatch(note, /gi-failure-banner/);
+
+  const superseded = resolutionNoteMarkup({
+    ...node,
+    attention: { ...node.attention, resolvedBy: "superseded" },
+  });
+  assert.match(superseded, /已接替|Superseded/);
+  const dismissed = resolutionNoteMarkup({
+    ...node,
+    attention: { ...node.attention, resolvedBy: "dismissed", resolvedByJobId: "" },
+  });
+  assert.match(dismissed, /已归档|Archived/);
+  assert.doesNotMatch(dismissed, /data-graph-reveal/);
+});
+
+test("graph view keeps resolved failures collapsed, muted, and dismissible while audit stays expandable", () => {
+  const source = read("ui/src/cockpit/gitGraphView.ts");
+  assert.match(source, /private readonly open = new Set<string>\(\)/);
+  assert.match(source, /node\.attention\.resolved\s*\?\s*resolutionNoteMarkup\(node\)/);
+  assert.match(source, /data-graph-dismiss/);
+  assert.match(source, /data-graph-reveal/);
+  assert.match(source, /is-resolved/);
+  const css = read("ui/src/cockpit/cockpit.css");
+  assert.match(css, /\.gi-graph-status\.is-resolved/);
+  assert.match(css, /\.gi-graph-row\.is-resolved-failure/);
+  assert.match(css, /\.gi-resolution-pill/);
+});
 })();

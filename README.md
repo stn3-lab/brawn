@@ -33,12 +33,12 @@ The model-facing contract is exactly six flat tools:
 
 | Tool | Purpose |
 | --- | --- |
-| `dispatch_task` | Start a task on `dsh`, `claude`, or `codex`. |
+| `dispatch_task` | Start a task on `dsh`, `claude`, or `codex`; optionally supersede failed task ids. |
 | `resume_task` | Continue a task with its executor session. |
 | `inspect_task` | Read bounded status, diff, and log tails. |
 | `list_tasks` | List tasks by conversation, project, batch, or status. |
 | `merge_task` | Apply a worktree task's changes back to the repository. |
-| `cancel_task` | Cancel a task and optionally remove its worktree. |
+| `cancel_task` | Cancel a task, or dismiss an already-failed one with a reason; optionally remove its worktree. |
 
 Task-addressing calls use `task_id`. The bridge has no polling tool, no app-only multiplexer, and no
 MCP App HTML resources; the side panel is served by the Daemon.

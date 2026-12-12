@@ -622,45 +622,16 @@ test("pruneStalePendingCompletions never wipes an active countdown or topic-swit
   }
 });
 
-test("notifier deferral records manual mode and topic switches on the pending item", async () => {
+test("auto-return records manual mode and topic switches on existing pending items", async () => {
   const stateDir = tmp();
   const appDataDir = tmp();
   try {
     const manualConversation = "d1d1d1d1-1111-4111-8111-111111111111";
     writeTranscript(appDataDir, manualConversation, [1000, 2000]);
     updateUnifiedSettings(stateDir, { interjected_wake_mode: "manual" }, { env: {} });
-    const manualDir = path.join(stateDir, "jobs", "manual-job");
-    fs.mkdirSync(manualDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(manualDir, "meta.json"),
-      JSON.stringify({
-        job_id: "manual-job",
-        status: "completed",
-        task_title: "manual",
-        exit_code: 0,
-        origin_conversation_id: manualConversation,
-        batch_id: "batch-a",
-        created_at: NOW - 60,
-        finished_at: NOW - 5,
-        notified_at: null,
-        wake_anchor: { user_turns: 1, last_user_ts: 1000, step_count: 1, captured_at: 1000 },
-      }),
-      "utf8",
-    );
-    fs.writeFileSync(path.join(manualDir, "last_message.md"), "manual result", "utf8");
-
-    // Drive the deferral through the real notifier tick so the anchor/topic
-    // path is exercised, not just the inbox helper.
-    const tick = await runNotifierTick({
-      stateDir,
-      appDataDir,
-      now: () => NOW,
-      interjectedWakeMode: "manual",
-      resolveTarget: testTarget,
-      verifyDelivery: false,
-      deliver: async () => ({ ok: true, detail: "" }),
-    });
-    assert.equal(tick.sent.length, 0, "manual mode and an advanced anchor must not wake");
+    addItem(stateDir, manualConversation, { id: "manual-job" });
+    const manual = await run({ stateDir, appDataDir, mode: "manual" });
+    assert.equal(manual.sends.length, 0, "manual mode must not wake");
     const [manualItem] = listPendingCompletions(stateDir, manualConversation);
     assert.equal(manualItem.hold_manual, true);
     assert.equal(manualItem.hold_reason, "manual_mode");
@@ -675,32 +646,9 @@ test("notifier deferral records manual mode and topic switches on the pending it
       batchId: "batch-b",
       createdAt: NOW - 10,
     });
-    const selfDir = path.join(stateDir, "jobs", "topic-self");
-    fs.mkdirSync(selfDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(selfDir, "meta.json"),
-      JSON.stringify({
-        job_id: "topic-self",
-        status: "completed",
-        task_title: "topic self",
-        exit_code: 0,
-        origin_conversation_id: topicConversation,
-        batch_id: "batch-a",
-        created_at: NOW - 100,
-        finished_at: NOW - 5,
-        notified_at: null,
-        wake_anchor: { user_turns: 1, last_user_ts: 1000, step_count: 1, captured_at: 1000 },
-      }),
-      "utf8",
-    );
-    await runNotifierTick({
-      stateDir,
-      appDataDir,
-      now: () => NOW,
-      resolveTarget: testTarget,
-      verifyDelivery: false,
-      deliver: async () => ({ ok: true, detail: "" }),
-    });
+    addItem(stateDir, topicConversation, { id: "topic-self" });
+    const topic = await run({ stateDir, appDataDir, mode: "auto_after_grace", graceSec: 15 });
+    assert.equal(topic.sends.length, 0);
     const [topicItem] = listPendingCompletions(stateDir, topicConversation);
     assert.equal(topicItem.hold_manual, true);
     assert.equal(topicItem.hold_reason, "topic_switched");
@@ -1191,66 +1139,30 @@ test("refreshing a pre-held pending item preserves hold and auto-return metadata
   }
 });
 
-test("a transient deferral-stamp failure keeps the pending item unconfirmed for retry", async () => {
+test("a pending item with no quiet-idle proof stays unconfirmed for the next tick", async () => {
   const stateDir = tmp();
   const appDataDir = tmp();
   const conversation = "fedcba98-7654-4321-8765-fedcba987654";
   try {
-    writeTranscript(appDataDir, conversation, [1000, 2000]);
-    const jobDir = path.join(stateDir, "jobs", "stamp-retry-job");
-    fs.mkdirSync(jobDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(jobDir, "meta.json"),
-      JSON.stringify({
-        job_id: "stamp-retry-job",
-        status: "completed",
-        task_title: "stamp retry",
-        exit_code: 0,
-        origin_conversation_id: conversation,
-        batch_id: "batch-a",
-        created_at: NOW - 60,
-        finished_at: NOW - 5,
-        notified_at: null,
-        wake_anchor: { user_turns: 1, last_user_ts: 1000, step_count: 1, captured_at: 1000 },
-      }),
-      "utf8",
-    );
-    fs.writeFileSync(path.join(jobDir, "last_message.md"), "stamp result", "utf8");
-
-    const first = await runNotifierTick({
-      stateDir,
-      appDataDir,
-      now: () => NOW,
-      resolveTarget: testTarget,
-      verifyDelivery: false,
-      deferStamp: () => false,
-      deliver: async () => ({ ok: true, detail: "" }),
+    // The brain is still generating; auto-return must never confirm early.
+    writeTranscript(appDataDir, conversation, [1000, 2000], NOW);
+    writeIdle(stateDir, conversation, false, NOW);
+    addItem(stateDir, conversation, {
+      id: "still-busy-job",
+      auto_return_at: NOW_MS + 5_000,
+      last_user_turn_count: 2,
+      last_user_ts: 2000,
     });
-    assert.ok(first.skipped.some((entry) => /deferral stamp failed/.test(entry.reason)));
-    let [item] = readPendingCompletions(stateDir);
-    assert.equal(item.id, "stamp-retry-job");
-    assert.equal(item.confirmed_at, null, "a failed stamp must not dismiss the card");
+    const { result, sends } = await run({ stateDir, appDataDir, graceSec: 0 });
+    assert.equal(sends.length, 0);
+    assert.ok(
+      result.skipped.some((entry) => /conversation busy/.test(entry.reason)),
+      JSON.stringify(result.skipped),
+    );
+    const [item] = readPendingCompletions(stateDir);
+    assert.equal(item.id, "still-busy-job");
+    assert.equal(item.confirmed_at, null, "a busy conversation must not confirm the card");
     assert.equal(item.confirmed_by, null);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(jobDir, "meta.json"), "utf8")).notified_at, null);
-
-    const second = await runNotifierTick({
-      stateDir,
-      appDataDir,
-      now: () => NOW,
-      resolveTarget: testTarget,
-      verifyDelivery: false,
-      deliver: async () => ({ ok: true, detail: "" }),
-    });
-    assert.equal(second.sent.length, 0);
-    [item] = readPendingCompletions(stateDir);
-    assert.equal(item.id, "stamp-retry-job");
-    assert.equal(item.confirmed_at, null);
-    assert.equal(readPendingCompletions(stateDir).length, 1, "retry must not duplicate the card");
-    assert.equal(
-      typeof JSON.parse(fs.readFileSync(path.join(jobDir, "meta.json"), "utf8")).notified_at,
-      "number",
-      "the retry stamps notified_at",
-    );
   } finally {
     cleanup(stateDir, appDataDir);
   }

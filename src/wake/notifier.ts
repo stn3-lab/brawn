@@ -44,7 +44,6 @@ import { normalizeLoopbackUrl } from "./platform_discovery";
 import { ORPHAN_LOG_SETTLE_SEC } from "../jobs/jobs";
 import { inferOutcomeFromLog, logQuietSec, readLogTail } from "../telemetry/outcome";
 import {
-  addPendingCompletion,
   confirmPendingCompletions,
   conversationTopicSwitched,
   latestConversationFinishedMs,
@@ -52,7 +51,6 @@ import {
   patchPendingCompletions,
   readConversationJobs,
   readPendingCompletions,
-  type ConversationJobMeta,
   type PendingCompletion,
 } from "./pending_completions";
 import {
@@ -66,6 +64,12 @@ import {
   claimWakeInflight,
 } from "../shared/panel_session";
 import { readUnifiedSettings, type InterjectedWakeMode } from "../shared/settings";
+import {
+  ABNORMAL_FAILURE_STATUSES,
+  ACTIVE_TASK_STATUSES,
+  SILENT_TERMINAL_STATUSES,
+  TERMINAL_FAILURE_STATUSES,
+} from "../jobs/status";
 import {
   BRAIN_HOOK_FRESH_SEC,
   queryConversationRunState,
@@ -103,28 +107,17 @@ export const MAX_WAKE_ATTEMPTS = 8;
 
 export const TERMINAL_STATUSES = new Set([
   "completed",
-  "failed",
-  "timed_out",
-  "canceled",
-  "cancelled",
-  "interrupted",
+  ...TERMINAL_FAILURE_STATUSES,
 ]);
-export const RUNNING_STATUSES = new Set(["running", "queued", "pending", "starting", "in_progress"]);
+export const RUNNING_STATUSES = ACTIVE_TASK_STATUSES;
 
 /**
- * Terminal statuses that must never be silently parked in the "user moved on"
- * inbox. Only genuinely abnormal failures that need Brain recovery belong
- * here: intentional cancellations/interruptions must keep the normal deferral
- * so they do not wake the brain after the user already moved on.
+ * Terminal statuses that are alarms rather than routine completions.
+ *
+ * Failures/timeouts/interrupted work must be surfaced after idle + a short
+ * quiet window; intentional cancellations are silent instead.
  */
-const ABNORMAL_TERMINAL_STATUSES = new Set([
-  "failed",
-  "timed_out",
-  "timeout",
-  "idle_timeout",
-  "loop_guard",
-  "error",
-]);
+const ABNORMAL_TERMINAL_STATUSES = ABNORMAL_FAILURE_STATUSES;
 
 const SUMMARY_MAX_CHARS = 900;
 const LOG_TAIL_MAX_CHARS = 400;
@@ -140,6 +133,13 @@ const DEFAULT_MAX_MESSAGE_CHARS = 1600;
 // conversation was woken very recently, hold the remaining jobs for the next
 // tick so they land in one message instead of three.
 const DEFAULT_WAKE_COALESCE_SEC = 45;
+// After the brain returns to IDLE, wait this long with no new user turn before
+// delivering a completion the user chatted past. Short, configurable, and
+// never a permanent suppression.
+export const DEFAULT_WAKE_IDLE_DEBOUNCE_SEC = 5;
+// A stuck queued/pending/running sibling must not block a finished sibling's
+// wake forever. After this bounded settle window, wake the finished work.
+export const DEFAULT_BATCH_SETTLE_MAX_SEC = 900;
 
 function isDict(value: unknown): value is Dict {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -198,6 +198,9 @@ export interface JobSnapshot {
   pid?: number | null;
   finished_at?: number | null;
   wake_anchor?: WakeAnchor | null;
+  wake_idle_since?: number | null;
+  wake_idle_user_turns?: number | null;
+  wake_idle_last_user_ts?: number | null;
   wake_deferred_at?: number | null;
   wake_deferred_reason?: string | null;
   loop_health?: string | null;
@@ -250,6 +253,16 @@ export function readJobSnapshot(jobDir: string): JobSnapshot | null {
           ...(meta.wake_anchor.reliable === false ? { reliable: false } : {}),
         }
       : null,
+    wake_idle_since:
+      typeof meta.wake_idle_since === "number" ? meta.wake_idle_since : null,
+    wake_idle_user_turns:
+      typeof meta.wake_idle_user_turns === "number"
+        ? meta.wake_idle_user_turns
+        : null,
+    wake_idle_last_user_ts:
+      typeof meta.wake_idle_last_user_ts === "number"
+        ? meta.wake_idle_last_user_ts
+        : null,
     wake_deferred_at:
       typeof meta.wake_deferred_at === "number" ? meta.wake_deferred_at : null,
     wake_deferred_reason:
@@ -350,9 +363,8 @@ export function readJobSnapshot(jobDir: string): JobSnapshot | null {
 /**
  * True for terminal jobs whose outcome is an alarm, not a routine completion.
  *
- * These bypass the conversation-aware `user_moved_on` deferral so a failure or
- * timeout is never silently parked while the user is on another topic. Normal
- * `completed` jobs keep the smart deferral that avoids interrupting chat.
+ * Abnormal terminal jobs also break the same-batch barrier so the Brain sees
+ * the failure before its still-running siblings settle.
  */
 export function isAbnormalTerminalJob(
   job: Pick<JobSnapshot, "status" | "loop_health" | "timeout_reason">,
@@ -417,7 +429,12 @@ function statusWord(status: string): string {
  */
 export function buildNotification(
   jobs: JobSnapshot[],
-  options: { maxChars?: number; wakeToken?: string | null } = {},
+  options: {
+    maxChars?: number;
+    wakeToken?: string | null;
+    /** The user chatted about another topic while these jobs ran. */
+    continuity?: boolean;
+  } = {},
 ): string {
   const maxChars = options.maxChars ?? DEFAULT_MAX_MESSAGE_CHARS;
   const token = typeof options.wakeToken === "string" ? options.wakeToken.trim() : "";
@@ -445,6 +462,11 @@ export function buildNotification(
     .map((job) => `${job.job_id}=${job.worktree_branch}`);
   if (branches.length > 0) {
     lines.push(`worktree: ${branches.join(", ")}`);
+  }
+  if (options.continuity === true) {
+    lines.push(
+      "说明：你在任务运行期间聊过别的话题；请先简洁汇报上面的结果，再自然接续当前对话，不要忽略用户刚说的事。",
+    );
   }
   lines.push(
     "下一步：上面的 summary 通常够用，直接继续下一阶段；只有缺关键细节时才调用一次 inspect_task。" +
@@ -510,8 +532,11 @@ export function transcriptIdle(
   try {
     const stat = fs.statSync(transcriptPath);
     return nowSec - stat.mtimeMs / 1000 >= graceSec;
-  } catch {
-    return true;
+  } catch (error) {
+    // A missing transcript means there is no pending turn to protect. Any
+    // other stat failure is transient/unreadable: fail safe and re-check next
+    // tick instead of injecting mid-turn.
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
   }
 }
 
@@ -664,15 +689,15 @@ export function markNotified(jobDir: string, nowSec: number): boolean {
 }
 
 /**
- * Record a suppressed wake-up in meta and mark the job notified.
+ * Record the first post-idle observation of a job whose conversation moved on.
  *
- * `notified_at` is intentional: the summary lives in the pending-completion
- * inbox now, so the notifier must never inject this job later on its own.
+ * The timestamp is the debounce anchor: later ticks compare it with the
+ * conversation's current wake anchor and only deliver after a quiet window.
  */
-export function markWakeDeferred(
+export function markWakeIdleDebounce(
   jobDir: string,
   nowSec: number,
-  reason = "user_moved_on",
+  anchor: WakeAnchor | null,
 ): boolean {
   const metaPath = path.join(jobDir, "meta.json");
   let meta: Dict;
@@ -685,9 +710,9 @@ export function markWakeDeferred(
   }
   const next = {
     ...meta,
-    notified_at: typeof meta.notified_at === "number" ? meta.notified_at : nowSec,
-    wake_deferred_at: nowSec,
-    wake_deferred_reason: reason,
+    wake_idle_since: nowSec,
+    wake_idle_user_turns: anchor?.user_turns ?? null,
+    wake_idle_last_user_ts: anchor?.last_user_ts ?? null,
   };
   const tmp = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
   try {
@@ -701,66 +726,6 @@ export function markWakeDeferred(
       // best-effort cleanup
     }
     return false;
-  }
-}
-
-/** Persist one deferred completion for the cockpit banner / report action. */
-function deferCompletion(
-  stateDir: string,
-  jobDir: string,
-  job: JobSnapshot,
-  message: string,
-  nowSec: number,
-  options: {
-    mode: InterjectedWakeMode;
-    anchor: WakeAnchor | null;
-    jobs: readonly ConversationJobMeta[];
-  },
-): PendingCompletion | null {
-  try {
-    const summary = readSummary(jobDir);
-    const baselineTurns = job.wake_anchor?.user_turns ?? null;
-    const baselineTs = job.wake_anchor?.last_user_ts ?? null;
-    const item: PendingCompletion = {
-      id: job.job_id,
-      job_id: job.job_id,
-      conversation_id: job.origin_conversation_id ?? "",
-      batch_id: job.batch_id,
-      task_title: job.task_title,
-      status: job.status,
-      summary,
-      message,
-      created_at: job.finished_at ?? nowSec,
-      wake_deferred_at: nowSec,
-      wake_deferred_reason: "user_moved_on",
-      confirmed_at: null,
-      confirmed_by: null,
-      hold_manual: false,
-      hold_reason: null,
-      auto_return_at: null,
-      last_user_turn_count: options.anchor?.user_turns ?? baselineTurns,
-      last_user_ts: options.anchor?.last_user_ts ?? baselineTs,
-      auto_return_attempts: 0,
-    };
-    if (!item.conversation_id) return null;
-    // A newer, unrelated batch dispatched after this job (and after the
-    // interjection) means the user switched topics: keep the completion for
-    // an explicit manual report instead of auto-returning it later.
-    const switched = conversationTopicSwitched(options.jobs, item, {
-      itemDispatchedAtMs:
-        typeof job.created_at === "number" && job.created_at > 0
-          ? job.created_at * 1000
-          : null,
-    });
-    if (options.mode === "manual" || switched) {
-      item.hold_manual = true;
-      item.hold_reason = switched ? "topic_switched" : "manual_mode";
-      item.auto_return_at = null;
-    }
-    const stored = addPendingCompletion(stateDir, item);
-    return stored;
-  } catch {
-    return null;
   }
 }
 
@@ -969,6 +934,12 @@ export interface NotifierOptions {
   daemonDir?: string;
   presenceDir?: string;
   idleGraceSec?: number;
+  /** Quiet-idle window after mid-flight user chat (default 5s). */
+  idleDebounceSec?: number;
+  /** Millisecond alias for embedding hosts and tests. */
+  idleDebounceMs?: number;
+  /** Max age of a non-terminal batch sibling before it stops blocking (default 120s). */
+  batchSettleMaxSec?: number;
   /** Minimum gap between wake-ups for one conversation; bursts coalesce. */
   wakeCoalesceSec?: number;
   maxMessageChars?: number;
@@ -997,8 +968,6 @@ export interface NotifierOptions {
   interjectedWakeGraceSec?: number;
   /** Test/async override for the LS RPC run-state probe. */
   brainRpcResult?: boolean | null;
-  /** Injectable deferral stamp writer (tests simulate a transient failure). */
-  deferStamp?: (jobDir: string, nowSec: number, reason?: string) => boolean;
   pluginRoot?: string;
   env?: Record<string, string | undefined>;
   log?: (line: string) => void;
@@ -1421,30 +1390,31 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
   const idleGraceSec = options.idleGraceSec ?? DEFAULT_IDLE_GRACE_SEC;
   const coalesceSec = options.wakeCoalesceSec ?? DEFAULT_WAKE_COALESCE_SEC;
   const nowSec = options.now ? options.now() : Date.now() / 1000;
+  const envDebounceMs = Number(
+    (options.env ?? process.env).GEMINIRON_WAKE_IDLE_DEBOUNCE_MS,
+  );
+  const explicitDebounceMs =
+    typeof options.idleDebounceMs === "number" &&
+    Number.isFinite(options.idleDebounceMs) &&
+    options.idleDebounceMs >= 0
+      ? options.idleDebounceMs
+      : null;
+  const idleDebounceSec =
+    explicitDebounceMs !== null
+      ? explicitDebounceMs / 1000
+      : options.idleDebounceSec ??
+        (Number.isFinite(envDebounceMs) && envDebounceMs >= 0
+          ? envDebounceMs / 1000
+          : DEFAULT_WAKE_IDLE_DEBOUNCE_SEC);
+  const envBatchSettleSec = Number(
+    (options.env ?? process.env).GEMINIRON_BATCH_SETTLE_MAX_SEC,
+  );
+  const batchSettleMaxSec =
+    options.batchSettleMaxSec ??
+    (Number.isFinite(envBatchSettleSec) && envBatchSettleSec >= 0
+      ? envBatchSettleSec
+      : DEFAULT_BATCH_SETTLE_MAX_SEC);
   const result: NotifierTickResult = { sent: [], skipped: [] };
-  // Read settings on every tick: changing the interjected wake policy in the
-  // Side Panel must apply without restarting the notifier.
-  let unifiedSettings;
-  try {
-    unifiedSettings = readUnifiedSettings(stateDir, {
-      env: options.env ?? process.env,
-      pluginRoot: options.pluginRoot,
-    });
-  } catch {
-    unifiedSettings = readUnifiedSettings(stateDir, { env: {}, pluginRoot: options.pluginRoot });
-  }
-  const interjectedWakeMode: InterjectedWakeMode =
-    options.interjectedWakeMode ?? unifiedSettings.interjected_wake_mode;
-  const stampDeferred = options.deferStamp ?? markWakeDeferred;
-  // Cache per-conversation job metas for topic-switch detection inside one tick.
-  const conversationJobs = new Map<string, ConversationJobMeta[]>();
-  const jobsForConversation = (conversationId: string): ConversationJobMeta[] => {
-    const cached = conversationJobs.get(conversationId);
-    if (cached) return cached;
-    const jobs = readConversationJobs(stateDir, conversationId);
-    conversationJobs.set(conversationId, jobs);
-    return jobs;
-  };
   const readHead = (conversationId: string): ConversationStepHead =>
     options.readStepHead?.(conversationId, { agyDataDir: appDataDir }) ??
     readConversationStepHead(conversationId, { agyDataDir: appDataDir });
@@ -1481,16 +1451,39 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     });
   };
 
-  const byConversation = new Map<string, Array<{ dir: string; job: JobSnapshot }>>();
+  interface PendingWakeEntry {
+    dir: string;
+    job: JobSnapshot;
+    /** The conversation moved on while this job ran. */
+    continuity: boolean;
+  }
+  const snapshots: Array<{ dir: string; job: JobSnapshot }> = [];
   for (const jobDir of listJobDirs(stateDir)) {
     reconcileOrphanedJob(jobDir, nowSec);
     superviseRunningJob(jobDir, nowSec);
     const job = readJobSnapshot(jobDir);
-    if (!job) continue;
+    if (job) snapshots.push({ dir: jobDir, job });
+  }
+  const batchSiblings = new Map<string, JobSnapshot[]>();
+  for (const { job } of snapshots) {
+    if (!job.origin_conversation_id || !job.batch_id) continue;
+    const key = `${job.origin_conversation_id}\u0000${job.batch_id}`;
+    const list = batchSiblings.get(key) ?? [];
+    list.push(job);
+    batchSiblings.set(key, list);
+  }
+
+  const byConversation = new Map<string, PendingWakeEntry[]>();
+  for (const { dir: jobDir, job } of snapshots) {
     if (!TERMINAL_STATUSES.has(job.status)) continue;
     if (job.notified_at !== null) continue;
     if (!job.origin_conversation_id) {
       result.skipped.push({ job_id: job.job_id, reason: "no origin conversation" });
+      continue;
+    }
+    // Intentional cancellations are silent: no wake, no bell, no red light.
+    if (SILENT_TERMINAL_STATUSES.has(job.status)) {
+      result.skipped.push({ job_id: job.job_id, reason: "canceled task is silent" });
       continue;
     }
     const transcript = conversationTranscriptPath(job.origin_conversation_id, appDataDir);
@@ -1499,75 +1492,52 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       result.skipped.push({ job_id: job.job_id, reason: "already seen in transcript" });
       continue;
     }
-
-    // The user may have sent a new message while the job was running. Waking
-    // the brain then would fold the completion into the new topic's turn, so
-    // the summary goes to the inbox first. Plan A then returns it automatically
-    // after a quiet grace window (or keeps it manual when the user switched to
-    // a newer unrelated batch or configured `manual` mode).
-    //
-    // Failures/timeouts are the exception: silently deferring them would leave
-    // a red job hanging with nobody handling it, so they always proceed to the
-    // normal idle-gated wake-up path below.
-    const currentAnchor = readWakeAnchor(job.origin_conversation_id, {
-      appDataDir,
-      nowSec,
+    const batchKey =
+      job.batch_id && job.origin_conversation_id
+        ? `${job.origin_conversation_id}\u0000${job.batch_id}`
+        : "";
+    const siblings = batchKey ? batchSiblings.get(batchKey) ?? [] : [];
+    const batchHasError = siblings.some(
+      (sibling) => sibling.job_id !== job.job_id && isAbnormalTerminalJob(sibling),
+    );
+    // Normal completions wait for the whole batch to settle so siblings land in
+    // one consolidated wake. An error in the batch breaks that barrier: the
+    // Brain should see the failure promptly even while siblings still run.
+    // A sibling that has been non-terminal longer than the bounded settle
+    // window is stale and stops blocking so a stuck queue cannot wedge wakes.
+    const blockingSibling = siblings.some((sibling) => {
+      if (sibling.job_id === job.job_id) return false;
+      if (!RUNNING_STATUSES.has(sibling.status)) return false;
+      const created = Number(sibling.created_at) || 0;
+      if (created <= 0) return false;
+      return nowSec - created < batchSettleMaxSec;
     });
-    const abnormal = isAbnormalTerminalJob(job);
-    if (!abnormal && wakeAnchorAdvanced(job.wake_anchor ?? null, currentAnchor)) {
-      let deferred = false;
-      let skipReason = "deferral failed";
-      try {
-        // Another process may have notified this job after our initial scan
-        // but before we acquired the lock. Re-read under the lock so a second
-        // deferral can never overwrite an existing held inbox entry.
-        const lockedJob = readJobSnapshot(jobDir);
-        if (!lockedJob || lockedJob.notified_at !== null) {
-          skipReason = "already notified; deferral skipped";
-        } else {
-          const summary = readSummary(jobDir);
-          const message = buildNotification([{ ...lockedJob, summary }], {
-            maxChars: options.maxMessageChars,
-          });
-          const stored = deferCompletion(
-            stateDir,
-            jobDir,
-            lockedJob,
-            message,
-            nowSec,
-            {
-              mode: interjectedWakeMode,
-              anchor: currentAnchor,
-              jobs: jobsForConversation(
-                lockedJob.origin_conversation_id ?? job.origin_conversation_id ?? "",
-              ),
-            },
-          );
-          if (stored) {
-            if (stampDeferred(jobDir, nowSec, "user_moved_on")) {
-              deferred = true;
-            } else {
-              // Leave the unconfirmed item in place. `addPendingCompletion`
-              // dedupes by job_id and preserves hold/auto-return state, so the
-              // next tick can retry the stamp without hiding the card or
-              // overriding a user hold.
-              skipReason = "deferral stamp failed; retrying next tick";
-              options.log?.(
-                `[geminiron] could not stamp deferral for ${lockedJob.job_id}; retrying next tick`,
-              );
-            }
-          }
-        }
-      } finally {
-        // The inbox dedupes by job id; no cross-process lock is required.
-      }
+    if (job.status === "completed" && !batchHasError && blockingSibling) {
       result.skipped.push({
         job_id: job.job_id,
-        reason: deferred ? "user_moved_on; deferred to inbox" : skipReason,
+        reason: "waiting for batch siblings to settle",
       });
       continue;
     }
 
+    const currentAnchor = readWakeAnchor(job.origin_conversation_id, {
+      appDataDir,
+      nowSec,
+    });
+    const baselineReliable =
+      job.wake_anchor !== null &&
+      job.wake_anchor !== undefined &&
+      job.wake_anchor.reliable !== false;
+    if (
+      baselineReliable &&
+      (currentAnchor === null || currentAnchor.reliable === false)
+    ) {
+      result.skipped.push({
+        job_id: job.job_id,
+        reason: "wake anchor unavailable; re-checking next tick",
+      });
+      continue;
+    }
     if (
       !conversationIdle(job.origin_conversation_id, transcript, nowSec, {
         stateDir,
@@ -1577,13 +1547,60 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       result.skipped.push({ job_id: job.job_id, reason: "conversation busy" });
       continue;
     }
+
+    // The user chatted while this job ran. Do not swallow the wake: once the
+    // brain is IDLE, wait a short quiet window with no further user turns and
+    // then deliver normally with a continuity note.
+    const advanced = wakeAnchorAdvanced(job.wake_anchor ?? null, currentAnchor);
+    if (advanced && idleDebounceSec > 0) {
+      const since = job.wake_idle_since;
+      const storedTurns = job.wake_idle_user_turns;
+      const storedTs = job.wake_idle_last_user_ts;
+      const currentTurns = currentAnchor?.user_turns ?? null;
+      const currentTs = currentAnchor?.last_user_ts ?? null;
+      const turnsChanged =
+        since === null ||
+        (currentTurns !== null &&
+          (storedTurns === null ||
+            storedTurns === undefined ||
+            currentTurns > storedTurns));
+      const tsChanged =
+        since !== null &&
+        currentTs !== null &&
+        storedTs !== null &&
+        storedTs !== undefined &&
+        currentTs > storedTs + 0.001;
+      if (turnsChanged || tsChanged) {
+        if (!markWakeIdleDebounce(jobDir, nowSec, currentAnchor)) {
+          result.skipped.push({
+            job_id: job.job_id,
+            reason: "idle debounce stamp failed; retrying next tick",
+          });
+          continue;
+        }
+        result.skipped.push({
+          job_id: job.job_id,
+          reason: `quiet-idle debounce started (${Math.round(idleDebounceSec)}s)`,
+        });
+        continue;
+      }
+      const elapsed = nowSec - (since as number);
+      if (elapsed < idleDebounceSec) {
+        result.skipped.push({
+          job_id: job.job_id,
+          reason: `quiet-idle debounce (${Math.ceil(idleDebounceSec - elapsed)}s left)`,
+        });
+        continue;
+      }
+    }
+
     const bucket = byConversation.get(job.origin_conversation_id) ?? [];
-    bucket.push({ dir: jobDir, job });
+    bucket.push({ dir: jobDir, job, continuity: advanced });
     byConversation.set(job.origin_conversation_id, bucket);
   }
 
   const processGroup = async (
-    group: [string, Array<{ dir: string; job: JobSnapshot }>],
+    group: [string, PendingWakeEntry[]],
   ): Promise<{
     sent: NotifierTickResult["sent"];
     skipped: NotifierTickResult["skipped"];
@@ -1745,7 +1762,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       return { sent, skipped };
     }
 
-    const claimed: Array<{ dir: string; job: JobSnapshot }> = [];
+    const claimed: PendingWakeEntry[] = [];
     for (const entry of entries) {
       const summary = readSummary(entry.dir);
       claimed.push({ ...entry, job: { ...entry.job, summary } });
@@ -1761,7 +1778,11 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     const wakeToken = createWakeToken();
     const message = buildNotification(
       claimed.map((item) => item.job),
-      { maxChars: options.maxMessageChars, wakeToken },
+      {
+        maxChars: options.maxMessageChars,
+        wakeToken,
+        continuity: claimed.some((item) => item.continuity),
+      },
     );
     // Capture the DB step head BEFORE delivery. `agentapi` exiting 0 only means
     // the prompt was accepted; the step head/marker proves it actually landed.

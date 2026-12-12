@@ -22,6 +22,7 @@ import {
   writeDaemonMetadata,
 } from "./lifecycle";
 import { createDaemonServer, type DaemonServer } from "./server";
+import { conversationTitleStates, syncConversationTitles } from "./sidebar_titles";
 import type { DaemonMetadata, DaemonMode } from "./types";
 import {
   startNotifier,
@@ -84,30 +85,6 @@ function resolvePort(env: Record<string, string | undefined>, mode: DaemonMode):
   return parsed;
 }
 
-function conversationTitleStates(
-  metas: Record<string, unknown>[],
-): Map<string, { running: number; failed: number }> {
-  const counts = new Map<string, { running: number; failed: number }>();
-  for (const meta of metas) {
-    const conversationId = String(meta.origin_conversation_id ?? "").trim();
-    if (!conversationId) continue;
-    const status = String(meta.status ?? "").trim().toLowerCase();
-    const bucket = counts.get(conversationId) ?? { running: 0, failed: 0 };
-    if (status === "running" || status === "queued" || status === "pending") {
-      bucket.running += 1;
-    }
-    if (
-      status === "failed" ||
-      status === "timed_out" ||
-      status === "interrupted"
-    ) {
-      bucket.failed += 1;
-    }
-    counts.set(conversationId, bucket);
-  }
-  return counts;
-}
-
 function startEventBridge(
   manager: JobManager,
   adapter: HostAdapter,
@@ -115,6 +92,8 @@ function startEventBridge(
 ): () => void {
   const statuses = new Map<string, string>();
   let seeded = false;
+  let syncInFlight = false;
+  let disabledClearDone = false;
   const titlesEnabled = (): boolean => {
     try {
       return manager.getSettings().sidebar_title_status !== false;
@@ -122,8 +101,6 @@ function startEventBridge(
       return true;
     }
   };
-  let titlesWereEnabled = titlesEnabled();
-
   const scan = (): void => {
     let metas;
     try {
@@ -131,7 +108,7 @@ function startEventBridge(
     } catch {
       return;
     }
-    const counts = conversationTitleStates(metas);
+    const states = conversationTitleStates(metas, { stateDir: manager.stateDir });
     for (const meta of metas) {
       const jobId = String(meta.job_id ?? "");
       if (!jobId) continue;
@@ -149,19 +126,31 @@ function startEventBridge(
       statuses.set(jobId, status);
     }
     const enabled = titlesEnabled();
-    if (titlesWereEnabled && !enabled) {
-      void adapter.clearSidebarTitles?.([...counts.keys()]).catch(() => undefined);
-    }
-    titlesWereEnabled = enabled;
-    for (const [conversationId, bucket] of counts) {
-      if (!seeded || !enabled) break;
-      void adapter
-        .updateSidebarTitle(conversationId, {
-          runningCount: bucket.running,
-          failedCount: bucket.failed,
-          needsAttention: bucket.failed > 0,
-        })
-        .catch(() => undefined);
+    if (!enabled) {
+      // Titles may start disabled. Clear once across known history plus any
+      // adapter-known decorated conversation so a prior process's ⚡/🔴/🔔
+      // prefix cannot survive forever.
+      if (!disabledClearDone) {
+        disabledClearDone = true;
+        const ids = new Set<string>(states.keys());
+        for (const id of adapter.listDecoratedConversations?.() ?? []) {
+          if (String(id).trim()) ids.add(String(id));
+        }
+        void adapter.clearSidebarTitles?.([...ids]).catch(() => undefined);
+      }
+    } else {
+      disabledClearDone = false;
+      // Reconcile on every scan (including the very first one after startup) so
+      // stale red lights from historical resolved/failed sessions clear without
+      // waiting for a new task event. Sequential + gapped inside the helper.
+      if (!syncInFlight) {
+        syncInFlight = true;
+        void syncConversationTitles(manager, adapter, { gapMs: 20 })
+          .catch(() => undefined)
+          .finally(() => {
+            syncInFlight = false;
+          });
+      }
     }
     seeded = true;
   };
@@ -254,12 +243,15 @@ export async function startDaemon(
     await server.stop();
     manager.stopRetentionSweeper();
     try {
-      const states = conversationTitleStates(manager.loadAllMetas());
+      const states = conversationTitleStates(manager.loadAllMetas(), {
+        stateDir: manager.stateDir,
+      });
       if (manager.getSettings().sidebar_title_status !== false) {
         for (const [conversationId, bucket] of states) {
           await adapter.updateSidebarTitle(conversationId, {
             runningCount: bucket.running,
             failedCount: bucket.failed,
+            pendingCount: bucket.pending,
             needsAttention: bucket.failed > 0,
           });
         }

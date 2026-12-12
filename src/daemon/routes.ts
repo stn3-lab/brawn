@@ -11,6 +11,7 @@ import type { ContextMonitor } from "../cockpit/context_monitor";
 import type { JobManager } from "../jobs/jobs";
 import { probeEnvironmentCapabilitiesAsync } from "../jobs/capabilities";
 import { ALL_PROJECTS_ROOT } from "../jobs/types";
+import { isTerminalFailureStatus } from "../jobs/resolution";
 import { normalizeConversationId } from "../shared/conversation_id";
 import { resetUnifiedSettings } from "../shared/settings";
 import { PLUGIN_ROOT } from "../shared/constants";
@@ -23,6 +24,7 @@ import {
 } from "../wake/pending_completions";
 import { reportPendingCompletions } from "../wake/notifier";
 import type { HostAdapter, HostHookEvent } from "../adapters/types";
+import { syncConversationTitles } from "./sidebar_titles";
 import {
   cookieMutationViolation,
   handleBrowserSessionBootstrap,
@@ -246,6 +248,56 @@ function publishTask(deps: DaemonServerDeps, data: Dict): void {
   );
 }
 
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+/** Recompute one conversation's sidebar badge immediately after a mutation. */
+function resyncSidebarTitle(
+  deps: DaemonServerDeps,
+  conversationId?: string | null,
+): void {
+  const id = asString(conversationId);
+  void syncConversationTitles(deps.manager, deps.adapter, {
+    conversationIds: id ? [id] : [],
+    gapMs: 0,
+    flush: true,
+  }).catch(() => undefined);
+}
+
+/**
+ * Reject a mutation that explicitly claims another conversation's task.
+ *
+ * Body conversation ids are authoritative only when supplied by the caller
+ * (MCP's PreToolUse hook); omission keeps side-panel workspace actions working.
+ */
+function assertMutationScope(meta: Dict, body: Dict): string | null {
+  const requestedConversation = conversationIdFrom(
+    body.conversation_id ?? body.origin_conversation_id,
+  );
+  const targetConversation = asString(meta.origin_conversation_id);
+  if (
+    requestedConversation &&
+    targetConversation &&
+    requestedConversation !== targetConversation
+  ) {
+    throw new HttpError(403, "task belongs to a different conversation");
+  }
+  const requestedProject = asString(body.project_root ?? body.projectRoot);
+  const targetProject = asString(meta.project_root);
+  if (
+    requestedProject &&
+    targetProject &&
+    path.resolve(requestedProject) !== path.resolve(targetProject)
+  ) {
+    throw new HttpError(403, "task belongs to a different project");
+  }
+  return requestedConversation;
+}
+
 function findTask(manager: JobManager, jobId: string): Dict | null {
   try {
     const metas = manager.loadAllMetas();
@@ -253,6 +305,15 @@ function findTask(manager: JobManager, jobId: string): Dict | null {
   } catch {
     return null;
   }
+}
+
+function boundedReason(value: unknown): string | null {
+  const raw = asString(value);
+  if (!raw) return null;
+  if (raw.length > 500) {
+    throw new HttpError(400, "reason must be at most 500 characters");
+  }
+  return raw;
 }
 
 function taskDetails(
@@ -500,6 +561,8 @@ async function handleTasks(ctx: RouteContext, task: { jobId: string; action: str
   if (task.action === "resume") {
     const prompt = String(body.prompt ?? "");
     if (!prompt.trim()) throw new HttpError(400, "prompt is required");
+    const requestedConversation = assertMutationScope(meta, body);
+    const parentConversation = asString(meta.origin_conversation_id) || null;
     const result = manager.resumeTask({
       jobId: task.jobId,
       prompt,
@@ -520,11 +583,26 @@ async function handleTasks(ctx: RouteContext, task: { jobId: string; action: str
         : Array.isArray(body.allowedPaths)
           ? body.allowedPaths.map(String)
           : null,
-      originConversationId: conversationIdFrom(
-        body.conversation_id ?? body.origin_conversation_id,
-      ),
+      // A parent with an authoritative origin keeps it; a body-supplied
+      // conversation can only fill in a parent that has none.
+      originConversationId: parentConversation ?? requestedConversation,
     });
-    publishTask(deps, result);
+    const parent = findTask(manager, task.jobId);
+    if (parent !== null && result.parent_resolution) {
+      publishTask(deps, parent);
+    }
+    const child = result.job_id
+      ? findTask(manager, String(result.job_id))
+      : null;
+    publishTask(deps, child ?? result);
+    resyncSidebarTitle(
+      deps,
+      parentConversation ||
+        asString(parent?.origin_conversation_id) ||
+        asString(child?.origin_conversation_id) ||
+        requestedConversation ||
+        null,
+    );
     sendJson(res, 200, { ok: true, ...result, task: result });
     return;
   }
@@ -540,33 +618,61 @@ async function handleTasks(ctx: RouteContext, task: { jobId: string; action: str
   }
 
   if (task.action === "cancel") {
-    const result = manager.manageJob("cancel", task.jobId);
+    assertMutationScope(meta, body);
+    const reason = boundedReason(body.reason);
+    const wasActive = ACTIVE_STATUSES.has(asString(meta.status).toLowerCase());
+    const result = manager.manageJob("cancel", task.jobId, 20, { reason });
+    let cleanup: Dict | null = null;
+    let cleanupError: string | null = null;
     if (body.cleanup_worktree === true || body.cleanup === true) {
+      // A just-canceled process may still be releasing its worktree; give the
+      // process-group termination a brief head start instead of racing it.
+      if (wasActive) await delay(120);
       try {
-        manager.manageJob("cleanup_worktree", task.jobId);
-      } catch {
-        // Cancellation succeeded; a worktree that is already gone is fine.
+        cleanup = manager.manageJob("cleanup_worktree", task.jobId);
+      } catch (error) {
+        cleanupError =
+          error instanceof Error ? error.message : String(error);
       }
     }
-    publishTask(deps, result);
-    sendJson(res, 200, { ok: true, ...result });
+    const updated = findTask(manager, task.jobId);
+    publishTask(deps, updated ?? result);
+    resyncSidebarTitle(
+      deps,
+      asString(updated?.origin_conversation_id) ||
+        asString(meta.origin_conversation_id) ||
+        null,
+    );
+    sendJson(res, 200, {
+      ok: true,
+      ...result,
+      cleanup,
+      cleanup_error: cleanupError,
+    });
     return;
   }
 
   if (task.action === "resolve") {
-    const result = manager.manageJob("resolve", task.jobId, 20, {
-      reason: asString(body.reason) || null,
-    });
-    publishTask(deps, result);
+    assertMutationScope(meta, body);
+    const reason = boundedReason(body.reason);
+    const result =
+      body.dismiss === true && isTerminalFailureStatus(meta.status)
+        ? manager.manageJob("cancel", task.jobId, 20, { reason })
+        : manager.manageJob("resolve", task.jobId, 20, { reason });
+    const updated = findTask(manager, task.jobId);
+    publishTask(deps, updated ?? result);
     const resolvedConversation =
-      conversationIdFrom(body.conversation_id) ??
-      (asString(result.origin_conversation_id) || null);
+      asString(updated?.origin_conversation_id) ||
+      asString(meta.origin_conversation_id) ||
+      conversationIdFrom(body.conversation_id) ||
+      null;
     publish(
       deps,
       "brain",
       await deps.adapter.getBrainState(resolvedConversation ?? ""),
       resolvedConversation,
     );
+    resyncSidebarTitle(deps, resolvedConversation);
     sendJson(res, 200, { ok: true, ...result });
     return;
   }
@@ -653,6 +759,31 @@ async function handleActions(ctx: RouteContext, pathname: string): Promise<void>
       conversationId,
       dismissedAt: nowSeconds(deps),
     });
+    // Persist the same intent on the task itself so every surface (MCP
+    // list/inspect, sidebar badges, scorecards) sees it as dismissed. A
+    // terminal failure uses cancel's dismiss semantics; anything else falls
+    // back to the explicit resolve action.
+    const target = findTask(manager, jobId);
+    try {
+      if (target !== null && isTerminalFailureStatus(target.status)) {
+        manager.manageJob("cancel", jobId, 20, {
+          reason: boundedReason(body.reason) || "dismissed in cockpit",
+        });
+      } else {
+        manager.manageJob("resolve", jobId, 20, {
+          reason: boundedReason(body.reason) || "dismissed in cockpit",
+        });
+      }
+    } catch {
+      // Folded/older nodes may not be resolvable individually; the dismissal
+      // store above still clears the cockpit alert.
+    }
+    const updated = findTask(manager, jobId);
+    if (updated !== null) publishTask(deps, updated);
+    resyncSidebarTitle(
+      deps,
+      conversationId ?? asString(updated?.origin_conversation_id) ?? null,
+    );
     publish(deps, "brain", await deps.adapter.getBrainState(conversationId ?? ""), conversationId);
     sendJson(res, 200, { ok: true, dismissed });
     return;
@@ -1083,6 +1214,17 @@ export async function handleDaemonRequest(
       if (!path.isAbsolute(cwd)) {
         throw new HttpError(400, "cwd must be an absolute path");
       }
+      const supersedesRaw = body.supersedes;
+      let supersedes: string[] | null = null;
+      if (supersedesRaw !== undefined && supersedesRaw !== null) {
+        if (!Array.isArray(supersedesRaw)) {
+          throw new HttpError(400, "supersedes must be an array of task ids");
+        }
+        if (supersedesRaw.length > 20) {
+          throw new HttpError(400, "supersedes accepts at most 20 task ids");
+        }
+        supersedes = supersedesRaw.map(String);
+      }
       const result = manager.dispatchTask({
         executor: asString(body.executor) || undefined,
         prompt,
@@ -1100,6 +1242,7 @@ export async function handleDaemonRequest(
           : Array.isArray(body.dependsOn)
             ? body.dependsOn.map(String)
             : null,
+        supersedes,
         assignmentReason:
           asString(body.assignment_reason ?? body.assignmentReason) || null,
         idleTimeoutSec:
@@ -1117,7 +1260,24 @@ export async function handleDaemonRequest(
           body.conversation_id ?? body.origin_conversation_id,
         ),
       });
-      publishTask(deps, result);
+      const saved = findTask(manager, String(result.job_id ?? ""));
+      publishTask(deps, saved ?? result);
+      const superseded = Array.isArray((result as Dict).superseded)
+        ? ((result as Dict).superseded as Dict)
+        : null;
+      const resolvedIds = Array.isArray(superseded?.resolved)
+        ? (superseded?.resolved as Dict[]).map((entry) => asString(entry.task_id))
+        : [];
+      for (const id of resolvedIds) {
+        const resolvedMeta = id ? findTask(manager, id) : null;
+        if (resolvedMeta !== null) publishTask(deps, resolvedMeta);
+      }
+      resyncSidebarTitle(
+        deps,
+        asString(saved?.origin_conversation_id) ||
+          asString((result as Dict).origin_conversation_id) ||
+          null,
+      );
       sendJson(res, 201, { ok: true, ...result, task: result });
       return;
     }

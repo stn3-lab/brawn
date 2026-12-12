@@ -164,7 +164,7 @@ test("unchanged wake anchor keeps the normal automatic wake-up", async () => {
   assert.equal(pending.readPendingCompletions(stateDir).length, 0);
 });
 
-test("advanced wake anchor suppresses sendWake and defers to the inbox", async () => {
+test("advanced wake anchor idles, debounces, then wakes with a continuity note", async () => {
   const stateDir = tmpRoot();
   const appDataDir = tmpRoot();
   const conversation = "7d2d3c58-2222-4333-9444-555566667777";
@@ -177,63 +177,50 @@ test("advanced wake anchor suppresses sendWake and defers to the inbox", async (
     wakeAnchor: { user_turns: 1, last_user_ts: 1000, step_count: 2, captured_at: 1000 },
   });
   let sends = 0;
-  const result = await notifier.runNotifierTick({
+  const now = 1_700_000_000;
+  const started = await notifier.runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
     appDataDir,
+    now: () => now,
+    idleGraceSec: 0,
+    idleDebounceSec: 5,
     deliver: async () => {
       sends += 1;
       return { ok: true, detail: "" };
     },
   });
 
-  assert.equal(sends, 0, "must not inject a wake-up into the new topic");
-  assert.equal(result.sent.length, 0);
-  assert.ok(result.skipped.some((item) => /user_moved_on/.test(item.reason)));
-
+  assert.equal(sends, 0, "must not inject a wake-up into the new topic immediately");
+  assert.equal(started.sent.length, 0);
+  assert.ok(
+    started.skipped.some((item) => /quiet-idle debounce started/.test(item.reason)),
+  );
   const meta = readMeta(jobDir);
-  assert.equal(meta.wake_deferred_reason, "user_moved_on");
-  assert.ok(typeof meta.wake_deferred_at === "number");
-  assert.ok(typeof meta.notified_at === "number");
-  const inbox = pending.readPendingCompletions(stateDir);
-  assert.equal(inbox.length, 1);
-  assert.equal(inbox[0].job_id, "codex-anchor-moved");
-  assert.equal(inbox[0].conversation_id, conversation);
-  assert.equal(inbox[0].wake_deferred_reason, "user_moved_on");
-  assert.match(inbox[0].message, /Implemented the parser/);
+  assert.equal(meta.wake_idle_since, now);
+  assert.equal(meta.notified_at, null);
+  assert.equal(pending.readPendingCompletions(stateDir).length, 0);
 
-  // A second tick must not duplicate the inbox entry or send a wake.
-  await notifier.runNotifierTick({
+  // The quiet window elapsed with no new user turn: deliver normally.
+  const delivered = await notifier.runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
     appDataDir,
-    deliver: async () => {
-      sends += 1;
-      return { ok: true, detail: "" };
-    },
-  });
-  assert.equal(sends, 0);
-  assert.equal(pending.readPendingCompletions(stateDir).length, 1);
-
-  // Explicit reporting wakes once and confirms the entry.
-  const reported: string[] = [];
-  const outcome = await notifier.reportPendingCompletions({
-    verifyDelivery: false,
-    stateDir,
-    conversationId: conversation,
-    resolveTarget: testTarget,
+    now: () => now + 6,
+    idleGraceSec: 0,
+    idleDebounceSec: 5,
     deliver: async (_to, message) => {
-      reported.push(message);
+      sends += 1;
+      assert.match(message, /Implemented the parser/);
+      assert.match(message, /聊过别的话题/);
       return { ok: true, detail: "" };
     },
   });
-  assert.equal(outcome.ok, true);
-  assert.equal(outcome.reported.length, 1);
-  assert.equal(reported.length, 1);
-  assert.equal(pending.listPendingCompletions(stateDir, conversation).length, 0);
-  assert.equal(pending.readPendingCompletions(stateDir).length, 0);
+  assert.equal(sends, 1);
+  assert.equal(delivered.sent.length, 1);
+  assert.equal(typeof readMeta(jobDir).notified_at, "number");
 });
 
 test("dismiss_pending clears the inbox without sending a wake", async () => {

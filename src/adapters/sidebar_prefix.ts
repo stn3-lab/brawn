@@ -2,6 +2,7 @@
 
 export const SIDEBAR_RUNNING_PREFIX = "⚡ ";
 export const SIDEBAR_ATTENTION_PREFIX = "🔴 ";
+export const SIDEBAR_BELL_PREFIX = "🔔 ";
 
 /**
  * Strip one managed status prefix. Hosts may normalize the emoji with a

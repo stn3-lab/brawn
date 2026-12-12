@@ -4,6 +4,12 @@ import {
   readAttentionDismissed,
 } from "../../wake/attention";
 import {
+  normalizeTaskResolution,
+  resolutionTimestamp,
+  type TaskResolution,
+} from "../../jobs/resolution";
+import { ACTIVE_TASK_STATUSES, TERMINAL_FAILURE_STATUSES } from "../../jobs/status";
+import {
   asInt,
   asNumber,
   asString,
@@ -25,21 +31,8 @@ export function neutralAttention(): CockpitAttention {
   };
 }
 
-const FAILED_ATTENTION_STATUSES = new Set([
-  "failed",
-  "timed_out",
-  "timeout",
-  "interrupted",
-  "canceled",
-  "cancelled",
-]);
-const NON_TERMINAL_ATTENTION_STATUSES = new Set([
-  "running",
-  "queued",
-  "pending",
-  "starting",
-  "in_progress",
-]);
+const FAILED_ATTENTION_STATUSES = TERMINAL_FAILURE_STATUSES;
+const NON_TERMINAL_ATTENTION_STATUSES = ACTIVE_TASK_STATUSES;
 
 export function isTerminalJob(job: Dict): boolean {
   return !NON_TERMINAL_ATTENTION_STATUSES.has(statusText(job.status));
@@ -98,6 +91,22 @@ export function batchLatestTimestamp(job: Dict): number | null {
     return Math.max(...endValues);
   }
   return batchFirstTimestamp(job);
+}
+
+/** Persisted explicit resolution on any attempt in a folded chain. */
+function explicitResolutionFor(
+  ordered: Dict[],
+): { job: Dict; resolution: TaskResolution | null } | null {
+  for (const job of [...ordered].reverse()) {
+    const resolution = normalizeTaskResolution(job.resolution);
+    if (resolution !== null) {
+      return { job, resolution };
+    }
+    if (job.resolved_by_brain === true) {
+      return { job, resolution: null };
+    }
+  }
+  return null;
 }
 
 export function attentionRoot(job: Dict, byId: ReadonlyMap<string, Dict>): string {
@@ -301,30 +310,47 @@ export function attentionForJobs(
       continue;
     }
     const latestFailure = failureCodeFor(latest);
-    // Main Brain owns explicit resolution. `resolve_task` persists
-    // `resolved_by_brain` on the terminal attempt; that verdict wins
-    // over every deterministic rule below.
-    const brainResolved = ordered.some((job) => job.resolved_by_brain === true);
-    if (brainResolved && latestFailure !== null) {
-      const resolver = [...ordered]
-        .reverse()
-        .find((job) => job.resolved_by_brain === true) as Dict;
-      const resolvedAt = asNumber(resolver.resolved_at, Number.NaN);
-      result.set(root, {
-        active: false,
-        code: latestFailure,
-        source_job_id: asString(latest.job_id) || null,
-        resolved: true,
-        resolved_by: "brain",
-        resolved_by_job_id: asString(resolver.job_id) || null,
-        resolved_at: Number.isFinite(resolvedAt) ? resolvedAt : attentionTimestamp(latest, now),
-      });
-      continue;
-    }
     const earlierFailure =
       latestFailure === null
         ? [...ordered.slice(0, -1)].reverse().find((job) => failureCodeFor(job) !== null) ?? null
         : null;
+    // Unified persisted resolution (resumed / superseded / dismissed) wins
+    // over every deterministic rule below. Legacy `resolved_by_brain` is still
+    // honoured for tasks written before `resolution` existed.
+    const explicit = explicitResolutionFor(ordered);
+    if (explicit !== null && (latestFailure !== null || earlierFailure !== null)) {
+      const source = latestFailure !== null ? latest : (earlierFailure as Dict);
+      const resolution = explicit.resolution;
+      const kind = resolution?.kind ?? null;
+      const explicitBrain =
+        explicit.job.resolved_by_brain === true &&
+        asString(explicit.job.resolved_by) === "brain";
+      const resolvedAt =
+        resolutionTimestamp(resolution) ??
+        asNumber(explicit.job.resolved_at, Number.NaN);
+      result.set(root, {
+        active: false,
+        code: failureCodeFor(source),
+        source_job_id: asString(source.job_id) || null,
+        resolved: true,
+        resolved_by: explicitBrain
+          ? "brain"
+          : kind === "resumed"
+            ? "resumed"
+            : kind === "superseded"
+              ? "superseded"
+              : kind === "dismissed"
+                ? "dismissed"
+                : "brain",
+        resolved_by_job_id:
+          resolution?.by_task_id ??
+          (explicitBrain ? asString(explicit.job.job_id) || null : null),
+        resolved_at: Number.isFinite(resolvedAt)
+          ? resolvedAt
+          : attentionTimestamp(explicit.job, now),
+      });
+      continue;
+    }
     if (latestFailure === null) {
       if (earlierFailure !== null && isCleanTerminal(latest)) {
         result.set(

@@ -731,8 +731,13 @@ test("bridge schemas expose the task actions used by the cockpit", async () => {
     }
     const inspect = tools.find((tool) => tool.name === "inspect_task")!;
     assert.equal(inspect.inputSchema.properties.task_id.type, "string");
+    const dispatch = tools.find((tool) => tool.name === "dispatch_task")!;
+    assert.equal(dispatch.inputSchema.properties.supersedes.type, "array");
+    assert.equal(dispatch.inputSchema.properties.supersedes.maxItems, 20);
     const cancel = tools.find((tool) => tool.name === "cancel_task")!;
     assert.equal(cancel.inputSchema.properties.cleanup_worktree.default, false);
+    assert.equal(cancel.inputSchema.properties.reason.type, "string");
+    assert.equal(cancel.inputSchema.properties.reason.maxLength, 500);
   } finally {
     cleanup(stateDir);
   }

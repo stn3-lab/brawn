@@ -1,6 +1,7 @@
 // Context / token usage cards and the session scorecard.
 import { roundHalfEven } from "../../shared/utils";
 import type { ContextMonitor, SessionTokenUsage } from "../context_monitor";
+import { isTaskResolved } from "../../jobs/resolution";
 import {
   asInt,
   asNumber,
@@ -197,7 +198,7 @@ export function sessionScorecardFor(
     const status = statusText(job.status);
     if (status === "completed") completedCount += 1;
     else if (running.has(status)) runningCount += 1;
-    else if (failed.has(status)) failedCount += 1;
+    else if (failed.has(status) && !isTaskResolved(job, jobs)) failedCount += 1;
 
     const telemetry = isDict(job.telemetry) ? job.telemetry : {};
     const tokens = Math.max(0, asInt(telemetry.total_tokens));

@@ -19,6 +19,11 @@ The MCP bridge is a thin stdio server in front of one local Daemon. It exposes e
 `dispatch_task`, `resume_task`, `inspect_task`, `list_tasks`, `merge_task`, and `cancel_task`. Every
 task-addressing call uses `task_id`; there is no polling tool and no app-only tool multiplexer.
 
+A failed attempt has two clean exits. `resume_task` continues its session and marks the parent `resumed`.
+To replace it with a fresh dispatch, pass `supersedes=[<failed task ids>]` (max 20): only terminal failures
+in the same conversation/project are marked `superseded`. Use `cancel_task(task_id=..., reason="...")` to
+archive a terminal failure without rerunning it; `cleanup_worktree=true` also removes its worktree.
+
 **Default executor is `dsh` (DeepSeek Harness).** `dispatch_task` defaults `executor` to `"dsh"` when it
 is omitted, so normal delegation needs no executor argument. Override the default with
 `GEMINIRON_DEFAULT_EXECUTOR` or `config.json` `{"default_executor": "..."}`. Use `executor: "claude"` or
@@ -133,8 +138,9 @@ Also:
 
 1. For worktree tasks, call `merge_task(task_id=..., cleanup=true)` after review.
 2. Use `inspect_task(task_id=..., include_diff=true)` only when a specific hunk must be inspected.
-3. Cancel abandoned work with `cancel_task(task_id=..., cleanup_worktree=true)`; never leave a stale
-   worktree or a running executor behind.
+3. Cancel abandoned work with `cancel_task(task_id=..., cleanup_worktree=true)`; dismiss an already-failed
+   task with `cancel_task(task_id=..., reason="...")` so its red badge clears without rerunning it. Never
+   leave a stale worktree or a running executor behind.
 4. For delegated work, let the executor complete the final verification run and report its result.
 5. Report the product outcome, directly observed verification result, changed files in user terms, and any
    remaining risk. Do not expose raw `task_id`s or execution logs unless asked.

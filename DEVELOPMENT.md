@@ -209,6 +209,14 @@ The origin conversation is discovered from the PreToolUse hook payload (`convers
 and skipped while the conversation is still busy so a completion never interrupts an active answer or
 a user's message.
 
+Normal completions wait for the whole batch to settle (`batch_id`) and then produce one consolidated
+wake. A terminal failure in the batch breaks that barrier and wakes promptly so the Brain can intervene.
+Intentional `canceled` tasks never wake. If the user chatted while the job ran, the wake is not parked in
+an inbox forever: once the Brain is `IDLE`, a short quiet window (`GEMINIRON_WAKE_IDLE_DEBOUNCE_MS`,
+default `5000`) with no new user turn delivers the completion with a short continuity note. A new user
+turn during that window restarts it. `GEMINIRON_BATCH_SETTLE_MAX_SEC` (default `900`) bounds how
+long a stale non-terminal sibling may hold a completed batch wake.
+
 "Busy" is Antigravity's own verdict, not a guess: the `Stop` hook payload carries `fullyIdle` (true
 only when all background tasks are done), and `hook-guard.mjs` stores it per conversation in
 `<state>/conversation_state/<conversationId>.json`. A positive verdict is honoured for 10 minutes, a
@@ -386,8 +394,13 @@ The cockpit is delivered exclusively through `dist/ui/side-panel.html`.
 only when the user asks for that engine or when a cross-engine review needs a different reviewer.
 
 Valid phases are `explore`, `plan`, `execute`, `review`, `verify`, and `other`. `resume_task` inherits
-`batch_id`, `task_title`, and `phase` unless overridden. Worktree jobs report `worktree_status` as
-`none`, `isolated`, `merged`, or `cleaned`.
+`batch_id`, `task_title`, and `phase` unless overridden; it also marks a failed/timed-out/interrupted/
+canceled parent `resolution.kind="resumed"`. `dispatch_task` accepts `supersedes: [task_id, ...]` (max 20)
+to mark scoped terminal failures `resolution.kind="superseded"`, and `cancel_task` accepts `reason` to mark
+a terminal failure `resolution.kind="dismissed"` (or to record why a live task was canceled). The sidebar
+counts only unresolved failures, so resumed/superseded/dismissed history no longer keeps a red light; a
+pending completion shows the bell instead. Worktree jobs report `worktree_status` as `none`, `isolated`,
+`merged`, or `cleaned`.
 
 ## Prompt Regression Protection
 

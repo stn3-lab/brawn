@@ -123,6 +123,7 @@ export interface CockpitTopologyAttemptWire extends FailureDiagnostics {
 export type CockpitAttentionCode = "failed" | "changes_requested" | null;
 export type CockpitAttentionResolvedBy =
   | "retry"
+  | "resumed"
   | "downstream"
   | "superseded"
   | "dismissed"

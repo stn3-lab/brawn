@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { GenericHostAdapter } from "../adapters/generic_adapter";
 import type { HostAdapter } from "../adapters/types";
 import { startDaemon } from "./index";
+import { JobManager } from "../jobs/jobs";
 import { readDaemonMetadata } from "./lifecycle";
 import type { HubTargetResolution } from "../wake/ls_hub";
 
@@ -368,6 +369,138 @@ test("GEMINIRON_NOTIFIER_DISABLE suppresses the terminal-job notifier", async ()
     });
     await new Promise((resolve) => setTimeout(resolve, 200));
     assert.deepEqual(delivered, [], "disabled notifier must not deliver wakes");
+  } finally {
+    await daemon.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("startup reconciliation clears stale red lights and updates resolved conversations once", async () => {
+  const dir = tmp();
+  const adapter: HostAdapter = new GenericHostAdapter();
+  const calls: Array<{ conversationId: string; state: any }> = [];
+  adapter.updateSidebarTitle = async (conversationId, state) => {
+    calls.push({ conversationId, state });
+  };
+  adapter.flushSidebarTitles = async () => undefined;
+  adapter.listDecoratedConversations = () => ["decorated-old"];
+  assert.deepEqual(adapter.listDecoratedConversations?.(), ["decorated-old"]);
+  const manager = new JobManager(dir, { env: {} });
+  const now = Math.floor(Date.now() / 1000);
+  manager._save_meta({
+    job_id: "old-resolved-failure",
+    status: "failed",
+    executor: "codex",
+    role: "implementer",
+    origin_conversation_id: "conv-resolved",
+    project_root: dir,
+    created_at: now - 100,
+    finished_at: now - 50,
+    resolution: { kind: "resumed", at: new Date(now * 1000).toISOString(), by_task_id: "child" },
+  });
+  manager._save_meta({
+    job_id: "live-failure",
+    status: "failed",
+    executor: "codex",
+    role: "implementer",
+    origin_conversation_id: "conv-live",
+    project_root: dir,
+    created_at: now - 20,
+    finished_at: now - 5,
+  });
+
+  const started = await startDaemon({
+    dataDir: dir,
+    mode: "standalone",
+    port: 0,
+    token: "startup-title-token",
+    env: { GEMINIRON_NOTIFIER_DISABLE: "true" },
+    adapter,
+    manager,
+  });
+  assert.equal(started.status, "started");
+  if (started.status !== "started") return;
+  const daemon = started.daemon;
+  try {
+    const deadline = Date.now() + 5_000;
+    const hasResolvedZero = () =>
+      calls.some(
+        (call) =>
+          call.conversationId === "conv-resolved" &&
+          call.state.failedCount === 0 &&
+          call.state.runningCount === 0,
+      );
+    const hasLiveRed = () =>
+      calls.some(
+        (call) => call.conversationId === "conv-live" && call.state.failedCount === 1,
+      );
+    const hasDecoratedClean = () =>
+      calls.some(
+        (call) =>
+          call.conversationId === "decorated-old" &&
+          call.state.runningCount === 0 &&
+          call.state.failedCount === 0 &&
+          call.state.pendingCount === 0,
+      );
+    while (
+      (!hasResolvedZero() || !hasLiveRed() || !hasDecoratedClean()) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(hasResolvedZero(), true, "resolved history must not stay red");
+    assert.equal(hasLiveRed(), true, "an unresolved failure still lights red");
+    assert.equal(
+      hasDecoratedClean(),
+      true,
+      `a discovered decorated conversation is reconciled to a clean title: ${JSON.stringify(calls)}`,
+    );
+  } finally {
+    await daemon.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("startup clears stale prefixes when sidebar titles are already disabled", async () => {
+  const dir = tmp();
+  const adapter: HostAdapter = new GenericHostAdapter();
+  const clears: string[][] = [];
+  adapter.clearSidebarTitles = async (ids: readonly string[] = []) => {
+    clears.push([...ids]);
+  };
+  adapter.listDecoratedConversations = () => ["decorated-stale"];
+  const manager = new JobManager(dir, { env: {} });
+  manager.updateSettings({ sidebar_title_status: false });
+  manager._save_meta({
+    job_id: "stale-prefix-job",
+    status: "failed",
+    executor: "codex",
+    role: "implementer",
+    origin_conversation_id: "conv-stale",
+    project_root: dir,
+    created_at: Math.floor(Date.now() / 1000) - 10,
+  });
+  const started = await startDaemon({
+    dataDir: dir,
+    mode: "standalone",
+    port: 0,
+    token: "startup-disabled-title-token",
+    env: { GEMINIRON_NOTIFIER_DISABLE: "true" },
+    adapter,
+    manager,
+  });
+  assert.equal(started.status, "started");
+  if (started.status !== "started") return;
+  const daemon = started.daemon;
+  try {
+    const deadline = Date.now() + 5_000;
+    while (clears.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.ok(clears.length > 0, "disabled titles must clear at startup");
+    const cleared = new Set(clears.flat());
+    assert.equal(cleared.has("conv-stale"), true);
+    assert.equal(cleared.has("decorated-stale"), true);
   } finally {
     await daemon.close();
     fs.rmSync(dir, { recursive: true, force: true });

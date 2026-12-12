@@ -10,6 +10,7 @@ import * as path from "node:path";
 
 import {
   SIDEBAR_ATTENTION_PREFIX,
+  SIDEBAR_BELL_PREFIX,
   SIDEBAR_RUNNING_PREFIX,
   stripManagedPrefix,
 } from "./sidebar_prefix";
@@ -154,6 +155,7 @@ function normalizeTitleState(state: SidebarTitleState): SidebarTitleState {
   return {
     runningCount: Math.max(0, Math.trunc(Number(state.runningCount) || 0)),
     failedCount: Math.max(0, Math.trunc(Number(state.failedCount) || 0)),
+    pendingCount: Math.max(0, Math.trunc(Number(state.pendingCount) || 0)),
     needsAttention: state.needsAttention === true,
   };
 }
@@ -165,6 +167,7 @@ function sameTitleState(
   return (
     left.runningCount === right.runningCount &&
     left.failedCount === right.failedCount &&
+    (left.pendingCount ?? 0) === (right.pendingCount ?? 0) &&
     (left.needsAttention === true) === (right.needsAttention === true)
   );
 }
@@ -173,6 +176,9 @@ function desiredTitlePrefix(state: SidebarTitleState): string {
   if (state.runningCount > 0) return SIDEBAR_RUNNING_PREFIX;
   if (state.failedCount > 0 || state.needsAttention === true) {
     return SIDEBAR_ATTENTION_PREFIX;
+  }
+  if ((state.pendingCount ?? 0) > 0) {
+    return SIDEBAR_BELL_PREFIX;
   }
   return "";
 }
@@ -400,15 +406,38 @@ export class AgyHostAdapter implements HostAdapter {
     for (const [id, entry] of this.titles) {
       if (entry.lastAppliedPrefix !== "") ids.add(id);
     }
-    await Promise.all(
-      [...ids].map((id) =>
-        this.applyTitleState(id, this.titleEntry(id), {
-          runningCount: 0,
-          failedCount: 0,
-          needsAttention: false,
-        }),
-      ),
-    );
+    // Drop any queued decoration first: a timer/state firing after this clear
+    // would re-add the very prefix we are removing.
+    const pendingClears: Array<Promise<void>> = [];
+    for (const id of ids) {
+      const entry = this.titleEntry(id);
+      if (entry.timer !== null) {
+        clearTimeout(entry.timer);
+        entry.timer = null;
+      }
+      entry.pending = null;
+      pendingClears.push(
+        (entry.inFlight ?? Promise.resolve()).then(() =>
+          this.applyTitleState(id, entry, {
+            runningCount: 0,
+            failedCount: 0,
+            pendingCount: 0,
+            needsAttention: false,
+          }),
+        ),
+      );
+    }
+    await Promise.all(pendingClears);
+  }
+
+  listDecoratedConversations(): string[] {
+    const ids: string[] = [];
+    for (const [id, entry] of this.titles) {
+      if (entry.lastAppliedPrefix !== "" || entry.pending !== null) {
+        ids.push(id);
+      }
+    }
+    return ids;
   }
 
   async getBrainState(
@@ -583,7 +612,9 @@ export class AgyHostAdapter implements HostAdapter {
       ? SIDEBAR_RUNNING_PREFIX
       : managedTitle.startsWith(SIDEBAR_ATTENTION_PREFIX)
         ? SIDEBAR_ATTENTION_PREFIX
-        : "";
+        : managedTitle.startsWith(SIDEBAR_BELL_PREFIX)
+          ? SIDEBAR_BELL_PREFIX
+          : "";
     return true;
   }
 

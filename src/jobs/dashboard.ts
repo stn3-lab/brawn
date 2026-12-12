@@ -17,6 +17,7 @@ import {
 import { getDelegationGranularity, resolveDefaultExecutorSafe } from "./helpers";
 import { jobChainInfo } from "./store";
 import { coerceProjectRoot, dashboardJob, normalizeProjectRoot } from "./projection";
+import { isTaskResolved, resumedParentIdsOf } from "./resolution";
 
 function projectsWithRunningJobs(metas: Dict[]): Map<string, Dict[]> {
   const grouped = new Map<string, Dict[]>();
@@ -49,6 +50,7 @@ function projectActivityStamp(metas: Dict[]): number {
 }
 
 export function dashboardBatches(jobs: Dict[]): Dict[] {
+  const resumedParents = resumedParentIdsOf(jobs);
   const grouped = new Map<string, Dict[]>();
   for (const job of jobs) {
     const batchId = job.batch_id;
@@ -93,7 +95,12 @@ export function dashboardBatches(jobs: Dict[]): Dict[] {
       updated_at: updatedValues.length ? Math.max(...updatedValues) : null,
       running: batchJobs.filter((job) => job.status === "running").length,
       completed: batchJobs.filter((job) => job.status === "completed").length,
-      failed: batchJobs.filter((job) => job.status === "failed").length,
+      failed: batchJobs.filter(
+        (job) =>
+          ["failed", "timed_out", "timeout", "interrupted", "canceled", "cancelled"].includes(
+            String(job.status ?? "").toLowerCase(),
+          ) && !isTaskResolved(job, batchJobs, resumedParents),
+      ).length,
       job_ids: batchJobs.map((job) => job.job_id),
       phases,
     });
@@ -383,14 +390,21 @@ export function getDashboardState(
   for (const job of allJobs) {
     statusCounts.set(job.status, (statusCounts.get(job.status) ?? 0) + 1);
   }
+  const resumedParents = resumedParentIdsOf(allJobs);
+  const unresolvedStatus = (status: string): number =>
+    allJobs.filter(
+      (job) =>
+        String(job.status ?? "").toLowerCase() === status &&
+        !isTaskResolved(job, allJobs, resumedParents),
+    ).length;
   const summary = {
     total: allJobs.length,
     running: statusCounts.get("running") ?? 0,
     completed: statusCounts.get("completed") ?? 0,
-    failed: statusCounts.get("failed") ?? 0,
-    timed_out: statusCounts.get("timed_out") ?? 0,
-    canceled: statusCounts.get("canceled") ?? 0,
-    interrupted: statusCounts.get("interrupted") ?? 0,
+    failed: unresolvedStatus("failed"),
+    timed_out: unresolvedStatus("timed_out"),
+    canceled: unresolvedStatus("canceled"),
+    interrupted: unresolvedStatus("interrupted"),
     claude_count: allJobs.filter((job) => job.executor === "claude").length,
     codex_count: allJobs.filter((job) => job.executor === "codex").length,
     dsh_count: allJobs.filter((job) => job.executor === "dsh").length,

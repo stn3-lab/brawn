@@ -10,6 +10,7 @@
 import { escapeHtml } from "../format";
 import { t } from "../i18n";
 import type {
+  CockpitAttention,
   CockpitFailureCode,
   CockpitFailureDiagnostics,
 } from "./cockpitContract";
@@ -46,6 +47,40 @@ export function failureReasonText(node: CockpitFailureDiagnostics): string {
     node.failure_touched_files ? "failure.touchedFiles" : "failure.noTouchedFiles",
   );
   return t("failure.headline", { reason, touched });
+}
+
+/** Calm summary for a failure that was resumed/superseded/dismissed. */
+export function resolutionNoteMarkup(
+  node: CockpitFailureDiagnostics & { attention?: CockpitAttention | null },
+): string {
+  const attention = node.attention;
+  if (!attention?.resolved) return "";
+  const kind = attention.resolvedBy;
+  const label =
+    kind === "resumed"
+      ? t("status.resumed")
+      : kind === "superseded"
+        ? t("status.superseded")
+        : kind === "dismissed"
+          ? t("status.archived")
+          : kind === "retry"
+            ? t("status.retry")
+            : kind === "downstream"
+              ? t("status.brainFixed")
+              : kind === "brain"
+                ? t("status.brainResolved")
+                : t("status.resolved");
+  const byTask = attention.resolvedByJobId;
+  const link = byTask
+    ? ` <button class="gi-resolution-link" type="button" data-graph-reveal="${escapeHtml(byTask)}">${escapeHtml(t("status.resolutionTask", { id: byTask }))}</button>`
+    : "";
+  const detail = node.failure_detail
+    ? `<div class="gi-failure-detail">${escapeHtml(node.failure_detail)}</div>`
+    : "";
+  return `<div class="gi-resolution-note" data-resolution-kind="${escapeHtml(kind || "resolved")}" role="status">
+    <span class="gi-resolution-pill">${escapeHtml(label)}</span>${link}
+    ${detail}
+  </div>`;
 }
 
 export function failureBannerMarkup(

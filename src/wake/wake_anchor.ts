@@ -3,8 +3,8 @@
 // A dispatched job records how many user messages existed when it started. The
 // notifier compares that anchor with the conversation's current anchor right
 // before injecting a wake-up: if the user sent a new message in the meantime
-// they have moved on to a new topic, so the completion goes to the persistent
-// inbox instead of interrupting (and polluting) the new turn.
+// they have moved on to a new topic, so delivery waits for the brain to return
+// to IDLE and then a short quiet window instead of interrupting the new turn.
 //
 // Reading is deliberately defensive and cached by `(size, mtime)` because the
 // notifier ticks every couple of seconds and transcripts can be large.

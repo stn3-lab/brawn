@@ -3821,6 +3821,18 @@ canvas.gi-orb-16 {
 .gi-graph-status.is-fail,
 .gi-graph-status.is-alert { color: #e07a7a; }
 .gi-graph-status.is-warn { color: #e0a84f; }
+.gi-graph-status.is-resolved {
+  background: color-mix(in srgb, var(--gi-p3-text) 5%, transparent);
+  color: var(--gi-p3-muted);
+  font-weight: 520;
+}
+.gi-graph-row.is-resolved-failure {
+  opacity: 0.74;
+}
+.gi-graph-row.is-resolved-failure:hover,
+.gi-graph-row.is-resolved-failure.is-open {
+  opacity: 0.92;
+}
 
 /* The trunk header is the Brain, never a task waiting for attention. */
 .gi-graph-status.is-brain {
@@ -4596,6 +4608,42 @@ canvas.gi-orb-16 {
   border-color: var(--gi-p3-border-soft);
   border-left-color: var(--gi-p3-muted);
   background: color-mix(in srgb, var(--gi-p3-text) 4%, transparent);
+}
+
+.gi-resolution-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 5px 0 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--gi-p3-border-soft);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--gi-p3-text) 3%, transparent);
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-sm);
+}
+.gi-resolution-pill {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--gi-p3-text) 7%, transparent);
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-xs);
+  font-weight: 600;
+}
+.gi-resolution-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--gi-p3-accent);
+  cursor: pointer;
+  font: inherit;
+  font-size: var(--gi-text-xs);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+}
+.gi-resolution-note .gi-failure-detail {
+  flex: 1 1 100%;
 }
 
 .gi-failure-head {

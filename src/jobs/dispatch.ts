@@ -52,6 +52,14 @@ import {
   validateCwd,
 } from "./helpers";
 import { saveActiveContext } from "./store";
+import {
+  isTaskResolved,
+  isTerminalFailureStatus,
+  markTaskResolved,
+  normalizeTaskResolution,
+  resumedParentIdsOf,
+  type TaskResolution,
+} from "./resolution";
 import { createDoneEvent, spawnWorker } from "./runner";
 import {
   getExecutorAdapter,
@@ -70,6 +78,91 @@ function availableExecutors(host: JobManagerHost): Set<string> {
     }
   }
   return available;
+}
+
+/** A dispatch may supersede at most this many failed tasks. */
+export const MAX_SUPERSEDES = 20;
+
+interface SupersedeReport {
+  resolved: Array<{ task_id: string; resolution: TaskResolution }>;
+  ignored: Array<{ task_id: string; reason: string }>;
+}
+
+/**
+ * Resolve the terminal failures a new dispatch supersedes.
+ *
+ * Unknown / out-of-scope / non-failure ids are reported and ignored so a stale
+ * task id can never block the new dispatch. Only tasks sharing this dispatch's
+ * conversation (or, without a conversation, its project root) qualify.
+ */
+function supersedeFailedTasks(
+  host: JobManagerHost,
+  newJobId: string,
+  requested: readonly string[],
+  scope: { originConversationId: string | null; projectRoot: string },
+): SupersedeReport {
+  const report: SupersedeReport = { resolved: [], ignored: [] };
+  const ids = [...new Set(requested.map((value) => String(value).trim()).filter(Boolean))];
+  if (ids.length === 0) {
+    return report;
+  }
+  const requestedIds = new Set(ids.slice(0, MAX_SUPERSEDES));
+  for (const id of ids.slice(MAX_SUPERSEDES)) {
+    report.ignored.push({ task_id: id, reason: `exceeds the ${MAX_SUPERSEDES}-task limit` });
+  }
+  let metas: Dict[];
+  try {
+    metas = host.loadAllMetas();
+  } catch {
+    for (const id of requestedIds) {
+      report.ignored.push({ task_id: id, reason: "task store unavailable" });
+    }
+    return report;
+  }
+  const byId = new Map<string, Dict>();
+  for (const meta of metas) {
+    const id = String(meta.job_id ?? "").trim();
+    if (id) byId.set(id, meta);
+  }
+  const resumedParents = resumedParentIdsOf(metas);
+  for (const id of requestedIds) {
+    const candidate = byId.get(id);
+    if (!candidate) {
+      report.ignored.push({ task_id: id, reason: "task not found" });
+      continue;
+    }
+    if (!isTerminalFailureStatus(candidate.status)) {
+      report.ignored.push({ task_id: id, reason: "not a terminal failure" });
+      continue;
+    }
+    if (
+      normalizeTaskResolution(candidate.resolution) !== null ||
+      isTaskResolved(candidate, metas, resumedParents)
+    ) {
+      report.ignored.push({ task_id: id, reason: "already resolved" });
+      continue;
+    }
+    const candidateConversation = String(candidate.origin_conversation_id ?? "").trim();
+    if (scope.originConversationId) {
+      if (candidateConversation !== scope.originConversationId) {
+        report.ignored.push({ task_id: id, reason: "different conversation" });
+        continue;
+      }
+    } else if (String(candidate.project_root ?? "").trim() !== scope.projectRoot) {
+      report.ignored.push({ task_id: id, reason: "different project" });
+      continue;
+    }
+    const latest = host.loadMeta(id);
+    const resolution = markTaskResolved(latest, {
+      kind: "superseded",
+      nowSec: host.clock(),
+      byTaskId: newJobId,
+      reason: `superseded by ${newJobId}`,
+    });
+    host._save_meta(latest);
+    report.resolved.push({ task_id: id, resolution });
+  }
+  return report;
 }
 
 /** Normalize both supported `dispatchTask` call shapes. */
@@ -144,6 +237,9 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
   const assignmentReason = opts.assignmentReason ?? opts.assignment_reason ?? null;
   const projectRoot = opts.projectRoot ?? opts.project_root ?? null;
   const projectName = opts.projectName ?? opts.project_name ?? null;
+  const supersedes = Array.isArray(opts.supersedes)
+    ? opts.supersedes.map((value) => String(value))
+    : [];
 
   const baseCwd = validateCwd(opts.cwd);
   if (available !== null && !available.has(executor)) {
@@ -281,6 +377,18 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
   };
 
   host._save_meta(meta);
+  let supersedeReport: SupersedeReport | null = null;
+  if (supersedes.length > 0) {
+    try {
+      supersedeReport = supersedeFailedTasks(host, jobId, supersedes, {
+        originConversationId,
+        projectRoot: resolvedRoot,
+      });
+    } catch {
+      // Superseding is best-effort cleanup; a new task must still dispatch.
+      supersedeReport = null;
+    }
+  }
   // A newer batch in this conversation supersedes any older deferred
   // completion; prune it before the title refresh below so 🔔 cannot linger.
   try {
@@ -310,6 +418,8 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
   const resp: Dict = {
     job_id: jobId,
     status: "running",
+    origin_conversation_id: originConversationId,
+    project_root: resolvedRoot,
     executor,
     executor_requested: executorRequested,
     executor_fallback: executorFallback,
@@ -324,6 +434,9 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
   };
   if (batchId) {
     resp.batch_id = batchId;
+  }
+  if (supersedeReport !== null) {
+    resp.superseded = supersedeReport;
   }
   if (taskTitle) {
     resp.task_title = taskTitle;
@@ -414,8 +527,17 @@ export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict 
   // A retry chain measures the whole chain against the first attempt's
   // pre-task snapshot, so earlier attempts' edits are not re-reported as new.
   const inheritedBaseline = chainRootBaseline(host, prev);
+  // The parent's origin is authoritative: a body-supplied conversation may
+  // fill in a missing origin but must never redirect the completion wake.
+  const parentOrigin =
+    typeof prev.origin_conversation_id === "string"
+      ? prev.origin_conversation_id.trim()
+      : "";
+  const requestedOrigin =
+    opts.originConversationId ?? opts.origin_conversation_id ?? null;
+  const resumeOrigin = parentOrigin || requestedOrigin || null;
 
-  return dispatchTask(host, {
+  const result = dispatchTask(host, {
     executor: prev.executor,
     prompt: opts.prompt,
     cwd: effCwd,
@@ -436,21 +558,13 @@ export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict 
     maxTurns,
     allowedPaths,
     dependsOn,
-    originConversationId:
-      opts.originConversationId ??
-      opts.origin_conversation_id ??
-      prev.origin_conversation_id ??
-      null,
+    originConversationId: resumeOrigin,
     // A resume inherits the parent job's LS origin unless the caller supplied
     // an explicit conversation id for this follow-up.
     originLs:
       captureOriginLs({
         env: host.env,
-        conversationId:
-          opts.originConversationId ??
-          opts.origin_conversation_id ??
-          prev.origin_conversation_id ??
-          null,
+        conversationId: resumeOrigin,
         projectRoot: prev.project_root ?? effCwd,
         daemonDir: path.join(host.appDataDir, "daemon"),
         agyDataDir: host.appDataDir,
@@ -460,6 +574,28 @@ export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict 
       null,
     workspaceBaseline: inheritedBaseline,
   });
+  // A follow-up child makes the parent's failure history: resolve it so its
+  // red sidebar/badge state clears immediately instead of waiting for a later
+  // batch-progress rule.
+  try {
+    const latest = host.loadMeta(jobId);
+    if (
+      isTerminalFailureStatus(latest.status) &&
+      normalizeTaskResolution(latest.resolution) === null &&
+      latest.resolved_by_brain !== true
+    ) {
+      const resolution = markTaskResolved(latest, {
+        kind: "resumed",
+        nowSec: host.clock(),
+        byTaskId: String(result.job_id ?? ""),
+      });
+      host._save_meta(latest);
+      result.parent_resolution = { task_id: jobId, resolution };
+    }
+  } catch {
+    // Resolution is bookkeeping; the resumed child must still run.
+  }
+  return result;
 }
 
 /** Walk `parent_job_id` to the chain root and return its workspace baseline. */

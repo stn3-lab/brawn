@@ -10,6 +10,7 @@
 // dashboard polls stay a single `stat`. Token accounting normalizes
 // `input_tokens` to the *total* prompt input (cached + cache-write + uncached).
 
+import { isTaskResolved, resumedParentIdsOf } from "../jobs/resolution";
 import * as fs from "node:fs";
 import { fileStatSig, pyString, roundHalfEven } from "../shared/utils";
 
@@ -838,10 +839,12 @@ function telemetryOf(job: Dict): Dict {
 }
 
 function hotspot(jobs: Dict[]): [string | null, string | null] {
+  const resumedParents = resumedParentIdsOf(jobs);
   let best: Dict | null = null;
   let bestScore = 0;
   let bestReason: string | null = null;
   for (const job of jobs) {
+    if (isTaskResolved(job, jobs, resumedParents)) continue;
     const loopHealth = String(job.loop_health ?? "");
     const status = String(job.status ?? "").trim().toLowerCase().replace(/-/g, "_");
     const idleState = String(job.idle_state ?? "");
@@ -889,6 +892,7 @@ function hotspot(jobs: Dict[]): [string | null, string | null] {
  * verification verdict.
  */
 export function summarizeHealth(jobs: Dict[]): Dict {
+  const resumedParents = resumedParentIdsOf(jobs);
   const totals: Dict = {
     input_tokens: 0,
     cached_input_tokens: 0,
@@ -923,15 +927,18 @@ export function summarizeHealth(jobs: Dict[]): Dict {
       counts.running_jobs += 1;
     } else if (status === "completed") {
       counts.completed_jobs += 1;
-    } else if (status === "failed") {
+    } else if (status === "failed" && !isTaskResolved(job, jobs, resumedParents)) {
       counts.failed_jobs += 1;
     }
 
     const loopHealth = String(job.loop_health ?? "");
-    if (loopHealth === "warning") {
+    if (loopHealth === "warning" && !isTaskResolved(job, jobs, resumedParents)) {
       counts.warning_jobs += 1;
     }
-    if (loopHealth === "tripped" || job.timeout_reason === "loop_guard") {
+    if (
+      (loopHealth === "tripped" || job.timeout_reason === "loop_guard") &&
+      !isTaskResolved(job, jobs, resumedParents)
+    ) {
       counts.loop_tripped_jobs += 1;
     }
 
