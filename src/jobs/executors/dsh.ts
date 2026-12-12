@@ -32,9 +32,9 @@ function buildCommand(
   const profile = dsh.resolveDshProfile({ env });
   const cmd = [dshBin, "--profile", profile];
 
-  if (options.model) {
+  if (options.model || (options.reasoningEffort && options.reasoningEffort !== "inherit")) {
     const patchPath = path.join(path.dirname(options.lastMsgPath), "dsh-model-patch.yml");
-    if (dsh.writeDshModelPatch(patchPath, options.model)) {
+    if (dsh.writeDshModelPatch(patchPath, options.model, options.reasoningEffort)) {
       cmd.push("--patch", patchPath);
     }
   }

@@ -28,6 +28,10 @@ export interface ExecutorCommandOptions {
   isGit?: boolean;
   worktreePath?: string | null;
   env?: Record<string, string | undefined>;
+  /** Job role, used by executors with role-specific settings. */
+  role?: string;
+  /** Resolved `dsh` reasoning effort; `inherit` emits no override. */
+  reasoningEffort?: string;
 }
 
 /** Normalised result of parsing an executor's stream log. */

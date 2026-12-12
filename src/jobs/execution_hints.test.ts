@@ -1,0 +1,125 @@
+import { test } from "vitest";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import { JobManager } from "./jobs";
+import type { CliBuildExtras } from "./types";
+import {
+  EXECUTION_HINTS_ENV,
+  composeExecutionPrompt,
+  executionEfficiencyPreamble,
+  executionHintsEnabled,
+} from "./execution_hints";
+import { conciseTitleFromPrompt } from "./text";
+
+const ROLE = "[Role: Focused Implementer]";
+
+test("implementer and tester hints push batched calls and one final full gate", () => {
+  for (const role of ["implementer", "tester"]) {
+    const prompt = composeExecutionPrompt(role, "Fix the bug.", ROLE, { env: {} });
+    assert.ok(prompt.startsWith(ROLE));
+    assert.match(prompt, /\[Execution Efficiency\]/);
+    assert.match(prompt, /3-6 independent/);
+    assert.match(prompt, /targeted tests/);
+    assert.match(prompt, /full verification gate/);
+    assert.match(prompt, /single chained command/);
+    assert.match(prompt, /Fix the bug\.$/);
+  }
+});
+
+test("explorer and reviewer hints push parallel reads and a concise final", () => {
+  for (const role of ["explorer", "reviewer"]) {
+    const prompt = composeExecutionPrompt(role, "Map the code.", "[Role: X]", {
+      env: {},
+    });
+    assert.match(prompt, /4-8 parallel file reads/);
+    assert.match(prompt, /concisely/);
+    assert.doesNotMatch(prompt, /full verification gate/);
+  }
+});
+
+test("hints are stable per role so the prompt prefix stays cacheable", () => {
+  assert.equal(
+    executionEfficiencyPreamble("implementer"),
+    executionEfficiencyPreamble("tester"),
+  );
+  assert.equal(
+    executionEfficiencyPreamble("explorer"),
+    executionEfficiencyPreamble("reviewer"),
+  );
+});
+
+test("GEMINIRON_EXECUTION_HINTS disables the hint block", () => {
+  for (const value of ["0", "false", "off", "no", " FALSE "]) {
+    const prompt = composeExecutionPrompt("implementer", "Do it.", ROLE, {
+      env: { [EXECUTION_HINTS_ENV]: value },
+    });
+    assert.equal(prompt, `${ROLE}\n\nDo it.`);
+    assert.equal(executionHintsEnabled({ [EXECUTION_HINTS_ENV]: value }), false);
+  }
+  for (const value of ["1", "true", "on", ""]) {
+    assert.equal(executionHintsEnabled({ [EXECUTION_HINTS_ENV]: value }), true);
+  }
+});
+
+test("resumed prompts keep the hint block without repeating the role preamble", () => {
+  const prompt = composeExecutionPrompt("reviewer", "Re-check.", "[Role: X]", {
+    resume: true,
+    env: {},
+  });
+  assert.ok(prompt.startsWith("[Execution Efficiency]"));
+  assert.doesNotMatch(prompt, /\[Role:/);
+  assert.match(prompt, /Re-check\.$/);
+});
+
+test("a hint block never becomes the user-visible task title", () => {
+  const full = composeExecutionPrompt("implementer", "Implement the parser.", ROLE, {
+    env: {},
+  });
+  assert.equal(conciseTitleFromPrompt(full), "Implement the parser.");
+
+  const resumed = composeExecutionPrompt("explorer", "Map the parser.", "", {
+    resume: true,
+    env: {},
+  });
+  assert.equal(conciseTitleFromPrompt(resumed), "Map the parser.");
+});
+
+test("dispatch writes the role hint prefix and resolves the explorer effort", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-dispatch-hints-"));
+  const project = path.join(base, "project");
+  fs.mkdirSync(project, { recursive: true });
+  try {
+    let capturedPrompt = "";
+    let capturedExtras: CliBuildExtras | undefined;
+    const manager = new JobManager(path.join(base, "state"), {
+      env: {
+        GEMINIRON_DSH_REASONING_EFFORT: "high",
+        GEMINIRON_DSH_EXPLORER_REASONING_EFFORT: "low",
+      },
+      buildCliCommand: (_executor, prompt, _cwd, _mode, _last, _model, _session, _git, _wt, _env, extras) => {
+        capturedPrompt = prompt;
+        capturedExtras = extras;
+        return [[process.execPath, "-e", "process.exit(0)"], null];
+      },
+    });
+    const job = manager.dispatchTask({
+      executor: "dsh",
+      prompt: "Implement the parser.",
+      cwd: project,
+      role: "explorer",
+    });
+    assert.equal(capturedExtras?.role, "explorer");
+    assert.equal(capturedExtras?.reasoningEffort, "low");
+    assert.match(capturedPrompt, /4-8 parallel file reads/);
+    assert.match(capturedPrompt, /Implement the parser\.$/);
+    const promptFile = path.join(String(job.log_dir), "prompt.txt");
+    assert.equal(fs.readFileSync(promptFile, "utf8"), capturedPrompt);
+    await manager.waitOrPoll([job.job_id], 5);
+  } finally {
+    fs.rmSync(base, { recursive: true, force: true });
+  }
+});
+

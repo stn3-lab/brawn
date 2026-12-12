@@ -429,6 +429,10 @@ export interface CockpitSettingsWire {
   interjected_wake_mode: "auto_after_grace" | "manual";
   /** Quiet grace window in seconds (clamped to 0..300). */
   interjected_wake_grace_sec: number;
+  /** `dsh` reasoning effort (default `inherit` = no override). */
+  dsh_reasoning_effort?: "inherit" | "low" | "high" | "max";
+  /** `dsh` explorer effort; `inherit` falls back to `dsh_reasoning_effort`. */
+  dsh_explorer_reasoning_effort?: "inherit" | "low" | "high" | "max";
   env_overrides?: Record<string, any>;
   /** Unknown persisted keys are preserved by the backend. */
   [key: string]: any;

@@ -409,6 +409,8 @@ function emptyState(): CockpitState {
       theme: "auto",
       developerToolsEnabled: false,
       sidebarTitleStatus: true,
+      dshReasoningEffort: "inherit",
+      dshExplorerReasoningEffort: "inherit",
       envOverrides: {},
     },
     executors: [],

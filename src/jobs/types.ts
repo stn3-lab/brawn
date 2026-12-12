@@ -79,6 +79,15 @@ export const ROLE_PREAMBLES: Record<string, string> = {
 };
 
 /**
+ * Optional execution context forwarded to the default CLI builder. Custom
+ * builders may ignore it; only `dsh` consumes `reasoningEffort`.
+ */
+export interface CliBuildExtras {
+  role?: string;
+  reasoningEffort?: string;
+}
+
+/**
  * Signature of the injected CLI builder.
  *
  * Structurally identical to the public `typeof buildCliCommand` signature so
@@ -95,6 +104,7 @@ export type CliCommandBuilder = (
   isGit?: boolean,
   worktreePath?: string | null,
   env?: Record<string, string | undefined>,
+  extras?: CliBuildExtras,
 ) => [string[], string | null];
 
 export interface JobManagerOptions {

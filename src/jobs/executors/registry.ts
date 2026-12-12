@@ -1,6 +1,7 @@
 // Executor registry: the single lookup point for per-executor adapters.
 
 import { VALID_EXECUTORS } from "../types";
+import type { CliBuildExtras } from "../types";
 import { claudeAdapter } from "./claude";
 import { codexAdapter } from "./codex";
 import { dshAdapter } from "./dsh";
@@ -46,6 +47,7 @@ export function buildCliCommand(
   isGit = true,
   worktreePath?: string | null,
   env: Record<string, string | undefined> = process.env,
+  extras?: CliBuildExtras,
 ): [string[], string | null] {
   const adapter = getExecutorAdapter(executor);
   if (adapter === null) {
@@ -60,6 +62,8 @@ export function buildCliCommand(
     isGit,
     worktreePath,
     env,
+    role: extras?.role,
+    reasoningEffort: extras?.reasoningEffort,
   };
   if (resumeSessionId) {
     return adapter.buildResumeCommand(options, resumeSessionId);

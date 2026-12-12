@@ -137,6 +137,34 @@ test("WebSocket stream delivers scoped live task events", async () => {
   }
 });
 
+test("HTTP settings exposes and validates dsh reasoning efforts", async () => {
+  const saved = await fetch(`${base}/api/settings`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      settings: {
+        dsh_reasoning_effort: "low",
+        dsh_explorer_reasoning_effort: "max",
+      },
+    }),
+  });
+  assert.equal(saved.status, 200);
+  const payload = (await saved.json()) as {
+    ok: boolean;
+    settings: Record<string, unknown>;
+  };
+  assert.equal(payload.ok, true);
+  assert.equal(payload.settings.dsh_reasoning_effort, "low");
+  assert.equal(payload.settings.dsh_explorer_reasoning_effort, "max");
+
+  const rejected = await fetch(`${base}/api/settings`, {
+    method: "POST",
+    headers: authHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ settings: { dsh_reasoning_effort: "ultra" } }),
+  });
+  assert.equal(rejected.status, 400);
+});
+
 test("HTTP contract covers settings reset, tasks, telemetry, and pending actions", async () => {
   const reset = await fetch(`${base}/api/settings`, {
     method: "POST",

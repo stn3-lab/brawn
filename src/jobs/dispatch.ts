@@ -40,7 +40,8 @@ import {
   type ResumeTaskOptions,
   type WorkspaceBaseline,
 } from "./types";
-import { EXECUTOR_NAMES, defaultExecutorPinnedByEnv } from "../shared/settings";
+import { EXECUTOR_NAMES, defaultExecutorPinnedByEnv, resolveDshReasoningEffort } from "../shared/settings";
+import { composeExecutionPrompt } from "./execution_hints";
 import {
   expandUser,
   inferMode,
@@ -288,7 +289,10 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
       agyDataDir: host.appDataDir,
       now: () => host.clock(),
     });
-  const fullPrompt = resumeSessionId ? prompt : `${ROLE_PREAMBLES[role]}\n\n${prompt}`;
+  const fullPrompt = composeExecutionPrompt(role, prompt, ROLE_PREAMBLES[role], {
+    resume: Boolean(resumeSessionId),
+    env: host.env,
+  });
 
   const stdoutPath = path.join(jobDir, "stdout.log");
   const stderrPath = path.join(jobDir, "stderr.log");
@@ -311,6 +315,10 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     isGit,
     worktreeInfo ? String(worktreeInfo.worktree_root) : null,
     host.env,
+    {
+      role,
+      reasoningEffort: resolveDshReasoningEffort(host.getSettings(), role),
+    },
   );
 
   // Capture the pre-task workspace exactly once. A resume inherits the chain

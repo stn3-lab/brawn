@@ -704,7 +704,16 @@ async function handleSettings(ctx: RouteContext): Promise<void> {
     resetUnifiedSettings(deps.manager.stateDir, options);
   } else {
     const patch = inputRecord(body.settings ?? body.patch ?? body);
-    deps.manager.updateSettings(patch);
+    try {
+      deps.manager.updateSettings(patch);
+    } catch (error) {
+      // A rejected value is user input, not a server fault: surface the
+      // validator's message as a 400 so the Settings drawer can show it.
+      throw new HttpError(
+        400,
+        error instanceof Error ? error.message : "invalid settings",
+      );
+    }
   }
   const settings = deps.manager.getSettings();
   publish(deps, "settings", settings);

@@ -177,13 +177,13 @@ export function failureCodeFor(
 
 export function conciseTitleFromPrompt(prompt: string): string {
   let text = prompt.replace(/^\s+/, "");
-  if (text.startsWith("[Role:")) {
+  if (text.startsWith("[Role:") || text.startsWith("[Execution")) {
     const parts = text.split("\n\n");
     text = parts.length > 1 ? parts.slice(1).join("\n\n") : "";
   }
   for (const rawLine of text.split(/\r?\n/)) {
     let line = rawLine.trim();
-    if (!line || line.startsWith("[Role:")) {
+    if (!line || line.startsWith("[Role:") || line.startsWith("[Execution")) {
       continue;
     }
     line = line

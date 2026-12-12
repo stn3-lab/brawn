@@ -9,6 +9,15 @@ import { arr, bool, clamp, clampContextThresholds, firstText, normalizeGranulari
 import type { Json } from "./schemas";
 import type { CockpitBrain, CockpitBrainHealthSummary, CockpitBrainState, CockpitContext, CockpitEnvOverrides, CockpitExecutorStatus, CockpitLifecycle, CockpitUiSettings } from "./types";
 
+type DshEffort = "inherit" | "low" | "high" | "max";
+
+function normalizeDshEffort(value: unknown): DshEffort | null {
+  const text = str(value).toLowerCase();
+  return text === "inherit" || text === "low" || text === "high" || text === "max"
+    ? text
+    : null;
+}
+
 export function readEnvOverrides(source: Json, settings: Json): CockpitEnvOverrides {
   const raw = rec(pick(settings, "env_overrides", "envOverrides"));
   const fallback = rec(pick(source, "env_overrides", "envOverrides"));
@@ -26,12 +35,22 @@ export function readEnvOverrides(source: Json, settings: Json): CockpitEnvOverri
   const sidebar = firstText(
     pick(value, "sidebar_title_status", "sidebarTitleStatus"),
   );
+  const dshEffort = firstText(
+    pick(value, "dsh_reasoning_effort", "dshReasoningEffort"),
+  );
+  const dshExplorerEffort = firstText(
+    pick(value, "dsh_explorer_reasoning_effort", "dshExplorerReasoningEffort"),
+  );
   return {
     ...(granularity ? { delegationGranularity: granularity } : {}),
     ...(executor ? { defaultExecutor: executor } : {}),
     ...(strictDelegate ? { strictDelegate } : {}),
     ...(pollGuard ? { pollGuardEnabled: pollGuard } : {}),
     ...(sidebar ? { sidebarTitleStatus: sidebar } : {}),
+    ...(dshEffort ? { dshReasoningEffort: dshEffort } : {}),
+    ...(dshExplorerEffort
+      ? { dshExplorerReasoningEffort: dshExplorerEffort }
+      : {}),
   };
 }
 
@@ -91,6 +110,18 @@ export function normalizeSettings(source: Json, context: CockpitContext): Cockpi
         300,
       ),
     ),
+    dshReasoningEffort:
+      normalizeDshEffort(
+        pick(raw, "dsh_reasoning_effort", "dshReasoningEffort"),
+      ) ?? "inherit",
+    dshExplorerReasoningEffort:
+      normalizeDshEffort(
+        pick(
+          raw,
+          "dsh_explorer_reasoning_effort",
+          "dshExplorerReasoningEffort",
+        ),
+      ) ?? "inherit",
     envOverrides: readEnvOverrides(source, raw),
   };
 }
@@ -141,6 +172,14 @@ export function normalizeSettingsPatch(value: unknown): Partial<CockpitUiSetting
   }
   const theme = str(pick(raw, "theme"));
   if (theme === "auto" || theme === "light" || theme === "dark") out.theme = theme;
+  const dshEffort = normalizeDshEffort(
+    pick(raw, "dsh_reasoning_effort", "dshReasoningEffort"),
+  );
+  if (dshEffort) out.dshReasoningEffort = dshEffort;
+  const dshExplorerEffort = normalizeDshEffort(
+    pick(raw, "dsh_explorer_reasoning_effort", "dshExplorerReasoningEffort"),
+  );
+  if (dshExplorerEffort) out.dshExplorerReasoningEffort = dshExplorerEffort;
   return out;
 }
 

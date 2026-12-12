@@ -29,6 +29,7 @@ export const SETTINGS_SECTION_KEYS = [
   "ttl",
   "interjected",
   "agents",
+  "dsh",
   "environment",
   "language",
   "sidebar",
@@ -215,8 +216,47 @@ export function renderInterjectedSection(settings: CockpitUiSettings): string {
   );
 }
 
-export function renderAgentsSection(state: CockpitState): string {
-  const executorLockedBy = state.settings.envOverrides?.defaultExecutor;
+export function renderDshEffortSection(settings: CockpitUiSettings): string {
+  const levels: Array<{
+    value: "inherit" | "low" | "high" | "max";
+    key: string;
+  }> = [
+    { value: "inherit", key: "settings.dsh.inherit" },
+    { value: "low", key: "settings.dsh.low" },
+    { value: "high", key: "settings.dsh.high" },
+    { value: "max", key: "settings.dsh.max" },
+  ];
+  const row = (
+    kind: "dsh" | "explorer",
+    labelKey: string,
+    selected: string,
+    lockedBy: string | undefined,
+  ): string => {
+    const buttons = levels
+      .map(
+        (level) =>
+          `<button class="gi-seg-btn${selected === level.value ? " is-active" : ""}" type="button" role="radio" aria-checked="${selected === level.value}" data-effort="${kind}" data-effort-value="${level.value}"${lockedBy ? " disabled" : ""}>${escapeHtml(t(level.key))}</button>`,
+      )
+      .join("");
+    return `<div class="gi-settings-line gi-settings-effort" data-effort-row="${kind}">
+      <span>${escapeHtml(t(labelKey))}</span>
+      <div class="gi-seg-control" role="radiogroup" aria-label="${escapeHtml(t(labelKey))}">${buttons}</div>
+    </div>`;
+  };
+  const baseLocked = settings.envOverrides?.dshReasoningEffort;
+  const explorerLocked = settings.envOverrides?.dshExplorerReasoningEffort;
+  const lockHint = baseLocked ?? explorerLocked;
+  return sectionHeading(
+    t("settings.dsh.title"),
+    `<div class="gi-settings-efforts">
+      ${row("dsh", "settings.dsh.base", settings.dshReasoningEffort ?? "inherit", baseLocked)}
+      ${row("explorer", "settings.dsh.explorer", settings.dshExplorerReasoningEffort ?? "inherit", explorerLocked)}
+    </div>
+    <p class="gi-settings-hint">${escapeHtml(lockHint ? t("settings.env.locked", { env: lockHint }) : t("settings.dsh.hint"))}</p>`,
+  );
+}
+
+export function renderAgentsSection(state: CockpitState): string {  const executorLockedBy = state.settings.envOverrides?.defaultExecutor;
   const executors = state.executors.length > 0
     ? state.executors
     : (["dsh", "claude", "codex"] as const).map((name) => ({
@@ -431,6 +471,8 @@ export function renderSettingsMarkup(
     sidebarTitleStatus: true,
     interjectedWakeMode: "auto_after_grace",
     interjectedWakeGraceSec: 15,
+    dshReasoningEffort: "inherit",
+    dshExplorerReasoningEffort: "inherit",
     envOverrides: {},
   };
   const settings = state?.settings ?? fallbackSettings;
@@ -462,6 +504,7 @@ export function renderSettingsMarkup(
       ${renderTtlSection(settings)}
       ${renderInterjectedSection(settings)}
       ${renderAgentsSection(safeState)}
+      ${renderDshEffortSection(settings)}
       ${renderEnvironmentSection(safeState, environment)}
       ${renderLanguageSection(settings)}
       ${renderSidebarTitleSection(settings)}
@@ -491,6 +534,8 @@ export const SETTINGS_PATCH_TO_FIELD: Record<string, keyof CockpitUiSettings> = 
   sidebar_title_status: "sidebarTitleStatus",
   interjected_wake_mode: "interjectedWakeMode",
   interjected_wake_grace_sec: "interjectedWakeGraceSec",
+  dsh_reasoning_effort: "dshReasoningEffort",
+  dsh_explorer_reasoning_effort: "dshExplorerReasoningEffort",
 };
 
 export type OptimisticSettings = ReadonlyMap<
@@ -1067,6 +1112,30 @@ export class SettingsView {
       // The persist path applies the language only after the backend accepts
       // it, stores it on success, and rolls it back on failure.
       await this.persist({ language: value });
+      return;
+    }
+    const effort = ownControl(hostRoot, target, "button[data-effort]");
+    if (effort?.dataset.effort && effort.dataset.effortValue) {
+      const kind = effort.dataset.effort;
+      const value = effort.dataset.effortValue;
+      if (
+        (kind === "dsh" && this.state?.settings.envOverrides?.dshReasoningEffort) ||
+        (kind === "explorer" &&
+          this.state?.settings.envOverrides?.dshExplorerReasoningEffort)
+      ) {
+        return;
+      }
+      for (const button of this.host.querySelectorAll<HTMLElement>(
+        `button[data-effort="${kind}"]`,
+      )) {
+        button.classList.toggle("is-active", button === effort);
+        button.setAttribute("aria-checked", String(button === effort));
+      }
+      await this.persist(
+        kind === "explorer"
+          ? { dsh_explorer_reasoning_effort: value }
+          : { dsh_reasoning_effort: value },
+      );
       return;
     }
     const executor = ownControl<HTMLButtonElement>(

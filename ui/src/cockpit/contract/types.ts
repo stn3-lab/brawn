@@ -350,6 +350,10 @@ export interface CockpitEnvOverrides {
   pollGuardEnabled?: string;
   /** Env var name that currently locks the sidebar-title-status control. */
   sidebarTitleStatus?: string;
+  /** Env var name that currently locks the default `dsh` effort control. */
+  dshReasoningEffort?: string;
+  /** Env var name that currently locks the explorer `dsh` effort control. */
+  dshExplorerReasoningEffort?: string;
 }
 
 export interface CockpitUiSettings {
@@ -373,6 +377,10 @@ export interface CockpitUiSettings {
   interjectedWakeMode?: "auto_after_grace" | "manual";
   /** Quiet grace window in seconds (0..300). */
   interjectedWakeGraceSec?: number;
+  /** `dsh` reasoning effort; `inherit` keeps the model default. */
+  dshReasoningEffort: "inherit" | "low" | "high" | "max";
+  /** `dsh` explorer effort; `inherit` falls back to the default effort. */
+  dshExplorerReasoningEffort: "inherit" | "low" | "high" | "max";
   /** Explicit read-only env overrides, so settings controls can lock visibly. */
   envOverrides: CockpitEnvOverrides;
 }

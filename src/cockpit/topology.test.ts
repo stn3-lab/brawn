@@ -209,6 +209,8 @@ test("cockpit nodes expose effective_cwd and context exposes project/settings fi
       "default_executor",
       "delegation_granularity",
       "developer_tools_enabled",
+      "dsh_explorer_reasoning_effort",
+      "dsh_reasoning_effort",
       "env_overrides",
       "interjected_wake_grace_sec",
       "interjected_wake_mode",

@@ -37,6 +37,9 @@ export const DEFAULT_SETTINGS: MonitorSettingsV2 = {
   interjected_wake_grace_sec: DEFAULT_UNIFIED_SETTINGS.interjected_wake_grace_sec,
   retention_max_jobs: DEFAULT_UNIFIED_SETTINGS.retention_max_jobs,
   retention_max_days: DEFAULT_UNIFIED_SETTINGS.retention_max_days,
+  dsh_reasoning_effort: DEFAULT_UNIFIED_SETTINGS.dsh_reasoning_effort,
+  dsh_explorer_reasoning_effort:
+    DEFAULT_UNIFIED_SETTINGS.dsh_explorer_reasoning_effort,
 };
 
 export type Dict = Record<string, any>;

@@ -449,8 +449,10 @@ test("settings exposes every section and switches zh/en live", async () => {
   setLanguage("zh");
   const zh = renderSettingsMarkup(state);
   for (const key of SETTINGS_SECTION_KEYS) assert.ok(key.length > 0);
-  assert.equal((zh.match(/class="gi-settings-section"/g) ?? []).length, 11);
+  assert.equal((zh.match(/class="gi-settings-section"/g) ?? []).length, 12);
   assert.match(zh, /外观/);
+  assert.match(zh, /DSH 推理强度/);
+  assert.match(zh, /data-effort="dsh"/);
   assert.match(zh, /调度粒度/);
   assert.match(zh, /Hook 安全护栏/);
   assert.match(zh, /data-setting="strict-delegate"/);
@@ -492,6 +494,8 @@ test("settings exposes every section and switches zh/en live", async () => {
   assert.equal(t("settings.title"), "Settings");
   const en = renderSettingsMarkup(state);
   assert.match(en, /Appearance/);
+  assert.match(en, /DSH Reasoning Effort/);
+  assert.match(en, /data-effort="explorer"/);
   assert.match(en, /Delegation granularity/);
   assert.match(en, /Context alerts/);
   assert.match(en, /Cache TTL alert \(Est\.\)/);
@@ -1592,6 +1596,8 @@ test("settings guard blocks stale poll rollbacks during save and the hold window
     theme: "auto",
     developerToolsEnabled: false,
     sidebarTitleStatus: true,
+    dshReasoningEffort: "inherit",
+    dshExplorerReasoningEffort: "inherit",
     envOverrides: {},
   };
   const now = Date.now();

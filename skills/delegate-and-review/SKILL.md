@@ -92,7 +92,9 @@ Every dispatch must include:
 
 Also:
 
-- Use `use_worktree: true` for concurrent writes in the same Git repo.
+- Use `use_worktree: true` for concurrent writes in the same Git repo. For large multi-subsystem
+  features with disjoint file sets, prefer 2–3 parallel isolated-worktree workers over one long job:
+  it amortizes the fixed per-round TTFT latency.
 - Set `timeout_sec=14400` (4 hours) by default, up to `86400` (24 hours) for long builds. Leave
   `idle_timeout_sec` at its `1080` default: the two-tier heartbeat shows an amber warning after 3–5
   silent minutes and wakes or terminates after 15–20.
@@ -142,7 +144,8 @@ Also:
    (`dsh` ↔ `codex`/`claude`):
    - `dispatch_task(conversation_id="<your id from <user_information>>", executor="codex", role="reviewer", cwd="<effective_cwd>", prompt="Review uncommitted changes for bugs, edge cases, and missing tests.", task_title="<用户语言标题>", batch_id="<feature>", phase="review", depends_on=["<implementation task_id>"], assignment_reason="Independent cross-engine review")`
    - A `dsh` implementer is best reviewed by `claude` or `codex`; a `claude`/`codex` implementer can be
-     reviewed by `dsh`. The implementation task's `verification.review` then tracks the reviewer
+     reviewed by `dsh`. Give `claude` reviewers `max_turns=60–80` so a review never trips mid-read. The
+     implementation task's `verification.review` then tracks the reviewer
      (`pending` → `approved` / `changes_requested`) and `cross_reviewed` flags a different-engine review.
 5. Keep review findings and decisions product-level; only include technical detail if the user asks.
 

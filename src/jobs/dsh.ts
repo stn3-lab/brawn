@@ -18,6 +18,7 @@ import {
   applyPrivateFileMode,
   safeRealpath,
 } from "../shared/utils";
+import { normalizeDshReasoningEffort } from "../shared/settings";
 
 type Dict = Record<string, any>;
 
@@ -160,18 +161,50 @@ export function buildDshModelPatch(model: string): string | null {
   return `${lines.join("\n")}\n`;
 }
 
+interface DshAgentPatchOptions {
+  model?: string | null;
+  /** `dsh` 0.2.2-rc.5 exposes `reasoningEffort` on `agent-default-model`. */
+  reasoningEffort?: string | null;
+}
+
+/**
+ * Build the per-job `agent-default-model` overlay.
+ *
+ * `inherit` (or an unknown value) emits no effort key, so the profile/model
+ * default is untouched. Returns null when there is nothing to override.
+ */
+export function buildDshAgentPatch(options: DshAgentPatchOptions): string | null {
+  const model = options.model && options.model.trim() ? options.model : null;
+  const parsed = model ? parseDshModel(model) : null;
+  const effort = normalizeDshReasoningEffort(options.reasoningEffort);
+  const effortLevel =
+    effort && effort !== "inherit" ? effort : null;
+  if (!parsed && !effortLevel) {
+    return null;
+  }
+  const lines = ["- id: agent-default-model", "  config:"];
+  if (parsed?.provider) {
+    lines.push(`    provider: ${yamlDoubleQuote(parsed.provider)}`);
+  }
+  if (parsed) {
+    lines.push(`    model: ${yamlDoubleQuote(parsed.model)}`);
+  }
+  if (effortLevel) {
+    lines.push(`    reasoningEffort: ${yamlDoubleQuote(effortLevel)}`);
+  }
+  return `${lines.join("\n")}\n`;
+}
+
 /**
  * Write `<jobDir>/dsh-model-patch.yml` (or the requested path).
- * Returns null when no model was supplied so callers can omit `--patch`.
+ * Returns null when there is no model or effort override to apply.
  */
 export function writeDshModelPatch(
   outputPath: string,
   model?: string | null,
+  reasoningEffort?: string | null,
 ): string | null {
-  if (!model || !model.trim()) {
-    return null;
-  }
-  const patch = buildDshModelPatch(model);
+  const patch = buildDshAgentPatch({ model, reasoningEffort });
   if (patch === null) {
     return null;
   }

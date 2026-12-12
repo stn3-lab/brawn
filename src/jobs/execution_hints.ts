@@ -1,0 +1,81 @@
+// Compact, role-aware execution hints prepended to executor prompts.
+//
+// The telemetry profile shows most wall time is fixed per-round model latency,
+// so the cheapest win is fewer, fatter rounds. The prefix is stable per role so
+// provider prompt caching stays effective, and it can be disabled with
+// `GEMINIRON_EXECUTION_HINTS=0` (also `false` / `off` / `no`).
+
+const DISABLED_VALUES = new Set(["0", "false", "off", "no"]);
+
+export const EXECUTION_HINTS_ENV = "GEMINIRON_EXECUTION_HINTS";
+
+/** Execution hints are enabled unless the value explicitly disables them. */
+export function executionHintsEnabled(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  const raw = env[EXECUTION_HINTS_ENV];
+  if (typeof raw !== "string") {
+    return true;
+  }
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) {
+    return true;
+  }
+  return !DISABLED_VALUES.has(normalized);
+}
+
+const BATCH_NOTE =
+  "- Batch 3-6 independent read/search/edit tool calls in one turn instead of one call per turn.\n" +
+  "- Read the full relevant line range in one read instead of repeated micro-reads.";
+
+const EDITOR_NOTE =
+  `${BATCH_NOTE}\n` +
+  "- While iterating, run only targeted tests for the files you changed.\n" +
+  "- Run the full verification gate (typecheck, build, dead-code, full test suite) once at the end " +
+  "as a single chained command.";
+
+const READER_NOTE =
+  "- Batch 4-8 parallel file reads per turn and avoid redundant re-reads.\n" +
+  "- Emit the final verdict or report concisely.";
+
+/** Stable per-role hint block (~90-130 tokens) used as part of the prefix. */
+export function executionEfficiencyPreamble(role: string): string {
+  const specific =
+    role === "implementer" || role === "tester"
+      ? EDITOR_NOTE
+      : role === "reviewer" || role === "explorer"
+        ? READER_NOTE
+        : BATCH_NOTE;
+  return `[Execution Efficiency]\n${specific}`;
+}
+
+interface ComposePromptOptions {
+  /** Resumed sessions already carry the role context; hints still apply. */
+  resume?: boolean;
+  env?: Record<string, string | undefined>;
+}
+
+/**
+ * Compose the prompt sent to an executor.
+ *
+ * Fresh jobs carry the role preamble plus the efficiency block; resumed jobs
+ * carry only the efficiency block (the session already knows its role).
+ */
+export function composeExecutionPrompt(
+  role: string,
+  prompt: string,
+  rolePreamble: string,
+  options: ComposePromptOptions = {},
+): string {
+  const hints = executionHintsEnabled(options.env) ? executionEfficiencyPreamble(role) : "";
+  const prefix =
+    options.resume || !rolePreamble
+      ? hints
+      : hints
+        ? `${rolePreamble}\n${hints}`
+        : rolePreamble;
+  if (!prefix) {
+    return prompt;
+  }
+  return `${prefix}\n\n${prompt}`;
+}

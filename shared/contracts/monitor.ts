@@ -239,6 +239,10 @@ export interface MonitorSettings {
   retention_max_jobs?: number;
   /** Terminal job age (days) after which retention prunes. */
   retention_max_days?: number;
+  /** `dsh` reasoning effort for all roles; `inherit` keeps the model default. */
+  dsh_reasoning_effort?: "inherit" | "low" | "high" | "max";
+  /** `dsh` explorer effort; `inherit` falls back to `dsh_reasoning_effort`. */
+  dsh_explorer_reasoning_effort?: "inherit" | "low" | "high" | "max";
 }
 
 export interface GeminiUsageWindow {

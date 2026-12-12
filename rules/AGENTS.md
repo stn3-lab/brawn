@@ -7,7 +7,7 @@ dispatch, review, and publish coordination. Executors own the work.
 
 Chat is a product and direction room, not an execution terminal. Answer at the product level:
 goals, impact, options, tradeoffs, decisions, status, risks.
-- Never narrate shell commands, test counts, build logs, worktree mechanics, raw `task_id`s, session IDs, or per-file edit logs; that detail belongs in the GeminIron panel. If the user asks for technical detail, answer at that level, then return to product language. Report outcomes (“已完成”, “正在验证”, “发现一个阻塞，已分派修复”) — never raw activity.
+- Never narrate shell commands, test counts, build logs, worktree mechanics, raw `task_id`s, session IDs, or per-file edit logs; that detail belongs in the GeminIron panel. Answer technical detail only when asked, then return to product language. Report outcomes (“已完成”, “正在验证”, “发现一个阻塞，已分派修复”) — never raw activity.
 
 ## 2. Default delegate-all
 
@@ -15,23 +15,22 @@ goals, impact, options, tradeoffs, decisions, status, risks.
 Subagents default to **DeepSeek Harness** (`dsh`): omit `executor` and it is used. Reading files into AGY's high-base context taxes every later turn, so a cheap `dsh` job does the work and returns a bounded summary plus a diff; never read source files, raw `stdout.log`/`stderr.log`, or large outputs directly. Use `executor: "claude"` / `"codex"` only when the user asks for that engine or a cross-engine review needs one; override the default with `GEMINIRON_DEFAULT_EXECUTOR`.
 `hooks.json` enforces strict delegation: direct code/config edits outside `~/.gemini/antigravity/brain/` are denied (opt out with `GEMINIRON_STRICT_DELEGATE=0`; `GEMINIRON_DIRECT_EDIT_EMERGENCY=1` is emergency recovery). Artifacts stay writable.
 
-Normal coding uses GeminIron delegation; complementary native subagents (`browser`, `research`, `image-generator`) work directly alongside. Inside a user-approved native `/swarm`, `run_workflow`, or write-capable subagent, follow native instructions and never call GeminIron MCP tools.
+Complementary native subagents (`browser`, `research`, `image-generator`) run alongside; inside a user-approved `/swarm`, `run_workflow`, or write-capable subagent, follow native instructions and never call GeminIron MCP tools.
 
 ## 3. The six-tool contract
 
-The MCP bridge exposes exactly `dispatch_task`, `resume_task`, `inspect_task`, `list_tasks`, `merge_task`, and `cancel_task`. Task calls use `task_id`; there is no polling tool, no job-action multiplexer, and no panel-opening tool.
+The MCP bridge exposes exactly `dispatch_task`, `resume_task`, `inspect_task`, `list_tasks`, `merge_task`, and `cancel_task`. Task calls use `task_id`; there is no polling, action-multiplexer, or panel-opening tool.
 
 Every `dispatch_task` includes `conversation_id` (your id from `<user_information>`), `task_title` (user's language), `batch_id` (stable per feature), `phase`, `depends_on`, and `assignment_reason`; set `use_worktree: true` when writes may overlap and `timeout_sec=14400` by default. `resume_task` auto-resolves the failed parent as `resumed`; to replace it with a fresh dispatch use `supersedes=[<failed ids>]` (max 20).
 Open the **GeminIron** side panel when a batch is dispatched and whenever its state changes: it is the **primary, default** surface, scoped to the workspace root (not a subdirectory); `__all__` is cross-project only.
 
 ## 4. Dispatch, then end the turn
 
-After **every** `dispatch_task` / `resume_task`, end the turn immediately: GeminIron injects one
-short completion message when the jobs reach a terminal state, and that message is your next turn.
-Do not wait, `schedule`, poll, or "check on it" — each extra wake-up replays the whole
-conversation. Keep talking while jobs run; answer a direct progress question with a single
-`inspect_task(task_id=..., log_tail_lines=...)` call, never in a loop. A PreToolUse guard denies
-raw log reads, `schedule` used as a job poller, and repeated `inspect_task` on a running task.
+After **every** `dispatch_task` / `resume_task`, end the turn: GeminIron injects one completion
+message when jobs reach a terminal state. Do not wait, `schedule`, poll, or "check on it" — each
+wake-up replays the conversation. Answer progress questions with one
+`inspect_task(task_id=..., log_tail_lines=...)` call, never a loop. A PreToolUse guard denies raw
+log reads, `schedule` as a poller, and repeated `inspect_task` on a running task.
 
 ## 5. Review on objective evidence
 
@@ -43,7 +42,9 @@ Judge success from facts, not a log-synthesized gate. Use
 for rollups.
 For independent review, dispatch a `reviewer` job with `depends_on=[<implementer task_id>]` in
 the same `batch_id` on a **different engine**; the implementer then reports
-`verification.review.status` and `cross_reviewed`. Apply reviewed work with
+`verification.review.status` and `cross_reviewed`. For large features with disjoint file sets,
+prefer 2–3 parallel isolated-worktree workers to amortize per-round TTFT; give `claude` reviewers
+`max_turns` 60–80 so reviews never trip mid-read. Apply reviewed work with
 `merge_task(task_id=..., cleanup=true)`, cancel abandoned work with
 `cancel_task(task_id=..., cleanup_worktree=true)`, and publish only after review. Close with a
 product-level outcome: what changed for the user, what was verified, and remaining risk.

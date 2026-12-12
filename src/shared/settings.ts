@@ -41,6 +41,13 @@ export const INTERJECTED_WAKE_MODES = ["auto_after_grace", "manual"] as const;
 export type InterjectedWakeMode = (typeof INTERJECTED_WAKE_MODES)[number];
 
 /**
+ * `dsh` reasoning effort. `inherit` means "do not emit an override", so the
+ * profile/model's own default stays in force (zero silent quality change).
+ */
+export const DSH_REASONING_EFFORTS = ["inherit", "low", "high", "max"] as const;
+export type DshReasoningEffort = (typeof DSH_REASONING_EFFORTS)[number];
+
+/**
  * Names the environment variable that currently wins for a control. The UI
  * disables that control (and explains why) instead of accepting a click that
  * the next read would immediately revert.
@@ -51,6 +58,8 @@ export interface SettingsEnvOverrides {
   strict_delegate?: "GEMINIRON_STRICT_DELEGATE";
   poll_guard_enabled?: "GEMINIRON_POLL_GUARD_DISABLE";
   sidebar_title_status?: "GEMINIRON_SIDEBAR_TITLE_STATUS";
+  dsh_reasoning_effort?: "GEMINIRON_DSH_REASONING_EFFORT";
+  dsh_explorer_reasoning_effort?: "GEMINIRON_DSH_EXPLORER_REASONING_EFFORT";
 }
 
 export interface UnifiedSettings {
@@ -76,6 +85,10 @@ export interface UnifiedSettings {
   retention_max_jobs: number;
   /** Terminal jobs older than this many days are pruned. */
   retention_max_days: number;
+  /** `dsh` reasoning effort for all roles; `inherit` keeps the model default. */
+  dsh_reasoning_effort: DshReasoningEffort;
+  /** `dsh` explorer effort; `inherit` falls back to `dsh_reasoning_effort`. */
+  dsh_explorer_reasoning_effort: DshReasoningEffort;
   env_overrides: SettingsEnvOverrides;
 }
 
@@ -95,6 +108,8 @@ export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   interjected_wake_grace_sec: 15,
   retention_max_jobs: 120,
   retention_max_days: 14,
+  dsh_reasoning_effort: "inherit",
+  dsh_explorer_reasoning_effort: "inherit",
   env_overrides: {},
 };
 
@@ -117,6 +132,7 @@ const EXECUTOR_SET = new Set<string>(EXECUTOR_NAMES);
 const GRANULARITY_SET = new Set<string>(GRANULARITIES);
 const LANGUAGE_SET = new Set<string>(LANGUAGES);
 const INTERJECTED_WAKE_MODE_SET = new Set<string>(INTERJECTED_WAKE_MODES);
+const DSH_REASONING_EFFORT_SET = new Set<string>(DSH_REASONING_EFFORTS);
 
 /** Corrupt-file and malformed-env warnings are emitted once per signature. */
 const REPORTED_WARNINGS = new Set<string>();
@@ -226,6 +242,45 @@ export function normalizeLanguage(value: unknown): Language | null {
   }
   const normalized = value.trim().toLowerCase();
   return LANGUAGE_SET.has(normalized) ? (normalized as Language) : null;
+}
+
+/** Strictly validate a `dsh` effort value; unknown values return null. */
+export function normalizeDshReasoningEffort(
+  value: unknown,
+): DshReasoningEffort | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const normalized = value.trim().toLowerCase();
+  return DSH_REASONING_EFFORT_SET.has(normalized)
+    ? (normalized as DshReasoningEffort)
+    : null;
+}
+
+/**
+ * Resolve the effort a `dsh` job should use.
+ *
+ * Precedence is already applied by `readUnifiedSettings` (env > persisted >
+ * default). An explorer-specific non-`inherit` value wins for `explorer` and
+ * otherwise falls back to the general effort; `inherit` always means "emit no
+ * override".
+ */
+export function resolveDshReasoningEffort(
+  settings: Pick<
+    UnifiedSettings,
+    "dsh_reasoning_effort" | "dsh_explorer_reasoning_effort"
+  >,
+  role: string | null | undefined,
+): DshReasoningEffort {
+  const base =
+    normalizeDshReasoningEffort(settings.dsh_reasoning_effort) ?? "inherit";
+  if (role === "explorer") {
+    const explorer =
+      normalizeDshReasoningEffort(settings.dsh_explorer_reasoning_effort) ??
+      "inherit";
+    return explorer !== "inherit" ? explorer : base;
+  }
+  return base;
 }
 
 const TRUTHY_ENV = new Set(["1", "true", "yes", "on"]);
@@ -452,6 +507,16 @@ export function settingsEnvOverrides(
   if (normalizeBooleanSetting(env.GEMINIRON_SIDEBAR_TITLE_STATUS) !== null) {
     overrides.sidebar_title_status = "GEMINIRON_SIDEBAR_TITLE_STATUS";
   }
+  if (normalizeDshReasoningEffort(env.GEMINIRON_DSH_REASONING_EFFORT) !== null) {
+    overrides.dsh_reasoning_effort = "GEMINIRON_DSH_REASONING_EFFORT";
+  }
+  if (
+    normalizeDshReasoningEffort(env.GEMINIRON_DSH_EXPLORER_REASONING_EFFORT) !==
+    null
+  ) {
+    overrides.dsh_explorer_reasoning_effort =
+      "GEMINIRON_DSH_EXPLORER_REASONING_EFFORT";
+  }
   return overrides;
 }
 
@@ -490,6 +555,7 @@ export function readUnifiedSettings(
   options: SettingsReadOptions = {},
 ): UnifiedSettings {
   const config = readConfig(stateDir);
+  const env = options.env ?? process.env;
   const { warn, critical } = readThresholds(config);
 
   const ttlMinutesRaw = config.ttl_warning_minutes;
@@ -562,6 +628,14 @@ export function readUnifiedSettings(
     interjected_wake_grace_sec: interjectedGrace,
     retention_max_jobs: retentionMaxJobs,
     retention_max_days: retentionMaxDays,
+    dsh_reasoning_effort:
+      normalizeDshReasoningEffort(env.GEMINIRON_DSH_REASONING_EFFORT) ??
+      normalizeDshReasoningEffort(config.dsh_reasoning_effort) ??
+      DEFAULT_UNIFIED_SETTINGS.dsh_reasoning_effort,
+    dsh_explorer_reasoning_effort:
+      normalizeDshReasoningEffort(env.GEMINIRON_DSH_EXPLORER_REASONING_EFFORT) ??
+      normalizeDshReasoningEffort(config.dsh_explorer_reasoning_effort) ??
+      DEFAULT_UNIFIED_SETTINGS.dsh_explorer_reasoning_effort,
     env_overrides: settingsEnvOverrides(options.env ?? process.env),
   };
 }
@@ -582,6 +656,8 @@ export interface SettingsPatch {
   interjected_wake_grace_sec?: unknown;
   retention_max_jobs?: unknown;
   retention_max_days?: unknown;
+  dsh_reasoning_effort?: unknown;
+  dsh_explorer_reasoning_effort?: unknown;
 }
 
 const UNIFIED_KEYS = new Set([
@@ -600,6 +676,8 @@ const UNIFIED_KEYS = new Set([
   "interjected_wake_grace_sec",
   "retention_max_jobs",
   "retention_max_days",
+  "dsh_reasoning_effort",
+  "dsh_explorer_reasoning_effort",
 ]);
 
 const ENV_LOCKED_KEYS: Record<string, keyof SettingsEnvOverrides> = {
@@ -608,6 +686,8 @@ const ENV_LOCKED_KEYS: Record<string, keyof SettingsEnvOverrides> = {
   strict_delegate: "strict_delegate",
   poll_guard_enabled: "poll_guard_enabled",
   sidebar_title_status: "sidebar_title_status",
+  dsh_reasoning_effort: "dsh_reasoning_effort",
+  dsh_explorer_reasoning_effort: "dsh_explorer_reasoning_effort",
 };
 
 export function isUnifiedSettingsKey(key: string): boolean {
@@ -793,6 +873,29 @@ export function validateSettingsPatch(
       SETTINGS_LIMITS.retention_max_days[0],
       SETTINGS_LIMITS.retention_max_days[1],
     );
+  }
+  if ("dsh_reasoning_effort" in patch) {
+    const value = normalizeDshReasoningEffort(patch.dsh_reasoning_effort);
+    if (value === null) {
+      throw new Error(
+        `Invalid dsh reasoning effort '${String(patch.dsh_reasoning_effort)}'. ` +
+          `Expected one of ${JSON.stringify(DSH_REASONING_EFFORTS)}.`,
+      );
+    }
+    updated.dsh_reasoning_effort = value;
+  }
+  if ("dsh_explorer_reasoning_effort" in patch) {
+    const value = normalizeDshReasoningEffort(
+      patch.dsh_explorer_reasoning_effort,
+    );
+    if (value === null) {
+      throw new Error(
+        `Invalid dsh explorer reasoning effort '${String(
+          patch.dsh_explorer_reasoning_effort,
+        )}'. Expected one of ${JSON.stringify(DSH_REASONING_EFFORTS)}.`,
+      );
+    }
+    updated.dsh_explorer_reasoning_effort = value;
   }
   return updated;
 }
