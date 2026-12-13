@@ -37,6 +37,29 @@ test("defaults to standby (opt_in) until explicitly enabled per session or alway
     updateUnifiedSettings(stateDir, { session_activation_mode: "always_on" }, { env: {} });
     assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), true);
 
+    // First PreInvocation in always_on injects the High-Trust brief once, then stays silent.
+    const autoBrief = buildPreInvocationInjection({
+      conversationId: cid,
+      stateDir,
+      daemonMode: "sidecar",
+      env: {},
+    });
+    assert.ok(autoBrief !== null);
+    assert.equal(autoBrief.injectSteps.length, 1);
+    assert.equal(
+      autoBrief.injectSteps[0].systemMessage.systemMessage,
+      HIGH_TRUST_ORCHESTRATOR_BRIEF,
+    );
+    assert.equal(
+      buildPreInvocationInjection({
+        conversationId: cid,
+        stateDir,
+        daemonMode: "sidecar",
+        env: {},
+      }),
+      null,
+    );
+
     // Explicit per-session false overrides global always_on.
     setSessionOrchestrationMode(cid, stateDir, false);
     assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), false);

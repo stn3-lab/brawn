@@ -174,7 +174,12 @@ export function claimSessionOrchestrationBrief(
   const id = normalizeConversationId(conversationId);
   if (id === null) return null;
   const preflight = readSessionOrchestrationState(id, stateDir, env);
-  if (preflight.brief_pending === null) return null;
+  const autoAlwaysOnBrief =
+    preflight.brief_pending === null &&
+    preflight.active &&
+    preflight.explicit === null &&
+    preflight.brief_state !== "active";
+  if (preflight.brief_pending === null && !autoAlwaysOnBrief) return null;
 
   let claimed: "active" | "paused" | null = null;
   const persisted = updateConversationState(id, stateDir, (state) => {
@@ -183,12 +188,24 @@ export function claimSessionOrchestrationBrief(
       state.orchestration_brief_pending === "paused"
         ? state.orchestration_brief_pending
         : null;
-    if (pending === null) return null;
-    claimed = pending;
-    return {
-      orchestration_brief_pending: null,
-      orchestration_brief_state: pending,
-    };
+    if (pending !== null) {
+      claimed = pending;
+      return {
+        orchestration_brief_pending: null,
+        orchestration_brief_state: pending,
+      };
+    }
+    if (
+      autoAlwaysOnBrief &&
+      typeof state.orchestration_enabled !== "boolean" &&
+      state.orchestration_brief_state !== "active"
+    ) {
+      claimed = "active";
+      return {
+        orchestration_brief_state: "active",
+      };
+    }
+    return null;
   });
   if (!persisted) return null;
 
