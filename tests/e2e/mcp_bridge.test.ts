@@ -316,20 +316,22 @@ test("all six tools forward end-to-end to an ephemeral Daemon", async () => {
     assert.equal(listed.total, 1);
     assert.equal(listed.tasks[0].job_id, taskId);
 
-    const inspected = parsed(
-      await client.callTool({
-        name: "inspect_task",
-        arguments: {
-          task_id: taskId,
-          include_diff: true,
-          include_logs: true,
-          diff_max_lines: 12,
-          log_tail_lines: 7,
-        },
-      }),
-    );
+    const inspectRaw = await client.callTool({
+      name: "inspect_task",
+      arguments: {
+        task_id: taskId,
+        include_diff: true,
+        include_logs: true,
+        diff_max_lines: 12,
+        log_tail_lines: 7,
+      },
+    });
+    const inspectText = (inspectRaw.content as Array<{ text: string }>)[0]?.text ?? "";
+    assert.equal(inspectText.includes("\n  "), false, "inspect_task text must stay compact");
+    const inspected = parsed(inspectRaw);
     assert.equal(inspected.details.job_id, taskId);
     assert.equal(inspected.details.diff, "diff --git a/x b/x");
+    assert.equal("task" in inspected, false);
 
     const resumed = parsed(
       await client.callTool({

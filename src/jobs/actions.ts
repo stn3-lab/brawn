@@ -420,8 +420,9 @@ export function getTaskDetails(
   const stdoutPath = String(meta.stdout_path);
   const stderrPath = String(meta.stderr_path);
 
-  let fullMsg = fs.existsSync(lastMsgPath) ? readSummaryText(lastMsgPath, 6000) : "";
-  const [truncatedMsg, msgTruncated] = truncateText(fullMsg, 6000);
+  const msgCap = includeDiff ? 4000 : 6000;
+  let fullMsg = fs.existsSync(lastMsgPath) ? readSummaryText(lastMsgPath, msgCap) : "";
+  const [truncatedMsg, msgTruncated] = truncateText(fullMsg, msgCap);
   fullMsg = truncatedMsg;
 
   const tele = resolvedTelemetry(meta, stdoutPath);
@@ -488,12 +489,27 @@ export function getTaskDetails(
     details.stderr_tail = filterBenignStderr(stderrHint, succeeded);
   }
   if (includeDiff) {
-    details.git = diffSummaryForMeta(
+    const gitInfo = diffSummaryForMeta(
       meta,
       String(meta.status ?? ""),
       true,
       diffMaxLines,
     );
+    // Keep inline diff under the host MCP tool spill threshold (~16-20 KB) so
+    // the brain can review it directly without extra read_file(output.txt) turns.
+    const diffCharCap =
+      diffMaxLines <= 250
+        ? 12_000
+        : Math.min(Math.max(diffMaxLines * 48, 12_000), 32_000);
+    if (typeof gitInfo.diff === "string" && gitInfo.diff.length > diffCharCap) {
+      const slice = gitInfo.diff.slice(0, diffCharCap);
+      const lastNewline = slice.lastIndexOf("\n");
+      const head = lastNewline > diffCharCap * 0.6 ? slice.slice(0, lastNewline) : slice;
+      const omitted = gitInfo.diff.length - head.length;
+      gitInfo.diff = `${head}\n... [truncated ${omitted} chars to fit inline; pass a larger diff_max_lines or inspect targeted hunks if needed]`;
+      gitInfo.diff_truncated = true;
+    }
+    details.git = gitInfo;
   }
   return details;
 }

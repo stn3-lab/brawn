@@ -579,7 +579,7 @@ async function handleTasks(ctx: RouteContext, task: { jobId: string; action: str
       diff_max_lines: url.searchParams.get("diff_max_lines") ?? undefined,
       log_tail_lines: url.searchParams.get("log_tail_lines") ?? undefined,
     });
-    sendJson(res, 200, { ok: true, details, task: details });
+    sendJson(res, 200, { ok: true, details });
     return;
   }
   if (req.method !== "POST") {

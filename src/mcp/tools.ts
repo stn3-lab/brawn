@@ -167,9 +167,14 @@ export function resolveConversationId(
   return fallback;
 }
 
-function textResult(payload: Record<string, unknown>) {
+function textResult(payload: Record<string, unknown>, compact = false) {
   return {
-    content: [{ type: "text" as const, text: JSON.stringify(payload, null, 2) }],
+    content: [
+      {
+        type: "text" as const,
+        text: compact ? JSON.stringify(payload) : JSON.stringify(payload, null, 2),
+      },
+    ],
     structuredContent: payload,
   };
 }
@@ -243,6 +248,7 @@ export function registerTools(
           include_logs: args.include_logs ? "true" : undefined,
           log_tail_lines: args.log_tail_lines,
         }),
+        true,
       );
     } catch (error) {
       return errorResult(error);

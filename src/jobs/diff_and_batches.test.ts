@@ -966,6 +966,43 @@ test("M10 terminal includeDiff uses the frozen baseline..end_tree range", async 
   }
 });
 
+test("getTaskDetails caps oversized inline git diffs by character budget", async () => {
+  const stateDir = tmp();
+  const root = tmp("geminiron-diff-cap-");
+  try {
+    const repo = initRepo(root);
+    const manager = new jobs.JobManager(stateDir, {
+      probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agentapi: true }),
+      buildCliCommand: () => {
+        // Write 180 long lines (~21.6 KB): under the 250-line cap, over the 12 KB inline char cap.
+        const script =
+          "const fs=require('fs');" +
+          "const body=Array.from({length:180},(_,i)=>'line_'+String(i).padStart(3,'0')+'_'+'x'.repeat(110)).join('\\n')+'\\n';" +
+          "fs.writeFileSync('big.txt', body);";
+        return [[process.execPath, "-e", script], null];
+      },
+    });
+    const job = manager.dispatchTask({
+      executor: "codex",
+      prompt: "expand big.txt",
+      cwd: repo,
+      mode: "workspace_write",
+    });
+    await manager.waitOrPoll([job.job_id], 10);
+
+    const details = manager.getTaskDetails(job.job_id, {
+      includeDiff: true,
+      diffMaxLines: 250,
+    });
+    const diff = String(details.git?.diff ?? "");
+    assert.equal(details.git?.diff_truncated, true);
+    assert.ok(diff.length <= 12_200, `expected <=12200 chars, got ${diff.length}`);
+    assert.match(diff, /truncated \d+ chars to fit inline/);
+  } finally {
+    cleanup(stateDir, root);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // M5/M6: the side panel sends one merged request and checks the real result
 // ---------------------------------------------------------------------------

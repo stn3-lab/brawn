@@ -72,7 +72,7 @@ dashboard's `delegation_granularity` field. The default is `balanced`.
 
 ## Phase 2: Dispatch Execution
 
-In an active GeminIron session, use **High-Trust Contract Delegation**: dispatch workspace code, UI, test, and config edits through `dispatch_task` with a crisp ~500–1,000 char Contract Brief (Goal & Non-goals, architectural constraints, exact verification command) rather than micromanaging line-by-line edits. When the worker finishes, review its final PR diff directly (`inspect_task(include_diff=true, diff_max_lines=600)`) and use `resume_task` on the same warm session for targeted refinements; reserve cross-engine `reviewer` jobs for high-risk changes (<2 min focused diff review).
+In an active GeminIron session, use **High-Trust Contract Delegation**: dispatch workspace code, UI, test, and config edits through `dispatch_task` with a crisp ~500–1,000 char Contract Brief (Goal & Non-goals, architectural constraints, exact targeted verification command — avoid pasting huge verbatim specs or requesting unrelated repo-wide test sweeps) rather than micromanaging line-by-line edits. When the worker finishes, review its inline PR diff directly (`inspect_task(include_diff=true)`) without re-reading full modified files or re-running passing tests locally unless the diff reveals a concrete issue; use `resume_task` on the same warm session for targeted refinements, and reserve cross-engine `reviewer` jobs for high-risk changes (<2 min focused diff review).
 
 Every dispatch must include:
 

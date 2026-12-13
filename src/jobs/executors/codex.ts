@@ -19,7 +19,21 @@ function buildCommand(
   const executable = findExecutable("codex", options.env ?? process.env) || "codex";
   let cmd: string[];
   if (resumeSessionId) {
-    cmd = [executable, "-a", "never", "exec", "resume", resumeSessionId, "--json", "-o", options.lastMsgPath];
+    cmd = [
+      executable,
+      "-a",
+      "never",
+      "-s",
+      sandbox,
+      "-C",
+      options.effectiveCwd,
+      "exec",
+      "resume",
+      resumeSessionId,
+      "--json",
+      "-o",
+      options.lastMsgPath,
+    ];
   } else {
     cmd = [
       executable,

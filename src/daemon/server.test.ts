@@ -714,6 +714,7 @@ test("lists and filters tasks and exposes details", async () => {
   );
   assert.equal((details.details as Dict).job_id, "job-1");
   assert.equal(((details.details as Dict).options as Dict).includeDiff, true);
+  assert.equal("task" in details, false, "details endpoint must not duplicate payload under task");
 
   const missing = await fetch(`${fixture.base}/api/tasks/nope`, { headers: auth() });
   assert.equal(missing.status, 404);
