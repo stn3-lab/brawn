@@ -470,6 +470,10 @@ export function getTaskDetails(
     last_message: fullMsg,
     last_message_truncated: msgTruncated,
   };
+  const executedCommands = stream_parser.extractExecutedCommands(stdoutPath, 6);
+  if (executedCommands.length > 0) {
+    details.commands = executedCommands;
+  }
   const normalizedStatus = String(meta.status ?? "").toLowerCase();
   const succeeded = normalizedStatus === "completed" && (meta.exit_code === 0 || meta.exit_code === null || meta.exit_code === undefined);
   const failed = /fail|timed_out|timeout|interrupt|cancel|error|tripped/.test(normalizedStatus);

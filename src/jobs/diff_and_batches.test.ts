@@ -998,6 +998,42 @@ test("getTaskDetails caps oversized inline git diffs by character budget", async
     assert.equal(details.git?.diff_truncated, true);
     assert.ok(diff.length <= 12_200, `expected <=12200 chars, got ${diff.length}`);
     assert.match(diff, /truncated \d+ chars to fit inline/);
+    assert.equal("commands" in details, false);
+  } finally {
+    cleanup(stateDir, root);
+  }
+});
+
+test("getTaskDetails surfaces deterministic executed commands from stdout JSONL", async () => {
+  const stateDir = tmp();
+  const root = tmp("geminiron-cmds-");
+  try {
+    const repo = initRepo(root);
+    const manager = new jobs.JobManager(stateDir, {
+      probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agentapi: true }),
+      buildCliCommand: () => {
+        const script =
+          "console.log(JSON.stringify({type:'item.completed',item:{id:'c1',type:'command_execution',command:\"/bin/zsh -lc 'npm test'\",exit_code:0,aggregated_output:'12 passed\\n'}}));";
+        return [[process.execPath, "-e", script], null];
+      },
+    });
+    const job = manager.dispatchTask({
+      executor: "codex",
+      prompt: "run tests",
+      cwd: repo,
+      mode: "read_only",
+    });
+    await manager.waitOrPoll([job.job_id], 10);
+
+    const details = manager.getTaskDetails(job.job_id);
+    assert.deepEqual(details.commands, [
+      {
+        command: "npm test",
+        exit_code: 0,
+        ok: true,
+        output_tail: "12 passed",
+      },
+    ]);
   } finally {
     cleanup(stateDir, root);
   }

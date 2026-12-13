@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { inferOutcomeFromLog } from "./outcome";
 import {
   MODEL_SCAN_BYTES,
+  extractExecutedCommands,
   extractModel,
   modelProvider,
   normalizeModelName,
@@ -431,8 +432,132 @@ test("orb status text", () => {
 
 test("unwrapCommand strips the shell wrapper", () => {
   assert.equal(unwrapCommand("/bin/zsh -lc 'pytest -q'"), "pytest -q");
+  assert.equal(unwrapCommand("/bin/zsh -c 'go test ./...'"), "go test ./...");
   assert.equal(unwrapCommand("/usr/bin/bash -lc \"echo hi\""), "echo hi");
   assert.equal(unwrapCommand("plain command"), "plain command");
+});
+
+test("extractExecutedCommands records project-agnostic command results across codex, dsh, and claude", () => {
+  const dir = tmpDir();
+  try {
+    const codexLog = path.join(dir, "codex.log");
+    fs.writeFileSync(
+      codexLog,
+      jsonl(
+        {
+          type: "item.completed",
+          item: {
+            id: "c1",
+            type: "command_execution",
+            command: "/bin/zsh -c 'go test ./internal/cache'",
+            exit_code: 0,
+            aggregated_output: "ok  flipt/internal/cache 0.12s\n",
+          },
+        },
+        {
+          type: "item.completed",
+          item: {
+            id: "c2",
+            type: "command_execution",
+            command: "/bin/zsh -lc 'go vet ./internal/...'",
+            exit_code: 1,
+            aggregated_output: "line 1\nvet: unused var\n",
+          },
+        },
+      ),
+      "utf8",
+    );
+    assert.deepEqual(extractExecutedCommands(codexLog, 6), [
+      {
+        command: "go test ./internal/cache",
+        exit_code: 0,
+        ok: true,
+        output_tail: "ok flipt/internal/cache 0.12s",
+      },
+      {
+        command: "go vet ./internal/...",
+        exit_code: 1,
+        ok: false,
+        output_tail: "line 1 | vet: unused var",
+      },
+    ]);
+
+    const dshLog = path.join(dir, "dsh.log");
+    fs.writeFileSync(
+      dshLog,
+      jsonl(
+        { type: "tool_call", callId: "k1", tool: "read_file", input: { path: "a.go" } },
+        { type: "tool_result", callId: "k1", status: "completed", result: "file content" },
+        { type: "tool_call", callId: "k2", tool: "bash", input: { command: "pytest -q test_a.py" } },
+        {
+          type: "tool_result",
+          callId: "k2",
+          status: "completed",
+          result: "109 passed in 1.2s\n[exit code: 0]",
+        },
+        { type: "tool_call", callId: "k3", tool: "shell", input: { command: "npm run lint" } },
+        {
+          type: "tool_result",
+          callId: "k3",
+          status: "completed",
+          result: "2 errors found\n[exit code: 2]",
+        },
+      ),
+      "utf8",
+    );
+    assert.deepEqual(extractExecutedCommands(dshLog, 6), [
+      {
+        command: "pytest -q test_a.py",
+        exit_code: 0,
+        ok: true,
+        output_tail: "109 passed in 1.2s",
+      },
+      {
+        command: "npm run lint",
+        exit_code: 2,
+        ok: false,
+        output_tail: "2 errors found",
+      },
+    ]);
+
+    const claudeLog = path.join(dir, "claude.log");
+    fs.writeFileSync(
+      claudeLog,
+      jsonl(
+        {
+          type: "assistant",
+          message: {
+            content: [
+              { type: "tool_use", id: "b1", name: "Bash", input: { command: "cargo test" } },
+            ],
+          },
+        },
+        {
+          type: "user",
+          message: {
+            content: [
+              { type: "tool_result", tool_use_id: "b1", is_error: false, content: "test result: ok. 12 passed" },
+            ],
+          },
+        },
+      ),
+      "utf8",
+    );
+    assert.deepEqual(extractExecutedCommands(claudeLog, 6), [
+      {
+        command: "cargo test",
+        exit_code: 0,
+        ok: true,
+        output_tail: "test result: ok. 12 passed",
+      },
+    ]);
+
+    // Caps to the last N commands in chronological order.
+    assert.equal(extractExecutedCommands(codexLog, 1).length, 1);
+    assert.equal(extractExecutedCommands(codexLog, 1)[0]?.command, "go vet ./internal/...");
+  } finally {
+    cleanup(dir);
+  }
 });
 
 test("parseStdout memoizes by (size, mtime) and survives appends", () => {
