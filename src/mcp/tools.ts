@@ -48,7 +48,7 @@ const dispatchShape = {
   reasoning_effort: z
     .enum(["inherit", "low", "medium", "high"])
     .optional()
-    .describe("Optional reasoning effort override for dsh/codex (default: inherit user config)."),
+    .describe("Optional reasoning effort override for dsh/codex/claude (default: inherit user config)."),
   use_worktree: z.boolean().default(false).describe("Run in an isolated git worktree."),
   allowed_paths: z.array(z.string()).optional().describe("Paths the executor may modify."),
   task_title: z.string().optional().describe("Short human-readable title."),
@@ -260,7 +260,11 @@ export function registerTools(
   }, { readOnlyHint: true });
   register("list_tasks", TOOL_SPECS[3], async (args) => {
     try {
-      return textResult(await client.get("/api/tasks", { ...args, conversation_id: conversationFor(args) }));
+      const payload = await client.get("/api/tasks", { ...args, conversation_id: conversationFor(args) });
+      // Drop the redundant HTTP `jobs` alias from the model-facing MCP payload.
+      const { jobs: _omittedJobs, ...compactPayload } = payload;
+      void _omittedJobs;
+      return textResult(compactPayload, true);
     } catch (error) {
       return errorResult(error);
     }

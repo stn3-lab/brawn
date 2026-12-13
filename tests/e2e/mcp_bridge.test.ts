@@ -312,9 +312,13 @@ test("all six tools forward end-to-end to an ephemeral Daemon", async () => {
     assert.ok(taskId);
     assert.equal(dispatched.task.conversation_id, "mcp-fallback-session");
 
-    const listed = parsed(await client.callTool({ name: "list_tasks", arguments: {} }));
+    const listedRaw = await client.callTool({ name: "list_tasks", arguments: {} });
+    const listedText = (listedRaw.content as Array<{ text: string }>)[0]?.text ?? "";
+    assert.equal(listedText.includes("\n  "), false, "list_tasks text must stay compact");
+    const listed = parsed(listedRaw);
     assert.equal(listed.total, 1);
     assert.equal(listed.tasks[0].job_id, taskId);
+    assert.equal("jobs" in listed, false, "list_tasks MCP payload must omit redundant jobs alias");
 
     const inspectRaw = await client.callTool({
       name: "inspect_task",

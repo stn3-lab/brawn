@@ -12,6 +12,20 @@ import type {
   ExecutorResult,
 } from "./types";
 
+function normalizeClaudeEffort(raw?: string): string | null {
+  if (!raw) return null;
+  const normalized = raw.trim().toLowerCase();
+  if (
+    normalized === "low" ||
+    normalized === "medium" ||
+    normalized === "high" ||
+    normalized === "max"
+  ) {
+    return normalized;
+  }
+  return null;
+}
+
 function buildCommand(
   options: ExecutorCommandOptions,
   resumeSessionId: string | null,
@@ -27,6 +41,10 @@ function buildCommand(
   }
   if (options.model) {
     cmd.push("--model", options.model);
+  }
+  const effort = normalizeClaudeEffort(options.reasoningEffort);
+  if (effort) {
+    cmd.push("--effort", effort);
   }
   if (options.mode === "read_only") {
     cmd.push(
