@@ -177,7 +177,7 @@ export function drawerMarkup(): string {
         <header class="drawer-head">
           <div class="drawer-orb">${renderOrb({ state: job.orbState, vendor: job.vendor, provider: job.modelProvider, size: 40, key: `drawer:${job.id}` })}</div>
           <div class="drawer-heading">
-            <div class="drawer-eyebrow mono" data-drawer-eyebrow>${escapeHtml(vendorLabel(job.vendor))} · ${escapeHtml(job.modelLabel)}</div>
+            <div class="drawer-eyebrow mono" data-drawer-eyebrow>${escapeHtml([vendorLabel(job.vendor), job.modelLabel].filter(Boolean).join(" · "))}</div>
             <h2 id="drawer-title" data-drawer-title>${escapeHtml(title)}</h2>
             <span class="drawer-badge mono orb-${stateClass}" data-drawer-badge>${escapeHtml(orbStatusLabel(job))}</span>
           </div>

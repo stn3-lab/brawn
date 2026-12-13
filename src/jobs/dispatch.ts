@@ -67,6 +67,7 @@ import {
   missingAnyExecutorsMessage,
   missingExecutorMessage,
 } from "./executors/registry";
+import { resolveCodexConfigModel } from "./executors/codex_config";
 
 /** Executors whose adapter reports them as installed in this environment. */
 function availableExecutors(host: JobManagerHost): Set<string> {
@@ -231,7 +232,15 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
   const normalizedDependsOn = (opts.dependsOn ?? opts.depends_on ?? []).map((item) => String(item));
   const resumeSessionId = opts.resumeSessionId ?? opts.resume_session_id ?? null;
   const useWorktree = Boolean(opts.useWorktree ?? opts.use_worktree);
-  const model = opts.model ?? null;
+  const explicitModel = opts.model ?? null;
+  // Codex resolves its own configured model from config.toml. Persist that
+  // model for the sidebar, but never forward it as `-m` unless the caller
+  // pinned it explicitly.
+  const configModel =
+    explicitModel === null && executor === "codex"
+      ? resolveCodexConfigModel(host.childEnv())
+      : null;
+  const model = explicitModel ?? configModel;
   const parentJobId = opts.parentJobId ?? opts.parent_job_id ?? null;
   const taskTitle = opts.taskTitle ?? opts.task_title ?? null;
   const batchId = opts.batchId ?? opts.batch_id ?? null;
@@ -310,7 +319,7 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     effectiveCwd,
     resolvedMode,
     lastMsgPath,
-    model,
+    explicitModel,
     resumeSessionId,
     isGit,
     worktreeInfo ? String(worktreeInfo.worktree_root) : null,
@@ -373,6 +382,7 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     loop_warning_reason: null,
     last_output_at: null,
     model,
+    model_from_config: configModel !== null,
     status: "running",
     created_at: host.clock(),
     finished_at: null,
@@ -553,7 +563,7 @@ export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict 
     mode: prev.mode,
     useWorktree: false,
     timeoutSec: opts.timeoutSec ?? opts.timeout_sec,
-    model: prev.model ?? null,
+    model: prev.model_from_config ? null : prev.model ?? null,
     parentJobId: jobId,
     resumeSessionId: sessionId,
     batchId,

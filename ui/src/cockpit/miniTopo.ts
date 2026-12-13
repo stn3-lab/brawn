@@ -13,7 +13,7 @@
 import { escapeHtml as _escape } from "../format";
 import { mountOrbs, renderOrb, updateOrb } from "../orbs";
 import type { OrbState, OrbVendor } from "../orbs";
-import { brainOrbPalette, modelBadgeSvg, modelDisplayName } from "../orbFamily";
+import { brainOrbPalette, modelBadgeSvg, modelDisplayName, type OrbModel } from "../orbFamily";
 import { contextBucketLabel, t } from "../i18n";
 import { failureBannerMarkup } from "./failureDiagnostics";
 import {
@@ -432,6 +432,38 @@ export function gemColor(provider: string): string {
     default:
       return "var(--gi-ink-faint, #94a3b8)";
   }
+}
+
+export interface StarModelBadge {
+  hidden: boolean;
+  svg: string;
+  title: string;
+}
+
+/**
+ * Bottom-right model badge content. An unknown provider renders nothing at all
+ * rather than borrowing the harness vendor's logo.
+ */
+export function starModelBadge(provider: OrbModel | "", model: string): StarModelBadge {
+  if (!provider) return { hidden: true, svg: "", title: "" };
+  const name = modelDisplayName(provider);
+  return {
+    hidden: false,
+    svg: modelBadgeSvg(provider),
+    title: model ? `${name} · ${model}` : name,
+  };
+}
+
+/** Apply a badge view to the bottom-right model slot, clearing it when hidden. */
+export function applyStarModelBadge(
+  badge: Pick<HTMLElement, "hidden" | "innerHTML" | "title">,
+  provider: OrbModel | "",
+  model: string,
+): void {
+  const view = starModelBadge(provider, model);
+  badge.hidden = view.hidden;
+  badge.innerHTML = view.svg;
+  badge.title = view.title;
 }
 
 function toneFor(state: string): string {
@@ -979,9 +1011,7 @@ export class MiniTopology {
         refs.title.title = node.title;
         refs.timer.hidden = !node.jobId;
         refs.timer.textContent = formatElapsed(node.elapsedSec);
-        refs.badge.innerHTML = modelBadgeSvg(node.provider);
-        refs.badge.hidden = false;
-        refs.badge.title = `${modelDisplayName(node.provider)}${node.model ? ` · ${node.model}` : ""}`;
+        applyStarModelBadge(refs.badge, node.provider, node.model);
       }
       refs.button.setAttribute(
         "aria-label",
@@ -1742,7 +1772,7 @@ export class MiniTopology {
         <div class="gi-pop-kv"><span>${esc(t("popover.elapsed"))}</span><strong class="mono">${formatElapsed(node.elapsedSec)}</strong></div>
         <div class="gi-pop-kv"><span>${esc(t("popover.tokens"))}</span><strong class="mono">${compactTokenText(node.tokens)}</strong></div>
         <div class="gi-pop-kv"><span>${esc(t("popover.cache"))}</span><strong class="mono">${cacheText(node.cacheHit)}</strong></div>
-        <div class="gi-pop-kv"><span>${esc(t("popover.model"))}</span><strong class="mono">${esc(node.model || modelDisplayName(node.provider))}</strong></div>
+        <div class="gi-pop-kv"><span>${esc(t("popover.model"))}</span><strong class="mono">${esc(node.model || modelDisplayName(node.provider) || "—")}</strong></div>
       </div>
       ${attempts}
       ${this.relationshipHtml(base)}

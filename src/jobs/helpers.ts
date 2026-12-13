@@ -426,8 +426,8 @@ export function vendor(executor?: string | null): string {
   return stream_parser.vendor(executor);
 }
 
-export function modelProvider(resolvedModel?: string | null, vendorName = "other"): string {
-  return stream_parser.modelProvider(resolvedModel, vendorName);
+export function modelProvider(resolvedModel?: string | null): string {
+  return stream_parser.modelProvider(resolvedModel);
 }
 
 /** Snake_case positional wrapper around `stream_parser.orbState`. */

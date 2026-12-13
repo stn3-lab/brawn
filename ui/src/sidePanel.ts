@@ -89,7 +89,12 @@ function cleanLoopReason(job: Job): string {
  * ------------------------------------------------------------------ */
 
 function detailMeta(job: Job): string {
-  return `${vendorLabel(job.vendor)} · ${job.modelLabel} · ${t("side.detail.stageSuffix", { phase: phaseLabel(job.phase) })} · ${t("side.detail.elapsedSuffix", { duration: formatElapsedCompact(jobElapsed(job)) })}`;
+  return [
+    vendorLabel(job.vendor),
+    job.modelLabel,
+    t("side.detail.stageSuffix", { phase: phaseLabel(job.phase) }),
+    t("side.detail.elapsedSuffix", { duration: formatElapsedCompact(jobElapsed(job)) }),
+  ].filter(Boolean).join(" · ");
 }
 
 function fileCount(job: Job): number {

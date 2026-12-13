@@ -13,7 +13,8 @@
  */
 
 import { EXECUTORS, normalizeExecutor } from "./executorRegistry";
-import { brainOrbState, brainOrbPalette, drawOrbFamily, resolveOrbFamily, type BrainOrbState } from "./orbFamily";
+import { classifyModelProvider } from "../../shared/model_provider";
+import { brainOrbState, brainOrbPalette, drawOrbFamily, resolveOrbFamily, type BrainOrbState, type OrbModel } from "./orbFamily";
 
 export type OrbStage =
   | "idle"
@@ -83,14 +84,8 @@ export function vendorFrom(value: string): OrbVendor {
   return normalizeExecutor(value);
 }
 
-export function normalizeProvider(value: string): string {
-  const provider = value.trim().toLowerCase();
-  if (!provider) return "";
-  if (/deepseek/.test(provider)) return "deepseek";
-  if (/google|gemini|gemma/.test(provider)) return "google";
-  if (/openai|gpt|^o\d/.test(provider)) return "openai";
-  if (/anthropic|claude/.test(provider)) return "anthropic";
-  return "";
+export function normalizeProvider(value: string): OrbModel | "" {
+  return classifyModelProvider(value);
 }
 
 export function vendorColor(vendor: OrbVendor): string {

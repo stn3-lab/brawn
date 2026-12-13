@@ -144,7 +144,7 @@ export function dashboardJob(
   if (!resolvedModel) {
     resolvedModel = stream_parser.extractModel(stdoutPath, meta.executor ?? null);
   }
-  const provider = modelProvider(resolvedModel, vendorName);
+  const provider = modelProvider(resolvedModel);
   const orb = _orb_state(
     status,
     currentIdleState,

@@ -5,6 +5,7 @@
 // live here because they share no state with the job store.
 
 import * as fs from "node:fs";
+import { classifyModelProvider } from "../../shared/model_provider";
 import { fileStatSig, parseIsoTimestamp, pyString, pyStringify } from "../shared/utils";
 
 type Dict = Record<string, any>;
@@ -988,14 +989,9 @@ export function vendor(executor?: string | null): string {
   return "other";
 }
 
-/** Infer the model provider from the resolved model name, falling back to vendor. */
-export function modelProvider(resolvedModel?: string | null, vendorName = "other"): string {
-  const model = toStr(resolvedModel).trim().toLowerCase();
-  if (model.includes("deepseek")) return "deepseek";
-  if (model.includes("claude")) return "anthropic";
-  if (["gpt", "o1", "o3", "o4", "codex"].some((marker) => model.includes(marker))) return "openai";
-  if (model.includes("gemini")) return "google";
-  return vendorName;
+/** Infer the model provider from the resolved model name; "" means unknown. */
+export function modelProvider(resolvedModel?: string | null): string {
+  return classifyModelProvider(resolvedModel);
 }
 
 export interface OrbOptions {

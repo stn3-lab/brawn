@@ -47,6 +47,8 @@ import {
   isCrossEngineReview,
   normalizeExecutor,
 } from "../executorRegistry";
+import { providerFor } from "./contract/lifecycle";
+import { starModelBadge } from "./miniTopo";
 
 (() => {
 // Cockpit topology: resume-chain folding + safe-area layout invariants.
@@ -1099,37 +1101,37 @@ test("star map containers declare no asymmetric padding/margin for positioned or
 test("legacy orb states map onto lifecycle + health", () => {
   assert.deepEqual(resolveOrbFamily("queued", "agy"), {
     harness: "agy",
-    model: "google",
+    model: "",
     lifecycle: "queued",
     health: "normal",
   });
   assert.deepEqual(resolveOrbFamily("thinking", "claude"), {
     harness: "claude",
-    model: "anthropic",
+    model: "",
     lifecycle: "thinking",
     health: "normal",
   });
   assert.deepEqual(resolveOrbFamily("slow_warn", "codex"), {
     harness: "codex",
-    model: "openai",
+    model: "",
     lifecycle: "thinking",
     health: "slow",
   });
   assert.deepEqual(resolveOrbFamily("stalled", "codex"), {
     harness: "codex",
-    model: "openai",
+    model: "",
     lifecycle: "thinking",
     health: "stalled",
   });
   assert.deepEqual(resolveOrbFamily("failed", "claude"), {
     harness: "claude",
-    model: "anthropic",
+    model: "",
     lifecycle: "executing",
     health: "failed",
   });
   assert.deepEqual(resolveOrbFamily("completed", "agy"), {
     harness: "agy",
-    model: "google",
+    model: "",
     lifecycle: "completed",
     health: "normal",
   });
@@ -1143,27 +1145,22 @@ test("vendor aliases select the harness and default model", () => {
   // Unknown values resolve to the default executor, never a silent Codex fallback.
   assert.equal(resolveOrbFamily("queued", "unknown-cli").harness, "dsh");
 
-  assert.equal(resolveOrbFamily("queued", "agy").model, "google");
-  assert.equal(resolveOrbFamily("queued", "claude").model, "anthropic");
-  assert.equal(resolveOrbFamily("queued", "codex").model, "openai");
+  assert.equal(resolveOrbFamily("queued", "agy").model, "");
+  assert.equal(resolveOrbFamily("queued", "claude").model, "");
+  assert.equal(resolveOrbFamily("queued", "codex").model, "");
   assert.equal(resolveOrbFamily("queued", "deepseek").harness, "dsh");
   assert.equal(resolveOrbFamily("queued", "dsh").harness, "dsh");
   assert.equal(resolveOrbFamily("queued", "deepseek-harness").harness, "dsh");
 });
 
-test("dsh is a first-class harness with a DeepSeek core", () => {
+test("dsh is a first-class harness whose core follows the real model", () => {
   assert.deepEqual(resolveOrbFamily("queued", "dsh"), {
     harness: "dsh",
-    model: "deepseek",
+    model: "",
     lifecycle: "queued",
     health: "normal",
   });
-  assert.deepEqual(resolveOrbFamily("executing", "dsh"), {
-    harness: "dsh",
-    model: "deepseek",
-    lifecycle: "executing",
-    health: "normal",
-  });
+  assert.equal(resolveOrbFamily("executing", "dsh", "deepseek-v4.1-flash").model, "deepseek");
   // A non-DeepSeek model inside the DSH harness stays that provider.
   assert.equal(resolveOrbFamily("executing", "dsh", "claude-opus-4.5").model, "anthropic");
   assert.equal(EXECUTORS.dsh.hue, "#4D6BFE");
@@ -1197,10 +1194,40 @@ test("explicit model provider overrides the harness default", () => {
   assert.equal(resolveOrbFamily("executing", "agy", "o3-mini").model, "openai");
 });
 
+test("badge provider follows the actual model, never the harness vendor", () => {
+  assert.equal(providerFor({ modelProvider: "", model: "" }), "");
+  assert.equal(
+    providerFor({ modelProvider: "", model: "auto/deepseek-v4.1-flash" }),
+    "deepseek",
+  );
+  assert.equal(
+    providerFor({ modelProvider: "deepseek", model: "auto/deepseek-v4.1-flash" }),
+    "deepseek",
+  );
+  assert.equal(providerFor({ modelProvider: "", model: "gpt-5-codex" }), "openai");
+  assert.equal(providerFor({ modelProvider: "", model: "codex-mini-latest" }), "openai");
+  assert.equal(providerFor({ modelProvider: "", model: "auto/o3-mini" }), "openai");
+  assert.equal(providerFor({ modelProvider: "", model: "no1thing" }), "");
+});
+
+test("the star-map model badge hides when the real model is unknown", () => {
+  assert.deepEqual(starModelBadge("", ""), { hidden: true, svg: "", title: "" });
+  assert.deepEqual(starModelBadge("", "mystery-model"), { hidden: true, svg: "", title: "" });
+
+  const deepseek = starModelBadge("deepseek", "auto/deepseek-v4.1-flash");
+  assert.equal(deepseek.hidden, false);
+  assert.match(deepseek.svg, /M23\.748 4\.651/);
+  assert.equal(deepseek.title, "DeepSeek · auto/deepseek-v4.1-flash");
+
+  const openai = starModelBadge("openai", "gpt-5-codex");
+  assert.equal(openai.hidden, false);
+  assert.equal(openai.title, "OpenAI · gpt-5-codex");
+});
+
 test("unknown values degrade to the default DSH harness instead of throwing", () => {
   assert.deepEqual(resolveOrbFamily("nonsense", "nonsense"), {
     harness: "dsh",
-    model: "deepseek",
+    model: "",
     lifecycle: "queued",
     health: "normal",
   });

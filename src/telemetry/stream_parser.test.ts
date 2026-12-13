@@ -349,13 +349,22 @@ test("vendor and model provider", () => {
   assert.equal(vendor("gemini"), "google");
   assert.equal(vendor("other-cli"), "other");
 
-  assert.equal(modelProvider("deepseek-v4.1-flash", "anthropic"), "deepseek");
-  assert.equal(modelProvider("deepseek-v4.1-flash", vendor("dsh")), "deepseek");
-  assert.equal(modelProvider("claude-opus-4", "anthropic"), "anthropic");
-  assert.equal(modelProvider("gpt-5-codex", "openai"), "openai");
-  assert.equal(modelProvider("o3-mini", "openai"), "openai");
-  assert.equal(modelProvider("gemini-2.5-pro", "google"), "google");
-  assert.equal(modelProvider(null, "other"), "other");
+  assert.equal(modelProvider("auto/deepseek-v4.1-flash"), "deepseek");
+  assert.equal(modelProvider("deepseek-v4.1-flash"), "deepseek");
+  assert.equal(modelProvider("anthropic"), "anthropic");
+  assert.equal(modelProvider("google"), "google");
+  assert.equal(modelProvider("openai"), "openai");
+  assert.equal(modelProvider("deepseek"), "deepseek");
+  assert.equal(modelProvider("claude-opus-4"), "anthropic");
+  assert.equal(modelProvider("gpt-5-codex"), "openai");
+  assert.equal(modelProvider("o3-mini"), "openai");
+  assert.equal(modelProvider("gemini-2.5-pro"), "google");
+  assert.equal(modelProvider("codex-mini-latest"), "openai");
+  assert.equal(modelProvider("auto/o3-mini"), "openai");
+  assert.equal(modelProvider("openai/o4-mini"), "openai");
+  assert.equal(modelProvider("no1thing"), "");
+  assert.equal(modelProvider(null), "");
+  assert.equal(modelProvider("mystery-model"), "");
 });
 
 test("extract model tolerates dsh event shapes without crashing", () => {

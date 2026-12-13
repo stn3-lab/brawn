@@ -17,6 +17,7 @@ import { paintFrame } from "thinking-orbs/engine";
 import type { ModeOpts, OrbFrame, OrbSize, OrbState as EngineState } from "thinking-orbs/engine";
 
 import { EXECUTORS, normalizeExecutor } from "./executorRegistry";
+import { classifyModelProvider } from "../../shared/model_provider";
 
 export type OrbLifecycle = "queued" | "thinking" | "executing" | "verifying" | "completed";
 export type OrbHealth = "normal" | "slow" | "stalled" | "failed";
@@ -25,7 +26,8 @@ export type OrbModel = "anthropic" | "openai" | "google" | "deepseek";
 
 export interface OrbFamilySpec {
   harness: OrbHarness;
-  model: OrbModel;
+  /** Empty when the model is unknown; the harness identity still renders. */
+  model: OrbModel | "";
   lifecycle: OrbLifecycle;
   health: OrbHealth;
   /** Optional state-driven shell palette (used by the Brain Orb). */
@@ -187,6 +189,9 @@ const CLAUDE_RAY_SPEC: readonly (readonly [number, number, number])[] = [
 
 type Rgb = readonly [number, number, number];
 
+/** Neutral core tint used when the model behind a harness is unknown. */
+const UNKNOWN_MODEL_CORE: Rgb = [198, 208, 222];
+
 function hexRgb(hex: string): Rgb {
   const n = Number.parseInt(hex.slice(1), 16);
   return [n >> 16 & 255, n >> 8 & 255, n & 255];
@@ -264,16 +269,8 @@ function normalizeVendor(vendor: string): OrbHarness {
   return normalizeExecutor(vendor);
 }
 
-function normalizeModel(provider: string, harness: OrbHarness): OrbModel {
-  const value = provider.trim().toLowerCase();
-  if (/deepseek/.test(value)) return "deepseek";
-  if (/google|gemini|gemma/.test(value)) return "google";
-  if (/openai|gpt|^o\d/.test(value)) return "openai";
-  if (/anthropic|claude/.test(value)) return "anthropic";
-  if (harness === "claude") return "anthropic";
-  if (harness === "agy") return "google";
-  if (harness === "dsh") return "deepseek";
-  return "openai";
+function normalizeModel(provider: string): OrbModel | "" {
+  return classifyModelProvider(provider);
 }
 
 /**
@@ -287,7 +284,7 @@ export function resolveOrbFamily(state: string, vendor: string, provider = ""): 
     LEGACY_STATE[key] ?? { lifecycle: "queued", health: "normal" };
   return {
     harness,
-    model: normalizeModel(provider, harness),
+    model: normalizeModel(provider),
     lifecycle: mapped.lifecycle,
     health: mapped.health,
   };
@@ -464,7 +461,8 @@ export function modelBadgeSvg(model: OrbModel): string {
   return `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="${LOGO_PATHS[model]}" fill="currentColor" fill-rule="evenodd"/></svg>`;
 }
 
-export function modelDisplayName(model: OrbModel): string {
+export function modelDisplayName(model: OrbModel | ""): string {
+  if (!model) return "";
   return { anthropic: "Claude", openai: "OpenAI", google: "Gemini", deepseek: "DeepSeek" }[model];
 }
 
@@ -1013,7 +1011,7 @@ function drawModelLogo(
 function drawCore(
   ctx: CanvasRenderingContext2D,
   size: number,
-  model: OrbModel,
+  model: OrbModel | "",
   lifecycle: OrbLifecycle,
   health: OrbHealth,
   t: number,
@@ -1028,7 +1026,13 @@ function drawCore(
   const pulse = health === "failed"
     ? 0.82
     : 0.9 + 0.1 * Math.sin(tt * (lifecycle === "executing" ? 2.6 : 1.25));
-  const hue = paletteHue ?? coreHue(model, health);
+  const hue =
+    paletteHue ??
+    (model
+      ? coreHue(model, health)
+      : health === "normal"
+        ? UNKNOWN_MODEL_CORE
+        : hexRgb(STATUS_COLOR[health]));
   const Rc = size * 0.47 * CORE_R;
   const coreLamp = health === "failed" ? failureFlicker(tt) : 1;
 
@@ -1083,8 +1087,8 @@ function drawCore(
   ctx.stroke();
   ctx.globalCompositeOperation = "source-over";
 
-  const half = Rc * CORE_LOGO_SCALE[model] * (size >= 120 ? 1 : 0.94);
-  if (size >= 36) {
+  if (size >= 36 && model) {
+    const half = Rc * CORE_LOGO_SCALE[model] * (size >= 120 ? 1 : 0.94);
     drawModelLogo(ctx, model, cx, cy, half, 0.6 * st.core * pulse * coreLamp, health, paletteHue);
   } else {
     ctx.fillStyle = mixWhite(hue, 0.38, 0.78 * st.core);

@@ -213,7 +213,8 @@ export interface CockpitAttempt extends CockpitFailureDiagnostics {
   pill: string;
   orbState: OrbState;
   vendor: OrbVendor;
-  provider: OrbModel;
+  /** Normalized model vendor, or "" when the real model is unknown. */
+  provider: OrbModel | "";
   model: string;
   elapsedSec: number;
   startedAt: number | null;
@@ -233,8 +234,8 @@ export interface CockpitNode extends CockpitFailureDiagnostics {
   title: string;
   subtitle: string;
   vendor: OrbVendor;
-  /** Normalized model vendor: anthropic | openai | google | deepseek. */
-  provider: OrbModel;
+  /** Normalized model vendor, or "" when the real model is unknown. */
+  provider: OrbModel | "";
   /** Resolved model id shown in the tooltip and node card. */
   model: string;
   orbState: OrbState;

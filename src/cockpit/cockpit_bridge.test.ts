@@ -662,6 +662,37 @@ test("cockpit maps a dsh job to the deepseek provider while keeping executor dsh
   }
 });
 
+test("unknown resolved models never borrow the executor vendor", () => {
+  const fixture = setup();
+  try {
+    seedJob(fixture, {
+      job_id: "codex-unknown-model",
+      executor: "codex",
+      task_title: "Unknown model",
+      batch_id: "batch-unknown",
+      status: "completed",
+      depends_on: [],
+      summary_preview: "Done.",
+    });
+    const state = buildCockpitState(fixture.manager, fixture.monitor, {
+      projectRoot: fixture.project,
+      batchId: "batch-unknown",
+    });
+    const job = state.topology.nodes.find((node: Dict) => node.id === "codex-unknown-model");
+    assert.ok(job);
+    assert.equal(job.executor, "codex");
+    assert.equal(job.model_provider, "");
+    assert.equal(job.attempts[0]?.model_provider, "");
+    const dashboardJob = state.dashboard.jobs.find(
+      (item: Dict) => item.job_id === "codex-unknown-model",
+    );
+    assert.equal(dashboardJob.vendor, "openai");
+    assert.equal(dashboardJob.model_provider, "");
+  } finally {
+    cleanup(fixture.base);
+  }
+});
+
 test("priority precedence is tripped > warn > running > done > idle", () => {
   const fixture = setup();
   try {
@@ -992,6 +1023,7 @@ test("resume chains fold into one topology node with attempts and remapped edges
       batch_id: "batch-chain",
       status: "running",
       executor: "claude",
+      model: "claude-sonnet-4-5",
       resolved_model: "claude-sonnet-4-5",
       model_provider: "anthropic",
       parent_job_id: "chain-root",

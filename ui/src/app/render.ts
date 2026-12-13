@@ -33,7 +33,7 @@ export function renderDrawer(): void {
     // Same job: patch fields in place, keeping the live orb canvas and scroll offset.
     const stateClass = job.orbState.replaceAll("_", "-");
     const files = changedFileCount(job);
-    setText(drawer.querySelector("[data-drawer-eyebrow]"), `${vendorLabel(job.vendor)} · ${job.modelLabel}`);
+    setText(drawer.querySelector("[data-drawer-eyebrow]"), [vendorLabel(job.vendor), job.modelLabel].filter(Boolean).join(" · "));
     setText(drawer.querySelector("[data-drawer-title]"), jobTitle(job));
     const badge = drawer.querySelector<HTMLElement>("[data-drawer-badge]");
     setClass(badge, `drawer-badge mono orb-${stateClass}`);

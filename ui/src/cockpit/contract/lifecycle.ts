@@ -18,7 +18,6 @@ import { executorBadge } from "../../executorRegistry";
 import { normalizeExecutor } from "../../executorRegistry";
 import { normalizeProvider } from "../../orbs";
 import { t } from "../../i18n";
-import { vendorFrom } from "../../orbs";
 import { vendorLabel } from "../../labels";
 
 export function reviewFor(job: JobView): CockpitReview | null {
@@ -193,28 +192,16 @@ export function nodeOrbState(job: JobView): OrbState {
   return "queued";
 }
 
-export function providerFor(source: { vendor: OrbVendor; modelProvider: string; model: string }): OrbModel {
-  const explicit = normalizeProvider(`${source.modelProvider} ${source.model}`);
-  if (explicit === "anthropic" || explicit === "openai" || explicit === "google" || explicit === "deepseek") {
-    return explicit;
-  }
-  const harness = normalizeExecutor(source.vendor);
-  if (harness === "claude") return "anthropic";
-  if (harness === "agy") return "google";
-  if (harness === "dsh") return "deepseek";
-  return "openai";
+export function providerFor(source: { modelProvider: string; model: string }): OrbModel | "" {
+  return normalizeProvider(`${source.modelProvider} ${source.model}`);
 }
 
-export function nodeProvider(job: JobView): OrbModel {
+export function nodeProvider(job: JobView): OrbModel | "" {
   return providerFor(job);
 }
 
-export function providerFromValues(provider: string, model: string, executor: string): OrbModel {
-  return providerFor({
-    vendor: vendorFrom(executor),
-    modelProvider: provider,
-    model,
-  });
+export function providerFromValues(provider: string, model: string): OrbModel | "" {
+  return providerFor({ modelProvider: provider, model });
 }
 
 export function brainPillFor(lifecycle: CockpitLifecycle): string {

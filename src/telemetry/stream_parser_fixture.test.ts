@@ -320,12 +320,13 @@ test("vendor and model provider", () => {
   assert.equal(jobs.vendor("agy"), "google");
   assert.equal(jobs.vendor("gemini"), "google");
   assert.equal(jobs.vendor("other-cli"), "other");
-  assert.equal(jobs.modelProvider("deepseek-v4.1-flash", "anthropic"), "deepseek");
-  assert.equal(jobs.modelProvider("claude-opus-4", "anthropic"), "anthropic");
-  assert.equal(jobs.modelProvider("gpt-5-codex", "openai"), "openai");
-  assert.equal(jobs.modelProvider("o3-mini", "openai"), "openai");
-  assert.equal(jobs.modelProvider("gemini-2.5-pro", "google"), "google");
-  assert.equal(jobs.modelProvider(null, "other"), "other");
+  assert.equal(jobs.modelProvider("auto/deepseek-v4.1-flash"), "deepseek");
+  assert.equal(jobs.modelProvider("claude-opus-4"), "anthropic");
+  assert.equal(jobs.modelProvider("gpt-5-codex"), "openai");
+  assert.equal(jobs.modelProvider("o3-mini"), "openai");
+  assert.equal(jobs.modelProvider("gemini-2.5-pro"), "google");
+  assert.equal(jobs.modelProvider(null), "");
+  assert.equal(jobs.modelProvider("mystery-model"), "");
 });
 
 test("orb state transitions", () => {

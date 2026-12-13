@@ -510,7 +510,7 @@ export function normalizeJob(value: unknown): Job | null {
     orbState: deriveOrbState(job, status, stage, idleState),
     vendor,
     modelProvider,
-    modelLabel: resolveModelLabel(job, modelProvider),
+    modelLabel: resolveModelLabel(job),
     statusText: asString(first(job.orb_status_text, job.orbStatusText)),
     phase: inferPhase(job),
     activityLabel: defaultActivity(job, stage),
@@ -549,16 +549,8 @@ export function normalizeJob(value: unknown): Job | null {
   };
 }
 
-export function resolveModelLabel(job: Json, provider: string): string {
-  const raw = asString(first(job.resolved_model, job.model, job.model_name)).trim();
-  if (raw) return raw;
-  const defaults: Record<string, string> = {
-    deepseek: "deepseek-v4.1",
-    google: "gemini",
-    openai: "gpt",
-    anthropic: "claude",
-  };
-  return defaults[provider] || "default";
+export function resolveModelLabel(job: Json): string {
+  return asString(first(job.resolved_model, job.model, job.model_name)).trim();
 }
 
 export function deriveOrbState(job: Json, status: string, stage: OrbStage, idleState: IdleState): OrbState {

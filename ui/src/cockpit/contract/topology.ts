@@ -200,7 +200,7 @@ export function buildNodes(jobs: readonly JobView[], lifecycle: CockpitLifecycle
         ? t("cockpit.review.subtitle.cross")
         : t("cockpit.review.subtitle.single"),
       vendor: reviewerEngine,
-      provider: providerFor({ vendor: reviewerEngine, modelProvider: "", model: "" }),
+      provider: providerFor({ modelProvider: "", model: "" }),
       model: "",
       orbState: reviewOrb,
       tone: reviewTone,
@@ -343,7 +343,7 @@ export function readTopologyAttempt(
     vendor,
     provider: source
       ? nodeProvider(source)
-      : providerFromValues(providerRaw, model, firstText(pick(entry, "vendor", "executor"))),
+      : providerFromValues(providerRaw, model),
     model,
     elapsedSec: Math.max(0, num(pick(entry, "elapsed_sec", "elapsedSec")) ?? source?.elapsedSec ?? 0),
     startedAt: stamp(pick(entry, "started_at", "startedAt", "created_at", "createdAt")) ?? source?.startedAt ?? null,
@@ -441,7 +441,6 @@ export function readTopologyNodes(value: unknown, jobs: readonly JobView[], life
           : providerFromValues(
               firstText(pick(node, "model_provider", "modelProvider", "provider")),
               firstText(pick(node, "model"), pick(node, "resolved_model")),
-              firstText(pick(node, "vendor"), pick(node, "executor")),
             ),
         model: firstText(pick(node, "resolved_model", "model", "model_name"), source?.model),
         orbState: effectiveOrbState,
