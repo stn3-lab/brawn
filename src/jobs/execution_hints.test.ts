@@ -29,15 +29,21 @@ test("implementer and tester hints push batched calls and one final full gate", 
   }
 });
 
-test("explorer and reviewer hints push parallel reads and a concise final", () => {
-  for (const role of ["explorer", "reviewer"]) {
-    const prompt = composeExecutionPrompt(role, "Map the code.", "[Role: X]", {
-      env: {},
-    });
-    assert.match(prompt, /4-8 parallel file reads/);
-    assert.match(prompt, /concisely/);
-    assert.doesNotMatch(prompt, /full verification gate/);
-  }
+test("explorer hints push parallel reads and reviewer hints enforce fast focused diff review", () => {
+  const explorer = composeExecutionPrompt("explorer", "Map the code.", "[Role: X]", {
+    env: {},
+  });
+  assert.match(explorer, /4-8 parallel file reads/);
+  assert.match(explorer, /concisely/);
+  assert.doesNotMatch(explorer, /full verification gate/);
+
+  const reviewer = composeExecutionPrompt("reviewer", "Review the diff.", "[Role: R]", {
+    env: {},
+  });
+  assert.match(reviewer, /focused diff review/i);
+  assert.match(reviewer, /~2 minutes/);
+  assert.match(reviewer, /APPROVE/);
+  assert.doesNotMatch(reviewer, /full verification gate/);
 });
 
 test("hints are stable per role so the prompt prefix stays cacheable", () => {
@@ -46,6 +52,14 @@ test("hints are stable per role so the prompt prefix stays cacheable", () => {
     executionEfficiencyPreamble("tester"),
   );
   assert.equal(
+    executionEfficiencyPreamble("explorer"),
+    executionEfficiencyPreamble("explorer"),
+  );
+  assert.equal(
+    executionEfficiencyPreamble("reviewer"),
+    executionEfficiencyPreamble("reviewer"),
+  );
+  assert.notEqual(
     executionEfficiencyPreamble("explorer"),
     executionEfficiencyPreamble("reviewer"),
   );

@@ -7,13 +7,9 @@ description: >-
   geminiron_bridge MCP server and the GeminIron side panel.
 ---
 
-# Product-First Delegation Workflow
+# Product-First High-Trust Delegation Workflow
 
-GeminIron is the execution backbone: AGY is the product lead, planner, dispatcher, and reviewer. **All**
-code/UI/test/config edits — including small fixes — are delegated to an executor; AGY never reads source
-files into its high-base context window. Heavy, parallel, quota-offload, and cross-engine review work
-all go through the six-tool contract. The resident constraints live in `rules/AGENTS.md`; this skill is
-the staged operating procedure and parameter reference.
+GeminIron runs in **session-scoped mode** (Standby by default unless enabled for the current session or configured as `always_on`). When active for a session, AGY acts as a **High-Trust Contract Manager** — owning product intent, architectural boundaries, and PR-diff acceptance — while subagent executors own end-to-end exploration, coding, and testing inside one warm-cache session. The resident constraints live in `rules/AGENTS.md`; this skill is the staged operating procedure and parameter reference.
 
 The MCP bridge is a thin stdio server in front of one local Daemon. It exposes exactly
 `dispatch_task`, `resume_task`, `inspect_task`, `list_tasks`, `merge_task`, and `cancel_task`. Every
@@ -48,21 +44,20 @@ is omitted, so normal delegation needs no executor argument. Override the defaul
 3. Do not inspect dozens of files yourself and do not narrate execution mechanics. If codebase context is
    needed, delegate an explorer task.
 
-## Phase 1: Explore and Plan
+## Phase 1: Contract & Scope (Avoid Serial Micro-Explore)
 
 1. Identify the project root `cwd`.
-2. Dispatch a read-only explorer:
-   - `dispatch_task(conversation_id="<your id from <user_information>>", role="explorer", cwd="<repo>", prompt="...", task_title="<用户语言标题>", batch_id="<feature>", phase="explore", depends_on=[], assignment_reason="Read-only codebase mapping")` — `executor` is omitted and defaults to `dsh`.
-   - Ask for relevant paths, current behavior, constraints, and risks under 400 words.
-3. Open the **GeminIron** side panel from Antigravity so the user can watch the batch. The panel is the
+2. **Trust the IC — prefer One-Shot Ownership over serial `explore` loops**: For focused features and bug fixes, skip separate read-only `explore` dispatches and write a crisp **Contract Brief (~500–1,000 chars)** directly to an `implementer` so one worker explores, implements, and verifies inside a single warm-cache session (target 3–5 min turnaround to keep cloud prompt cache hot).
+3. Use a single read-only `explorer` only when you genuinely need a high-level architectural map before choosing between competing designs:
+   - `dispatch_task(conversation_id="<your id from <user_information>>", role="explorer", cwd="<repo>", prompt="...", task_title="<用户语言标题>", batch_id="<feature>", phase="explore", depends_on=[], assignment_reason="Read-only codebase mapping")` — `executor` is omitted and uses the configured default (`dsh` unless changed in Settings / `GEMINIRON_DEFAULT_EXECUTOR`).
+   - Ask for relevant paths, current behavior, constraints, and risks under 400 words — never ask an explorer to paginate verbatim source code back into AGY.
+4. Open the **GeminIron** side panel from Antigravity so the user can watch the batch. The panel is the
    primary surface and scopes itself to the current workspace root; it is not an MCP tool and needs no
    model call. Use the project root, not a subdirectory; switch to the cross-project view only when the
    user explicitly asks for it.
-4. End the turn immediately. GeminIron wakes this conversation itself when the job finishes; there is
+5. End the turn immediately. GeminIron wakes this conversation itself when the job finishes; there is
    nothing to wait on, schedule, or poll. Keep talking to the user in the meantime if they ask something —
    a completion never pre-empts an active answer.
-5. When the completion message arrives, read the explorer summary from it and synthesize a short
-   product-level plan, then align with the user before implementation.
 
 ## Task-Splitting Granularity
 
@@ -77,10 +72,7 @@ dashboard's `delegation_granularity` field. The default is `balanced`.
 
 ## Phase 2: Dispatch Execution
 
-Use **Default Delegate-All**: dispatch every workspace code, UI, test, and config edit — including small
-one-line fixes — to an executor through `dispatch_task` (default `dsh`). Reading source files into AGY
-permanently bloats every later turn ("compound token tax"); a cheap `dsh` job does the work without
-putting the file in AGY's window.
+In an active GeminIron session, use **High-Trust Contract Delegation**: dispatch workspace code, UI, test, and config edits through `dispatch_task` with a crisp ~500–1,000 char Contract Brief (Goal & Non-goals, architectural constraints, exact verification command) rather than micromanaging line-by-line edits. When the worker finishes, review its final PR diff directly (`inspect_task(include_diff=true, diff_max_lines=600)`) and use `resume_task` on the same warm session for targeted refinements; reserve cross-engine `reviewer` jobs for high-risk changes (<2 min focused diff review).
 
 Every dispatch must include:
 

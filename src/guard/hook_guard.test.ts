@@ -115,20 +115,57 @@ test("denies tail stderr log via run_command camel case", () => {
   );
 });
 
-test("denies direct code and config edits by default", () => {
+const ACTIVE_MODE = { GEMINIRON_SESSION_ACTIVATION_MODE: "always_on" };
+
+test("standby opt-in default allows direct edits and native orchestrator surfaces", () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-standby-"));
+  const conv = "12121212-3434-4567-89ab-cdef01234567";
+  const env = { GEMINIRON_STATE_DIR: stateDir };
+  assertAllowed(
+    { ...payload("edit_file", { Path: path.join(PROJECT_ROOT, "server", "jobs.py") }), conversationId: conv },
+    env,
+  );
+  assertAllowedExact(
+    { ...payload("swarm", { action: "add" }), conversationId: conv },
+    env,
+  );
+  assertAllowedExact(
+    { ...payload("run_workflow", { prompt: "go" }), conversationId: conv },
+    env,
+  );
+  assertAllowedExact(
+    { ...payload("invoke_subagent", { TypeName: "self" }), conversationId: conv },
+    env,
+  );
+  // Once dispatch_task runs in this session, orchestration auto-activates for the session.
+  assertAllowed(
+    { ...payload("dispatch_task", { cwd: PROJECT_ROOT, prompt: "do work" }), conversationId: conv },
+    env,
+  );
+  assertDenied(
+    { ...payload("edit_file", { Path: path.join(PROJECT_ROOT, "server", "jobs.py") }), conversationId: conv },
+    env,
+  );
+});
+
+test("denies direct code and config edits when session orchestration is active", () => {
   for (const value of [
     path.join(PROJECT_ROOT, "server", "jobs.py"),
     path.join(PROJECT_ROOT, "ui", "src", "flow.ts"),
     path.join(PROJECT_ROOT, "config", "app.json"),
   ]) {
-    const output = assertDenied(payload("edit_file", { Path: value }));
+    const output = assertDenied(payload("edit_file", { Path: value }), ACTIVE_MODE);
     assert.ok(String(output.reason).includes("GEMINIRON_STRICT_DELEGATE=0"));
     assert.ok(String(output.reason).includes("GEMINIRON_DIRECT_EDIT_EMERGENCY=1"));
     assert.ok(String(output.reason).includes("dispatch_task"));
   }
-  assertDenied(payload("write_file", { path: path.join(PROJECT_ROOT, "ui", "src", "flow.ts") }));
+  assertDenied(
+    payload("write_file", { path: path.join(PROJECT_ROOT, "ui", "src", "flow.ts") }),
+    ACTIVE_MODE,
+  );
   assertDenied(
     payload("WriteToFile", { path: path.join(PROJECT_ROOT, "server", "waiter.py") }),
+    ACTIVE_MODE,
   );
 });
 
@@ -205,7 +242,10 @@ test("fails open on empty input", () => {
 // ---------------------------------------------------------------------------
 
 test("denies direct Windows backslash source edits outside the artifact brain", () => {
-  assertDenied(payload("edit_file", { Path: "C:\\Users\\alice\\project\\src\\file.ts" }));
+  assertDenied(
+    payload("edit_file", { Path: "C:\\Users\\alice\\project\\src\\file.ts" }),
+    ACTIVE_MODE,
+  );
 });
 
 test("pathKey folds case only on case-insensitive platforms", () => {
@@ -743,23 +783,23 @@ function assertAllowedExact(
 
 test("native swarm write/control actions ask before running beside GeminIron", () => {
   for (const action of ["add", "title", "model", "kill", "restart", "ADD"]) {
-    assertAsked(payload("swarm", { action }));
+    assertAsked(payload("swarm", { action }), ACTIVE_MODE);
   }
   // Missing action is ambiguous, so it asks rather than guessing.
-  assertAsked(payload("swarm", {}));
+  assertAsked(payload("swarm", {}), ACTIVE_MODE);
   for (const action of ["status", "models", "STATUS", " Models "]) {
-    assertAllowedExact(payload("swarm", { action }));
+    assertAllowedExact(payload("swarm", { action }), ACTIVE_MODE);
   }
 });
 
 test("native run_workflow always asks before running beside GeminIron", () => {
-  assertAsked(payload("run_workflow", { prompt: "implement the feature" }));
+  assertAsked(payload("run_workflow", { prompt: "implement the feature" }), ACTIVE_MODE);
 });
 
 test("complementary native subagents coexist silently", () => {
   for (const typeName of ["self", "custom-worker", "", "coding"]) {
     const args = typeName === "" ? {} : { TypeName: typeName };
-    assertAsked(payload("invoke_subagent", args));
+    assertAsked(payload("invoke_subagent", args), ACTIVE_MODE);
   }
   const allowed: Array<[string, string]> = [
     ["TypeName", "browser"],
@@ -767,18 +807,19 @@ test("complementary native subagents coexist silently", () => {
     ["type_name", " Image-Generator "],
   ];
   for (const [key, typeName] of allowed) {
-    assertAllowedExact(payload("invoke_subagent", { [key]: typeName }));
+    assertAllowedExact(payload("invoke_subagent", { [key]: typeName }), ACTIVE_MODE);
   }
 });
 
 test("GEMINIRON_NATIVE_CONFLICT_PROMPT falsy values bypass the conflict prompt", () => {
   for (const value of ["0", "false", "off", "no", "FALSE"]) {
-    const env = { GEMINIRON_NATIVE_CONFLICT_PROMPT: value };
+    const env = { ...ACTIVE_MODE, GEMINIRON_NATIVE_CONFLICT_PROMPT: value };
     assertAllowedExact(payload("swarm", { action: "add" }), env);
     assertAllowedExact(payload("run_workflow", {}), env);
     assertAllowedExact(payload("invoke_subagent", { TypeName: "self" }), env);
   }
   assertAsked(payload("swarm", { action: "add" }), {
+    ...ACTIVE_MODE,
     GEMINIRON_NATIVE_CONFLICT_PROMPT: "1",
   });
 });
@@ -918,11 +959,14 @@ test("native board tools own focus for exactly their conversation", () => {
   }
 });
 
-test("normal conversation turn-1 strict delegation remains intact", () => {
-  const result = runPayload({
-    ...payload("write_file", { Path: path.join(PROJECT_ROOT, "src", "flow.ts") }),
-    conversationId: "abababab-7777-4777-8777-777777777777",
-  });
+test("normal conversation turn-1 strict delegation remains intact when active", () => {
+  const result = runPayload(
+    {
+      ...payload("write_file", { Path: path.join(PROJECT_ROOT, "src", "flow.ts") }),
+      conversationId: "abababab-7777-4777-8777-777777777777",
+    },
+    ACTIVE_MODE,
+  );
   assert.equal(result.output.decision, "deny", JSON.stringify(result.output));
   assert.match(String(result.output.reason), /dispatch_task/);
 });
@@ -936,6 +980,7 @@ test("host-neutral tool aliases stay guarded", () => {
   for (const tool of ["write", "edit"]) {
     assertDenied(
       payload(tool, { path: path.join(PROJECT_ROOT, "src", "flow.ts") }),
+      ACTIVE_MODE,
     );
   }
 });
@@ -1416,6 +1461,7 @@ test("denies apply_patch that targets workspace source files", () => {
         "@@\n-old\n+new\n" +
         "*** End Patch",
     ),
+    ACTIVE_MODE,
   );
   assert.match(String(output.reason), /strict delegation|dispatch_task/i);
 });
@@ -1428,18 +1474,19 @@ test("allows apply_patch that only targets brain artifacts", () => {
         "+artifact\n" +
         "*** End Patch",
     ),
+    ACTIVE_MODE,
   );
 });
 
 test("denies apply_patch when no file path can be parsed", () => {
-  const output = assertDenied(applyPatchCall("*** Begin Patch\n*** End Patch"));
+  const output = assertDenied(applyPatchCall("*** Begin Patch\n*** End Patch"), ACTIVE_MODE);
   assert.match(String(output.reason), /could not determine/i);
 });
 
 test("denies .. traversal that lexically mentions the brain root", () => {
   const traversal =
     "/tmp/.gemini/antigravity/brain/../../../../project/src/app.ts";
-  assertDenied(payload("write_to_file", { Path: traversal }));
+  assertDenied(payload("write_to_file", { Path: traversal }), ACTIVE_MODE);
   assertDenied(
     applyPatchCall(
       "*** Begin Patch\n" +
@@ -1447,6 +1494,7 @@ test("denies .. traversal that lexically mentions the brain root", () => {
         "@@\n-old\n+new\n" +
         "*** End Patch",
     ),
+    ACTIVE_MODE,
   );
 });
 
@@ -1456,6 +1504,7 @@ test("denies apply_patch with a benign path field but no patch headers", () => {
       Path: path.join(PROJECT_ROOT, "README.md"),
       patch: "this body has no authoritative *** file headers",
     }),
+    ACTIVE_MODE,
   );
   assert.match(String(output.reason), /could not determine/i);
 });

@@ -113,6 +113,17 @@ export function renderGranularitySection(settings: CockpitUiSettings): string {
 export function renderGuardsSection(settings: CockpitUiSettings): string {
   const strictLocked = settings.envOverrides?.strictDelegate;
   const pollLocked = settings.envOverrides?.pollGuardEnabled;
+  const activationLocked = settings.envOverrides?.sessionActivationMode;
+  const activationMode = settings.sessionActivationMode === "always_on" ? "always_on" : "opt_in";
+  const activationButtons = (["opt_in", "always_on"] as const)
+    .map(
+      (value) =>
+        `<button class="gi-seg-btn${activationMode === value ? " is-active" : ""}" type="button" role="radio" aria-checked="${activationMode === value}" aria-disabled="${Boolean(activationLocked)}" data-session-activation-mode="${value}"${activationLocked ? " disabled" : ""}>${escapeHtml(t(`settings.guards.activation.${value}`))}</button>`,
+    )
+    .join("");
+  const activationHint = activationLocked
+    ? t("settings.env.locked", { env: activationLocked })
+    : t(`settings.guards.activation.hint.${activationMode}`);
   const row = (
     key: string,
     label: string,
@@ -126,7 +137,10 @@ export function renderGuardsSection(settings: CockpitUiSettings): string {
     ${lockedBy ? `<p class="gi-settings-hint">${escapeHtml(t("settings.env.locked", { env: lockedBy }))}</p>` : ""}`;
   return sectionHeading(
     t("settings.guards.title"),
-    `<div class="gi-settings-guards">
+    `<div class="gi-settings-subhead">${escapeHtml(t("settings.guards.activation.title"))}</div>
+    <div class="gi-seg-control" role="radiogroup" data-env-locked="${escapeHtml(activationLocked ?? "")}">${activationButtons}</div>
+    <p class="gi-settings-hint" data-session-activation-hint>${escapeHtml(activationHint)}</p>
+    <div class="gi-settings-guards">
       ${row("strict-delegate", t("settings.guards.strict"), settings.strictDelegate !== false, strictLocked)}
       ${row("poll-guard", t("settings.guards.poll"), settings.pollGuardEnabled !== false, pollLocked)}
     </div>
@@ -555,6 +569,7 @@ export const SETTINGS_PATCH_TO_FIELD: Record<string, keyof CockpitUiSettings> = 
   dsh_reasoning_effort: "dshReasoningEffort",
   dsh_explorer_reasoning_effort: "dshExplorerReasoningEffort",
   auto_open_panel: "autoOpenPanel",
+  session_activation_mode: "sessionActivationMode",
 };
 
 export type OptimisticSettings = ReadonlyMap<
@@ -1260,6 +1275,33 @@ export class SettingsView {
       setting.setAttribute("aria-checked", String(enabled));
       setting.classList.toggle("is-on", enabled);
       await this.persist({ poll_guard_enabled: enabled });
+      return;
+    }
+    const activationBtn = ownControl(
+      hostRoot,
+      target,
+      "button[data-session-activation-mode]",
+    );
+    if (activationBtn?.dataset.sessionActivationMode) {
+      if (
+        this.state?.settings.envOverrides?.sessionActivationMode ||
+        (activationBtn as HTMLButtonElement).disabled
+      ) {
+        return;
+      }
+      const value =
+        activationBtn.dataset.sessionActivationMode === "always_on"
+          ? "always_on"
+          : "opt_in";
+      for (const button of this.host.querySelectorAll<HTMLElement>(
+        "button[data-session-activation-mode]",
+      )) {
+        button.classList.toggle("is-active", button === activationBtn);
+        button.setAttribute("aria-checked", String(button === activationBtn));
+      }
+      const hint = this.host.querySelector<HTMLElement>("[data-session-activation-hint]");
+      if (hint) hint.textContent = t(`settings.guards.activation.hint.${value}`);
+      await this.persist({ session_activation_mode: value });
       return;
     }
     const interjectedMode = ownControl(

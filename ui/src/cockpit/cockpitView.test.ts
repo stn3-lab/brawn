@@ -455,6 +455,9 @@ test("settings exposes every section and switches zh/en live", async () => {
   assert.match(zh, /data-effort="dsh"/);
   assert.match(zh, /调度粒度/);
   assert.match(zh, /Hook 安全护栏/);
+  assert.match(zh, /会话默认模式/);
+  assert.match(zh, /data-session-activation-mode="opt_in"/);
+  assert.match(zh, /data-session-activation-mode="always_on"/);
   assert.match(zh, /data-setting="strict-delegate"/);
   assert.match(zh, /data-setting="poll-guard"/);
   assert.match(zh, /data-reset-defaults/);

@@ -276,6 +276,10 @@ export interface CockpitSessionWire {
   unbound: boolean;
   /** Epoch seconds when the manual open happened (drives `unbound_since`). */
   opened_at: number | null;
+  /** True when GeminIron session orchestration is currently active for this conversation. */
+  orchestration_enabled?: boolean;
+  /** Explicit per-session toggle (`true`/`false`), or `null` when inheriting global mode. */
+  orchestration_explicit?: boolean | null;
   recent_sessions: CockpitRecentSessionWire[];
 }
 
@@ -438,6 +442,8 @@ export interface CockpitSettingsWire {
    * Antigravity or a single local browser tab in standalone mode.
    */
   auto_open_panel?: boolean;
+  /** Session activation policy: `opt_in` (default standby) or `always_on`. */
+  session_activation_mode?: "opt_in" | "always_on";
   env_overrides?: Record<string, any>;
   /** Unknown persisted keys are preserved by the backend. */
   [key: string]: any;

@@ -44,6 +44,9 @@ export function readEnvOverrides(source: Json, settings: Json): CockpitEnvOverri
   const autoOpenPanel = firstText(
     pick(value, "auto_open_panel", "autoOpenPanel"),
   );
+  const sessionActivationMode = firstText(
+    pick(value, "session_activation_mode", "sessionActivationMode"),
+  );
   return {
     ...(granularity ? { delegationGranularity: granularity } : {}),
     ...(executor ? { defaultExecutor: executor } : {}),
@@ -55,6 +58,7 @@ export function readEnvOverrides(source: Json, settings: Json): CockpitEnvOverri
       ? { dshExplorerReasoningEffort: dshExplorerEffort }
       : {}),
     ...(autoOpenPanel ? { autoOpenPanel } : {}),
+    ...(sessionActivationMode ? { sessionActivationMode } : {}),
   };
 }
 
@@ -130,6 +134,17 @@ export function normalizeSettings(source: Json, context: CockpitContext): Cockpi
       raw.auto_open_panel === undefined
         ? bool(pick(source, "auto_open_panel", "autoOpenPanel"), true)
         : bool(pick(raw, "auto_open_panel", "autoOpenPanel"), true),
+    sessionActivationMode:
+      str(
+        pick(
+          raw,
+          "session_activation_mode",
+          "sessionActivationMode",
+        ) ??
+          pick(source, "session_activation_mode", "sessionActivationMode"),
+      ).toLowerCase() === "always_on"
+        ? "always_on"
+        : "opt_in",
     envOverrides: readEnvOverrides(source, raw),
   };
 }
@@ -190,6 +205,12 @@ export function normalizeSettingsPatch(value: unknown): Partial<CockpitUiSetting
   if (dshExplorerEffort) out.dshExplorerReasoningEffort = dshExplorerEffort;
   const autoOpenPanel = pick(raw, "auto_open_panel", "autoOpenPanel");
   if (typeof autoOpenPanel === "boolean") out.autoOpenPanel = autoOpenPanel;
+  const sessionActivationMode = str(
+    pick(raw, "session_activation_mode", "sessionActivationMode"),
+  ).toLowerCase();
+  if (sessionActivationMode === "opt_in" || sessionActivationMode === "always_on") {
+    out.sessionActivationMode = sessionActivationMode;
+  }
   return out;
 }
 

@@ -2391,6 +2391,39 @@ body[data-surface="side_panel"] .app-shell {
 
 
 
+.side-session-mode {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  background: transparent;
+  color: var(--ink-muted, var(--muted));
+  font-size: var(--gi-text-xs);
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease), opacity 140ms var(--ease);
+}
+
+.side-session-mode:hover {
+  background: color-mix(in srgb, var(--ink) 6%, transparent);
+  color: var(--ink);
+}
+
+.side-session-mode.is-active {
+  border-color: color-mix(in srgb, var(--accent, #2563eb) 45%, transparent);
+  background: color-mix(in srgb, var(--accent, #2563eb) 14%, transparent);
+  color: var(--accent, #2563eb);
+}
+
+.side-session-mode:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
 .side-gear {
   display: inline-flex;
   width: 26px;

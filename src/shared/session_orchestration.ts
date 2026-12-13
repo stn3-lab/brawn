@@ -1,0 +1,234 @@
+// Per-session GeminIron orchestration activation & single-shot PreInvocation brief.
+//
+// Each conversation owns an optional `orchestration_enabled` flag in
+// `conversation_state/<id>.json`. When unset, the global `session_activation_mode`
+// setting decides whether a session starts in Standby (`opt_in`, default) or
+// active (`always_on`).
+//
+// When a session enters active orchestration, `PreInvocation` injects the compact
+// High-Trust Contract brief at most once so subsequent turns keep the cloud
+// prompt cache warm.
+
+import { normalizeConversationId } from "./conversation_id";
+import {
+  readConversationState,
+  updateConversationState,
+} from "./conversation_state";
+import {
+  buildPanelPillInjection,
+  claimPanelPillShown,
+} from "./panel_pill";
+import {
+  resolveAutoOpenPanel,
+  resolveSessionActivationMode,
+} from "./settings";
+
+export interface SessionOrchestrationState {
+  /** Explicit per-session override (`true`/`false`), or `null` when inheriting global mode. */
+  explicit: boolean | null;
+  /** Effective active verdict after combining per-session override and global mode. */
+  active: boolean;
+  /** Last brief transition injected into this conversation (`"active"` | `"paused"` | null). */
+  brief_state: "active" | "paused" | null;
+  /** One-shot transition queued by an explicit session-mode toggle. */
+  brief_pending: "active" | "paused" | null;
+}
+
+export interface PreInvocationInjectStep {
+  systemMessage: {
+    systemMessage: string;
+    metadata?: { user_markdown: string };
+  };
+}
+
+export interface PreInvocationHookInjection {
+  injectSteps: PreInvocationInjectStep[];
+}
+
+/**
+ * Compact (~220-token) High-Trust Contract brief injected once when a session
+ * activates GeminIron orchestration.
+ */
+export const HIGH_TRUST_ORCHESTRATOR_BRIEF = [
+  "[GeminIron Session Orchestrator — Active]",
+  "High-Trust Contract Mode is active for this entire session:",
+  "1. Trust the IC (No Micromanagement): Do NOT run serial read-only `explore` jobs to copy source lines back into AGY. Dispatch ONE worker (`role: \"implementer\"`) to explore, implement, and test end-to-end inside one warm-cache session (aim for 3-5 min turnaround so cloud prompt cache stays warm). Only split into 2-3 parallel worktrees for genuinely disjoint modules.",
+  "2. Crisp Contract Brief (~500-1000 chars): Specify Goal & Non-goals, key architectural/product constraints, and the exact verification command (DoD). Let the worker read files and own implementation details. Omit `executor` to use the user's configured default (or pass `codex` for fast single-pass delivery); pass `conversation_id`, `task_title`, `batch_id`, `phase`, and `use_worktree: true` when writes may overlap. End the turn immediately after `dispatch_task` / `resume_task` (never poll).",
+  "3. Manager PR-Diff Gate: When the worker finishes, inspect the final diff (`inspect_task(task_id=..., include_diff=true, diff_max_lines=600)`) and test evidence yourself to enforce architectural taste and edge cases. If anything needs refinement, `resume_task` on the SAME warm worker session with 2-3 crisp lines. Dispatch an independent cross-engine `reviewer` ONLY for high-risk/security/concurrency changes, scoped to a fast (<2 min) diff review. Merge with `merge_task(task_id=..., cleanup=true)` and reply in concise product language.",
+].join("\n");
+
+export const PAUSED_ORCHESTRATOR_NOTICE =
+  "[GeminIron] Orchestration paused for this session. Work directly as native Antigravity until re-enabled.";
+
+/** Read per-session orchestration state without acquiring a lock. */
+export function readSessionOrchestrationState(
+  conversationId: string,
+  stateDir: string,
+  env: Record<string, string | undefined> = process.env,
+): SessionOrchestrationState {
+  const mode = resolveSessionActivationMode(stateDir, { env });
+  const id = normalizeConversationId(conversationId);
+  if (id === null) {
+    return {
+      explicit: null,
+      active: mode === "always_on",
+      brief_state: null,
+      brief_pending: null,
+    };
+  }
+  const state = readConversationState(id, stateDir);
+  const explicit =
+    typeof state.orchestration_enabled === "boolean"
+      ? state.orchestration_enabled
+      : null;
+  const briefState =
+    state.orchestration_brief_state === "active" ||
+    state.orchestration_brief_state === "paused"
+      ? state.orchestration_brief_state
+      : null;
+  const briefPending =
+    state.orchestration_brief_pending === "active" ||
+    state.orchestration_brief_pending === "paused"
+      ? state.orchestration_brief_pending
+      : null;
+  return {
+    explicit,
+    active: explicit !== null ? explicit : mode === "always_on",
+    brief_state: briefState,
+    brief_pending: briefPending,
+  };
+}
+
+/** True when GeminIron orchestration is currently active for this conversation. */
+export function isSessionOrchestrationActive(
+  conversationId: string,
+  stateDir: string,
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return readSessionOrchestrationState(conversationId, stateDir, env).active;
+}
+
+/** Persist an explicit per-session activation choice (or `null` to inherit default). */
+export function setSessionOrchestrationMode(
+  conversationId: string,
+  stateDir: string,
+  enabled: boolean | null,
+): boolean {
+  const id = normalizeConversationId(conversationId);
+  if (id === null) return false;
+  return updateConversationState(id, stateDir, (state) => {
+    const prevBrief = state.orchestration_brief_state;
+    const prevEnabled = state.orchestration_enabled;
+    let briefPending: "active" | "paused" | null = null;
+    if (enabled === true && prevBrief !== "active") {
+      briefPending = "active";
+    } else if (enabled === false && (prevBrief === "active" || prevEnabled === true)) {
+      briefPending = "paused";
+    }
+    return {
+      conversation_id: id,
+      orchestration_enabled: enabled,
+      orchestration_brief_pending: briefPending,
+      orchestration_updated_at: Math.floor(Date.now() / 1000),
+    };
+  });
+}
+
+/**
+ * Activate orchestration for a session when the brain explicitly dispatches a
+ * GeminIron task while the session had no explicit preference yet.
+ */
+export function activateSessionOnDispatch(
+  conversationId: string,
+  stateDir: string,
+): boolean {
+  const id = normalizeConversationId(conversationId);
+  if (id === null) return false;
+  const current = readConversationState(id, stateDir);
+  // Respect an explicit per-session pause (`false`) as well as an already-active session (`true`).
+  if (typeof current.orchestration_enabled === "boolean") return false;
+  return updateConversationState(id, stateDir, (state) => {
+    if (typeof state.orchestration_enabled === "boolean") return null;
+    return {
+      conversation_id: id,
+      orchestration_enabled: true,
+      orchestration_brief_pending: null,
+      orchestration_updated_at: Math.floor(Date.now() / 1000),
+    };
+  });
+}
+
+/**
+ * Claim a one-shot PreInvocation brief transition for this conversation.
+ *
+ * - Active session without an active brief -> injects `HIGH_TRUST_ORCHESTRATOR_BRIEF` once.
+ * - Explicitly paused session that previously received an active brief -> injects
+ *   `PAUSED_ORCHESTRATOR_NOTICE` once.
+ * - Otherwise returns `null` without acquiring a file lock.
+ */
+export function claimSessionOrchestrationBrief(
+  conversationId: string,
+  stateDir: string,
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  const id = normalizeConversationId(conversationId);
+  if (id === null) return null;
+  const preflight = readSessionOrchestrationState(id, stateDir, env);
+  if (preflight.brief_pending === null) return null;
+
+  let claimed: "active" | "paused" | null = null;
+  const persisted = updateConversationState(id, stateDir, (state) => {
+    const pending =
+      state.orchestration_brief_pending === "active" ||
+      state.orchestration_brief_pending === "paused"
+        ? state.orchestration_brief_pending
+        : null;
+    if (pending === null) return null;
+    claimed = pending;
+    return {
+      orchestration_brief_pending: null,
+      orchestration_brief_state: pending,
+    };
+  });
+  if (!persisted) return null;
+
+  if (claimed === "active") return HIGH_TRUST_ORCHESTRATOR_BRIEF;
+  if (claimed === "paused") return PAUSED_ORCHESTRATOR_NOTICE;
+  return null;
+}
+
+/**
+ * Merge optional one-shot session orchestration brief + optional sidecar panel
+ * pill into a single strictly-shaped `PreInvocationHookResult`, or return `null`
+ * when nothing needs to be injected on this turn.
+ */
+export function buildPreInvocationInjection(options: {
+  conversationId: string;
+  stateDir: string;
+  daemonMode: string | null;
+  env?: Record<string, string | undefined>;
+}): PreInvocationHookInjection | null {
+  const env = options.env ?? process.env;
+  const id = normalizeConversationId(options.conversationId);
+  if (id === null) return null;
+
+  const injectSteps: PreInvocationInjectStep[] = [];
+  const brief = claimSessionOrchestrationBrief(id, options.stateDir, env);
+  if (brief !== null) {
+    injectSteps.push({
+      systemMessage: {
+        systemMessage: brief,
+      },
+    });
+  }
+
+  if (
+    options.daemonMode === "sidecar" &&
+    resolveAutoOpenPanel(options.stateDir, { env }) &&
+    claimPanelPillShown(id, options.stateDir)
+  ) {
+    injectSteps.push(...buildPanelPillInjection().injectSteps);
+  }
+
+  return injectSteps.length > 0 ? { injectSteps } : null;
+}

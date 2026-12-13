@@ -15,6 +15,10 @@ import { isTerminalFailureStatus } from "../jobs/resolution";
 import { normalizeConversationId } from "../shared/conversation_id";
 import { resetUnifiedSettings } from "../shared/settings";
 import { readPanelPillState } from "../shared/panel_pill";
+import {
+  readSessionOrchestrationState,
+  setSessionOrchestrationMode,
+} from "../shared/session_orchestration";
 import { PLUGIN_ROOT } from "../shared/constants";
 import { dismissAttention } from "../wake/attention";
 import {
@@ -780,6 +784,49 @@ async function handleActions(ctx: RouteContext, pathname: string): Promise<void>
     });
     publish(deps, "settings", { cleanup_storage: true });
     sendJson(res, 200, result);
+    return;
+  }
+
+  if (pathname === "/api/actions/session-mode") {
+    const conversationId = conversationIdFrom(
+      body.conversation_id ?? body.conversationId,
+    );
+    if (!conversationId) {
+      throw new HttpError(400, "conversation_id is required");
+    }
+    const rawEnabled = body.enabled;
+    if (typeof rawEnabled !== "boolean" && rawEnabled !== null) {
+      throw new HttpError(400, "enabled must be a boolean or null");
+    }
+    const saved = setSessionOrchestrationMode(
+      conversationId,
+      manager.stateDir,
+      rawEnabled,
+    );
+    if (!saved) {
+      throw new HttpError(503, "failed to persist session orchestration mode");
+    }
+    const state = readSessionOrchestrationState(
+      conversationId,
+      manager.stateDir,
+      manager.environment(),
+    );
+    publish(
+      deps,
+      "settings",
+      {
+        conversation_id: conversationId,
+        orchestration_enabled: state.active,
+        orchestration_explicit: state.explicit,
+      },
+      conversationId,
+    );
+    sendJson(res, 200, {
+      ok: true,
+      conversation_id: conversationId,
+      orchestration_enabled: state.active,
+      orchestration_explicit: state.explicit,
+    });
     return;
   }
 

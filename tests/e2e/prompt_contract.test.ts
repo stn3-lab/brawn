@@ -30,7 +30,7 @@ const README_PATH = path.join(PLUGIN_DIR, "README.md");
 // tight enough to catch re-inflation, with a small margin above the current text.
 const MAX_RULE_LINES = 60;
 const MAX_RULE_CHARS = 4500;
-const MIN_RULE_LINES = 45;
+const MIN_RULE_LINES = 14;
 
 const RULES = fs.readFileSync(RULES_PATH, "utf8");
 const SKILL = fs.readFileSync(SKILL_PATH, "utf8");
@@ -109,15 +109,15 @@ test("skill carries the staged detail the resident prompt intentionally omits", 
 // ---------------------------------------------------------------------------
 
 const REQUIRED_INVARIANTS: Array<{ name: string; pattern: RegExp }> = [
-  { name: "product-only chat", pattern: /product[- ]level|product-only|product language/i },
-  { name: "delegate-all default", pattern: /delegate-all|全部委派/i },
+  { name: "product-only chat", pattern: /product[- ]level|product-only|product language|product outcomes/i },
+  { name: "session-scoped high-trust orchestration", pattern: /session-scoped|high-trust/i },
   { name: "dsh is the default executor", pattern: /dsh/ },
   { name: "claude/codex as explicit alternatives", pattern: /claude/i },
   { name: "codex as explicit alternative", pattern: /codex/i },
   { name: "end the turn after dispatch", pattern: /end the turn/i },
   { name: "side panel is the default surface", pattern: /side panel/i },
   { name: "objective evidence review", pattern: /diff_scope|telemetry|verification/i },
-  { name: "cross-engine review", pattern: /different engine|cross-engine/i },
+  { name: "cross-engine review", pattern: /different[- ]engine|cross-engine/i },
 ];
 
 test("both prompts keep every core behavioral invariant", () => {

@@ -11,6 +11,7 @@ import { getBackendBuildInfo } from "../../shared/build_info";
 import { getCachedDoctor } from "../doctor";
 import { normalizeConversationId } from "../../shared/conversation_id";
 import { UNBOUND_CONVERSATION_SENTINEL } from "../../shared/panel_session";
+import { readSessionOrchestrationState } from "../../shared/session_orchestration";
 import { readUnifiedSettings } from "../../shared/settings";
 import {
   listPendingCompletions,
@@ -360,6 +361,11 @@ export function buildCockpitState(
         : scopedConversationId
           ? "monitor"
           : "none";
+  const orchestrationState = readSessionOrchestrationState(
+    scopedConversationId ?? "",
+    jobManager.stateDir,
+    jobManager.environment(),
+  );
   const session: CockpitSession = {
     conversation_id: scopedConversationId,
     title: unbound ? null : conversationTitle ?? (asString(sessionInfo.title) || null),
@@ -370,6 +376,8 @@ export function buildCockpitState(
     pinned: false,
     unbound,
     opened_at: null,
+    orchestration_enabled: orchestrationState.active,
+    orchestration_explicit: orchestrationState.explicit,
     recent_sessions: recentSessions,
   };
   if (isDict(context.settings)) {

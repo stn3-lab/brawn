@@ -248,6 +248,8 @@ export interface MonitorSettings {
    * Antigravity or a single local browser tab in standalone mode.
    */
   auto_open_panel?: boolean;
+  /** Session activation policy: `opt_in` (standby default) or `always_on`. */
+  session_activation_mode?: "opt_in" | "always_on";
 }
 
 export interface GeminiUsageWindow {

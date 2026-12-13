@@ -319,6 +319,22 @@ export class HttpCockpitAdapter implements CockpitAdapter {
     await this.host.refresh();
   }
 
+  async setSessionOrchestrationMode(
+    conversationId: string,
+    enabled: boolean,
+  ): Promise<void> {
+    const payload = await this.host.client.taskActionList("session-mode", {
+      conversation_id: conversationId,
+      enabled,
+    });
+    if (payload.ok === false) throw new Error(describeError(payload));
+    this.host.notify(
+      enabled ? t("session.mode.enabledToast") : t("session.mode.pausedToast"),
+      "success",
+    );
+    await this.host.refresh();
+  }
+
   private foldedNodeId(jobId: string): string {
     const node = this.host.cockpitState?.()?.nodes.find(
       (candidate) =>

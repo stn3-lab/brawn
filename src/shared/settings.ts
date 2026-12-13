@@ -48,6 +48,13 @@ export const DSH_REASONING_EFFORTS = ["inherit", "low", "high", "max"] as const;
 export type DshReasoningEffort = (typeof DSH_REASONING_EFFORTS)[number];
 
 /**
+ * Whether GeminIron orchestration starts paused per session (`opt_in`, default)
+ * or active for every conversation (`always_on`).
+ */
+export const SESSION_ACTIVATION_MODES = ["opt_in", "always_on"] as const;
+export type SessionActivationMode = (typeof SESSION_ACTIVATION_MODES)[number];
+
+/**
  * Names the environment variable that currently wins for a control. The UI
  * disables that control (and explains why) instead of accepting a click that
  * the next read would immediately revert.
@@ -61,6 +68,7 @@ export interface SettingsEnvOverrides {
   dsh_reasoning_effort?: "GEMINIRON_DSH_REASONING_EFFORT";
   dsh_explorer_reasoning_effort?: "GEMINIRON_DSH_EXPLORER_REASONING_EFFORT";
   auto_open_panel?: "GEMINIRON_AUTO_OPEN_PANEL";
+  session_activation_mode?: "GEMINIRON_SESSION_ACTIVATION_MODE";
 }
 
 export interface UnifiedSettings {
@@ -96,6 +104,8 @@ export interface UnifiedSettings {
    * single local browser tab in standalone mode.
    */
   auto_open_panel: boolean;
+  /** Session activation policy: `opt_in` (default standby) or `always_on`. */
+  session_activation_mode: SessionActivationMode;
   env_overrides: SettingsEnvOverrides;
 }
 
@@ -118,6 +128,7 @@ export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   dsh_reasoning_effort: "inherit",
   dsh_explorer_reasoning_effort: "inherit",
   auto_open_panel: true,
+  session_activation_mode: "opt_in",
   env_overrides: {},
 };
 
@@ -141,6 +152,7 @@ const GRANULARITY_SET = new Set<string>(GRANULARITIES);
 const LANGUAGE_SET = new Set<string>(LANGUAGES);
 const INTERJECTED_WAKE_MODE_SET = new Set<string>(INTERJECTED_WAKE_MODES);
 const DSH_REASONING_EFFORT_SET = new Set<string>(DSH_REASONING_EFFORTS);
+const SESSION_ACTIVATION_MODE_SET = new Set<string>(SESSION_ACTIVATION_MODES);
 
 /** Corrupt-file and malformed-env warnings are emitted once per signature. */
 const REPORTED_WARNINGS = new Set<string>();
@@ -262,6 +274,18 @@ export function normalizeDshReasoningEffort(
   const normalized = value.trim().toLowerCase();
   return DSH_REASONING_EFFORT_SET.has(normalized)
     ? (normalized as DshReasoningEffort)
+    : null;
+}
+
+export function normalizeSessionActivationMode(
+  value: unknown,
+): SessionActivationMode | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const normalized = value.trim().toLowerCase();
+  return SESSION_ACTIVATION_MODE_SET.has(normalized)
+    ? (normalized as SessionActivationMode)
     : null;
 }
 
@@ -512,6 +536,28 @@ export function resolveAutoOpenPanel(
 }
 
 /**
+ * Resolve the session activation policy:
+ *
+ *   1. explicit `GEMINIRON_SESSION_ACTIVATION_MODE` override
+ *   2. the user's persisted `<stateDir>/config.json`
+ *   3. built-in `opt_in` (standby until enabled per session)
+ */
+export function resolveSessionActivationMode(
+  stateDir: string,
+  options: SettingsReadOptions = {},
+): SessionActivationMode {
+  const env = options.env ?? process.env;
+  const envValue = normalizeSessionActivationMode(
+    env.GEMINIRON_SESSION_ACTIVATION_MODE,
+  );
+  if (envValue !== null) return envValue;
+  const stateValue = normalizeSessionActivationMode(
+    readConfig(stateDir).session_activation_mode,
+  );
+  return stateValue ?? DEFAULT_UNIFIED_SETTINGS.session_activation_mode;
+}
+
+/**
  * Describe which read-only environment overrides are currently winning.
  * Detection mirrors the resolvers above so the UI never disables a control
  * for a malformed/empty env value that the resolver ignores.
@@ -547,6 +593,12 @@ export function settingsEnvOverrides(
   }
   if (normalizeBooleanSetting(env.GEMINIRON_AUTO_OPEN_PANEL) !== null) {
     overrides.auto_open_panel = "GEMINIRON_AUTO_OPEN_PANEL";
+  }
+  if (
+    normalizeSessionActivationMode(env.GEMINIRON_SESSION_ACTIVATION_MODE) !==
+    null
+  ) {
+    overrides.session_activation_mode = "GEMINIRON_SESSION_ACTIVATION_MODE";
   }
   return overrides;
 }
@@ -668,6 +720,7 @@ export function readUnifiedSettings(
       normalizeDshReasoningEffort(config.dsh_explorer_reasoning_effort) ??
       DEFAULT_UNIFIED_SETTINGS.dsh_explorer_reasoning_effort,
     auto_open_panel: resolveAutoOpenPanel(stateDir, options),
+    session_activation_mode: resolveSessionActivationMode(stateDir, options),
     env_overrides: settingsEnvOverrides(options.env ?? process.env),
   };
 }
@@ -691,6 +744,7 @@ export interface SettingsPatch {
   dsh_reasoning_effort?: unknown;
   dsh_explorer_reasoning_effort?: unknown;
   auto_open_panel?: unknown;
+  session_activation_mode?: unknown;
 }
 
 const UNIFIED_KEYS = new Set([
@@ -712,6 +766,7 @@ const UNIFIED_KEYS = new Set([
   "dsh_reasoning_effort",
   "dsh_explorer_reasoning_effort",
   "auto_open_panel",
+  "session_activation_mode",
 ]);
 
 const ENV_LOCKED_KEYS: Record<string, keyof SettingsEnvOverrides> = {
@@ -723,6 +778,7 @@ const ENV_LOCKED_KEYS: Record<string, keyof SettingsEnvOverrides> = {
   dsh_reasoning_effort: "dsh_reasoning_effort",
   dsh_explorer_reasoning_effort: "dsh_explorer_reasoning_effort",
   auto_open_panel: "auto_open_panel",
+  session_activation_mode: "session_activation_mode",
 };
 
 export function isUnifiedSettingsKey(key: string): boolean {
@@ -937,6 +993,17 @@ export function validateSettingsPatch(
       patch.auto_open_panel,
       "auto_open_panel",
     );
+  }
+  if ("session_activation_mode" in patch) {
+    const value = normalizeSessionActivationMode(patch.session_activation_mode);
+    if (value === null) {
+      throw new Error(
+        `Invalid session activation mode '${String(
+          patch.session_activation_mode,
+        )}'. Expected one of ${JSON.stringify(SESSION_ACTIVATION_MODES)}.`,
+      );
+    }
+    updated.session_activation_mode = value;
   }
   return updated;
 }

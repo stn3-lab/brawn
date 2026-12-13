@@ -219,6 +219,7 @@ test("cockpit nodes expose effective_cwd and context exposes project/settings fi
       "poll_guard_enabled",
       "retention_max_days",
       "retention_max_jobs",
+      "session_activation_mode",
       "sidebar_title_status",
       "strict_delegate",
       "ttl_warning_enabled",

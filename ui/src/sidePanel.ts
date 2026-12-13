@@ -420,6 +420,7 @@ function shellMarkup(): string {
       <header class="side-topbar">
         <div class="side-session" data-session-switcher data-session-title></div>
         <div class="side-topbar-right">
+          <button class="side-session-mode" type="button" role="switch" aria-checked="false" data-session-mode hidden></button>
           <button class="side-gear" type="button" data-side-settings aria-label="${t("view.settings")}" title="${t("view.settings")}">${SIDE_SETTINGS_ICON}</button>
         </div>
       </header>
@@ -451,7 +452,9 @@ export class SidePanel {
     | undefined;
   private readonly messages: HTMLElement;
   private readonly cockpitSlot: HTMLElement;
+  private readonly sessionModeBtn: HTMLButtonElement;
   private readonly settingsBtn: HTMLButtonElement;
+  private sessionModeBusy = false;
   private readonly tabBar: HTMLElement;
   private readonly trajectorySlot: HTMLElement;
   private readonly statsSlot: HTMLElement;
@@ -491,6 +494,7 @@ export class SidePanel {
     const loading = root.querySelector<HTMLElement>("[data-side-loading]");
     const messages = root.querySelector<HTMLElement>("[data-side-messages]");
     const cockpitSlot = root.querySelector<HTMLElement>("[data-side-cockpit]");
+    const sessionModeBtn = root.querySelector<HTMLButtonElement>("[data-session-mode]");
     const settingsBtn = root.querySelector<HTMLButtonElement>("[data-side-settings]");
     const tabBar = root.querySelector<HTMLElement>("[data-side-tabs]");
     const trajectorySlot = root.querySelector<HTMLElement>("[data-side-trajectory]");
@@ -503,6 +507,7 @@ export class SidePanel {
       !loading ||
       !messages ||
       !cockpitSlot ||
+      !sessionModeBtn ||
       !settingsBtn ||
       !tabBar ||
       !trajectorySlot ||
@@ -521,10 +526,12 @@ export class SidePanel {
     this.loading = loading;
     this.messages = messages;
     this.cockpitSlot = cockpitSlot;
+    this.sessionModeBtn = sessionModeBtn;
     this.settingsBtn = settingsBtn;
     this.tabBar = tabBar;
     this.trajectorySlot = trajectorySlot;
     this.statsSlot = statsSlot;
+    sessionModeBtn.addEventListener("click", () => void this.toggleSessionMode());
     settingsBtn.addEventListener("click", () => this.cockpit?.toggleSettings());
     messages.addEventListener("click", (event) => {
       const target = event.target;
@@ -744,6 +751,8 @@ export class SidePanel {
   private syncTopbar(view: SidePanelView): void {
     this.sessionSelectHandler = view.onSelectConversation;
     const state = view.cockpitState;
+    const conversationId = state?.session.conversationId?.trim() || "";
+    const unbound = state?.session.unbound === true || !conversationId;
     this.sessionSwitcher.update({
       title: state?.session.title?.trim() || t("app.session"),
       activeConversationId: view.activeConversationId ?? "",
@@ -752,6 +761,57 @@ export class SidePanel {
         state?.projectRoot ?? view.projectRoot ?? view.activeProject.projectRoot ?? null,
       unbound: state?.session.unbound === true,
     });
+    const canToggle =
+      !unbound &&
+      !this.detailOpen &&
+      typeof this.cockpitAdapter?.setSessionOrchestrationMode === "function";
+    this.sessionModeBtn.hidden = !canToggle;
+    if (canToggle) {
+      const enabled = state?.session.orchestrationEnabled === true;
+      this.sessionModeBtn.classList.toggle("is-active", enabled);
+      this.sessionModeBtn.setAttribute("aria-checked", String(enabled));
+      this.sessionModeBtn.disabled = this.sessionModeBusy;
+      const label = enabled ? t("session.mode.active") : t("session.mode.standby");
+      if (this.sessionModeBtn.textContent !== label) {
+        this.sessionModeBtn.textContent = label;
+      }
+      const tip = enabled
+        ? t("session.mode.activeHint")
+        : t("session.mode.standbyHint");
+      this.sessionModeBtn.title = tip;
+      this.sessionModeBtn.setAttribute("aria-label", tip);
+    }
+  }
+
+  private async toggleSessionMode(): Promise<void> {
+    const adapter = this.cockpitAdapter;
+    const state = this.lastView?.cockpitState;
+    const conversationId = state?.session.conversationId?.trim() || "";
+    if (
+      this.sessionModeBusy ||
+      !conversationId ||
+      state?.session.unbound === true ||
+      typeof adapter?.setSessionOrchestrationMode !== "function"
+    ) {
+      return;
+    }
+    const nextEnabled = state?.session.orchestrationEnabled !== true;
+    this.sessionModeBusy = true;
+    this.sessionModeBtn.disabled = true;
+    this.sessionModeBtn.classList.toggle("is-active", nextEnabled);
+    this.sessionModeBtn.setAttribute("aria-checked", String(nextEnabled));
+    this.sessionModeBtn.textContent = nextEnabled
+      ? t("session.mode.active")
+      : t("session.mode.standby");
+    try {
+      await adapter.setSessionOrchestrationMode(conversationId, nextEnabled);
+    } catch {
+      // Refresh will restore authoritative state if the call fails.
+    } finally {
+      this.sessionModeBusy = false;
+      this.sessionModeBtn.disabled = false;
+      if (this.lastView) this.syncTopbar(this.lastView);
+    }
   }
 
   private syncMessages(view: SidePanelView): void {

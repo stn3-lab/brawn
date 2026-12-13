@@ -53,6 +53,16 @@ export function normalizeSession(source: Json, context: CockpitContext): Cockpit
     })
     .filter((entry): entry is CockpitRecentSession => entry !== null)
     .slice(0, 10);
+  const rawOrchestrationEnabled = pick(
+    session,
+    "orchestration_enabled",
+    "orchestrationEnabled",
+  );
+  const rawOrchestrationExplicit = pick(
+    session,
+    "orchestration_explicit",
+    "orchestrationExplicit",
+  );
   return {
     conversationId: unbound ? "" : conversationId,
     title: unbound ? "" : title,
@@ -62,6 +72,13 @@ export function normalizeSession(source: Json, context: CockpitContext): Cockpit
     pinned: !unbound && bool(pick(session, "pinned")),
     unbound,
     openedAt: unbound ? stamp(pick(session, "opened_at", "openedAt")) : null,
+    ...(typeof rawOrchestrationEnabled === "boolean"
+      ? { orchestrationEnabled: rawOrchestrationEnabled }
+      : {}),
+    ...(typeof rawOrchestrationExplicit === "boolean" ||
+    rawOrchestrationExplicit === null
+      ? { orchestrationExplicit: rawOrchestrationExplicit }
+      : {}),
     recentSessions,
   };
 }

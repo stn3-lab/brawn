@@ -1692,6 +1692,47 @@ test("shutdown reconciles stale running records before counting active jobs", as
   }
 });
 
+test("POST /api/actions/session-mode validates and toggles per-session orchestration", async () => {
+  const missingConv = await fetch(`${fixture.base}/api/actions/session-mode`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ enabled: true }),
+  });
+  assert.equal(missingConv.status, 400);
+
+  const badEnabled = await fetch(`${fixture.base}/api/actions/session-mode`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      conversation_id: "11111111-2222-4333-8444-555555555555",
+      enabled: "yes",
+    }),
+  });
+  assert.equal(badEnabled.status, 400);
+
+  const cid = "11111111-2222-4333-8444-555555555555";
+  const enableRes = await fetch(`${fixture.base}/api/actions/session-mode`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ conversation_id: cid, enabled: true }),
+  });
+  assert.equal(enableRes.status, 200);
+  const enableBody = await json(enableRes);
+  assert.equal(enableBody.ok, true);
+  assert.equal(enableBody.orchestration_enabled, true);
+  assert.equal(enableBody.orchestration_explicit, true);
+
+  const pauseRes = await fetch(`${fixture.base}/api/actions/session-mode`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ conversation_id: cid, enabled: false }),
+  });
+  assert.equal(pauseRes.status, 200);
+  const pauseBody = await json(pauseRes);
+  assert.equal(pauseBody.orchestration_enabled, false);
+  assert.equal(pauseBody.orchestration_explicit, false);
+});
+
 test("graceful shutdown refuses active jobs and closes when idle", async () => {
   const blocked = await fetch(`${fixture.base}/api/daemon/shutdown`, {
     method: "POST",

@@ -470,7 +470,10 @@ const LOG_PATH = path.join(
 test("strict_delegate hot-reloads from config.json with env precedence", () => {
   assert.ok(fs.existsSync(GUARD), `missing ${GUARD}; run npm run build`);
   const state = tmp();
-  const env = { GEMINIRON_STATE_DIR: state };
+  const env = {
+    GEMINIRON_STATE_DIR: state,
+    GEMINIRON_SESSION_ACTIVATION_MODE: "always_on",
+  };
 
   // Default true → direct code edit denied.
   let result = runHook(JSON.stringify(hookPayload("write_file", { Path: EDIT_PATH })), env);
@@ -564,7 +567,10 @@ test("poll_guard_enabled hot-reloads and normalizes GEMINIRON_POLL_GUARD_DISABLE
 test("hook guard tolerates corrupt config.json with safe defaults", () => {
   const state = tmp();
   fs.writeFileSync(configPath(state), "{corrupt", "utf8");
-  const env = { GEMINIRON_STATE_DIR: state };
+  const env = {
+    GEMINIRON_STATE_DIR: state,
+    GEMINIRON_SESSION_ACTIVATION_MODE: "always_on",
+  };
   const result = runHook(JSON.stringify(hookPayload("write_file", { Path: EDIT_PATH })), env);
   assert.equal(result.output.decision, "deny", "corrupt config falls back to strict=true");
 });
@@ -1307,6 +1313,7 @@ test("hook guard fails safe when config.json is unreadable (EISDIR)", () => {
   fs.mkdirSync(configPath(state));
   const result = runHook(JSON.stringify(hookPayload("write_file", { Path: EDIT_PATH })), {
     GEMINIRON_STATE_DIR: state,
+    GEMINIRON_SESSION_ACTIVATION_MODE: "always_on",
   });
   assert.equal(result.output.decision, "deny");
   assert.ok(

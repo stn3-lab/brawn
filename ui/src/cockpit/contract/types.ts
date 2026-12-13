@@ -99,6 +99,10 @@ export interface CockpitSession {
   unbound: boolean;
   /** Legacy wire field; Plan A keeps the unbound clock out of the panel. */
   openedAt: number | null;
+  /** True when GeminIron session orchestration is active for this conversation. */
+  orchestrationEnabled?: boolean;
+  /** Explicit per-session override (`true`/`false`), or `null` when inheriting default. */
+  orchestrationExplicit?: boolean | null;
   recentSessions: CockpitRecentSession[];
 }
 
@@ -357,6 +361,8 @@ export interface CockpitEnvOverrides {
   dshExplorerReasoningEffort?: string;
   /** Env var name that currently locks the automatic cockpit-panel toggle. */
   autoOpenPanel?: string;
+  /** Env var name that currently locks the session activation policy. */
+  sessionActivationMode?: string;
 }
 
 export interface CockpitUiSettings {
@@ -389,6 +395,8 @@ export interface CockpitUiSettings {
    * sidecar pill in Antigravity, or one local browser tab in standalone mode.
    */
   autoOpenPanel: boolean;
+  /** Session activation policy: `opt_in` (standby default) or `always_on`. */
+  sessionActivationMode?: "opt_in" | "always_on";
   /** Explicit read-only env overrides, so settings controls can lock visibly. */
   envOverrides: CockpitEnvOverrides;
 }
@@ -526,6 +534,8 @@ export interface CockpitAdapter {
   probeExecutors?(): Promise<CockpitExecutorStatus[]>;
   /** Dismiss an unresolved attention item (`dismiss_attention`). */
   dismissAttention?(jobId: string): Promise<void>;
+  /** Toggle GeminIron orchestration for a specific conversation session. */
+  setSessionOrchestrationMode?(conversationId: string, enabled: boolean): Promise<void>;
   prefillOrSendPrompt?(text: string): Promise<void>;
   openFullPanel?(target: "agent_flow"): void;
 }

@@ -30,22 +30,29 @@ const BATCH_NOTE =
 
 const EDITOR_NOTE =
   `${BATCH_NOTE}\n` +
+  "- Keep edits minimal and strictly scoped to the task contract; do not write speculative extra tests or unrelated refactors.\n" +
   "- While iterating, run only targeted tests for the files you changed.\n" +
-  "- Run the full verification gate (typecheck, build, dead-code, full test suite) once at the end " +
-  "as a single chained command.";
+  "- Run the full verification gate once at the end as a single chained command, then reply concisely with: changed files, key decisions, and exact test command + pass/fail output.";
+
+const REVIEWER_NOTE =
+  "- Perform a focused diff review (`git diff` + directly impacted callers) targeting ~2 minutes.\n" +
+  "- Check correctness, regressions, edge cases, and security; avoid speculative style nitpicks or re-reading unrelated files.\n" +
+  "- Keep reasoning tight and emit a concise verdict (`APPROVE` or actionable findings with file:line).";
 
 const READER_NOTE =
   "- Batch 4-8 parallel file reads per turn and avoid redundant re-reads.\n" +
   "- Emit the final verdict or report concisely.";
 
-/** Stable per-role hint block (~90-130 tokens) used as part of the prefix. */
+/** Stable per-role hint block (~90-140 tokens) used as part of the prefix. */
 export function executionEfficiencyPreamble(role: string): string {
   const specific =
     role === "implementer" || role === "tester"
       ? EDITOR_NOTE
-      : role === "reviewer" || role === "explorer"
-        ? READER_NOTE
-        : BATCH_NOTE;
+      : role === "reviewer"
+        ? REVIEWER_NOTE
+        : role === "explorer"
+          ? READER_NOTE
+          : BATCH_NOTE;
   return `[Execution Efficiency]\n${specific}`;
 }
 

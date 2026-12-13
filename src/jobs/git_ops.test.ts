@@ -275,4 +275,32 @@ test("getDiffSummary honours its cache TTL", () => {
     cleanup(dir);
   }
 });
+
+test("applyWorktreeToRepo preserves tracked symlinks without dereferencing", () => {
+  const repo = initRepo();
+  const worktreeParent = tmpDir("geminiron-symlink-wt-");
+  const worktreePath = path.join(worktreeParent, "wt");
+  const branch = `geminiron/symlink-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  try {
+    fs.symlinkSync("a.txt", path.join(repo, "link_a.txt"));
+    git(repo, ["add", "link_a.txt"]);
+    git(repo, ["commit", "-qm", "add symlink"]);
+
+    const created = createWorktree(repo, worktreePath, branch);
+    fs.writeFileSync(path.join(created.worktree_root, "a.txt"), "updated\n", "utf8");
+    const applied = applyWorktreeToRepo(created.worktree_root, created.repo_root);
+    assert.equal(applied.applied, true, JSON.stringify(applied));
+    assert.equal(fs.lstatSync(path.join(repo, "link_a.txt")).isSymbolicLink(), true);
+    assert.equal(fs.readlinkSync(path.join(repo, "link_a.txt")), "a.txt");
+    const status = spawnSync("git", ["status", "--short"], {
+      cwd: repo,
+      encoding: "utf8",
+    }).stdout.trim();
+    assert.equal(status, "M a.txt");
+  } finally {
+    spawnSync("git", ["worktree", "remove", "--force", worktreePath], { cwd: repo });
+    spawnSync("git", ["branch", "-D", branch], { cwd: repo });
+    cleanup(repo, worktreeParent);
+  }
+});
 })();

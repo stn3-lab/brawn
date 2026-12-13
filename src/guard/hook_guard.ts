@@ -23,10 +23,13 @@ import {
   resolveAutoOpenPanel,
 } from "../shared/settings";
 import {
-  buildPanelPillInjection,
-  claimPanelPillShown,
   markPanelPillPending,
 } from "../shared/panel_pill";
+import {
+  activateSessionOnDispatch,
+  buildPreInvocationInjection,
+  isSessionOrchestrationActive,
+} from "../shared/session_orchestration";
 import {
   mergeConversationState,
   readConversationState,
@@ -539,9 +542,10 @@ function logReason(): string {
 
 function editReason(filePath: string): string {
   return (
-    `Blocked direct AGY code edit of ${filePath} because strict delegation is ` +
-    "on by default. Dispatch the edit to `dsh` (the default executor) via " +
-    "dispatch_task (or resume_task for a follow-up), then review the result. " +
+    `Blocked direct AGY code edit of ${filePath} because GeminIron session ` +
+    "orchestration and strict delegation are active for this conversation. " +
+    "Dispatch the edit via dispatch_task (or resume_task for a follow-up), then " +
+    "review the final diff; or pause GeminIron for this session in the side panel. " +
     "Artifact/scratch writes under ~/.gemini/antigravity/brain/ are always " +
     "allowed. Explicit opt-out: GEMINIRON_STRICT_DELEGATE=0 (also false/off/no). " +
     "Emergency bypass: GEMINIRON_DIRECT_EDIT_EMERGENCY=1 (alias " +
@@ -640,12 +644,17 @@ function normalizedArg(args: Dict, keys: string[]): string {
 function nativeConflictDecision(
   tool: string,
   args: Dict,
+  payload: Dict,
   env: Record<string, string | undefined>,
 ): Dict | null {
   if (tool !== "swarm" && tool !== "run_workflow" && tool !== "invoke_subagent") {
     return null;
   }
   if (!nativeConflictPromptEnabled(env)) {
+    return { decision: "allow" };
+  }
+  const conversationId = hookConversationId(payload);
+  if (!isSessionOrchestrationActive(conversationId, resolveStateDir(env), env)) {
     return { decision: "allow" };
   }
   if (tool === "swarm") {
@@ -758,10 +767,12 @@ export function preInvocationPanelPill(
   const conversationId = hookConversationId(payload);
   if (!validConversationId(conversationId)) return null;
   const stateDir = resolveStateDir(env);
-  if (resolveDaemonMode(stateDir, env) !== "sidecar") return null;
-  if (!resolveAutoOpenPanel(stateDir, { env })) return null;
-  if (!claimPanelPillShown(conversationId, stateDir)) return null;
-  return buildPanelPillInjection();
+  return buildPreInvocationInjection({
+    conversationId,
+    stateDir,
+    daemonMode: resolveDaemonMode(stateDir, env),
+    env,
+  });
 }
 
 function normPath(value: unknown): string {
@@ -1018,6 +1029,10 @@ function checkEdit(
     return null;
   }
   if (env.GEMINIRON_DIRECT_EDIT_EMERGENCY === "1" || env.AGY_DIRECT_EDIT_EMERGENCY === "1") {
+    return null;
+  }
+  const conversationId = hookConversationId(payload);
+  if (!isSessionOrchestrationActive(conversationId, resolveStateDir(env), env)) {
     return null;
   }
   const declaredPaths =
@@ -1289,6 +1304,12 @@ export function decide(payload: Dict, env: Record<string, string | undefined> = 
     return null;
   }
   recordConversation(payload, env, tool, args);
+  if (panelToolName(tool, args) === "dispatch_task") {
+    const dispatchConv = hookConversationId(payload);
+    if (validConversationId(dispatchConv)) {
+      activateSessionOnDispatch(dispatchConv, resolveStateDir(env));
+    }
+  }
   // Sidecar mode surfaces the cockpit as a one-click pill on the first task
   // dispatch of a conversation; the very next PreInvocation emits it.
   recordPanelPillPending(payload, tool, args, env);
@@ -1301,7 +1322,7 @@ export function decide(payload: Dict, env: Record<string, string | undefined> = 
     recordNativeBoardFocus(payload, env);
     return { decision: "allow" };
   }
-  const nativeDecision = nativeConflictDecision(tool, args, env);
+  const nativeDecision = nativeConflictDecision(tool, args, payload, env);
   if (nativeDecision !== null) {
     return nativeDecision;
   }
