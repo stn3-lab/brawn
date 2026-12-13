@@ -11,18 +11,33 @@ import type {
   ExecutorResult,
 } from "./types";
 
+function normalizeCodexReasoningEffort(raw?: string): string | null {
+  if (!raw) return null;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "low" || normalized === "medium" || normalized === "high") {
+    return normalized;
+  }
+  if (normalized === "max") {
+    return "high";
+  }
+  return null;
+}
+
 function buildCommand(
   options: ExecutorCommandOptions,
   resumeSessionId: string | null,
 ): [string[], string | null] {
   const sandbox = options.mode === "read_only" ? "read-only" : "workspace-write";
   const executable = findExecutable("codex", options.env ?? process.env) || "codex";
+  const effort = normalizeCodexReasoningEffort(options.reasoningEffort);
+  const effortArgs = effort ? ["-c", `model_reasoning_effort="${effort}"`] : [];
   let cmd: string[];
   if (resumeSessionId) {
     cmd = [
       executable,
       "-a",
       "never",
+      ...effortArgs,
       "-s",
       sandbox,
       "-C",
@@ -39,6 +54,7 @@ function buildCommand(
       executable,
       "-a",
       "never",
+      ...effortArgs,
       "exec",
       "-C",
       options.effectiveCwd,

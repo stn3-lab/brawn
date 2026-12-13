@@ -118,3 +118,55 @@ test("codex buildResumeCommand preserves sandbox and cwd flags for headless writ
     "-",
   ]);
 });
+
+test("codex forwards explicit reasoningEffort on exec and resume without affecting inherit", () => {
+  const [execCmd] = codexAdapter.buildCommand({
+    prompt: "fix",
+    mode: "workspace_write",
+    effectiveCwd: "/tmp/repo",
+    lastMsgPath: "/tmp/last.txt",
+    reasoningEffort: "medium",
+    env: NO_PATH_ENV,
+  });
+  assert.deepEqual(execCmd.slice(0, 6), [
+    "codex",
+    "-a",
+    "never",
+    "-c",
+    'model_reasoning_effort="medium"',
+    "exec",
+  ]);
+
+  const [resumeCmd] = codexAdapter.buildResumeCommand(
+    {
+      prompt: "polish",
+      mode: "workspace_write",
+      effectiveCwd: "/tmp/repo",
+      lastMsgPath: "/tmp/last.txt",
+      reasoningEffort: "high",
+      env: NO_PATH_ENV,
+    },
+    "sess-1",
+  );
+  assert.deepEqual(resumeCmd.slice(0, 9), [
+    "codex",
+    "-a",
+    "never",
+    "-c",
+    'model_reasoning_effort="high"',
+    "-s",
+    "workspace-write",
+    "-C",
+    "/tmp/repo",
+  ]);
+
+  const [inheritCmd] = codexAdapter.buildCommand({
+    prompt: "default",
+    mode: "workspace_write",
+    effectiveCwd: "/tmp/repo",
+    lastMsgPath: "/tmp/last.txt",
+    reasoningEffort: "inherit",
+    env: NO_PATH_ENV,
+  });
+  assert.equal(inheritCmd.includes("-c"), false);
+});

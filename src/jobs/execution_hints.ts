@@ -24,23 +24,29 @@ export function executionHintsEnabled(
   return !DISABLED_VALUES.has(normalized);
 }
 
+const NO_NESTING_NOTE =
+  "- You are already a focused subagent; execute directly and do not spawn nested subagents.";
+
 const BATCH_NOTE =
   "- Batch 3-6 independent read/search/edit tool calls in one turn instead of one call per turn.\n" +
-  "- Read the full relevant line range in one read instead of repeated micro-reads.";
+  "- Read the full relevant line range in one read instead of repeated micro-reads.\n" +
+  NO_NESTING_NOTE;
 
 const EDITOR_NOTE =
   `${BATCH_NOTE}\n` +
   "- Keep edits minimal and strictly scoped to the task contract; do not write speculative extra tests or unrelated refactors.\n" +
   "- While iterating, run only targeted tests for the files you changed.\n" +
-  "- Run the full verification gate once at the end as a single chained command, then reply concisely with: changed files, key decisions, and exact test command + pass/fail output.";
+  "- Run the full verification gate once at the end as a single chained command. Do not list changed files, paste diffs, or repeat full test logs (captured automatically); end with at most 3 bullets of non-obvious decisions/caveats, or simply 'Done.'";
 
 const REVIEWER_NOTE =
   "- Perform a focused diff review (`git diff` + directly impacted callers) targeting ~2 minutes.\n" +
+  `${NO_NESTING_NOTE}\n` +
   "- Check correctness, regressions, edge cases, and security; avoid speculative style nitpicks or re-reading unrelated files.\n" +
   "- Keep reasoning tight and emit a concise verdict (`APPROVE` or actionable findings with file:line).";
 
 const READER_NOTE =
   "- Batch 4-8 parallel file reads per turn and avoid redundant re-reads.\n" +
+  `${NO_NESTING_NOTE}\n` +
   "- Emit the final verdict or report concisely.";
 
 /** Stable per-role hint block (~90-140 tokens) used as part of the prefix. */

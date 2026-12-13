@@ -74,13 +74,12 @@ export const ROLE_PREAMBLES: Record<string, string> = {
     "Write or run tests and verification checks. Report exact commands executed and pass/fail counts concisely.",
   implementer:
     "[Role: Focused Implementer]\n" +
-    "Complete the requested implementation cleanly, run relevant verification tests, " +
-    "and end with a concise summary of changed files and test results.",
+    "Complete the requested implementation cleanly and run the specified verification command.",
 };
 
 /**
  * Optional execution context forwarded to the default CLI builder. Custom
- * builders may ignore it; only `dsh` consumes `reasoningEffort`.
+ * builders may ignore it; `dsh` and `codex` consume `reasoningEffort`.
  */
 export interface CliBuildExtras {
   role?: string;
@@ -151,6 +150,8 @@ export interface DispatchTaskOptions {
   timeoutSec?: number | null;
   timeout_sec?: number | null;
   model?: string | null;
+  reasoningEffort?: string | null;
+  reasoning_effort?: string | null;
   parentJobId?: string | null;
   parent_job_id?: string | null;
   resumeSessionId?: string | null;

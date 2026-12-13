@@ -1317,6 +1317,7 @@ export async function handleDaemonRequest(
         useWorktree: body.use_worktree === true || body.useWorktree === true,
         timeoutSec: numberFrom(body.timeout_sec ?? body.timeoutSec, 14400),
         model: asString(body.model) || null,
+        reasoningEffort: asString(body.reasoning_effort ?? body.reasoningEffort) || null,
         taskTitle: asString(body.task_title ?? body.taskTitle) || null,
         batchId: asString(body.batch_id ?? body.batchId) || null,
         phase: asString(body.phase) || null,

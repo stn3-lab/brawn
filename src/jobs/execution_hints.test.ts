@@ -25,6 +25,8 @@ test("implementer and tester hints push batched calls and one final full gate", 
     assert.match(prompt, /targeted tests/);
     assert.match(prompt, /full verification gate/);
     assert.match(prompt, /single chained command/);
+    assert.match(prompt, /do not spawn nested subagents/i);
+    assert.match(prompt, /Do not list changed files/i);
     assert.match(prompt, /Fix the bug\.$/);
   }
 });
@@ -132,6 +134,17 @@ test("dispatch writes the role hint prefix and resolves the explorer effort", as
     const promptFile = path.join(String(job.log_dir), "prompt.txt");
     assert.equal(fs.readFileSync(promptFile, "utf8"), capturedPrompt);
     await manager.waitOrPoll([job.job_id], 5);
+
+    const overrideJob = manager.dispatchTask({
+      executor: "codex",
+      prompt: "Quick targeted fix.",
+      cwd: project,
+      role: "implementer",
+      reasoningEffort: "medium",
+    });
+    assert.equal(capturedExtras?.reasoningEffort, "medium");
+    assert.equal(manager.loadMeta(overrideJob.job_id).reasoning_effort, "medium");
+    await manager.waitOrPoll([overrideJob.job_id], 5);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

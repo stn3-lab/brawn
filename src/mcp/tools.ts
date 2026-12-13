@@ -45,6 +45,10 @@ const dispatchShape = {
   role: z.enum(ROLES).default("implementer").describe("Task role."),
   mode: z.enum(["read_only", "workspace_write"]).optional().describe("Filesystem permission mode."),
   model: z.string().optional().describe("Executor model override."),
+  reasoning_effort: z
+    .enum(["inherit", "low", "medium", "high"])
+    .optional()
+    .describe("Optional reasoning effort override for dsh/codex (default: inherit user config)."),
   use_worktree: z.boolean().default(false).describe("Run in an isolated git worktree."),
   allowed_paths: z.array(z.string()).optional().describe("Paths the executor may modify."),
   task_title: z.string().optional().describe("Short human-readable title."),

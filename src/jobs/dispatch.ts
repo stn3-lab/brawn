@@ -313,6 +313,18 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
   });
   applyPrivateFileMode(promptPath);
 
+  const rawReasoningEffort = (opts.reasoningEffort ?? opts.reasoning_effort ?? "").trim().toLowerCase();
+  const explicitReasoningEffort =
+    rawReasoningEffort === "low" ||
+    rawReasoningEffort === "medium" ||
+    rawReasoningEffort === "high" ||
+    rawReasoningEffort === "max"
+      ? rawReasoningEffort
+      : null;
+  const effectiveReasoningEffort =
+    explicitReasoningEffort ??
+    (executor === "dsh" ? resolveDshReasoningEffort(host.getSettings(), role) : "inherit");
+
   const [cmd, stdinText] = host.cliBuilder(
     executor,
     fullPrompt,
@@ -326,7 +338,7 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     host.env,
     {
       role,
-      reasoningEffort: resolveDshReasoningEffort(host.getSettings(), role),
+      reasoningEffort: effectiveReasoningEffort,
     },
   );
 
@@ -383,6 +395,7 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     last_output_at: null,
     model,
     model_from_config: configModel !== null,
+    reasoning_effort: explicitReasoningEffort,
     status: "running",
     created_at: host.clock(),
     finished_at: null,
@@ -564,6 +577,7 @@ export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict 
     useWorktree: false,
     timeoutSec: opts.timeoutSec ?? opts.timeout_sec,
     model: prev.model_from_config ? null : prev.model ?? null,
+    reasoningEffort: typeof prev.reasoning_effort === "string" ? prev.reasoning_effort : null,
     parentJobId: jobId,
     resumeSessionId: sessionId,
     batchId,
