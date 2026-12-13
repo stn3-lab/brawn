@@ -861,11 +861,15 @@ test("publish script syncs lean runtime and node server works", () => {
         "rules/AGENTS.md",
         "sidecars/cockpit/sidecar.json",
         "skills/delegate-and-review/SKILL.md",
+        "skills/geminiron/SKILL.md",
       ].sort(),
     );
     // Only user-level skills ship; `.agents/` is project-level and must never
     // be distributed into the plugin install directory.
-    assert.deepEqual(fs.readdirSync(path.join(target, "skills")).sort(), ["delegate-and-review"]);
+    assert.deepEqual(fs.readdirSync(path.join(target, "skills")).sort(), [
+      "delegate-and-review",
+      "geminiron",
+    ]);
     assert.equal(files.some((name) => name.startsWith(".agents/")), false);
     assert.equal(files.some((name) => name.endsWith(".py")), false);
     assert.equal(files.some((name) => name.startsWith("server/")), false);
@@ -1037,7 +1041,10 @@ test("publish heals a dirty target dir (stale .agents/, release/, dashboard.html
       false,
       "publish must overwrite a stale side-panel bundle",
     );
-    assert.deepEqual(fs.readdirSync(path.join(target, "skills")).sort(), ["delegate-and-review"]);
+    assert.deepEqual(fs.readdirSync(path.join(target, "skills")).sort(), [
+      "delegate-and-review",
+      "geminiron",
+    ]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

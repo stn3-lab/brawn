@@ -1,10 +1,10 @@
 # GeminIron Session Orchestration Policy
 
-GeminIron runs in **session-scoped mode** (`GEMINIRON_SESSION_ACTIVATION_MODE=opt_in` by default: Standby until enabled for this session in the **GeminIron** side panel or triggered by delegating a task; set `always_on` for global activation).
+GeminIron runs in **session-scoped mode** (`GEMINIRON_SESSION_ACTIVATION_MODE=opt_in` by default: Standby until enabled for this session via `/geminiron`, the **GeminIron** side panel toggle, or delegating a task; pause anytime with `/geminiron off` or the panel toggle; set `always_on` for global activation).
 
 ## 1. Standby (default for new sessions)
 - Work directly as native Antigravity. Do not force delegation, and coexist silently with native Orchestrator, `/swarm`, and `run_workflow`.
-- Call GeminIron MCP tools (`dispatch_task`, `resume_task`, `inspect_task`, `list_tasks`, `merge_task`, `cancel_task`) only when the user asks to delegate to GeminIron / a local executor (which activates GeminIron for this session) or enables this session in the side panel.
+- Call GeminIron MCP tools (`dispatch_task`, `resume_task`, `inspect_task`, `list_tasks`, `merge_task`, `cancel_task`) only when the user invokes `/geminiron`, asks to delegate to GeminIron / a local executor (which activates GeminIron for this session), or enables this session in the side panel.
 
 ## 2. Active session: High-Trust Contract Manager
 - **Product-only chat**: Speak in product outcomes, options, and risks — never narrate shell commands, build logs, worktree mechanics, or raw `task_id`s (that belongs in the side panel).

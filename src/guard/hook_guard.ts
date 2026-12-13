@@ -27,8 +27,11 @@ import {
 } from "../shared/panel_pill";
 import {
   activateSessionOnDispatch,
+  applyGeminironSlashDirective,
   buildPreInvocationInjection,
   isSessionOrchestrationActive,
+  parseGeminironSlashDirective,
+  readLatestUserInputFromTranscript,
 } from "../shared/session_orchestration";
 import {
   mergeConversationState,
@@ -1259,6 +1262,63 @@ export function isWakeInvocation(
  * Both `decide()` and the production CLI entrypoint MUST call this, otherwise
  * wake classification drifts between unit tests and the real hook process.
  */
+function transcriptPathForPreInvocation(
+  payload: Dict,
+  conversationId: string,
+  env: Record<string, string | undefined>,
+): string | null {
+  const artifactDir =
+    typeof payload.artifactDirectoryPath === "string" && payload.artifactDirectoryPath.trim()
+      ? payload.artifactDirectoryPath.trim()
+      : typeof payload.artifact_directory_path === "string" && payload.artifact_directory_path.trim()
+        ? payload.artifact_directory_path.trim()
+        : null;
+  if (artifactDir) {
+    return path.join(artifactDir, ".system_generated", "logs", "transcript.jsonl");
+  }
+  const brainOverride = (env.GEMINIRON_BRAIN_DIR ?? "").trim();
+  if (brainOverride) {
+    return path.join(brainOverride, conversationId, ".system_generated", "logs", "transcript.jsonl");
+  }
+  return path.join(
+    os.homedir(),
+    ".gemini",
+    "antigravity",
+    "brain",
+    conversationId,
+    ".system_generated",
+    "logs",
+    "transcript.jsonl",
+  );
+}
+
+function applyPreInvocationSlashDirective(
+  payload: Dict,
+  conversationId: string,
+  stateDir: string,
+  env: Record<string, string | undefined>,
+): void {
+  if (!validConversationId(conversationId)) return;
+  for (const text of hookPromptTexts(payload)) {
+    const directive = parseGeminironSlashDirective(text);
+    if (directive !== null) {
+      applyGeminironSlashDirective(conversationId, stateDir, directive);
+      return;
+    }
+  }
+  const rawInvNum = payload.invocationNum ?? payload.invocation_num;
+  const invNum = typeof rawInvNum === "number" ? rawInvNum : 0;
+  if (invNum !== 0) return;
+  const transcriptPath = transcriptPathForPreInvocation(payload, conversationId, env);
+  if (!transcriptPath) return;
+  const latest = readLatestUserInputFromTranscript(transcriptPath);
+  if (!latest) return;
+  const directive = parseGeminironSlashDirective(latest.content);
+  if (directive !== null) {
+    applyGeminironSlashDirective(conversationId, stateDir, directive, latest.stepIndex);
+  }
+}
+
 export function processPreInvocation(
   payload: Dict,
   env: Record<string, string | undefined> = process.env,
@@ -1267,6 +1327,7 @@ export function processPreInvocation(
   const stateDir = resolveStateDir(env);
   const conversationId = hookConversationId(payload);
   if (!isWakeInvocation(payload, env)) {
+    applyPreInvocationSlashDirective(payload, conversationId, stateDir, env);
     // A real human turn is the freshest possible evidence of the window's
     // current conversation. Refreshing the wake binding here keeps MCP-only
     // sessions from being hidden by a stale (>2h) `active_conversation.json`.

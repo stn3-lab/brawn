@@ -9,6 +9,8 @@
 // High-Trust Contract brief at most once so subsequent turns keep the cloud
 // prompt cache warm.
 
+import * as fs from "node:fs";
+
 import { normalizeConversationId } from "./conversation_id";
 import {
   readConversationState,
@@ -107,6 +109,129 @@ export function isSessionOrchestrationActive(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
   return readSessionOrchestrationState(conversationId, stateDir, env).active;
+}
+
+export type GeminironSlashDirective = "activate" | "pause";
+
+const USER_REQUEST_TAG_RE = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i;
+const GEMINIRON_SLASH_RE = /^\/geminiron(?::geminiron)?(?:\s+([\s\S]*))?$/i;
+const GEMINIRON_PAUSE_ARG_RE = /^(?:off|pause|stop|standby)(?:\s|$)/i;
+const TRANSCRIPT_TAIL_BYTES = 24 * 1024;
+
+/**
+ * Parse a leading `/geminiron` or `/geminiron off` slash directive from a user
+ * message (including Antigravity's `<USER_REQUEST>` wrapper).
+ */
+export function parseGeminironSlashDirective(rawText: string): GeminironSlashDirective | null {
+  if (typeof rawText !== "string" || !rawText.trim()) return null;
+  const wrapped = USER_REQUEST_TAG_RE.exec(rawText);
+  const text = (wrapped ? wrapped[1] : rawText).trim();
+  const match = GEMINIRON_SLASH_RE.exec(text);
+  if (!match) return null;
+  const rest = (match[1] ?? "").trim();
+  if (rest && GEMINIRON_PAUSE_ARG_RE.test(rest)) {
+    return "pause";
+  }
+  return "activate";
+}
+
+/**
+ * Read the most recent explicit `USER_INPUT` event from a conversation's
+ * `transcript.jsonl` tail. Used as a fast (<1ms), fail-open fallback when
+ * Antigravity omits the user prompt from the `PreInvocation` hook payload.
+ */
+export function readLatestUserInputFromTranscript(
+  transcriptPath: string,
+): { content: string; stepIndex: number | null } | null {
+  let fd: number | undefined;
+  try {
+    const stat = fs.statSync(transcriptPath);
+    if (!stat.isFile() || stat.size === 0) return null;
+    fd = fs.openSync(transcriptPath, "r");
+    const start = Math.max(0, stat.size - TRANSCRIPT_TAIL_BYTES);
+    const length = stat.size - start;
+    const buffer = Buffer.alloc(length);
+    const read = fs.readSync(fd, buffer, 0, length, start);
+    let raw = buffer.subarray(0, read).toString("utf8");
+    if (start > 0) {
+      const nl = raw.indexOf("\n");
+      raw = nl >= 0 ? raw.slice(nl + 1) : "";
+    }
+    const lines = raw.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      const line = lines[i]?.trim();
+      if (!line || !line.startsWith("{")) continue;
+      let event: Record<string, unknown>;
+      try {
+        event = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      if (event.type !== "USER_INPUT") continue;
+      if (event.source === "SYSTEM") continue;
+      const content = typeof event.content === "string" ? event.content : "";
+      if (!content.trim()) continue;
+      const stepIndex =
+        typeof event.step_index === "number" && Number.isFinite(event.step_index)
+          ? Math.trunc(event.step_index)
+          : null;
+      return { content, stepIndex };
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
+ * Persist a `/geminiron` or `/geminiron off` session switch idempotently.
+ * When `stepIndex` is provided, the same transcript step is never re-applied
+ * after a later manual pause/toggle.
+ */
+export function applyGeminironSlashDirective(
+  conversationId: string,
+  stateDir: string,
+  directive: GeminironSlashDirective,
+  stepIndex: number | null = null,
+): boolean {
+  const id = normalizeConversationId(conversationId);
+  if (id === null) return false;
+  const enabled = directive === "activate";
+  return updateConversationState(id, stateDir, (state) => {
+    if (
+      stepIndex !== null &&
+      typeof state.orchestration_slash_step_idx === "number" &&
+      stepIndex <= state.orchestration_slash_step_idx
+    ) {
+      return null;
+    }
+    const prevBrief = state.orchestration_brief_state;
+    const prevEnabled = state.orchestration_enabled;
+    let briefPending: "active" | "paused" | null = null;
+    if (enabled && prevBrief !== "active") {
+      briefPending = "active";
+    } else if (!enabled && (prevBrief === "active" || prevEnabled === true)) {
+      briefPending = "paused";
+    }
+    const patch: Record<string, unknown> = {
+      conversation_id: id,
+      orchestration_enabled: enabled,
+      orchestration_brief_pending: briefPending,
+      orchestration_updated_at: Math.floor(Date.now() / 1000),
+    };
+    if (stepIndex !== null) {
+      patch.orchestration_slash_step_idx = stepIndex;
+    }
+    return patch;
+  });
 }
 
 /** Persist an explicit per-session activation choice (or `null` to inherit default). */

@@ -8,13 +8,17 @@ import { TOOL_DEFINITIONS } from "../mcp/tools";
 import { markPanelPillPending, PANEL_PILL_MARKDOWN } from "./panel_pill";
 import {
   activateSessionOnDispatch,
+  applyGeminironSlashDirective,
   buildPreInvocationInjection,
   HIGH_TRUST_ORCHESTRATOR_BRIEF,
   isSessionOrchestrationActive,
+  parseGeminironSlashDirective,
   PAUSED_ORCHESTRATOR_NOTICE,
+  readLatestUserInputFromTranscript,
   readSessionOrchestrationState,
   setSessionOrchestrationMode,
 } from "./session_orchestration";
+import { processPreInvocation } from "../guard/hook_guard";
 import { updateUnifiedSettings } from "./settings";
 
 function tempStateDir(): string {
@@ -208,4 +212,132 @@ test("dispatch_task MCP schema leaves executor optional so configured default_ex
     false,
     "executor must not hardcode default='dsh' in MCP schema",
   );
+});
+
+test("parseGeminironSlashDirective recognises /geminiron activate and pause forms", () => {
+  assert.equal(parseGeminironSlashDirective("/geminiron"), "activate");
+  assert.equal(parseGeminironSlashDirective("/geminiron implement feature"), "activate");
+  assert.equal(parseGeminironSlashDirective("/geminiron:geminiron fix bug"), "activate");
+  assert.equal(
+    parseGeminironSlashDirective(
+      "<USER_REQUEST>\n/geminiron build the dashboard\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>",
+    ),
+    "activate",
+  );
+  assert.equal(parseGeminironSlashDirective("/geminiron off"), "pause");
+  assert.equal(parseGeminironSlashDirective("/geminiron pause"), "pause");
+  assert.equal(parseGeminironSlashDirective("/geminiron standby please"), "pause");
+  assert.equal(parseGeminironSlashDirective("please use /geminiron later"), null);
+  assert.equal(parseGeminironSlashDirective("/swarm build"), null);
+  assert.equal(parseGeminironSlashDirective(""), null);
+});
+
+test("/geminiron PreInvocation activates session persistently and deduplicates by transcript step_index", () => {
+  const stateDir = tempStateDir();
+  const brainDir = tempStateDir();
+  const cid = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
+  const artifactDir = path.join(brainDir, cid);
+  const logDir = path.join(artifactDir, ".system_generated", "logs");
+  fs.mkdirSync(logDir, { recursive: true });
+  const transcriptPath = path.join(logDir, "transcript.jsonl");
+  try {
+    // Turn 1: user sends `/geminiron fix caching` (transcript fallback when payload omits prompt).
+    fs.writeFileSync(
+      transcriptPath,
+      JSON.stringify({
+        step_index: 1,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        content: "<USER_REQUEST>\n/geminiron fix caching\n</USER_REQUEST>",
+      }) + "\n",
+      "utf8",
+    );
+    const latest = readLatestUserInputFromTranscript(transcriptPath);
+    assert.equal(latest?.stepIndex, 1);
+
+    processPreInvocation(
+      {
+        hookEventName: "PreInvocation",
+        conversationId: cid,
+        invocationNum: 0,
+        artifactDirectoryPath: artifactDir,
+      },
+      { GEMINIRON_STATE_DIR: stateDir },
+    );
+    assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), true);
+    const brief = buildPreInvocationInjection({
+      conversationId: cid,
+      stateDir,
+      daemonMode: "sidecar",
+      env: {},
+    });
+    assert.ok(brief !== null);
+    assert.equal(
+      brief.injectSteps[0].systemMessage.systemMessage,
+      HIGH_TRUST_ORCHESTRATOR_BRIEF,
+    );
+
+    // User later manually pauses in side panel; re-seeing step_index 1 must NOT re-activate.
+    setSessionOrchestrationMode(cid, stateDir, false);
+    assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), false);
+    assert.equal(applyGeminironSlashDirective(cid, stateDir, "activate", 1), false);
+    assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), false);
+
+    // A later turn with `/geminiron` (step_index 5) re-activates cleanly, then `/geminiron off` (step_index 9) pauses.
+    fs.appendFileSync(
+      transcriptPath,
+      JSON.stringify({
+        step_index: 5,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        content: "<USER_REQUEST>\n/geminiron continue\n</USER_REQUEST>",
+      }) + "\n",
+      "utf8",
+    );
+    processPreInvocation(
+      {
+        hookEventName: "PreInvocation",
+        conversationId: cid,
+        invocationNum: 0,
+        artifactDirectoryPath: artifactDir,
+      },
+      { GEMINIRON_STATE_DIR: stateDir },
+    );
+    assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), true);
+
+    fs.appendFileSync(
+      transcriptPath,
+      JSON.stringify({
+        step_index: 9,
+        source: "USER_EXPLICIT",
+        type: "USER_INPUT",
+        content: "<USER_REQUEST>\n/geminiron off\n</USER_REQUEST>",
+      }) + "\n",
+      "utf8",
+    );
+    processPreInvocation(
+      {
+        hookEventName: "PreInvocation",
+        conversationId: cid,
+        invocationNum: 0,
+        artifactDirectoryPath: artifactDir,
+      },
+      { GEMINIRON_STATE_DIR: stateDir },
+    );
+    assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), false);
+    const paused = buildPreInvocationInjection({
+      conversationId: cid,
+      stateDir,
+      daemonMode: "sidecar",
+      env: {},
+    });
+    assert.ok(paused !== null);
+    assert.equal(
+      paused.injectSteps[0].systemMessage.systemMessage,
+      PAUSED_ORCHESTRATOR_NOTICE,
+    );
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(brainDir, { recursive: true, force: true });
+  }
 });
