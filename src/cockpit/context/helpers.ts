@@ -468,7 +468,7 @@ export function expandUser(value: string): string {
   if (value === "~") {
     return os.homedir();
   }
-  if (value.startsWith("~/")) {
+  if (value.startsWith("~/") || value.startsWith("~\\")) {
     return path.join(os.homedir(), value.slice(2));
   }
   return value;
@@ -609,13 +609,22 @@ export function sameSignature(
   );
 }
 
+/** Separator- and drive-case-normalized comparison key for path prefix checks. */
+export function comparablePath(value: string): string {
+  const slashed = value.replace(/\\/g, "/").replace(/\/+$/, "");
+  if (process.platform === "win32" || /^[A-Za-z]:\//.test(slashed)) {
+    return slashed.toLowerCase();
+  }
+  return slashed;
+}
+
 /** Path-aware project match used by conversation selection and job filters. */
 export function projectMatches(left: string | null, right: string | null): boolean {
   if (!left || !right) {
     return false;
   }
-  const leftNorm = normPath(left);
-  const rightNorm = normPath(right);
+  const leftNorm = comparablePath(normPath(left));
+  const rightNorm = comparablePath(normPath(right));
   if (!leftNorm || !rightNorm) {
     return false;
   }

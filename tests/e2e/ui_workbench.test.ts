@@ -208,11 +208,15 @@ test("resume_task preserves parent origin_conversation_id so auto-wakeup works",
       "utf8",
     );
     const resumed = manager.resumeTask({ jobId: "parent-1", prompt: "Re-review" });
-    const childMeta = JSON.parse(
-      fs.readFileSync(path.join(stateDir, "jobs", resumed.job_id, "meta.json"), "utf8"),
-    );
-    assert.equal(childMeta.origin_conversation_id, "conv-origin-999");
+    try {
+      const childMeta = JSON.parse(
+        fs.readFileSync(path.join(stateDir, "jobs", resumed.job_id, "meta.json"), "utf8"),
+      );
+      assert.equal(childMeta.origin_conversation_id, "conv-origin-999");
+    } finally {
+      await manager.waitOrPoll([resumed.job_id], 5);
+    }
   } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

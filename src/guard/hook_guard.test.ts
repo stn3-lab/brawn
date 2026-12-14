@@ -15,7 +15,7 @@ import { readBrainHookState, recordBrainIdle } from "../../src/cockpit/brain_sta
 /// <reference lib="dom" />
 const PLUGIN_DIR = PLUGIN_ROOT;
 const GUARD = path.join(PLUGIN_DIR, "dist", "hook-guard.mjs");
-const PROJECT_ROOT = "/srv/work/example-project";
+const PROJECT_ROOT = path.resolve("/srv/work/example-project");
 const JOBS_LOG =
   path.join(os.homedir(), ".gemini", "antigravity", "plugin_data", "brawn", "jobs") +
   "/claude-101010-abcdef/stdout.log";
@@ -757,7 +757,7 @@ test("B4 project_root comes from workspace fields and exact values are preserved
     {
       hookEventName: "PreInvocation",
       conversationId: conversation,
-      artifactDirectoryPath: `${PROJECT_ROOT}/.gemini/antigravity/brain/${conversation}`,
+      artifactDirectoryPath: path.join(PROJECT_ROOT, ".gemini", "antigravity", "brain", conversation),
     },
     env,
   );

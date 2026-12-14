@@ -33,10 +33,14 @@ export function projectMatches(left: unknown, right: string | null): boolean {
   const leftRoot = normalizedRoot(typeof left === "string" ? left : null);
   const rightRoot = normalizedRoot(right);
   if (!leftRoot || !rightRoot) return false;
+  const fold = (value: string): string =>
+    process.platform === "win32" || /^[A-Za-z]:\//.test(value) ? value.toLowerCase() : value;
+  const leftKey = fold(leftRoot);
+  const rightKey = fold(rightRoot);
   return (
-    leftRoot === rightRoot ||
-    leftRoot.startsWith(`${rightRoot}/`) ||
-    rightRoot.startsWith(`${leftRoot}/`)
+    leftKey === rightKey ||
+    leftKey.startsWith(`${rightKey}/`) ||
+    rightKey.startsWith(`${leftKey}/`)
   );
 }
 

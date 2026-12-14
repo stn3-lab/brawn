@@ -102,7 +102,7 @@ export function safeRealpath(targetPath: string): string {
   const remainder: string[] = [];
   for (;;) {
     try {
-      const real = fs.realpathSync(current);
+      const real = fs.realpathSync.native(current).replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
       if (remainder.length === 0) {
         return real;
       }

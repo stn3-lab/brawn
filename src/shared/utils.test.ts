@@ -126,7 +126,7 @@ test("safeRealpath resolves symlinks and missing leaves", () => {
     const link = path.join(base, "link");
     fs.symlinkSync(target, link, "dir");
     const resolved = safeRealpath(path.join(link, "missing", "leaf.txt"));
-    const realTarget = fs.realpathSync(target);
+    const realTarget = fs.realpathSync.native(target);
     assert.equal(resolved, path.join(realTarget, "missing", "leaf.txt"));
   } finally {
     cleanup(base);

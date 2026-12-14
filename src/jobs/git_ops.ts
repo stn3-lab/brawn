@@ -190,7 +190,7 @@ export function invalidateDiffCache(cwd?: string): void {
   DIFF_CACHE.delete(cwd);
   let resolved = cwd;
   try {
-    resolved = fs.realpathSync(cwd);
+    resolved = fs.realpathSync.native(cwd).replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
     if (resolved !== cwd) {
       DIFF_CACHE.delete(resolved);
     }

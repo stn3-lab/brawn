@@ -25,27 +25,64 @@ function tmp(prefix = "brawn-capabilities-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-function makeExecutable(filePath: string): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-  fs.chmodSync(filePath, 0o755);
+const IS_WIN = process.platform === "win32";
+
+function testEnv(
+  extra: Record<string, string | undefined>,
+): Record<string, string | undefined> {
+  if (!IS_WIN) {
+    return extra;
+  }
+  return {
+    ComSpec: process.env.ComSpec,
+    SystemRoot: process.env.SystemRoot,
+    ...extra,
+  };
 }
 
-function makeDshExecutable(filePath: string): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, "#!/bin/sh\necho 'dsh 0.2.2-rc.5'\nexit 0\n", {
-    mode: 0o755,
-  });
-  fs.chmodSync(filePath, 0o755);
+function assertSamePath(actual: string | null | undefined, expected: string): void {
+  if (IS_WIN) {
+    assert.equal(actual?.toLowerCase(), expected.toLowerCase());
+  } else {
+    assert.equal(actual, expected);
+  }
+}
+
+function makeExecutable(filePath: string, output?: string, exitCode = 0): string {
+  const actual =
+    IS_WIN && !/\.(?:cmd|bat|exe|com)$/i.test(filePath)
+      ? `${filePath}.cmd`
+      : filePath;
+  fs.mkdirSync(path.dirname(actual), { recursive: true });
+  if (IS_WIN) {
+    const lines = ["@echo off"];
+    if (output) lines.push(`echo ${output}`);
+    lines.push(`exit /b ${exitCode}`);
+    fs.writeFileSync(actual, `${lines.join("\r\n")}\r\n`, "utf8");
+  } else {
+    const lines = ["#!/bin/sh"];
+    if (output) lines.push(`echo '${output}'`);
+    lines.push(`exit ${exitCode}`);
+    fs.writeFileSync(actual, `${lines.join("\n")}\n`, { mode: 0o755 });
+    fs.chmodSync(actual, 0o755);
+  }
+  return actual;
+}
+
+function makeDshExecutable(filePath: string): string {
+  return makeExecutable(filePath, "dsh 0.2.2-rc.5", 0);
 }
 
 test("findExecutable resolves executables on PATH", () => {
   const dir = tmp();
   try {
     const bin = path.join(dir, "bin");
-    makeExecutable(path.join(bin, "claude"));
-    assert.equal(findExecutable("claude", { PATH: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, "linux"), path.join(bin, "claude"));
-    assert.equal(findExecutable("codex", { PATH: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, "linux"), null);
+    const claude = makeExecutable(path.join(bin, "claude"));
+    assertSamePath(
+      findExecutable("claude", { PATH: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, process.platform),
+      claude,
+    );
+    assert.equal(findExecutable("codex", { PATH: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, process.platform), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -57,7 +94,7 @@ test("findExecutable ignores non-executable files", () => {
     const candidate = path.join(dir, "codex");
     fs.writeFileSync(candidate, "not executable\n", { mode: 0o644 });
     fs.chmodSync(candidate, 0o644);
-    assert.equal(findExecutable("codex", { PATH: dir, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, "linux"), null);
+    assert.equal(findExecutable("codex", { PATH: dir, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, process.platform), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -72,11 +109,12 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
   const cache = new Map<string, { at: number; value: { claude: boolean; codex: boolean; dsh: boolean; agentapi: boolean } }>();
   let now = 1_000;
   try {
-    makeExecutable(path.join(bin, "claude"));
+    const claude = makeExecutable(path.join(bin, "claude"));
     makeExecutable(path.join(home, ".gemini", "antigravity", "bin", "agentapi"));
+    const env = testEnv({ PATH: bin, HOME: home, BRAWN_DISABLE_PATH_FALLBACKS: "1" });
     const first = probeEnvironmentCapabilities({
-      env: { PATH: bin, HOME: home, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
-      platform: "linux",
+      env,
+      platform: process.platform,
       homeDir: home,
       stateDir,
       pluginRoot,
@@ -91,14 +129,14 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
     assert.equal(first.executors?.length, 4);
     const firstClaude = first.executors?.find((item) => item.name === "claude");
     assert.equal(firstClaude?.available, true);
-    assert.equal(firstClaude?.path, path.join(bin, "claude"));
+    assertSamePath(firstClaude?.path, claude);
     const firstDsh = first.executors?.find((item) => item.name === "dsh");
     assert.equal(firstDsh?.is_default, true);
 
-    fs.rmSync(path.join(bin, "claude"));
+    fs.rmSync(claude);
     const cached = probeEnvironmentCapabilities({
-      env: { PATH: bin, HOME: home, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
-      platform: "linux",
+      env,
+      platform: process.platform,
       homeDir: home,
       stateDir,
       pluginRoot,
@@ -110,8 +148,8 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
 
     now += 501;
     const refreshed = probeEnvironmentCapabilities({
-      env: { PATH: bin, HOME: home, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
-      platform: "linux",
+      env,
+      platform: process.platform,
       homeDir: home,
       stateDir,
       pluginRoot,
@@ -164,27 +202,25 @@ test("dsh binary resolution honours env overrides, PATH, and bundle fallback", (
   const dir = tmp();
   try {
     const bin = path.join(dir, "bin");
-    const onPath = path.join(bin, "dsh");
-    makeExecutable(onPath);
-    assert.equal(
-      resolveDshBin({ env: { PATH: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, platform: "linux", homeDir: dir }),
+    const onPath = makeExecutable(path.join(bin, "dsh"));
+    assertSamePath(
+      resolveDshBin({ env: { PATH: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, platform: process.platform, homeDir: dir }),
       onPath,
     );
 
-    const override = path.join(dir, "custom-dsh");
-    makeExecutable(override);
-    assert.equal(
+    const override = makeExecutable(path.join(dir, "custom-dsh"));
+    assertSamePath(
       resolveDshBin({
         env: { PATH: "", BRAWN_DSH_BIN: `  ${override}  ` },
-        platform: "linux",
+        platform: process.platform,
         homeDir: dir,
       }),
       override,
     );
-    assert.equal(
+    assertSamePath(
       resolveDshBin({
         env: { PATH: "", BRAWN_DSH_BIN: "  ", DSH_BIN: override },
-        platform: "linux",
+        platform: process.platform,
         homeDir: dir,
       }),
       override,
@@ -192,7 +228,9 @@ test("dsh binary resolution honours env overrides, PATH, and bundle fallback", (
 
     const home = path.join(dir, "home");
     const bundled = dshBundleCandidates(home)[1];
-    makeExecutable(bundled);
+    fs.mkdirSync(path.dirname(bundled), { recursive: true });
+    fs.writeFileSync(bundled, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    if (!IS_WIN) fs.chmodSync(bundled, 0o755);
     const resolvedBundle = resolveDshBin({
       env: { PATH: "", HOME: home, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
       platform: "darwin",
@@ -216,12 +254,12 @@ test("capability cache invalidates when the dsh override changes", () => {
   const dir = tmp();
   try {
     const bin = path.join(dir, "bin");
-    makeDshExecutable(path.join(bin, "dsh"));
+    const dshBin = makeDshExecutable(path.join(bin, "dsh"));
     const cache = new Map<string, { at: number; value: { claude: boolean; codex: boolean; dsh: boolean; agentapi: boolean } }>();
-    const base = { PATH: bin, HOME: dir, BRAWN_DISABLE_PATH_FALLBACKS: "1" };
+    const base = testEnv({ PATH: bin, HOME: dir, BRAWN_DISABLE_PATH_FALLBACKS: "1" });
     const first = probeEnvironmentCapabilities({
-      env: { ...base, BRAWN_DSH_BIN: path.join(bin, "dsh") },
-      platform: "linux",
+      env: { ...base, BRAWN_DSH_BIN: dshBin },
+      platform: process.platform,
       homeDir: dir,
       cache,
       now: () => 1_000,
@@ -231,7 +269,7 @@ test("capability cache invalidates when the dsh override changes", () => {
 
     const second = probeEnvironmentCapabilities({
       env: { ...base, BRAWN_DSH_BIN: path.join(dir, "missing-dsh") },
-      platform: "linux",
+      platform: process.platform,
       homeDir: dir,
       cache,
       now: () => 1_000,
@@ -246,12 +284,10 @@ test("capability cache invalidates when the dsh override changes", () => {
 test("capability probe requires dsh --version to succeed", () => {
   const dir = tmp();
   try {
-    const bin = path.join(dir, "broken-dsh");
-    fs.writeFileSync(bin, "#!/bin/sh\nexit 7\n", { mode: 0o755 });
-    fs.chmodSync(bin, 0o755);
+    const bin = makeExecutable(path.join(dir, "broken-dsh"), undefined, 7);
     const capabilities = probeEnvironmentCapabilities({
-      env: { PATH: "", HOME: dir, BRAWN_DSH_BIN: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
-      platform: "linux",
+      env: testEnv({ PATH: "", HOME: dir, BRAWN_DSH_BIN: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" }),
+      platform: process.platform,
       homeDir: dir,
       cache: new Map(),
     });
@@ -267,18 +303,16 @@ test("capability probe marks claude/codex unavailable when --version fails", asy
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin, { recursive: true });
     for (const name of ["claude", "codex"]) {
-      const executable = path.join(bin, name);
-      fs.writeFileSync(executable, "#!/bin/sh\nexit 7\n", { mode: 0o755 });
-      fs.chmodSync(executable, 0o755);
+      makeExecutable(path.join(bin, name), undefined, 7);
     }
-    const env = {
+    const env = testEnv({
       PATH: bin,
       HOME: dir,
       BRAWN_DISABLE_PATH_FALLBACKS: "1",
-    };
+    });
     const sync = probeEnvironmentCapabilities({
       env,
-      platform: "linux",
+      platform: process.platform,
       homeDir: dir,
       cache: new Map(),
       forceRefresh: true,
@@ -289,7 +323,7 @@ test("capability probe marks claude/codex unavailable when --version fails", asy
 
     const asyncProbe = await probeEnvironmentCapabilitiesAsync({
       env,
-      platform: "linux",
+      platform: process.platform,
       homeDir: dir,
       cache: new Map(),
       forceRefresh: true,
@@ -484,10 +518,8 @@ function seedJob(fixture: Fixture, meta: Dict): Dict {
   return full;
 }
 
-function makeExecutable(target: string, version = "1.2.3"): void {
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(target, `#!/bin/sh\necho "${version}"\n`, { mode: 0o755 });
-  fs.chmodSync(target, 0o755);
+function makeVersionedExecutable(target: string, version = "1.2.3"): string {
+  return makeExecutable(target, version, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -499,18 +531,18 @@ test("executor probe reports all three CLIs with paths, versions and default", a
   const home = path.join(base, "home");
   const bin = path.join(base, "bin");
   try {
-    makeExecutable(path.join(bin, "claude"), "claude 9.9.9");
-    makeExecutable(path.join(bin, "codex"), "codex 1.2.3");
-    makeExecutable(path.join(bin, "dsh"), "0.7.0");
+    const claudeBin = makeVersionedExecutable(path.join(bin, "claude"), "claude 9.9.9");
+    makeVersionedExecutable(path.join(bin, "codex"), "codex 1.2.3");
+    const dshBin = makeVersionedExecutable(path.join(bin, "dsh"), "0.7.0");
     const cache = new Map();
     const options = {
-      env: {
+      env: testEnv({
         PATH: bin,
         HOME: home,
         BRAWN_DISABLE_PATH_FALLBACKS: "1",
         BRAWN_DEFAULT_EXECUTOR: "codex",
-      },
-      platform: "linux" as NodeJS.Platform,
+      }),
+      platform: process.platform,
       homeDir: home,
       cache,
       now: () => 1_000,
@@ -523,13 +555,13 @@ test("executor probe reports all three CLIs with paths, versions and default", a
     assert.equal(byName.dsh.available, true);
     assert.equal(byName.claude.available, true);
     assert.equal(byName.codex.available, true);
-    assert.equal(byName.dsh.path, path.join(bin, "dsh"));
+    assertSamePath(byName.dsh.path, dshBin);
     assert.match(String(byName.claude.version), /9\.9\.9/);
     assert.equal(byName.codex.is_default, true);
     assert.equal(byName.dsh.is_default, false);
 
     // The short cache survives a deleted executable; forceRefresh notices it.
-    fs.rmSync(path.join(bin, "claude"));
+    fs.rmSync(claudeBin);
     const cached = probeEnvironmentCapabilities({ ...options, forceRefresh: false });
     assert.equal(cached.claude, true);
     const refreshed = probeEnvironmentCapabilities({ ...options, forceRefresh: true });

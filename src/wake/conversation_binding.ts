@@ -57,7 +57,9 @@ function canonicalRoot(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (!trimmed || trimmed === "__all__") return null;
-  return path.resolve(trimmed).replace(/\\/g, "/").replace(/\/+$/, "");
+  const resolved = path.resolve(trimmed);
+  const root = path.parse(resolved).root;
+  return resolved === root ? resolved : resolved.replace(/[\\/]+$/, "");
 }
 
 function asBinding(value: unknown): ConversationBinding | null {

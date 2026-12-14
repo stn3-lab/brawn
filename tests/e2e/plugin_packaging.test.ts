@@ -638,7 +638,7 @@ test("state dir honours BRAWN_STATE_DIR", () => {
   try {
     withEnv(
       { PLUGIN_DATA: "${PLUGIN_DATA}", BRAWN_STATE_DIR: dir },
-      () => assert.equal(resolveStateDir(), fs.realpathSync(dir)),
+      () => assert.equal(resolveStateDir(), fs.realpathSync.native(dir)),
     );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -651,7 +651,7 @@ test("PLUGIN_DATA wins over BRAWN_STATE_DIR", () => {
   try {
     withEnv(
       { PLUGIN_DATA: primary, BRAWN_STATE_DIR: secondary },
-      () => assert.equal(resolveStateDir(), fs.realpathSync(primary)),
+      () => assert.equal(resolveStateDir(), fs.realpathSync.native(primary)),
     );
   } finally {
     fs.rmSync(primary, { recursive: true, force: true });
@@ -683,7 +683,7 @@ test("dispatch advertises no wait command", async () => {
       pluginRoot,
       buildCliCommand: () => [[process.execPath, "-e", ""], null],
     });
-    assert.equal(manager.stateDir, fs.realpathSync(path.join(dir, "state")));
+    assert.equal(manager.stateDir, fs.realpathSync.native(path.join(dir, "state")));
     const dispatched = manager.dispatchTask({
       executor: "codex",
       prompt: "wait command",
@@ -720,7 +720,7 @@ test("context monitor default state dir", () => {
         antigravityDir: "/tmp/agy-brand-test",
         pluginsDir: "/tmp/agy-brand-plugins",
       });
-      assert.equal(fresh.stateDir, "/tmp/agy-brand-test/plugin_data/brawn");
+      assert.equal(fresh.stateDir, path.resolve("/tmp/agy-brand-test", "plugin_data", "brawn"));
     },
   );
 });

@@ -184,7 +184,7 @@ test("malformed codex config returns null instead of guessing", () => {
 });
 
 test("codex config path honors HOME and CODEX_HOME", () => {
-  assert.equal(codexConfigPath({ CODEX_HOME: "/tmp/codex-home" }), "/tmp/codex-home/config.toml");
+  assert.equal(codexConfigPath({ CODEX_HOME: "/tmp/codex-home" }), path.join("/tmp/codex-home", "config.toml"));
   assert.equal(codexConfigPath({ HOME: "/custom/home" }), path.join("/custom/home", ".codex/config.toml"));
   assert.equal(
     codexConfigPath({ HOME: "/custom/home", CODEX_HOME: "~/codex-home" }),

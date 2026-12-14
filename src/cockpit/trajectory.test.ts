@@ -292,7 +292,7 @@ test("renamed workspace resolves through the conversation's job metadata", () =>
 
     const payload = monitor(ants).trajectorySnapshot({ projectRoot: currentRoot });
     assert.equal(payload.conversation_id, "conv-renamed");
-    assert.equal(payload.project_root, fs.realpathSync(currentRoot));
+    assert.equal(payload.project_root, fs.realpathSync.native(currentRoot));
     assert.ok(payload.total_steps > 0);
     assert.ok(payload.turns.length > 0);
   });
@@ -348,7 +348,7 @@ test("stale project paths do not override a current candidate in the transcript"
 
     const payload = monitor(ants).trajectorySnapshot({ projectRoot: currentRoot });
     assert.equal(payload.conversation_id, "conv-path");
-    assert.equal(payload.project_root, fs.realpathSync(currentRoot));
+    assert.equal(payload.project_root, fs.realpathSync.native(currentRoot));
   });
 });
 

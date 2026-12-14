@@ -64,7 +64,7 @@ function buildCommand(
     if (options.worktreePath && options.worktreePath !== options.effectiveCwd) {
       try {
         if (fs.existsSync(options.worktreePath)) {
-          addDirs.add(fs.realpathSync(options.worktreePath));
+          addDirs.add(fs.realpathSync.native(options.worktreePath).replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, ""));
         }
       } catch {
         // A missing/inaccessible worktree is left to the job's own error path.

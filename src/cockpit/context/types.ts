@@ -121,6 +121,7 @@ export interface TrajectoryRowSeed {
 }
 
 export const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/gu;
-export const FILE_URI_RE = /file:\/\/([^"'\\\s\]\},]+)/g;
+export const FILE_URI_RE =
+  /file:\/\/(\/?[A-Za-z](?::|%3[aA])[\\/][^"'\s\]\},]+|\/[^"'\\\s\]\},]+)/g;
 export const TITLE_RE = /title:\s*"((?:\\.|[^"\\])*)"/;
 

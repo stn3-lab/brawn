@@ -188,7 +188,7 @@ test("cockpit nodes expose effective_cwd and context exposes project/settings fi
       projectRoot: fixture.project,
       batchId: "batch-cwd",
     });
-    const realProject = fs.realpathSync(fixture.project);
+    const realProject = fs.realpathSync.native(fixture.project);
     const node = state.topology.nodes.find((item) => item.id === "cwd-node");
     assert.equal(node?.effective_cwd, fixture.project);
     assert.equal(node?.project_root, fixture.project);

@@ -380,7 +380,7 @@ function canonicalPath(value: string): string {
   const suffix: string[] = [];
   for (;;) {
     try {
-      const real = fs.realpathSync(current);
+      const real = fs.realpathSync.native(current).replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
       return suffix.length > 0 ? path.join(real, ...suffix.reverse()) : real;
     } catch {
       const parent = path.dirname(current);

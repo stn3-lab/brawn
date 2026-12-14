@@ -20,7 +20,7 @@ export function tmp(prefix = "brawn-srv-"): string {
 
 /** macOS `/var` is a symlink to `/private/var`; compare canonical paths. */
 export function real(target: string, ...segments: string[]): string {
-  return fs.realpathSync(path.resolve(target, ...segments));
+  return fs.realpathSync.native(path.resolve(target, ...segments));
 }
 
 export function withEnv<T>(values: Record<string, string | undefined>, fn: () => T): T {

@@ -7,6 +7,7 @@ import { AgyTimingTable } from "../agy_timing";
 import { Dict, FILE_URI_RE, MODEL_TURN_TYPES, Signature, USAGE_TYPES } from "./types";
 import {
   asInt,
+  comparablePath,
   decodeUriBestEffort,
   isDir,
   isFile,
@@ -39,12 +40,22 @@ export function projectCandidates(steps: Dict[]): string[] {
     FILE_URI_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
     while ((match = FILE_URI_RE.exec(step.content)) !== null) {
-      let candidate = match[1].replace(/[/.,;]+$/, "");
-      if (!candidate.startsWith("/")) {
+      let candidate = match[1].replace(/[/\\.,;]+$/, "");
+      candidate = decodeUriBestEffort(candidate);
+      if (/^\/[A-Za-z]:[\\/]/.test(candidate)) {
+        candidate = candidate.slice(1);
+      }
+      const isWindowsDrive = /^[A-Za-z]:[\\/]/.test(candidate);
+      if (!candidate.startsWith("/") && !isWindowsDrive) {
         continue;
       }
-      candidate = decodeUriBestEffort(candidate);
-      if (candidate.includes("/.gemini/antigravity")) {
+      if (isWindowsDrive) {
+        candidate = candidate.replace(/\\\\+/g, "\\");
+        if (process.platform === "win32") {
+          candidate = path.normalize(candidate);
+        }
+      }
+      if (candidate.replace(/\\/g, "/").includes("/.gemini/antigravity")) {
         continue;
       }
       if (!candidates.includes(candidate)) {
@@ -275,9 +286,10 @@ export class TranscriptMonitor {
     }
 
     const rootFor = (candidate: string): string | null => {
-      const normalized = normPath(candidate);
+      const normalized = comparablePath(normPath(candidate));
       for (const root of jobRoots) {
-        if (normalized === root || normalized.startsWith(`${root}/`)) {
+        const rootKey = comparablePath(root);
+        if (normalized === rootKey || normalized.startsWith(`${rootKey}/`)) {
           return root;
         }
       }

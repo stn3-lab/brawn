@@ -20,7 +20,7 @@ function homeDir(env: NodeJS.ProcessEnv | Record<string, string | undefined>): s
 function expandHome(value: string, env: NodeJS.ProcessEnv | Record<string, string | undefined>): string {
   const home = homeDir(env);
   if (value === "~") return home;
-  if (value.startsWith("~/")) return path.join(home, value.slice(2));
+  if (value.startsWith("~/") || value.startsWith("~\\")) return path.join(home, value.slice(2));
   return value;
 }
 

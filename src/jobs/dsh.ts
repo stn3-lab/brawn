@@ -203,7 +203,7 @@ export function writeDshModelPatch(
 
 function physicalPath(value: string): string {
   try {
-    return fs.realpathSync(value);
+    return fs.realpathSync.native(value).replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
   } catch {
     return safeRealpath(value);
   }

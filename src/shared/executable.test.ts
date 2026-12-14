@@ -99,7 +99,7 @@ test("path fallbacks include an active nvm node bin directory", () => {
   try {
     const bin = path.join(home, ".nvm", "versions", "node", "v22.1.0", "bin");
     fs.mkdirSync(bin, { recursive: true });
-    const dirs = pathSearchDirs({ PATH: "/usr/bin" }, "linux", home);
+    const dirs = pathSearchDirs({ PATH: "/usr/bin" }, process.platform, home);
     assert.ok(dirs.includes(bin));
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
@@ -149,14 +149,28 @@ test("findExecutableInPath discovers executables in a GUI fallback directory", (
   try {
     const bin = path.join(home, ".local", "bin");
     fs.mkdirSync(bin, { recursive: true });
-    const executable = path.join(bin, "brawn-fallback-probe");
-    fs.writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    fs.chmodSync(executable, 0o755);
-    const found = findExecutableInPath("brawn-fallback-probe", { PATH: "", HOME: home }, {
-      platform: "linux",
-      homeDir: home,
-    });
-    assert.equal(found, executable);
+    const isWin = process.platform === "win32";
+    const executable = path.join(bin, isWin ? "brawn-fallback-probe.CMD" : "brawn-fallback-probe");
+    fs.writeFileSync(
+      executable,
+      isWin ? "@echo off\r\nexit /b 0\r\n" : "#!/bin/sh\nexit 0\n",
+      isWin ? undefined : { mode: 0o755 },
+    );
+    if (!isWin) {
+      fs.chmodSync(executable, 0o755);
+    }
+    const found = findExecutableInPath(
+      "brawn-fallback-probe",
+      isWin ? { PATH: "", USERPROFILE: home } : { PATH: "", HOME: home },
+      {
+        platform: process.platform,
+        homeDir: home,
+      },
+    );
+    assert.equal(
+      isWin ? found?.toLowerCase() : found,
+      isWin ? executable.toLowerCase() : executable,
+    );
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
   }

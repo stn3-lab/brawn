@@ -52,7 +52,7 @@ function tmp(prefix = "brawn-srv-"): string {
 
 /** macOS `/var` is a symlink to `/private/var`; compare canonical paths. */
 function real(target: string, ...segments: string[]): string {
-  return fs.realpathSync(path.resolve(target, ...segments));
+  return fs.realpathSync.native(path.resolve(target, ...segments));
 }
 
 function writeFile(filePath: string, text: string): string {

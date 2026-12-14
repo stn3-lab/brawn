@@ -876,17 +876,18 @@ test("M9 non-ASCII paths are not C-quoted in status or diff output", () => {
   const root = tmp();
   try {
     const repo = initRepo(root);
-    const relative = path.join("中文目录", "说明.txt");
-    fs.mkdirSync(path.dirname(path.join(repo, relative)), { recursive: true });
-    fs.writeFileSync(path.join(repo, relative), "第一行\n", "utf8");
-    git(repo, "add", relative);
+    const gitRelative = "中文目录/说明.txt";
+    const filePath = path.join(repo, "中文目录", "说明.txt");
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, "第一行\n", "utf8");
+    git(repo, "add", gitRelative);
     git(repo, "commit", "-m", "add chinese path");
-    fs.writeFileSync(path.join(repo, relative), "第一行\n第二行\n", "utf8");
+    fs.writeFileSync(filePath, "第一行\n第二行\n", "utf8");
 
     const summary = git_ops.getDiffSummary(repo, true);
     assert.ok(summary.is_git_repo);
     assert.ok(
-      summary.changed_files.some((line) => line.includes(relative)),
+      summary.changed_files.some((line) => line.includes(gitRelative)),
       `status must expose the literal path, got ${JSON.stringify(summary.changed_files)}`,
     );
     assert.doesNotMatch(
@@ -894,7 +895,7 @@ test("M9 non-ASCII paths are not C-quoted in status or diff output", () => {
       /\\[0-7]{3}/,
       "paths must not be octal-escaped",
     );
-    const stat = (summary.changed_file_stats ?? []).find((entry) => entry.path === relative);
+    const stat = (summary.changed_file_stats ?? []).find((entry) => entry.path === gitRelative);
     assert.ok(stat, `numstat must use the literal path, got ${JSON.stringify(summary.changed_file_stats)}`);
     assert.equal(stat.additions, 1);
     assert.match(String(summary.diff), /第二行/);

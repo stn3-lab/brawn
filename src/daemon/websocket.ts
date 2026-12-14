@@ -203,6 +203,7 @@ export class DaemonEventBus {
       this.heartbeatTimer = null;
     }
     const clients = [...this.clients.keys()];
+    this.clients.clear();
     for (const client of clients) {
       try {
         client.close(1001, "daemon shutdown");

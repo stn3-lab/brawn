@@ -767,7 +767,7 @@ test("dispatches tasks and publishes task WebSocket events", async () => {
   const taskEvent = await events.next((event) => event.type === "task");
   assert.equal((taskEvent.data as Dict).job_id, "job-new");
   assert.equal((taskEvent.data as Dict).origin_conversation_id, "c-1");
-  assert.equal((taskEvent.data as Dict).project_root, "/tmp/project-a");
+  assert.equal((taskEvent.data as Dict).project_root, path.resolve("/tmp/project-a"));
   await events.close();
 });
 

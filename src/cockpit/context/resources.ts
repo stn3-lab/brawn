@@ -149,7 +149,9 @@ export class ResourcesMonitor {
         const loaded =
           loadedNames.has(name.toLowerCase()) ||
           loadedPaths.has(schemaPath) ||
-          [...loadedPaths].some((loadedPath) => loadedPath.endsWith(`/${server.server}/${name}.json`));
+          [...loadedPaths].some((loadedPath) =>
+            loadedPath.replace(/\\/g, "/").endsWith(`/${server.server}/${name}.json`),
+          );
         const tokens = tool.tokens;
         if (loaded) {
           serverLoaded += 1;
