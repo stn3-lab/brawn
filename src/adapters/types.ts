@@ -1,5 +1,7 @@
 // Host integration contracts shared by the Daemon and its adapters.
 
+import type { SidebarTitleStyle } from "../../shared/contracts/cockpit";
+
 /** Sidebar decoration state for one conversation. */
 export interface SidebarTitleState {
   runningCount: number;
@@ -8,6 +10,8 @@ export interface SidebarTitleState {
   /** Unconfirmed completion notifications waiting in the inbox. */
   pendingCount?: number;
   needsAttention?: boolean;
+  /** Prefix style (`emoji` by default; `symbols` for pure Unicode characters). */
+  style?: SidebarTitleStyle;
 }
 
 /** Structured main-brain snapshot returned for one conversation. */

@@ -38,7 +38,7 @@ const NOW_SEC = NOW_MS / 1000;
 
 const cleanupDirs: string[] = [];
 
-function tmp(prefix = "geminiron-settings-e2e-"): string {
+function tmp(prefix = "brawn-settings-e2e-"): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   cleanupDirs.push(dir);
   return dir;
@@ -169,6 +169,7 @@ function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
 test("every unified setting saves, reloads from disk, and resets to defaults", () => {
   const cases: Array<{ key: string; value: unknown; verify: Dict }> = [
     { key: "default_executor", value: "codex", verify: { default_executor: "codex" } },
+    { key: "disabled_executors", value: ["codex", "claude", "codex"], verify: { disabled_executors: ["claude", "codex"] } },
     { key: "delegation_granularity", value: "fine", verify: { delegation_granularity: "fine" } },
     { key: "strict_delegate", value: false, verify: { strict_delegate: false } },
     { key: "poll_guard_enabled", value: false, verify: { poll_guard_enabled: false } },
@@ -187,6 +188,7 @@ test("every unified setting saves, reloads from disk, and resets to defaults", (
     { key: "language", value: "en", verify: { language: "en" } },
     { key: "developer_tools_enabled", value: true, verify: { developer_tools_enabled: true } },
     { key: "sidebar_title_status", value: false, verify: { sidebar_title_status: false } },
+    { key: "sidebar_title_style", value: "symbols", verify: { sidebar_title_style: "symbols" } },
   ];
 
   for (const entry of cases) {
@@ -215,6 +217,7 @@ test("every unified setting saves, reloads from disk, and resets to defaults", (
     const reset = resetUnifiedSettings(state, options);
     for (const key of [
       "default_executor",
+      "disabled_executors",
       "delegation_granularity",
       "strict_delegate",
       "poll_guard_enabled",
@@ -225,6 +228,7 @@ test("every unified setting saves, reloads from disk, and resets to defaults", (
       "language",
       "developer_tools_enabled",
       "sidebar_title_status",
+      "sidebar_title_style",
     ] as const) {
       assert.deepEqual(
         (reset as unknown as Dict)[key],
@@ -338,7 +342,7 @@ test("default_executor drives dispatch resolution, dashboard, and cockpit", () =
   assert.equal(cockpit.default_executor, "codex");
 
   // Explicit env wins for this process; the persisted choice stays put.
-  const envFixture = setup({ GEMINIRON_DEFAULT_EXECUTOR: "claude" });
+  const envFixture = setup({ BRAWN_DEFAULT_EXECUTOR: "claude" });
   updateUnifiedSettings(
     envFixture.state,
     { default_executor: "codex" },
@@ -347,13 +351,13 @@ test("default_executor drives dispatch resolution, dashboard, and cockpit", () =
   assert.equal(envFixture.manager.getDefaultExecutor(), "claude");
   assert.equal(
     envFixture.manager.getDashboardState({}).settings.env_overrides.default_executor,
-    "GEMINIRON_DEFAULT_EXECUTOR",
+    "BRAWN_DEFAULT_EXECUTOR",
   );
   assert.equal(readConfig(envFixture.state).default_executor, "codex");
 });
 
-test("malformed GEMINIRON_DEFAULT_EXECUTOR never crashes cockpit or dashboard", () => {
-  const fixture = setup({ GEMINIRON_DEFAULT_EXECUTOR: "not-an-executor" });
+test("malformed BRAWN_DEFAULT_EXECUTOR never crashes cockpit or dashboard", () => {
+  const fixture = setup({ BRAWN_DEFAULT_EXECUTOR: "not-an-executor" });
   updateUnifiedSettings(
     fixture.state,
     { default_executor: "codex" },
@@ -370,7 +374,7 @@ test("malformed GEMINIRON_DEFAULT_EXECUTOR never crashes cockpit or dashboard", 
     const cockpit = buildCockpitState(fixture.manager, fixture.monitor, {});
     assert.equal(cockpit.settings.default_executor, "codex");
     const state = readUnifiedSettings(fixture.state, {
-      env: { GEMINIRON_DEFAULT_EXECUTOR: "bogus" },
+      env: { BRAWN_DEFAULT_EXECUTOR: "bogus" },
       pluginRoot: fixture.plugins,
     });
     assert.equal(state.default_executor, "codex");
@@ -380,7 +384,7 @@ test("malformed GEMINIRON_DEFAULT_EXECUTOR never crashes cockpit or dashboard", 
     console.error = original;
   }
   assert.ok(
-    warnings.some((line) => line.includes("GEMINIRON_DEFAULT_EXECUTOR")),
+    warnings.some((line) => line.includes("BRAWN_DEFAULT_EXECUTOR")),
     "the malformed override is reported on stderr",
   );
 });
@@ -398,7 +402,7 @@ test("delegation_granularity is reflected in cockpit/dashboard and env override"
   assert.equal(cockpit.settings.delegation_granularity, "fine");
   assert.equal(cockpit.delegation_granularity, "fine");
 
-  const envFixture = setup({ GEMINIRON_GRANULARITY: "coarse" });
+  const envFixture = setup({ BRAWN_GRANULARITY: "coarse" });
   updateUnifiedSettings(
     envFixture.state,
     { delegation_granularity: "fine" },
@@ -407,7 +411,7 @@ test("delegation_granularity is reflected in cockpit/dashboard and env override"
   assert.equal(envFixture.manager.getSettings().delegation_granularity, "coarse");
   assert.equal(
     envFixture.manager.getSettings().env_overrides.delegation_granularity,
-    "GEMINIRON_GRANULARITY",
+    "BRAWN_GRANULARITY",
   );
   assert.equal(readConfig(envFixture.state).delegation_granularity, "fine");
 });
@@ -423,11 +427,11 @@ function runHook(
   const merged: NodeJS.ProcessEnv = { ...process.env };
   for (const key of [
     "PLUGIN_DATA",
-    "GEMINIRON_STATE_DIR",
-    "GEMINIRON_STRICT_DELEGATE",
-    "GEMINIRON_POLL_GUARD_DISABLE",
-    "GEMINIRON_POLL_GUARD_STATE",
-    "GEMINIRON_DIRECT_EDIT_EMERGENCY",
+    "BRAWN_STATE_DIR",
+    "BRAWN_STRICT_DELEGATE",
+    "BRAWN_POLL_GUARD_DISABLE",
+    "BRAWN_POLL_GUARD_STATE",
+    "BRAWN_DIRECT_EDIT_EMERGENCY",
     "AGY_DIRECT_EDIT_EMERGENCY",
   ]) {
     delete merged[key];
@@ -449,7 +453,7 @@ function hookPayload(tool: string, args: Dict): Dict {
 
 function inspectPayload(taskIds: string[]): Dict {
   return hookPayload("call_mcp_tool", {
-    ServerName: "geminiron_geminiron_bridge",
+    ServerName: "brawn_brawn_bridge",
     ToolName: "inspect_task",
     Arguments: JSON.stringify({ task_id: taskIds[0] }),
   });
@@ -461,7 +465,7 @@ const LOG_PATH = path.join(
   ".gemini",
   "antigravity",
   "plugin_data",
-  "geminiron",
+  "brawn",
   "jobs",
   "claude-101010-abcdef",
   "stdout.log",
@@ -471,8 +475,8 @@ test("strict_delegate hot-reloads from config.json with env precedence", () => {
   assert.ok(fs.existsSync(GUARD), `missing ${GUARD}; run npm run build`);
   const state = tmp();
   const env = {
-    GEMINIRON_STATE_DIR: state,
-    GEMINIRON_SESSION_ACTIVATION_MODE: "always_on",
+    BRAWN_STATE_DIR: state,
+    BRAWN_SESSION_ACTIVATION_MODE: "always_on",
   };
 
   // Default true → direct code edit denied.
@@ -488,32 +492,32 @@ test("strict_delegate hot-reloads from config.json with env precedence", () => {
   for (const value of ["1", "true", "on", "yes", "TRUE"]) {
     result = runHook(JSON.stringify(hookPayload("write_file", { Path: EDIT_PATH })), {
       ...env,
-      GEMINIRON_STRICT_DELEGATE: value,
+      BRAWN_STRICT_DELEGATE: value,
     });
-    assert.equal(result.output.decision, "deny", `GEMINIRON_STRICT_DELEGATE=${value}`);
+    assert.equal(result.output.decision, "deny", `BRAWN_STRICT_DELEGATE=${value}`);
   }
   writeConfig(state, { strict_delegate: true });
   for (const value of ["0", "false", "off", "no"]) {
     result = runHook(JSON.stringify(hookPayload("write_file", { Path: EDIT_PATH })), {
       ...env,
-      GEMINIRON_STRICT_DELEGATE: value,
+      BRAWN_STRICT_DELEGATE: value,
     });
-    assert.equal(result.output.decision, "allow", `GEMINIRON_STRICT_DELEGATE=${value}`);
+    assert.equal(result.output.decision, "allow", `BRAWN_STRICT_DELEGATE=${value}`);
   }
 
   // Emergency bypass stays intact.
   result = runHook(JSON.stringify(hookPayload("write_file", { Path: EDIT_PATH })), {
     ...env,
-    GEMINIRON_DIRECT_EDIT_EMERGENCY: "1",
+    BRAWN_DIRECT_EDIT_EMERGENCY: "1",
   });
   assert.equal(result.output.decision, "allow");
 });
 
-test("poll_guard_enabled hot-reloads and normalizes GEMINIRON_POLL_GUARD_DISABLE", () => {
+test("poll_guard_enabled hot-reloads and normalizes BRAWN_POLL_GUARD_DISABLE", () => {
   assert.ok(fs.existsSync(GUARD), `missing ${GUARD}; run npm run build`);
   const state = tmp();
   const pollState = path.join(state, "polls.json");
-  const baseEnv = { GEMINIRON_STATE_DIR: state, GEMINIRON_POLL_GUARD_STATE: pollState };
+  const baseEnv = { BRAWN_STATE_DIR: state, BRAWN_POLL_GUARD_STATE: pollState };
   const taskId = "claude-101010-abcdef";
   fs.mkdirSync(path.join(state, "jobs", taskId), { recursive: true });
   fs.writeFileSync(
@@ -543,7 +547,7 @@ test("poll_guard_enabled hot-reloads and normalizes GEMINIRON_POLL_GUARD_DISABLE
   for (const value of ["1", "true", "on", "yes"]) {
     fs.writeFileSync(pollState, "{}");
     assert.equal(
-      runHook(raw, { ...baseEnv, GEMINIRON_POLL_GUARD_DISABLE: value }).output.decision,
+      runHook(raw, { ...baseEnv, BRAWN_POLL_GUARD_DISABLE: value }).output.decision,
       "allow",
       `disable=${value} lets a poll loop through`,
     );
@@ -552,12 +556,12 @@ test("poll_guard_enabled hot-reloads and normalizes GEMINIRON_POLL_GUARD_DISABLE
   for (const value of ["0", "false", "off", "no"]) {
     fs.writeFileSync(pollState, "{}");
     assert.equal(
-      runHook(raw, { ...baseEnv, GEMINIRON_POLL_GUARD_DISABLE: value }).output.decision,
+      runHook(raw, { ...baseEnv, BRAWN_POLL_GUARD_DISABLE: value }).output.decision,
       "allow",
       `disable=${value} still allows the first call`,
     );
     assert.equal(
-      runHook(raw, { ...baseEnv, GEMINIRON_POLL_GUARD_DISABLE: value }).output.decision,
+      runHook(raw, { ...baseEnv, BRAWN_POLL_GUARD_DISABLE: value }).output.decision,
       "deny",
       `disable=${value} keeps the guard enabled so the loop is blocked`,
     );
@@ -568,8 +572,8 @@ test("hook guard tolerates corrupt config.json with safe defaults", () => {
   const state = tmp();
   fs.writeFileSync(configPath(state), "{corrupt", "utf8");
   const env = {
-    GEMINIRON_STATE_DIR: state,
-    GEMINIRON_SESSION_ACTIVATION_MODE: "always_on",
+    BRAWN_STATE_DIR: state,
+    BRAWN_SESSION_ACTIVATION_MODE: "always_on",
   };
   const result = runHook(JSON.stringify(hookPayload("write_file", { Path: EDIT_PATH })), env);
   assert.equal(result.output.decision, "deny", "corrupt config falls back to strict=true");
@@ -969,7 +973,7 @@ test("SettingsView reset control restores defaults with visible feedback", async
 });
 
 test("reset_settings via MCP restores defaults, keeps unrelated keys, and honours env locks", async () => {
-  const fixture = setup({ GEMINIRON_GRANULARITY: "coarse" });
+  const fixture = setup({ BRAWN_GRANULARITY: "coarse" });
   writeConfig(fixture.state, {
     cockpit_api: { enabled: true, port: 45678 },
     delegation_granularity: "fine",
@@ -1297,7 +1301,7 @@ test("monitor.resetSettings honours scoped env options and rewrites config", () 
     context_critical_pct: 80,
   });
   const reset = fixture.monitor.resetSettings({
-    env: { GEMINIRON_GRANULARITY: "coarse" },
+    env: { BRAWN_GRANULARITY: "coarse" },
     pluginRoot: fixture.plugins,
   });
   assert.equal(reset.delegation_granularity, "coarse", "scoped env wins on the reset read");
@@ -1312,8 +1316,8 @@ test("hook guard fails safe when config.json is unreadable (EISDIR)", () => {
   // A directory where config.json should be makes readFileSync fail with EISDIR.
   fs.mkdirSync(configPath(state));
   const result = runHook(JSON.stringify(hookPayload("write_file", { Path: EDIT_PATH })), {
-    GEMINIRON_STATE_DIR: state,
-    GEMINIRON_SESSION_ACTIVATION_MODE: "always_on",
+    BRAWN_STATE_DIR: state,
+    BRAWN_SESSION_ACTIVATION_MODE: "always_on",
   });
   assert.equal(result.output.decision, "deny");
   assert.ok(
@@ -1388,21 +1392,37 @@ test("every Settings control dispatches its own payload inside an ancestor data-
       await flush();
     };
 
-    // 1. Granularity segments.
-    for (const granularity of ["coarse", "balanced", "fine"] as const) {
-      await click(`button[data-gran-opt="${granularity}"]`);
-      assert.deepEqual(payloads.at(-1), { delegation_granularity: granularity });
-    }
+    // 1. Granularity selector was intentionally removed from Settings UI.
+    assert.equal(host.querySelector("[data-gran-opt]"), null, "granularity controls must not render");
 
-    // 2. Five toggle switches.
+    // 2. Toggle switches (poll guard is backend/env-only now).
     await click('button[data-setting="strict-delegate"]');
     assert.deepEqual(payloads.at(-1), { strict_delegate: false });
-    await click('button[data-setting="poll-guard"]');
-    assert.deepEqual(payloads.at(-1), { poll_guard_enabled: false });
+    assert.equal(host.querySelector('button[data-setting="poll-guard"]'), null);
     await click('button[data-setting="ttl"]');
     assert.deepEqual(payloads.at(-1), { ttl_warning_enabled: false });
-    await click('button[data-setting="sidebar-title"]');
+    assert.equal(
+      host.querySelector("[data-ttl-minutes-row]")?.hidden,
+      true,
+    );
+    await click('button[data-setting="ttl"]');
+    assert.deepEqual(payloads.at(-1), { ttl_warning_enabled: true });
+    await click('button[data-sidebar-mode="symbols"]');
+    assert.deepEqual(payloads.at(-1), {
+      sidebar_title_status: true,
+      sidebar_title_style: "symbols",
+    });
+    await click('button[data-sidebar-mode="off"]');
     assert.deepEqual(payloads.at(-1), { sidebar_title_status: false });
+    await click('button[data-sidebar-mode="emoji"]');
+    assert.deepEqual(payloads.at(-1), {
+      sidebar_title_status: true,
+      sidebar_title_style: "emoji",
+    });
+    await click('button[data-executor-toggle="codex"]');
+    assert.deepEqual(payloads.at(-1), { disabled_executors: ["codex"] });
+    await click('button[data-executor-toggle="codex"]');
+    assert.deepEqual(payloads.at(-1), { disabled_executors: [] });
     await click('button[data-setting="developer-tools"]');
     assert.deepEqual(payloads.at(-1), { developer_tools_enabled: true });
 
@@ -1424,6 +1444,19 @@ test("every Settings control dispatches its own payload inside an ancestor data-
     ttlMinutes.emit("change");
     await flush();
     assert.deepEqual(payloads.at(-1), { ttl_warning_minutes: 12 });
+
+    await click('button[data-setting="interjected-auto"]');
+    assert.deepEqual(payloads.at(-1), { interjected_wake_mode: "manual" });
+    assert.equal(
+      host.querySelector("[data-grace-group]")?.hidden,
+      true,
+    );
+    await click('button[data-setting="interjected-auto"]');
+    assert.deepEqual(payloads.at(-1), {
+      interjected_wake_mode: "auto_after_grace",
+    });
+    await click('button[data-grace-preset="30"]');
+    assert.deepEqual(payloads.at(-1), { interjected_wake_grace_sec: 30 });
 
     // 4. Executor selection + Re-check.
     // The active executor renders as a badge, so start from the non-default

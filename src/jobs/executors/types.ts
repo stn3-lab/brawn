@@ -1,4 +1,4 @@
-// Uniform adapter contract for every local Agent CLI GeminIron can orchestrate.
+// Uniform adapter contract for every local Agent CLI Brawn can orchestrate.
 //
 // The interface is intentionally small and data-oriented: command construction
 // (fresh + resume), child environment, capability probing, and the log/session

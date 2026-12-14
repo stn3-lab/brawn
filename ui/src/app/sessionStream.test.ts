@@ -205,3 +205,37 @@ test("a failed cockpit read exits loading with a retry action and recovers", asy
     globalThis.fetch = originalFetch;
   }
 });
+
+test("cockpit polling runs at 2.5s while the stream is offline and 45s once connected", async () => {
+  const { installMiniDom } = await import("../../../tests/helpers/miniDom");
+  const dom = installMiniDom();
+  const win = (globalThis as unknown as { window: Record<string, unknown> }).window;
+  const delays: number[] = [];
+  win.setInterval = (_fn: unknown, ms: number) => {
+    delays.push(Number(ms));
+    return delays.length;
+  };
+  win.clearInterval = () => undefined;
+  const session = await import("./session");
+  const { state } = await import("./state");
+  const prior = {
+    autoRefresh: state.autoRefresh,
+    streamStatus: state.streamStatus,
+    cockpitPollTimer: state.cockpitPollTimer,
+  };
+  try {
+    state.autoRefresh = true;
+    state.streamStatus = "polling";
+    state.cockpitPollTimer = undefined;
+    session.scheduleCockpitPolling();
+    state.cockpitPollTimer = undefined;
+    state.streamStatus = "connected";
+    session.scheduleCockpitPolling();
+    assert.deepEqual(delays, [2_500, 45_000]);
+  } finally {
+    state.autoRefresh = prior.autoRefresh;
+    state.streamStatus = prior.streamStatus;
+    state.cockpitPollTimer = prior.cockpitPollTimer;
+    dom.restore();
+  }
+});

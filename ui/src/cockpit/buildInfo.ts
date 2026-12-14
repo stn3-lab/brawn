@@ -1,7 +1,7 @@
 /**
  * Panel build metadata and formatting helpers.
  *
- * The UI bundle receives `__GEMINIRON_UI_BUILD_INFO__` at build time. The
+ * The UI bundle receives `__BRAWN_UI_BUILD_INFO__` at build time. The
  * backend reports its own identity on the cockpit wire; comparing the two build
  * ids lets the Settings footer warn about a stale side panel without any extra
  * RPC.
@@ -9,7 +9,7 @@
 
 import type { CockpitBuildInfo } from "./contract/types";
 
-declare const __GEMINIRON_UI_BUILD_INFO__: unknown;
+declare const __BRAWN_UI_BUILD_INFO__: unknown;
 
 function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -29,8 +29,8 @@ function normalizeBuildInfo(value: unknown): CockpitBuildInfo | null {
 /** Read the compile-time UI metadata; tests may pass an explicit override. */
 export function getUiBuildInfo(override?: unknown): CockpitBuildInfo | null {
   if (override !== undefined) return normalizeBuildInfo(override);
-  if (typeof __GEMINIRON_UI_BUILD_INFO__ !== "undefined") {
-    return normalizeBuildInfo(__GEMINIRON_UI_BUILD_INFO__);
+  if (typeof __BRAWN_UI_BUILD_INFO__ !== "undefined") {
+    return normalizeBuildInfo(__BRAWN_UI_BUILD_INFO__);
   }
   return null;
 }
@@ -50,7 +50,7 @@ export function formatBuildTimestamp(iso: string): string {
 /** Render the compact footer line, omitting missing parts. */
 export function formatBuildLine(info: CockpitBuildInfo | null): string {
   if (!info) return "";
-  const parts = [info.version ? `GeminIron v${info.version}` : "GeminIron"];
+  const parts = [info.version ? `Brawn v${info.version}` : "Brawn"];
   if (info.gitSha) parts.push(info.gitSha);
   const timestamp = formatBuildTimestamp(info.builtAt);
   if (timestamp) parts.push(timestamp);

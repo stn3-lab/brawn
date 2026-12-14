@@ -66,7 +66,7 @@ export const EXECUTORS: Record<ExecutorId, ExecutorTheme> = {
 };
 
 /** Executors the dispatcher accepts for subagent work. */
-export const DISPATCH_EXECUTORS = ["dsh", "claude", "codex"] as const;
+export const DISPATCH_EXECUTORS = ["dsh", "claude", "codex", "agy"] as const;
 
 export type DispatchExecutor = (typeof DISPATCH_EXECUTORS)[number];
 
@@ -130,9 +130,10 @@ export interface ExecutorAvailability {
   dsh?: boolean;
   claude?: boolean;
   codex?: boolean;
+  agy?: boolean;
 }
 
-/** Available dispatch executors in stable order (dsh, claude, codex). */
+/** Available dispatch executors in stable order (dsh, claude, codex, agy). */
 export function availableDispatchExecutors(
   capabilities: ExecutorAvailability | null | undefined,
 ): DispatchExecutor[] {

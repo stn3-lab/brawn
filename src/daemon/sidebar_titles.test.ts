@@ -9,30 +9,43 @@ import type { JobManager } from "../jobs/jobs";
 import { syncConversationTitles } from "./sidebar_titles";
 
 function tmp(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-sidebar-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-sidebar-"));
 }
 
-function managerWith(metas: Record<string, any>[], enabled = true): JobManager {
+function managerWith(
+  metas: Record<string, any>[],
+  enabled = true,
+  style: "emoji" | "symbols" = "emoji",
+): JobManager {
   return {
     stateDir: tmp(),
     loadAllMetas: () => metas,
-    getSettings: () => ({ sidebar_title_status: enabled }),
+    getSettings: () => ({
+      sidebar_title_status: enabled,
+      sidebar_title_style: style,
+    }),
   } as unknown as JobManager;
 }
 
 function adapterWith(): {
   adapter: HostAdapter;
   updates: string[];
+  states: Array<{ id: string; style?: string }>;
   clears: string[][];
 } {
   const updates: string[] = [];
+  const states: Array<{ id: string; style?: string }> = [];
   const clears: string[][] = [];
   const adapter = {
     name: "generic",
     isAvailable: () => true,
     sendWakeMessage: async () => ({ ok: false, via: "noop" }),
-    updateSidebarTitle: async (conversationId: string) => {
+    updateSidebarTitle: async (
+      conversationId: string,
+      state?: { style?: string },
+    ) => {
       updates.push(conversationId);
+      states.push({ id: conversationId, style: state?.style });
     },
     clearSidebarTitles: async (ids: readonly string[] = []) => {
       clears.push([...ids]);
@@ -42,7 +55,7 @@ function adapterWith(): {
     dispose: () => undefined,
     listDecoratedConversations: () => ["decorated-historical"],
   } as unknown as HostAdapter;
-  return { adapter, updates, clears };
+  return { adapter, updates, states, clears };
 }
 
 const METAS = [
@@ -98,6 +111,21 @@ test("scoped clear while titles are disabled only clears the target", async () =
       gapMs: 0,
     });
     assert.deepEqual(clears, [["conv-b"]]);
+  } finally {
+    fs.rmSync(manager.stateDir, { recursive: true, force: true });
+  }
+});
+
+test("forwards sidebar_title_style to adapter updates", async () => {
+  const manager = managerWith(METAS, true, "symbols");
+  const { adapter, states } = adapterWith();
+  try {
+    await syncConversationTitles(manager, adapter, {
+      conversationIds: ["conv-a"],
+      gapMs: 0,
+      flush: true,
+    });
+    assert.deepEqual(states, [{ id: "conv-a", style: "symbols" }]);
   } finally {
     fs.rmSync(manager.stateDir, { recursive: true, force: true });
   }

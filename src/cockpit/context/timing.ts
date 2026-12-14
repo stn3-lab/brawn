@@ -1,6 +1,6 @@
 // Optional cold-start timing diagnostics for the Context Monitor.
 //
-// Disabled by default: with `GEMINIRON_PROFILE_TIMING` unset (or anything other
+// Disabled by default: with `BRAWN_PROFILE_TIMING` unset (or anything other
 // than `1`) every helper below returns immediately and never calls
 // `performance.now()`, so the instrumentation is effectively free. When enabled,
 // one structured JSON line per top-level snapshot call is written to stderr:
@@ -17,7 +17,7 @@
 
 import { performance } from "node:perf_hooks";
 
-const PROFILE_ENV = "GEMINIRON_PROFILE_TIMING";
+const PROFILE_ENV = "BRAWN_PROFILE_TIMING";
 
 interface TimingSpan {
   /** Stage name this span is charged to. */

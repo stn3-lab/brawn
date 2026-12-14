@@ -1,7 +1,7 @@
 /**
  * Backend build metadata.
  *
- * Bundled entrypoints receive `__GEMINIRON_BUILD_INFO__` from esbuild at build
+ * Bundled entrypoints receive `__BRAWN_BUILD_INFO__` from esbuild at build
  * time. Unit tests and an unbundled dev run get a safe fallback that still
  * reports the plugin version (with no build id, so the panel never raises a
  * false staleness warning).
@@ -12,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CockpitBuildInfoWire } from "../../shared/contracts/cockpit";
 
-declare const __GEMINIRON_BUILD_INFO__: CockpitBuildInfoWire | undefined;
+declare const __BRAWN_BUILD_INFO__: CockpitBuildInfoWire | undefined;
 
 function text(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
@@ -52,8 +52,8 @@ function fallbackVersion(): string {
 }
 
 export function getBackendBuildInfo(): CockpitBuildInfoWire {
-  if (typeof __GEMINIRON_BUILD_INFO__ !== "undefined") {
-    const embedded = normalizeBuildInfo(__GEMINIRON_BUILD_INFO__);
+  if (typeof __BRAWN_BUILD_INFO__ !== "undefined") {
+    const embedded = normalizeBuildInfo(__BRAWN_BUILD_INFO__);
     if (embedded) return embedded;
   }
   return {

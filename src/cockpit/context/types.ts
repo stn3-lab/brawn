@@ -24,6 +24,7 @@ export interface MonitorSettingsV2 extends MonitorSettings {}
 export const DEFAULT_SETTINGS: MonitorSettingsV2 = {
   delegation_granularity: DEFAULT_UNIFIED_SETTINGS.delegation_granularity,
   default_executor: DEFAULT_UNIFIED_SETTINGS.default_executor,
+  disabled_executors: [...DEFAULT_UNIFIED_SETTINGS.disabled_executors],
   strict_delegate: DEFAULT_UNIFIED_SETTINGS.strict_delegate,
   poll_guard_enabled: DEFAULT_UNIFIED_SETTINGS.poll_guard_enabled,
   context_warn_pct: DEFAULT_UNIFIED_SETTINGS.context_warn_pct,
@@ -33,6 +34,7 @@ export const DEFAULT_SETTINGS: MonitorSettingsV2 = {
   language: DEFAULT_UNIFIED_SETTINGS.language,
   developer_tools_enabled: DEFAULT_UNIFIED_SETTINGS.developer_tools_enabled,
   sidebar_title_status: DEFAULT_UNIFIED_SETTINGS.sidebar_title_status,
+  sidebar_title_style: DEFAULT_UNIFIED_SETTINGS.sidebar_title_style,
   interjected_wake_mode: DEFAULT_UNIFIED_SETTINGS.interjected_wake_mode,
   interjected_wake_grace_sec: DEFAULT_UNIFIED_SETTINGS.interjected_wake_grace_sec,
   retention_max_jobs: DEFAULT_UNIFIED_SETTINGS.retention_max_jobs,
@@ -42,6 +44,7 @@ export const DEFAULT_SETTINGS: MonitorSettingsV2 = {
     DEFAULT_UNIFIED_SETTINGS.dsh_explorer_reasoning_effort,
   auto_open_panel: DEFAULT_UNIFIED_SETTINGS.auto_open_panel,
   session_activation_mode: DEFAULT_UNIFIED_SETTINGS.session_activation_mode,
+  update_check_enabled: DEFAULT_UNIFIED_SETTINGS.update_check_enabled,
 };
 
 export type Dict = Record<string, any>;

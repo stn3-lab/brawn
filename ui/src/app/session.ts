@@ -20,7 +20,6 @@ import {
   activeBatchScopeId,
   disarmAction,
   resetTransientPanelUi,
-  selectedJob,
   setNotice,
   state,
   ui,
@@ -228,9 +227,12 @@ export function sidePanelView(): SidePanelView {
     projectRoot: state.activeProject.projectRoot,
     projectPinned: state.projectPinned,
     granularity: state.dashboard?.granularity ?? "balanced",
-    selectedJob: state.sideDetailOpen ? selectedJob() : null,
-    selectedTab: state.sideTab,
     hostCanMessage: Boolean(state.hostCapabilities?.message),
+    hostMode: client.mode,
+    connectionStatus: state.streamStatus,
+    onReconnect: () => {
+      reconnectEventStream();
+    },
     busyActions: state.busyActions,
     armedAction: state.armedAction,
     notice: state.notice,
@@ -254,7 +256,7 @@ export function sidePanelView(): SidePanelView {
 
 export function readCachedCockpit(): CockpitState | null {
   try {
-    const raw = window.localStorage?.getItem("geminiron:cockpit:v1");
+    const raw = window.localStorage?.getItem("brawn:cockpit:v1");
     if (!raw) return null;
     return sanitizeCachedCockpit(JSON.parse(raw));
   } catch {
@@ -264,7 +266,7 @@ export function readCachedCockpit(): CockpitState | null {
 
 export function writeCachedCockpit(cockpitState: CockpitState): void {
   try {
-    window.localStorage?.setItem("geminiron:cockpit:v1", JSON.stringify(cockpitState));
+    window.localStorage?.setItem("brawn:cockpit:v1", JSON.stringify(cockpitState));
   } catch {
     /* ignore sandboxed storage errors */
   }
@@ -364,7 +366,10 @@ export async function retryPanel(): Promise<void> {
 export function scheduleCockpitPolling(): void {
   if (state.cockpitPollTimer) window.clearInterval(state.cockpitPollTimer);
   state.cockpitPollTimer = state.autoRefresh
-    ? window.setInterval(() => void cockpitPollTick(), POLL_MS)
+    ? window.setInterval(
+        () => void cockpitPollTick(),
+        state.streamStatus === "connected" ? POLL_MS : 2_500,
+      )
     : undefined;
 }
 
@@ -394,6 +399,14 @@ export function resumeEventStream(): void {
   syncEventStream();
 }
 
+/** Force-reopen the WebSocket stream and trigger an immediate state refresh. */
+export function reconnectEventStream(): void {
+  eventStream?.close();
+  eventStream = null;
+  syncEventStream();
+  void refreshTelemetryAndDashboard();
+}
+
 /** (Re)open the WebSocket stream when the active conversation or project changes. */
 export function syncEventStream(): void {
   if (!state.connected) return;
@@ -408,6 +421,12 @@ export function syncEventStream(): void {
     onEvent: () => scheduleRealtimeRefresh(),
     onOpen: () => scheduleRealtimeRefresh(),
     onError: () => undefined,
+    onStatusChange: (status) => {
+      if (state.streamStatus === status) return;
+      state.streamStatus = status;
+      scheduleCockpitPolling();
+      requestRefresh();
+    },
   });
 }
 

@@ -67,7 +67,7 @@ test("hints are stable per role so the prompt prefix stays cacheable", () => {
   );
 });
 
-test("GEMINIRON_EXECUTION_HINTS disables the hint block", () => {
+test("BRAWN_EXECUTION_HINTS disables the hint block", () => {
   for (const value of ["0", "false", "off", "no", " FALSE "]) {
     const prompt = composeExecutionPrompt("implementer", "Do it.", ROLE, {
       env: { [EXECUTION_HINTS_ENV]: value },
@@ -104,7 +104,7 @@ test("a hint block never becomes the user-visible task title", () => {
 });
 
 test("dispatch writes the role hint prefix and resolves the explorer effort", async () => {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-dispatch-hints-"));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-dispatch-hints-"));
   const project = path.join(base, "project");
   fs.mkdirSync(project, { recursive: true });
   try {
@@ -112,8 +112,8 @@ test("dispatch writes the role hint prefix and resolves the explorer effort", as
     let capturedExtras: CliBuildExtras | undefined;
     const manager = new JobManager(path.join(base, "state"), {
       env: {
-        GEMINIRON_DSH_REASONING_EFFORT: "high",
-        GEMINIRON_DSH_EXPLORER_REASONING_EFFORT: "low",
+        BRAWN_DSH_REASONING_EFFORT: "high",
+        BRAWN_DSH_EXPLORER_REASONING_EFFORT: "low",
       },
       buildCliCommand: (_executor, prompt, _cwd, _mode, _last, _model, _session, _git, _wt, _env, extras) => {
         capturedPrompt = prompt;

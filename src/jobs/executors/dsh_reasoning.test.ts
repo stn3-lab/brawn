@@ -53,10 +53,10 @@ test("a selected effort writes the dsh 0.2.2 agent-default-model field", () => {
 });
 
 test("dsh spawn args omit --patch when effort is inherit and add it otherwise", () => {
-  const dir = tmp("geminiron-dsh-exec-");
+  const dir = tmp("brawn-dsh-exec-");
   try {
     const lastMsgPath = path.join(dir, "last_message.md");
-    const env = { GEMINIRON_DSH_BIN: process.execPath };
+    const env = { BRAWN_DSH_BIN: process.execPath };
 
     const [inheritCmd] = dshAdapter.buildCommand({
       prompt: "do it",
@@ -92,7 +92,7 @@ test("dsh spawn args omit --patch when effort is inherit and add it otherwise", 
 });
 
 test("the default CLI builder forwards the resolved effort to dsh", () => {
-  const dir = tmp("geminiron-dsh-registry-");
+  const dir = tmp("brawn-dsh-registry-");
   try {
     const [cmd] = buildCliCommand(
       "dsh",
@@ -104,7 +104,7 @@ test("the default CLI builder forwards the resolved effort to dsh", () => {
       null,
       false,
       null,
-      { GEMINIRON_DSH_BIN: process.execPath },
+      { BRAWN_DSH_BIN: process.execPath },
       { role: "explorer", reasoningEffort: "high" },
     );
     const patchIndex = cmd.indexOf("--patch");

@@ -10,7 +10,7 @@ import * as path from "node:path";
 import { inferOutcomeFromLog } from "./outcome";
 import { jsonl } from "../../tests/helpers/fakeCli";
 
-function tmpDir(prefix = "geminiron-util-"): string {
+function tmpDir(prefix = "brawn-util-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

@@ -201,6 +201,7 @@ export function settingsSummary(settings: Dict): Dict {
   return {
     delegation_granularity: settings.delegation_granularity,
     default_executor: settings.default_executor,
+    disabled_executors: settings.disabled_executors ?? [],
     strict_delegate: settings.strict_delegate,
     poll_guard_enabled: settings.poll_guard_enabled,
     context_warn_pct: settings.context_warn_pct,
@@ -210,6 +211,7 @@ export function settingsSummary(settings: Dict): Dict {
     language: settings.language,
     developer_tools_enabled: settings.developer_tools_enabled,
     sidebar_title_status: settings.sidebar_title_status,
+    sidebar_title_style: settings.sidebar_title_style,
     interjected_wake_mode: settings.interjected_wake_mode,
     interjected_wake_grace_sec: settings.interjected_wake_grace_sec,
     env_overrides: settings.env_overrides ?? {},

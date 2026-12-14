@@ -196,7 +196,7 @@ test("codex config path honors HOME and CODEX_HOME", () => {
 });
 
 test("resolveCodexConfigModel reads CODEX_HOME and fails closed", () => {
-  const home = tmp("geminiron-codex-config-");
+  const home = tmp("brawn-codex-config-");
   try {
     fs.writeFileSync(
       path.join(home, "config.toml"),
@@ -220,7 +220,7 @@ test("resolveCodexConfigModel reads CODEX_HOME and fails closed", () => {
 });
 
 test("resolveCodexConfigModel uses HOME for the .codex fallback", () => {
-  const home = tmp("geminiron-codex-home-");
+  const home = tmp("brawn-codex-home-");
   try {
     fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
     fs.writeFileSync(path.join(home, ".codex", "config.toml"), 'model = "home-model"\r\n', "utf8");

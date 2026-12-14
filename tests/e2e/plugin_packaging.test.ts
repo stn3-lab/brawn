@@ -38,7 +38,7 @@ function escapeRegExp(value: string): string {
 }
 
 function tmp(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-brand-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-brand-"));
 }
 
 function withEnv<T>(values: Record<string, string | undefined>, fn: () => T): T {
@@ -83,8 +83,8 @@ function publishEnv(
   extra: Record<string, string | undefined> = {},
 ): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = { ...process.env };
-  delete env.GEMINIRON_PLUGIN_DIR;
-  delete env.GEMINIRON_STATE_DIR;
+  delete env.BRAWN_PLUGIN_DIR;
+  delete env.BRAWN_STATE_DIR;
   delete env.PLUGIN_DATA;
   return {
     ...env,
@@ -199,7 +199,7 @@ test("Antigravity sidecar manifest launches the daemon root UI", () => {
   assert.equal(manifest.command, "node");
   assert.deepEqual(manifest.args, ["../../dist/daemon.mjs"]);
   assert.equal(manifest.restart_policy, "always");
-  assert.equal(manifest.display_name, "GeminIron");
+  assert.equal(manifest.display_name, "Brawn");
   assert.equal(manifest.has_web_ui, true);
   assert.equal(manifest.agent_permissions.allows_user_interactions, false);
   assert.equal(manifest.ui_config.views[0].path, "/");
@@ -207,14 +207,14 @@ test("Antigravity sidecar manifest launches the daemon root UI", () => {
     manifest.ui_config.views[0].entrypoint,
     "SIDECAR_UI_ENTRYPOINT_AUX_PANE",
   );
-  assert.equal(manifest.ui_config.views[0].title, "GeminIron");
+  assert.equal(manifest.ui_config.views[0].title, "Brawn");
 });
 
 test("plugin manifest", () => {
   const manifest = loadJson("plugin.json");
-  assert.equal(manifest.name, "geminiron");
+  assert.equal(manifest.name, "brawn");
   assert.match(manifest.name, /^[a-z0-9-]+$/);
-  assert.equal(manifest.displayName, "GeminIron");
+  assert.equal(manifest.displayName, "Brawn");
   assert.equal(manifest.version, PACKAGE_VERSION);
   assert.equal(manifest.logo, "assets/logo.svg");
   // The user-facing description is positioning copy: it names the product and
@@ -222,8 +222,8 @@ test("plugin manifest", () => {
   assert.match(manifest.description, /orchestration layer for Antigravity/i);
   assert.match(manifest.description, /local coding agents/i);
   assert.equal(manifest.suggestedPrompts.length, 3);
-  assert.ok(manifest.suggestedPrompts.every((prompt: string) => prompt.includes("GeminIron")));
-  assert.ok(manifest.suggestedPrompts.some((prompt: string) => prompt.includes("GeminIron")));
+  assert.ok(manifest.suggestedPrompts.every((prompt: string) => prompt.includes("Brawn")));
+  assert.ok(manifest.suggestedPrompts.some((prompt: string) => prompt.includes("Brawn")));
   assert.ok(!JSON.stringify(manifest).includes("open_context_monitor"));
   assert.ok(
     !manifest.suggestedPrompts.some((prompt: string) => /Context & Usage monitor/i.test(prompt)),
@@ -244,22 +244,22 @@ test("logo is standalone svg", () => {
 
 test("mcp config server key and node command", () => {
   const config = loadJson("mcp_config.json");
-  assert.deepEqual(Object.keys(config.mcpServers), ["geminiron_bridge"]);
-  const bridge = config.mcpServers.geminiron_bridge;
+  assert.deepEqual(Object.keys(config.mcpServers), ["brawn_bridge"]);
+  const bridge = config.mcpServers.brawn_bridge;
   assert.equal(bridge.command, "node");
   assert.deepEqual(bridge.args, ["${PLUGIN_ROOT}/dist/server.mjs"]);
   assert.ok(!("env" in bridge));
 });
 
-test("hooks use geminiron node guard", () => {
+test("hooks use brawn node guard", () => {
   const hooks = loadJson("hooks.json");
-  assert.deepEqual(Object.keys(hooks), ["geminiron-agy-guard"]);
-  const guard = hooks["geminiron-agy-guard"];
+  assert.deepEqual(Object.keys(hooks), ["brawn-agy-guard"]);
+  const guard = hooks["brawn-agy-guard"];
   assert.equal(guard.enabled, true);
   const command = guard.PreToolUse[0].hooks[0].command;
   assert.equal(command, "node ./dist/hook-guard.mjs");
   assert.ok(!command.includes(".py"));
-  // The guard must observe native Orchestrator surfaces as well as GeminIron's
+  // The guard must observe native Orchestrator surfaces as well as Brawn's
   // own tool set, otherwise conflicts with /swarm or run_workflow go unseen.
   for (const tool of [
     "swarm",
@@ -316,11 +316,11 @@ test("single-source version stays consistent across manifests and bundles", () =
   assert.equal(SERVER_VERSION, pkg.version);
 
   const shell = fs.readFileSync(path.join(PLUGIN_DIR, "ui", "src", "app", "shell.ts"), "utf8");
-  assert.match(shell, /__GEMINIRON_APP_VERSION__/);
+  assert.match(shell, /__BRAWN_APP_VERSION__/);
   assert.doesNotMatch(shell, /version:\s*"\d+\.\d+\.\d+"/);
 
   const uiBuild = fs.readFileSync(path.join(PLUGIN_DIR, "ui", "build.mjs"), "utf8");
-  assert.match(uiBuild, /__GEMINIRON_APP_VERSION__/);
+  assert.match(uiBuild, /__BRAWN_APP_VERSION__/);
   assert.match(uiBuild, /packageJson\.version/);
 
   const handoff = loadJson("dist/.build-info.json");
@@ -343,7 +343,7 @@ test("built bundle has no legacy branding and no external imports", () => {
   assert.equal(fs.existsSync(path.join(PLUGIN_DIR, "dist", "ui", "dashboard.html")), false);
   const text = fs.readFileSync(bundle, "utf8");
   assert.doesNotMatch(text, /local[ _-]?executors/i);
-  assert.ok(text.includes("GeminIron"));
+  assert.ok(text.includes("Brawn"));
   assert.ok(!/<script\b[^>]*\bsrc\s*=\s*["']?https?:\/\//i.test(text));
   assert.ok(!/<link\b[^>]*\bhref\s*=\s*["']?https?:\/\//i.test(text));
 });
@@ -393,9 +393,17 @@ test("build:all injects one matching build id into the backend and UI bundles", 
     "package-release.sh must remain a minimal wrapper",
   );
 
-  const tarArchive = path.join(PLUGIN_DIR, "release", `geminiron-v${PACKAGE_VERSION}.tar.gz`);
-  const zipArchive = path.join(PLUGIN_DIR, "release", `geminiron-v${PACKAGE_VERSION}.zip`);
+  const tarArchive = path.join(PLUGIN_DIR, "release", `brawn-v${PACKAGE_VERSION}.tar.gz`);
+  const zipArchive = path.join(PLUGIN_DIR, "release", `brawn-v${PACKAGE_VERSION}.zip`);
   const checksumFile = path.join(PLUGIN_DIR, "release", "SHA256SUMS.txt");
+  const updateManifestFile = path.join(PLUGIN_DIR, "release", "update-manifest.json");
+  const releaseArtifacts = [tarArchive, zipArchive, checksumFile, updateManifestFile];
+  const savedReleaseArtifacts = new Map<string, Buffer>();
+  for (const artifact of releaseArtifacts) {
+    if (fs.existsSync(artifact)) {
+      savedReleaseArtifacts.set(artifact, fs.readFileSync(artifact));
+    }
+  }
   const release = spawnSync(
     process.execPath,
     [releaseScriptPath, "--skip-tests", "--tag", `v${PACKAGE_VERSION}`],
@@ -422,6 +430,7 @@ test("build:all injects one matching build id into the backend and UI bundles", 
       for (const forbidden of [
         ".DS_Store",
         "Thumbs.db",
+        "DEVELOPMENT.md",
         "dist/.build-info.json",
         "dist/THIRD_PARTY_LICENSES.txt",
         "dist/ui/cockpit-widget.js",
@@ -470,8 +479,13 @@ test("build:all injects one matching build id into the backend and UI bundles", 
     }
     assert.match(notices, /License: (?:MIT|Apache-2\.0)/);
   } finally {
-    for (const artifact of [tarArchive, zipArchive, checksumFile]) {
-      fs.rmSync(artifact, { force: true });
+    for (const artifact of releaseArtifacts) {
+      const saved = savedReleaseArtifacts.get(artifact);
+      if (saved) {
+        fs.writeFileSync(artifact, saved);
+      } else {
+        fs.rmSync(artifact, { force: true });
+      }
     }
   }
 }, 180_000);
@@ -528,10 +542,10 @@ test("package-release rejects a release tag that does not match the package vers
   assert.match(actionsMissingTag.stderr, /GITHUB_ACTIONS=true requires --tag/);
 });
 
-test("fixed GEMINIRON_BUILT_AT reuses the handoff and keeps bundle build ids paired", () => {
+test("fixed BRAWN_BUILT_AT reuses the handoff and keeps bundle build ids paired", () => {
   const fixedBuiltAt = "2024-01-02T03:04:05.000Z";
-  const env: NodeJS.ProcessEnv = { ...process.env, GEMINIRON_BUILT_AT: fixedBuiltAt };
-  delete env.GEMINIRON_BUILD_ID;
+  const env: NodeJS.ProcessEnv = { ...process.env, BRAWN_BUILT_AT: fixedBuiltAt };
+  delete env.BRAWN_BUILD_ID;
   const built = runNpmCommand(["run", "build:all"], 180000, env);
   assert.equal(built.status, 0, `fixed build:all failed:\n${built.stdout}\n${built.stderr}`);
 
@@ -619,11 +633,11 @@ test("no legacy local-executors or hardcoded /Users/<username> paths remain", ()
 // Canonical environment overrides
 // ---------------------------------------------------------------------------
 
-test("state dir honours GEMINIRON_STATE_DIR", () => {
+test("state dir honours BRAWN_STATE_DIR", () => {
   const dir = tmp();
   try {
     withEnv(
-      { PLUGIN_DATA: "${PLUGIN_DATA}", GEMINIRON_STATE_DIR: dir },
+      { PLUGIN_DATA: "${PLUGIN_DATA}", BRAWN_STATE_DIR: dir },
       () => assert.equal(resolveStateDir(), fs.realpathSync(dir)),
     );
   } finally {
@@ -631,12 +645,12 @@ test("state dir honours GEMINIRON_STATE_DIR", () => {
   }
 });
 
-test("PLUGIN_DATA wins over GEMINIRON_STATE_DIR", () => {
+test("PLUGIN_DATA wins over BRAWN_STATE_DIR", () => {
   const primary = tmp();
   const secondary = tmp();
   try {
     withEnv(
-      { PLUGIN_DATA: primary, GEMINIRON_STATE_DIR: secondary },
+      { PLUGIN_DATA: primary, BRAWN_STATE_DIR: secondary },
       () => assert.equal(resolveStateDir(), fs.realpathSync(primary)),
     );
   } finally {
@@ -651,7 +665,7 @@ test("worktree branch prefix", () => {
   // facade), so this assertion must read the implementation that creates it.
   const dispatch = fs.readFileSync(path.join(PLUGIN_DIR, "src", "jobs", "dispatch.ts"), "utf8");
   const gitOps = fs.readFileSync(path.join(PLUGIN_DIR, "src", "jobs", "git_ops.ts"), "utf8");
-  assert.match(dispatch, /`geminiron\/\$\{jobId\}`/);
+  assert.match(dispatch, /`brawn\/\$\{jobId\}`/);
   assert.match(dispatch, /createWorktree\(\s*baseCwd,\s*wtRoot,\s*branchName/);
   assert.match(gitOps, /export function createWorktree\(/);
   assert.ok(!dispatch.includes("local-exec/${jobId}"));
@@ -700,23 +714,23 @@ test("ensure state dir writes package id", () => {
 
 test("context monitor default state dir", () => {
   withEnv(
-    { PLUGIN_DATA: "", GEMINIRON_STATE_DIR: "" },
+    { PLUGIN_DATA: "", BRAWN_STATE_DIR: "" },
     () => {
       const fresh = new context_monitor.ContextMonitor({
         antigravityDir: "/tmp/agy-brand-test",
         pluginsDir: "/tmp/agy-brand-plugins",
       });
-      assert.equal(fresh.stateDir, "/tmp/agy-brand-test/plugin_data/geminiron");
+      assert.equal(fresh.stateDir, "/tmp/agy-brand-test/plugin_data/brawn");
     },
   );
 });
 
-test("context monitor honours GEMINIRON_STATE_DIR", () => {
+test("context monitor honours BRAWN_STATE_DIR", () => {
   const dir = tmp();
   try {
     const custom = path.join(dir, "custom-state");
     withEnv(
-      { PLUGIN_DATA: "", GEMINIRON_STATE_DIR: custom },
+      { PLUGIN_DATA: "", BRAWN_STATE_DIR: custom },
       () => {
         const monitor = new context_monitor.ContextMonitor({
           antigravityDir: path.join(dir, "agy"),
@@ -756,7 +770,7 @@ test("context monitor scans only its configured job directory", () => {
   try {
     const agy = path.join(dir, "antigravity");
     const plugins = path.join(dir, "plugins");
-    const primary = path.join(agy, "plugin_data", "geminiron");
+    const primary = path.join(agy, "plugin_data", "brawn");
     const other = path.join(dir, "other-state");
     fs.mkdirSync(path.join(primary, "jobs"), { recursive: true });
     fs.mkdirSync(path.join(other, "jobs"), { recursive: true });
@@ -764,7 +778,7 @@ test("context monitor scans only its configured job directory", () => {
     seedMonitorJob(other, "old-job", 2000);
     seedMonitorJob(other, "new-job", 999_999);
     withEnv(
-      { PLUGIN_DATA: "", GEMINIRON_STATE_DIR: "" },
+      { PLUGIN_DATA: "", BRAWN_STATE_DIR: "" },
       () => {
         const monitor = new context_monitor.ContextMonitor({
           antigravityDir: agy,
@@ -811,7 +825,7 @@ test("publish script syncs lean runtime and node server works", () => {
   const dir = tmp();
   const target = path.join(dir, "plugin");
   const home = path.join(dir, "home");
-  const pluginData = path.join(home, ".gemini", "antigravity", "plugin_data", "geminiron");
+  const pluginData = path.join(home, ".gemini", "antigravity", "plugin_data", "brawn");
   try {
     const result = spawnSync(
       process.execPath,
@@ -819,7 +833,7 @@ test("publish script syncs lean runtime and node server works", () => {
       {
         cwd: PLUGIN_DIR,
         encoding: "utf8",
-        env: publishEnv(home, { GEMINIRON_PLUGIN_DIR: target }),
+        env: publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
         timeout: 120000,
       },
     );
@@ -843,13 +857,10 @@ test("publish script syncs lean runtime and node server works", () => {
       files,
       [
         "CHANGELOG.md",
-        "DEVELOPMENT.md",
         "LICENSE",
         "README.md",
         "README.zh-CN.md",
         "THIRD_PARTY_LICENSES.txt",
-        "assets/geminiron-reveal.gif",
-        "assets/geminiron-reveal.mp4",
         "assets/logo.svg",
         "dist/daemon.mjs",
         "dist/hook-guard.mjs",
@@ -861,14 +872,14 @@ test("publish script syncs lean runtime and node server works", () => {
         "rules/AGENTS.md",
         "sidecars/cockpit/sidecar.json",
         "skills/delegate-and-review/SKILL.md",
-        "skills/geminiron/SKILL.md",
+        "skills/brawn/SKILL.md",
       ].sort(),
     );
     // Only user-level skills ship; `.agents/` is project-level and must never
     // be distributed into the plugin install directory.
     assert.deepEqual(fs.readdirSync(path.join(target, "skills")).sort(), [
+      "brawn",
       "delegate-and-review",
-      "geminiron",
     ]);
     assert.equal(files.some((name) => name.startsWith(".agents/")), false);
     assert.equal(files.some((name) => name.endsWith(".py")), false);
@@ -923,7 +934,7 @@ test("publish creates a clean canonical state dir without importing old history"
   const target = path.join(dir, "plugin");
   const home = path.join(dir, "home");
   const oldState = path.join(home, ".gemini", "antigravity", "plugin_data", "old-install");
-  const stateDir = path.join(home, ".gemini", "antigravity", "plugin_data", "geminiron");
+  const stateDir = path.join(home, ".gemini", "antigravity", "plugin_data", "brawn");
   try {
     fs.mkdirSync(path.join(oldState, "jobs", "old-job"), { recursive: true });
     fs.writeFileSync(path.join(oldState, "jobs", "old-job", "meta.json"), "{\"job_id\":\"old-job\"}\n");
@@ -931,7 +942,7 @@ test("publish creates a clean canonical state dir without importing old history"
     const result = spawnSync(process.execPath, [PUBLISH_SCRIPT, "--skip-tests", target], {
       cwd: PLUGIN_DIR,
       encoding: "utf8",
-      env: publishEnv(home, { GEMINIRON_PLUGIN_DIR: target }),
+      env: publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
       timeout: 120000,
     });
     assert.equal(result.status, 0, result.stderr);
@@ -945,7 +956,7 @@ test("publish creates a clean canonical state dir without importing old history"
     const second = spawnSync(process.execPath, [PUBLISH_SCRIPT, "--skip-tests", target], {
       cwd: PLUGIN_DIR,
       encoding: "utf8",
-      env: publishEnv(home, { GEMINIRON_PLUGIN_DIR: target }),
+      env: publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
       timeout: 120000,
     });
     assert.equal(second.status, 0, second.stderr);
@@ -974,7 +985,7 @@ test("publish heals a dirty target dir (stale .agents/, release/, dashboard.html
     );
     fs.mkdirSync(path.join(target, "release"), { recursive: true });
     fs.writeFileSync(
-      path.join(target, "release", "geminiron-v0.1.0.tar.gz"),
+      path.join(target, "release", "brawn-v0.1.0.tar.gz"),
       "stale archive",
       "utf8",
     );
@@ -982,7 +993,7 @@ test("publish heals a dirty target dir (stale .agents/, release/, dashboard.html
     fs.writeFileSync(path.join(target, "dist", "ui", "side-panel.html"), "<html>stale</html>", "utf8");
     fs.writeFileSync(
       path.join(target, "dist", "ui", "cockpit-widget.js"),
-      "window.GeminIronCockpit = {};\n",
+      "window.BrawnCockpit = {};\n",
       "utf8",
     );
     fs.writeFileSync(path.join(target, "dist", "ui", "dashboard.html"), "<html>stale</html>", "utf8");
@@ -995,7 +1006,7 @@ test("publish heals a dirty target dir (stale .agents/, release/, dashboard.html
     fs.writeFileSync(path.join(target, "node_modules", "stale", "index.js"), "stale", "utf8");
     fs.writeFileSync(path.join(target, "package.json"), "{}", "utf8");
     fs.writeFileSync(path.join(target, "tsconfig.json"), "{}", "utf8");
-    fs.writeFileSync(path.join(target, "plugin.json"), JSON.stringify({ name: "geminiron" }), "utf8");
+    fs.writeFileSync(path.join(target, "plugin.json"), JSON.stringify({ name: "brawn" }), "utf8");
 
     const result = spawnSync(
       process.execPath,
@@ -1003,7 +1014,7 @@ test("publish heals a dirty target dir (stale .agents/, release/, dashboard.html
       {
         cwd: PLUGIN_DIR,
         encoding: "utf8",
-        env: publishEnv(home, { GEMINIRON_PLUGIN_DIR: target }),
+        env: publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
         timeout: 180000,
       },
     );
@@ -1035,15 +1046,15 @@ test("publish heals a dirty target dir (stale .agents/, release/, dashboard.html
     const sidePanel = path.join(target, "dist", "ui", "side-panel.html");
     const sidePanelHtml = fs.readFileSync(sidePanel, "utf8");
     assert.ok(fs.statSync(sidePanel).size > 0);
-    assert.ok(sidePanelHtml.includes("GeminIron"));
+    assert.ok(sidePanelHtml.includes("Brawn"));
     assert.equal(
       sidePanelHtml.includes("<html>stale</html>"),
       false,
       "publish must overwrite a stale side-panel bundle",
     );
     assert.deepEqual(fs.readdirSync(path.join(target, "skills")).sort(), [
+      "brawn",
       "delegate-and-review",
-      "geminiron",
     ]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -1060,7 +1071,7 @@ test("publish refuses to clean an unrelated non-empty target", () => {
   try {
     const refused = runPublish(
       ["--skip-tests", target],
-      publishEnv(home, { GEMINIRON_PLUGIN_DIR: target }),
+      publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
     );
     assert.equal(refused.status, 1, refused.stderr);
     assert.match(refused.stderr, /refusing to clean/);
@@ -1068,15 +1079,15 @@ test("publish refuses to clean an unrelated non-empty target", () => {
     assert.equal(fs.existsSync(sentinel), true, "an unrelated target must survive a refused publish");
     assert.equal(fs.readFileSync(sentinel, "utf8"), "do not delete me\n");
 
-    // A target that identifies itself as a GeminIron install may be healed.
+    // A target that identifies itself as a Brawn install may be healed.
     fs.writeFileSync(
       path.join(target, "plugin.json"),
-      JSON.stringify({ name: "geminiron" }),
+      JSON.stringify({ name: "brawn" }),
       "utf8",
     );
     const managed = runPublish(
       ["--skip-tests", target],
-      publishEnv(home, { GEMINIRON_PLUGIN_DIR: target }),
+      publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
     );
     assert.equal(managed.status, 0, managed.stderr);
     assert.equal(fs.existsSync(sentinel), false, "a managed target is cleaned to the runtime whitelist");
@@ -1088,7 +1099,7 @@ test("publish refuses to clean an unrelated non-empty target", () => {
     fs.writeFileSync(malformedSentinel, "keep malformed\n", "utf8");
     const malformed = runPublish(
       ["--skip-tests", malformedTarget],
-      publishEnv(home, { GEMINIRON_PLUGIN_DIR: malformedTarget }),
+      publishEnv(home, { BRAWN_PLUGIN_DIR: malformedTarget }),
     );
     assert.equal(malformed.status, 1, malformed.stderr);
     assert.match(malformed.stderr, /refusing to clean/);
@@ -1105,7 +1116,7 @@ test("publish refuses to clean an unrelated non-empty target", () => {
     fs.writeFileSync(foreignSentinel, "keep foreign\n", "utf8");
     const foreign = runPublish(
       ["--skip-tests", foreignTarget],
-      publishEnv(home, { GEMINIRON_PLUGIN_DIR: foreignTarget }),
+      publishEnv(home, { BRAWN_PLUGIN_DIR: foreignTarget }),
     );
     assert.equal(foreign.status, 1, foreign.stderr);
     assert.match(foreign.stderr, /refusing to clean/);
@@ -1126,7 +1137,7 @@ test("publish refuses to clean an unrelated non-empty target", () => {
     if (linked) {
       const symlinked = runPublish(
         ["--skip-tests", link],
-        publishEnv(home, { GEMINIRON_PLUGIN_DIR: link }),
+        publishEnv(home, { BRAWN_PLUGIN_DIR: link }),
       );
       assert.equal(symlinked.status, 1, symlinked.stderr);
       assert.match(symlinked.stderr, /refusing to clean/);
@@ -1159,7 +1170,7 @@ test("publish rebuilds the UI bundle instead of trusting an existing side-panel.
       {
         cwd: PLUGIN_DIR,
         encoding: "utf8",
-        env: publishEnv(home, { GEMINIRON_PLUGIN_DIR: target }),
+        env: publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
         timeout: 180000,
       },
     );
@@ -1168,7 +1179,7 @@ test("publish rebuilds the UI bundle instead of trusting an existing side-panel.
     const published = fs.readFileSync(path.join(target, "dist", "ui", "side-panel.html"), "utf8");
     assert.doesNotMatch(published, /STALE-BUNDLE-MARKER/, "publish must rebuild a stale UI bundle");
     assert.ok(published.includes("<style>"), "published side panel must be a real single-file bundle");
-    assert.ok(published.includes("GeminIron"));
+    assert.ok(published.includes("Brawn"));
     assert.equal(
       fs.existsSync(path.join(target, "dist", "ui", "cockpit-widget.js")),
       false,
@@ -1235,8 +1246,8 @@ test("publish wrapper and package script delegate to the Node publisher", () => 
 test("publish defaults to the HOME plugin dir through the wrapper", () => {
   const dir = tmp();
   const home = path.join(dir, "home");
-  const target = path.join(home, ".gemini", "config", "plugins", "geminiron");
-  const stateDir = path.join(home, ".gemini", "antigravity", "plugin_data", "geminiron");
+  const target = path.join(home, ".gemini", "config", "plugins", "brawn");
+  const stateDir = path.join(home, ".gemini", "antigravity", "plugin_data", "brawn");
   fs.mkdirSync(home, { recursive: true });
   try {
     const env = publishEnv(home);
@@ -1348,7 +1359,7 @@ test("publish refuses the source checkout, its ancestors, and its subdirectories
 test("publish refuses STATE_DIR and its neighbors without deleting state", () => {
   const dir = tmp();
   const home = path.join(dir, "home");
-  const stateDir = path.join(home, ".gemini", "antigravity", "plugin_data", "geminiron");
+  const stateDir = path.join(home, ".gemini", "antigravity", "plugin_data", "brawn");
   const stateSentinel = path.join(stateDir, "jobs", "keep.json");
   fs.mkdirSync(path.dirname(stateSentinel), { recursive: true });
   fs.writeFileSync(stateSentinel, "{\"job_id\":\"keep\"}\n", "utf8");
@@ -1367,11 +1378,11 @@ test("publish refuses STATE_DIR and its neighbors without deleting state", () =>
     fs.writeFileSync(customSentinel, "{\"job_id\":\"custom\"}\n", "utf8");
     const customResult = runPublish(
       ["--skip-tests", customState],
-      publishEnv(home, { GEMINIRON_STATE_DIR: customState }),
+      publishEnv(home, { BRAWN_STATE_DIR: customState }),
     );
     assert.equal(customResult.status, 1, customResult.stderr);
     assert.match(customResult.stderr, /state directory/);
-    assert.equal(fs.existsSync(customSentinel), true, "GEMINIRON_STATE_DIR must stay protected");
+    assert.equal(fs.existsSync(customSentinel), true, "BRAWN_STATE_DIR must stay protected");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -1427,9 +1438,9 @@ test("no python runtime commands remain in shipped configuration", () => {
     assert.ok(!text.includes("wait_jobs.py"));
     assert.ok(!text.includes("hook-guard.py"));
   }
-  assert.equal(config.mcpServers.geminiron_bridge.command, "node");
+  assert.equal(config.mcpServers.brawn_bridge.command, "node");
   assert.equal(
-    hooks["geminiron-agy-guard"].PreToolUse[0].hooks[0].command,
+    hooks["brawn-agy-guard"].PreToolUse[0].hooks[0].command,
     "node ./dist/hook-guard.mjs",
   );
 });
@@ -1453,18 +1464,18 @@ test("docs and policy present dsh as the default subagent executor", () => {
   // The README is product-facing: executor internals and env vars belong in
   // DEVELOPMENT.md, which carries the full agent/developer specification.
   for (const variable of [
-    "GEMINIRON_DEFAULT_EXECUTOR",
-    "GEMINIRON_DSH_BIN",
+    "BRAWN_DEFAULT_EXECUTOR",
+    "BRAWN_DSH_BIN",
     "DSH_BIN",
-    "GEMINIRON_DSH_PROFILE",
-    "GEMINIRON_DSH_PATCH",
+    "BRAWN_DSH_PROFILE",
+    "BRAWN_DSH_PATCH",
   ]) {
     assert.ok(development.includes(variable), `DEVELOPMENT.md must document ${variable}`);
   }
   assert.match(development, /defaults? (?:`?executor`? )?to `dsh`|default executor[^\n]*`dsh`/i);
 
   assert.match(rules, /DeepSeek Harness[^\n]*`dsh`|`dsh`[^\n]*DeepSeek Harness/i);
-  assert.match(rules, /GEMINIRON_DEFAULT_EXECUTOR/);
+  assert.match(rules, /BRAWN_DEFAULT_EXECUTOR/);
   for (const skill of skills) {
     assert.match(skill, /DeepSeek Harness|`dsh`/i);
   }
@@ -1482,7 +1493,7 @@ test("shipped docs and skills reference only the unified side panel", () => {
   ];
   for (const text of surfaces) {
     assert.ok(!text.includes("open_context_monitor"));
-    assert.ok(!text.includes("ui://geminiron/context-monitor.html"));
+    assert.ok(!text.includes("ui://brawn/context-monitor.html"));
     assert.ok(!/Context & Usage (?:monitor|panel)(?: as a separate| entrypoint| side| aux)/i.test(text));
   }
   const readme = surfaces[0];
@@ -1505,7 +1516,7 @@ test("hook guard denies raw executor log reads", () => {
   assert.ok(!source.includes("wait_jobs.py"));
   const denied = evaluateHook({
     tool_name: "run_command",
-    tool_input: { CommandLine: "cat ~/.gemini/antigravity/plugin_data/geminiron/jobs/x/stdout.log" },
+    tool_input: { CommandLine: "cat ~/.gemini/antigravity/plugin_data/brawn/jobs/x/stdout.log" },
   });
   assert.equal(denied.decision, "deny");
   assert.ok(String(denied.reason).includes("inspect_task"));

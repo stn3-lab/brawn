@@ -54,7 +54,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 10, 29, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-cockpit-"): string {
+function tmp(prefix = "brawn-cockpit-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -266,6 +266,8 @@ test("buildCockpitState exposes the unified snake_case schema", () => {
       "project_name",
       "build_info",
       "doctor",
+      "onboarding",
+      "update",
       "capabilities",
       "executors",
       "settings",
@@ -359,7 +361,7 @@ test("cockpit capabilities reflect the selected host environment", () => {
       probeCapabilities: () => ({ dsh: true, claude: true, codex: false, agentapi: true }),
     });
     const state = buildCockpitState(manager, fixture.monitor);
-    assert.deepEqual(state.capabilities, { dsh: true, claude: true, codex: false, agentapi: true });
+    assert.deepEqual(state.capabilities, { dsh: true, claude: true, codex: false, agy: false, agentapi: true });
     assert.deepEqual(manager.getDashboardState().capabilities, {
       dsh: true,
       claude: true,
@@ -534,7 +536,7 @@ test("session_scorecard aggregates real job telemetry and context numbers", () =
       task_title: "deferred",
       status: "completed",
       summary: "deferred summary",
-      message: "[GeminIron] deferred",
+      message: "[Brawn] deferred",
       created_at: NOW_SEC,
       wake_deferred_at: NOW_SEC,
       wake_deferred_reason: "user_moved_on",
@@ -560,6 +562,7 @@ test("session_scorecard aggregates real job telemetry and context numbers", () =
       dsh: { tasks: 1, tokens: 1000, token_share: 66.7 },
       claude: { tasks: 1, tokens: 500, token_share: 33.3 },
       codex: { tasks: 1, tokens: 0, token_share: 0 },
+      agy: { tasks: 0, tokens: 0, token_share: 0 },
     });
     assert.equal(card.brain_context_tokens, state.context.total_tokens);
     assert.equal(card.brain_context_limit, state.context.window_limit);
@@ -1417,7 +1420,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-phase2-"): string {
+function tmp(prefix = "brawn-phase2-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -1552,7 +1555,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-v5-"): string {
+function tmp(prefix = "brawn-v5-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

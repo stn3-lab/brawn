@@ -13,7 +13,7 @@ import {
 import { conversationIdlePath } from "./constants";
 import { claimPanelPillShown, markPanelPillPending } from "./panel_pill";
 
-function tmp(prefix = "geminiron-conversation-state-"): string {
+function tmp(prefix = "brawn-conversation-state-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

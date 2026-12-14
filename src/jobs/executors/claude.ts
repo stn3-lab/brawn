@@ -174,7 +174,7 @@ export const claudeAdapter: ExecutorAdapter = {
     return (
       "Cannot start Claude Code jobs because the `claude` CLI was not found on PATH. " +
       "Install it (npm install -g @anthropic-ai/claude-code), then restart Antigravity. " +
-      "GeminIron's Context & Usage monitor and dashboard still work standalone without external CLIs."
+      "Brawn's Context & Usage monitor and dashboard still work standalone without external CLIs."
     );
   },
 };

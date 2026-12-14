@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Publish the GeminIron runtime plugin into an Antigravity plugin directory.
+// Publish the Brawn runtime plugin into an Antigravity plugin directory.
 
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -9,9 +9,9 @@ import { fileURLToPath } from "node:url";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = canonicalizePath(path.resolve(SCRIPT_DIR, ".."));
-const PACKAGE_ID = "com.stn3.geminiron";
+const PACKAGE_ID = "com.stn3.brawn";
 const HOME_DIR = canonicalizePath(path.resolve(os.homedir()));
-const DEFAULT_TARGET_DIR = path.join(HOME_DIR, ".gemini", "config", "plugins", "geminiron");
+const DEFAULT_TARGET_DIR = path.join(HOME_DIR, ".gemini", "config", "plugins", "brawn");
 const STATE_DIR = resolveStateDir();
 
 // The published payload is a closed whitelist. Everything under these entries
@@ -23,7 +23,6 @@ const RUNTIME_FILES = [
   "README.md",
   "README.zh-CN.md",
   "CHANGELOG.md",
-  "DEVELOPMENT.md",
   "LICENSE",
 ];
 const RUNTIME_DIRS = ["assets", "rules", "skills", "sidecars", "dist"];
@@ -52,7 +51,7 @@ const STALE_RUNTIME_FILE_PATHS = new Set(STALE_RUNTIME_FILES);
 // Build-time handoff only: the runtime reads its compile-time constants, so
 // this file must never reach the published plugin.
 const BUILD_HANDOFF_FILE = ".build-info.json";
-const MANAGED_MARKER = ".geminiron-managed";
+const MANAGED_MARKER = ".brawn-managed";
 const TEST_ARTIFACT = /\.test\.(?:ts|tsx|js|jsx|mjs)$/;
 
 function usage(stream) {
@@ -61,7 +60,7 @@ function usage(stream) {
       "Usage: npm run publish:local -- [--build-ui] [--skip-tests] [<target_dir>]",
       "  --build-ui    Accepted for compatibility; the UI bundle is always rebuilt.",
       "  --skip-tests  Skip typecheck/tests (the bundles are still rebuilt).",
-      "  <target_dir>  Override the plugin directory (also honours GEMINIRON_PLUGIN_DIR).",
+      "  <target_dir>  Override the plugin directory (also honours BRAWN_PLUGIN_DIR).",
       "",
     ].join("\n"),
   );
@@ -129,7 +128,7 @@ function canonicalizePath(pathname) {
 
 /** Mirror the runtime resolution order in `src/shared/constants.ts`. */
 function resolveStateDir(env = process.env) {
-  for (const key of ["PLUGIN_DATA", "GEMINIRON_STATE_DIR"]) {
+  for (const key of ["PLUGIN_DATA", "BRAWN_STATE_DIR"]) {
     const value = env[key];
     if (value && !value.includes("${")) {
       const expanded = value.startsWith("~")
@@ -139,7 +138,7 @@ function resolveStateDir(env = process.env) {
     }
   }
   return canonicalizePath(
-    path.join(HOME_DIR, ".gemini", "antigravity", "plugin_data", "geminiron"),
+    path.join(HOME_DIR, ".gemini", "antigravity", "plugin_data", "brawn"),
   );
 }
 
@@ -162,7 +161,7 @@ function isWithin(child, parent) {
 }
 
 function resolveTarget(targetArg) {
-  const configured = targetArg ?? process.env.GEMINIRON_PLUGIN_DIR;
+  const configured = targetArg ?? process.env.BRAWN_PLUGIN_DIR;
   const raw = configured ? configured : DEFAULT_TARGET_DIR;
   const target = canonicalizePath(path.resolve(REPO_ROOT, raw));
 
@@ -278,7 +277,7 @@ function scrubTestArtifacts(target) {
 
 /**
  * A publish deletes every non-whitelisted entry in the target. Only an absent
- * directory, an empty one, or a directory already owned by GeminIron may be
+ * directory, an empty one, or a directory already owned by Brawn may be
  * cleaned; anything else could be a user's unrelated folder.
  */
 function assertSafeToClean(target) {
@@ -294,15 +293,15 @@ function assertSafeToClean(target) {
   if (fs.existsSync(manifestPath)) {
     try {
       const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
-      if (manifest?.name === "geminiron") return;
+      if (manifest?.name === "brawn") return;
     } catch {
       // A malformed manifest is not proof of ownership.
     }
   }
 
   fail(
-    `refusing to clean ${target}: it is not empty and has no GeminIron plugin.json ` +
-      `(name "geminiron") or ${MANAGED_MARKER} marker. No files were deleted. ` +
+    `refusing to clean ${target}: it is not empty and has no Brawn plugin.json ` +
+      `(name "brawn") or ${MANAGED_MARKER} marker. No files were deleted. ` +
       "Choose an empty directory, or remove the directory yourself if you are sure it is disposable.",
   );
 }
@@ -405,7 +404,7 @@ async function refreshMcpServers() {
           "Content-Type": "application/json",
           "x-codeium-csrf-token": process.env.ANTIGRAVITY_CSRF_TOKEN,
         },
-        body: JSON.stringify({ serverName: "geminiron_geminiron_bridge" }),
+        body: JSON.stringify({ serverName: "brawn_brawn_bridge" }),
         signal: AbortSignal.timeout(3000),
       },
     );
@@ -446,7 +445,7 @@ async function main() {
   await refreshMcpServers();
 
   console.log(
-    "[publish] Note: If dist/*, hooks.json, or mcp_config.json changed, toggle 'GeminIron' ('geminiron') off/on in the left sidebar Customizations (or restart Antigravity with Cmd+Q).",
+    "[publish] Note: If dist/*, hooks.json, or mcp_config.json changed, toggle 'Brawn' ('brawn') off/on in the left sidebar Customizations (or restart Antigravity with Cmd+Q).",
   );
 }
 

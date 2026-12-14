@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "geminiron_bridge": {
+    "brawn_bridge": {
       "command": "node",
       "args": [
         "${PLUGIN_ROOT}/dist/server.mjs"

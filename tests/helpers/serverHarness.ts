@@ -14,7 +14,7 @@ import { writeFile } from "./fakeCli";
 
 export type Dict = Record<string, any>;
 
-export function tmp(prefix = "geminiron-srv-"): string {
+export function tmp(prefix = "brawn-srv-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

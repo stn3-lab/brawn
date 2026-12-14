@@ -185,3 +185,64 @@ test("config resolution inherits CODEX_HOME through childEnv for a partial host 
     cleanup(stateDir, root, codexHome);
   }
 });
+
+test("agy subagent resolves and persists default model from antigravity-cli transcript when stream-json omits it", async () => {
+  const stateDir = tmp();
+  const root = tmp();
+  const fakeHome = tmp();
+  try {
+    const repo = initRepo(root);
+    const sessionId = "d850528b-cef6-4982-9f14-a2650a28f97c";
+    const transcriptPath = path.join(
+      fakeHome,
+      ".gemini",
+      "antigravity-cli",
+      "brain",
+      sessionId,
+      ".system_generated",
+      "logs",
+      "transcript.jsonl",
+    );
+    fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+    fs.writeFileSync(
+      transcriptPath,
+      [
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "do work" }),
+        JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", model: "gemini-3-pro", content: "done" }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const manager = new jobs.JobManager(stateDir, {
+      env: { ...process.env, HOME: fakeHome },
+      probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agy: true, agentapi: true }),
+      buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
+    });
+    const job = manager.dispatchTask({ executor: "agy", prompt: "do work", cwd: repo });
+    await manager.waitOrPoll([job.job_id], 10);
+
+    // Simulate agy stream-json init/result without a `model` field.
+    const meta = manager.loadMeta(job.job_id);
+    fs.writeFileSync(
+      meta.stdout_path,
+      [
+        JSON.stringify({ event: "init", conversation_id: sessionId, init: { cwd: repo } }),
+        JSON.stringify({ event: "result", result: { conversation_id: sessionId, status: "SUCCESS", response: "Done." } }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    meta.session_id = sessionId;
+    meta.model = null;
+    delete meta.resolved_model;
+    manager._save_meta(meta);
+
+    const dashboard = manager.getDashboardState({ projectRoot: repo, selectedJobId: job.job_id });
+    const row = dashboard.jobs.find((item: Record<string, unknown>) => item.job_id === job.job_id);
+    assert.ok(row);
+    assert.equal(row.resolved_model, "gemini-3-pro");
+    assert.equal(row.model_provider, "google");
+    assert.equal(manager.loadMeta(job.job_id).resolved_model, "gemini-3-pro");
+  } finally {
+    cleanup(stateDir, root, fakeHome);
+  }
+});

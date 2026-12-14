@@ -7,9 +7,30 @@
 
 import { arr, bool, clamp, clampContextThresholds, firstText, normalizeGranularity, num, pick, rec, str } from "./schemas";
 import type { Json } from "./schemas";
-import type { CockpitBrain, CockpitBrainHealthSummary, CockpitBrainState, CockpitContext, CockpitEnvOverrides, CockpitExecutorStatus, CockpitLifecycle, CockpitUiSettings } from "./types";
+import type { CockpitBrain, CockpitBrainHealthSummary, CockpitBrainState, CockpitContext, CockpitEnvOverrides, CockpitExecutorStatus, CockpitLifecycle, CockpitUiSettings, ExecutorName } from "./types";
 
 type DshEffort = "inherit" | "low" | "high" | "max";
+type SidebarTitleStyle = "emoji" | "symbols";
+
+const CANONICAL_EXECUTORS: readonly ExecutorName[] = ["dsh", "claude", "codex", "agy"];
+const CANONICAL_EXECUTOR_SET = new Set<string>(CANONICAL_EXECUTORS);
+
+export function normalizeDisabledExecutors(value: unknown): ExecutorName[] | null {
+  if (!Array.isArray(value)) return null;
+  const seen = new Set<ExecutorName>();
+  for (const item of value) {
+    const normalized = str(item).toLowerCase();
+    if (CANONICAL_EXECUTOR_SET.has(normalized)) {
+      seen.add(normalized as ExecutorName);
+    }
+  }
+  return CANONICAL_EXECUTORS.filter((name) => seen.has(name));
+}
+
+function normalizeSidebarTitleStyle(value: unknown): SidebarTitleStyle | null {
+  const text = str(value).toLowerCase();
+  return text === "emoji" || text === "symbols" ? text : null;
+}
 
 function normalizeDshEffort(value: unknown): DshEffort | null {
   const text = str(value).toLowerCase();
@@ -35,6 +56,9 @@ export function readEnvOverrides(source: Json, settings: Json): CockpitEnvOverri
   const sidebar = firstText(
     pick(value, "sidebar_title_status", "sidebarTitleStatus"),
   );
+  const sidebarStyle = firstText(
+    pick(value, "sidebar_title_style", "sidebarTitleStyle"),
+  );
   const dshEffort = firstText(
     pick(value, "dsh_reasoning_effort", "dshReasoningEffort"),
   );
@@ -47,18 +71,23 @@ export function readEnvOverrides(source: Json, settings: Json): CockpitEnvOverri
   const sessionActivationMode = firstText(
     pick(value, "session_activation_mode", "sessionActivationMode"),
   );
+  const updateCheckEnabled = firstText(
+    pick(value, "update_check_enabled", "updateCheckEnabled"),
+  );
   return {
     ...(granularity ? { delegationGranularity: granularity } : {}),
     ...(executor ? { defaultExecutor: executor } : {}),
     ...(strictDelegate ? { strictDelegate } : {}),
     ...(pollGuard ? { pollGuardEnabled: pollGuard } : {}),
     ...(sidebar ? { sidebarTitleStatus: sidebar } : {}),
+    ...(sidebarStyle ? { sidebarTitleStyle: sidebarStyle } : {}),
     ...(dshEffort ? { dshReasoningEffort: dshEffort } : {}),
     ...(dshExplorerEffort
       ? { dshExplorerReasoningEffort: dshExplorerEffort }
       : {}),
     ...(autoOpenPanel ? { autoOpenPanel } : {}),
     ...(sessionActivationMode ? { sessionActivationMode } : {}),
+    ...(updateCheckEnabled ? { updateCheckEnabled } : {}),
   };
 }
 
@@ -81,6 +110,11 @@ export function normalizeSettings(source: Json, context: CockpitContext): Cockpi
     ),
     defaultExecutor:
       firstText(pick(raw, "default_executor", "defaultExecutor"), pick(source, "default_executor", "defaultExecutor"), "dsh").toLowerCase(),
+    disabledExecutors:
+      normalizeDisabledExecutors(
+        pick(raw, "disabled_executors", "disabledExecutors") ??
+          pick(source, "disabled_executors", "disabledExecutors"),
+      ) ?? [],
     strictDelegate: raw.strict_delegate === undefined ? true : bool(pick(raw, "strict_delegate", "strictDelegate"), true),
     pollGuardEnabled: raw.poll_guard_enabled === undefined ? true : bool(pick(raw, "poll_guard_enabled", "pollGuardEnabled"), true),
     contextWarnPct: Math.round(thresholds.warn),
@@ -107,6 +141,11 @@ export function normalizeSettings(source: Json, context: CockpitContext): Cockpi
             pick(raw, "sidebar_title_status", "sidebarTitleStatus"),
             true,
           ),
+    sidebarTitleStyle:
+      normalizeSidebarTitleStyle(
+        pick(raw, "sidebar_title_style", "sidebarTitleStyle") ??
+          pick(source, "sidebar_title_style", "sidebarTitleStyle"),
+      ) ?? "emoji",
     interjectedWakeMode:
       str(pick(raw, "interjected_wake_mode", "interjectedWakeMode")).toLowerCase() === "manual"
         ? "manual"
@@ -145,6 +184,10 @@ export function normalizeSettings(source: Json, context: CockpitContext): Cockpi
       ).toLowerCase() === "always_on"
         ? "always_on"
         : "opt_in",
+    updateCheckEnabled:
+      raw.update_check_enabled === undefined && raw.updateCheckEnabled === undefined
+        ? bool(pick(source, "update_check_enabled", "updateCheckEnabled"), true)
+        : bool(pick(raw, "update_check_enabled", "updateCheckEnabled"), true),
     envOverrides: readEnvOverrides(source, raw),
   };
 }
@@ -163,6 +206,10 @@ export function normalizeSettingsPatch(value: unknown): Partial<CockpitUiSetting
   }
   const executor = firstText(pick(raw, "default_executor", "defaultExecutor"));
   if (executor) out.defaultExecutor = executor.toLowerCase();
+  const disabledExecutors = normalizeDisabledExecutors(
+    pick(raw, "disabled_executors", "disabledExecutors"),
+  );
+  if (disabledExecutors !== null) out.disabledExecutors = disabledExecutors;
   const strict = pick(raw, "strict_delegate", "strictDelegate");
   if (typeof strict === "boolean") out.strictDelegate = strict;
   const pollGuard = pick(raw, "poll_guard_enabled", "pollGuardEnabled");
@@ -181,6 +228,10 @@ export function normalizeSettingsPatch(value: unknown): Partial<CockpitUiSetting
   if (typeof developer === "boolean") out.developerToolsEnabled = developer;
   const sidebar = pick(raw, "sidebar_title_status", "sidebarTitleStatus");
   if (typeof sidebar === "boolean") out.sidebarTitleStatus = sidebar;
+  const sidebarStyle = normalizeSidebarTitleStyle(
+    pick(raw, "sidebar_title_style", "sidebarTitleStyle"),
+  );
+  if (sidebarStyle) out.sidebarTitleStyle = sidebarStyle;
   const interjectedMode = str(
     pick(raw, "interjected_wake_mode", "interjectedWakeMode"),
   ).toLowerCase();
@@ -211,6 +262,8 @@ export function normalizeSettingsPatch(value: unknown): Partial<CockpitUiSetting
   if (sessionActivationMode === "opt_in" || sessionActivationMode === "always_on") {
     out.sessionActivationMode = sessionActivationMode;
   }
+  const updateCheckEnabled = pick(raw, "update_check_enabled", "updateCheckEnabled");
+  if (typeof updateCheckEnabled === "boolean") out.updateCheckEnabled = updateCheckEnabled;
   return out;
 }
 

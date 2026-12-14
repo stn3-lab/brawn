@@ -3,7 +3,7 @@ import { test } from "vitest";
 
 import { codexAdapter } from "./codex";
 
-const NO_PATH_ENV = { PATH: "", GEMINIRON_DISABLE_PATH_FALLBACKS: "1" };
+const NO_PATH_ENV = { PATH: "", BRAWN_DISABLE_PATH_FALLBACKS: "1" };
 
 test("codex buildCommand passes approval, cwd, and sandbox flags", () => {
   const [writeCmd, writeStdin] = codexAdapter.buildCommand({

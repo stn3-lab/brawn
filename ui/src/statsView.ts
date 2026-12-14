@@ -1,5 +1,5 @@
 /**
- * DSH session statistics for the GeminIron side panel.
+ * DSH session statistics for the Brawn side panel.
  *
  * The table answers "how much did this cost": per-turn and per-step prompt
  * size, output, cache level, model/tool time, and the time-composition bar.
@@ -11,6 +11,7 @@
 
 import type { TelemetrySource, TelemetryRequest } from "./cockpit/httpClient";
 import { escapeHtml, formatCount, formatPercent, formatTokens } from "./format";
+import { executorBadge } from "./executorRegistry";
 import { onLanguageChange, t } from "./i18n";
 import {
   emptyTrajectoryPayload,
@@ -35,6 +36,7 @@ export interface StatsViewOptions {
 type ExpandMode = "newest" | "all" | "none";
 type ContextMode = "latest" | "cumulative";
 type StepMode = "tail" | "all";
+type StatsMode = "turn" | "model";
 
 interface TableState {
   expand: ExpandMode;
@@ -47,6 +49,18 @@ interface TableState {
   showContextDelta: boolean;
   contextMode: ContextMode;
   visibleTurns: number;
+}
+
+interface ModelAggregate {
+  key: string;
+  model: string;
+  source: string;
+  mainBrain: boolean;
+  tasks: number;
+  prompt: number;
+  cached: number;
+  output: number;
+  durationMs: number;
 }
 
 
@@ -157,6 +171,7 @@ export class StatsView {
   private payload: TrajectoryPayload = emptyTrajectoryPayload();
   private requestSeq = 0;
   private disposed = false;
+  private viewMode: StatsMode = "turn";
   private readonly details = new Map<number, TrajectoryStepDetail | null>();
   private readonly loadingDetails = new Set<number>();
   private state: TableState = {
@@ -194,17 +209,27 @@ export class StatsView {
           <div class="st-body" data-st-body><div class="st-empty">${escapeHtml(t("stats.loading"))}</div></div>
         </div>
         <div class="st-toolbar" role="toolbar" aria-label="${escapeHtml(t("stats.toolbar"))}">
-          <label class="st-check"><input type="checkbox" data-st-totals checked /> ${escapeHtml(t("stats.totals"))}</label>
-          <label class="st-check"><input type="checkbox" data-st-events /> ${escapeHtml(t("stats.events"))}</label>
-          <label class="st-check"><input type="checkbox" data-st-delta /> ${escapeHtml(t("stats.contextDelta"))}</label>
-          <span class="st-mode" role="group" aria-label="${escapeHtml(t("stats.contextMode"))}">
+          <span class="st-view-switch" role="group" aria-label="${escapeHtml(t("stats.viewMode"))}">
+            <button type="button" class="st-view-btn is-active" data-st-view="turn" aria-pressed="true">${escapeHtml(t("stats.byTurn"))}</button>
+            <button type="button" class="st-view-btn" data-st-view="model" aria-pressed="false">${escapeHtml(t("stats.byModel"))}</button>
+          </span>
+          <label class="st-check st-turn-only"><input type="checkbox" data-st-totals checked /> ${escapeHtml(t("stats.totals"))}</label>
+          <label class="st-check st-turn-only"><input type="checkbox" data-st-events /> ${escapeHtml(t("stats.events"))}</label>
+          <label class="st-check st-turn-only"><input type="checkbox" data-st-delta /> ${escapeHtml(t("stats.contextDelta"))}</label>
+          <span class="st-mode st-turn-only" role="group" aria-label="${escapeHtml(t("stats.contextMode"))}">
             <button type="button" class="st-mode-btn is-active" data-st-context="latest" title="${escapeHtml(t("stats.latestTitle"))}">${escapeHtml(t("stats.latest"))}</button>
             <button type="button" class="st-mode-btn" data-st-context="cumulative" title="${escapeHtml(t("stats.cumulativeTitle"))}">${escapeHtml(t("stats.cumulative"))}</button>
           </span>
           <span class="st-toolbar-spacer"></span>
-          <button type="button" class="st-button" data-st-expand>${escapeHtml(t("stats.expandAll"))}</button>
+          <button type="button" class="st-button st-turn-only" data-st-expand>${escapeHtml(t("stats.expandAll"))}</button>
         </div>
       </div>`;
+    this.root.querySelectorAll<HTMLElement>("[data-st-view]").forEach((button) => {
+      button.addEventListener("click", () => {
+        this.viewMode = button.dataset.stView === "model" ? "model" : "turn";
+        this.render();
+      });
+    });
     this.root.querySelector<HTMLInputElement>("[data-st-totals]")?.addEventListener("change", (event) => {
       this.state.showTotals = (event.target as HTMLInputElement).checked;
       this.render();
@@ -277,6 +302,10 @@ export class StatsView {
     setText('[data-st-context="cumulative"]', t("stats.cumulative"));
     setTitle('[data-st-context="cumulative"]', t("stats.cumulativeTitle"));
     setText("[data-st-expand]", this.state.expand === "all" ? t("stats.collapseAll") : t("stats.expandAll"));
+    const viewGroup = this.root.querySelector<HTMLElement>(".st-view-switch");
+    if (viewGroup) viewGroup.setAttribute("aria-label", t("stats.viewMode"));
+    setText('[data-st-view="turn"]', t("stats.byTurn"));
+    setText('[data-st-view="model"]', t("stats.byModel"));
   }
 
   private async call(args: Record<string, unknown>): Promise<unknown> {
@@ -300,7 +329,15 @@ export class StatsView {
       }
       const raw = await this.call(args);
       if (requestId !== this.requestSeq || this.disposed) return;
-      this.payload = normalizeTrajectoryPayload(raw);
+      const payloadInput =
+        raw &&
+        typeof raw === "object" &&
+        !Array.isArray(raw) &&
+        !("surface" in raw) &&
+        "stats" in raw
+          ? { surface: "trajectory", ...(raw as Record<string, unknown>) }
+          : raw;
+      this.payload = normalizeTrajectoryPayload(payloadInput);
       this.render();
     } catch (error) {
       if (requestId !== this.requestSeq || this.disposed) return;
@@ -309,25 +346,29 @@ export class StatsView {
   }
 
   private async loadDetail(stepIndex: number): Promise<void> {
+    const conversationId = this.payload.conversation_id || this.conversationId;
     if (
       this.details.has(stepIndex) ||
       this.loadingDetails.has(stepIndex) ||
-      !this.payload.conversation_id
+      !conversationId
     ) return;
+    const seq = this.requestSeq;
     this.loadingDetails.add(stepIndex);
     this.render();
     try {
       const raw = await this.call({
         action: "step_detail",
-        conversation_id: this.payload.conversation_id,
+        conversation_id: conversationId,
         step_index: stepIndex,
       });
+      if (this.disposed || seq !== this.requestSeq) return;
       this.details.set(stepIndex, normalizeTrajectoryStepDetail(raw));
     } catch {
+      if (this.disposed || seq !== this.requestSeq) return;
       this.details.set(stepIndex, null);
     } finally {
       this.loadingDetails.delete(stepIndex);
-      if (!this.disposed) this.render();
+      if (!this.disposed && seq === this.requestSeq) this.render();
     }
   }
 
@@ -351,6 +392,11 @@ export class StatsView {
   private render(): void {
     const body = this.root.querySelector<HTMLElement>("[data-st-body]");
     if (!body) return;
+    if (this.viewMode === "model") {
+      body.innerHTML = this.renderByModel();
+      this.syncToolbar();
+      return;
+    }
     const stats = this.payload.stats;
     const allTurns = stats.by_turn;
     const start = Math.max(0, allTurns.length - this.state.visibleTurns);
@@ -490,6 +536,155 @@ export class StatsView {
       </div>`;
     this.syncToolbar();
     this.bindRows();
+  }
+
+  private renderByModel(): string {
+    const stats = this.payload.stats;
+    const groups = new Map<string, ModelAggregate>();
+    const add = (
+      model: string,
+      source: string,
+      mainBrain: boolean,
+      taskCount: number,
+      prompt: number,
+      cached: number,
+      output: number,
+      durationMs: number,
+    ): void => {
+      const key = `${mainBrain ? "brain" : "executor"}::${source}::${model}`;
+      const current = groups.get(key) ?? {
+        key,
+        model,
+        source,
+        mainBrain,
+        tasks: 0,
+        prompt: 0,
+        cached: 0,
+        output: 0,
+        durationMs: 0,
+      };
+      current.tasks += taskCount;
+      current.prompt += prompt;
+      current.cached += Math.min(cached, prompt);
+      current.output += output;
+      current.durationMs += durationMs;
+      groups.set(key, current);
+    };
+
+    for (const turn of stats.by_turn) {
+      for (const step of turn.step_details) {
+        if (step.kind !== "assistant") continue;
+        add(
+          step.model || this.payload.model || t("stats.notRecorded"),
+          t("stats.mainBrain"),
+          true,
+          1,
+          step.context_tokens,
+          step.cache_read_tokens,
+          step.output_tokens,
+          step.model_ms ?? step.wall_ms ?? 0,
+        );
+      }
+    }
+    for (const executor of this.payload.executors) {
+      const prompt =
+        executor.input_tokens +
+        executor.cache_read_tokens +
+        executor.cache_creation_tokens;
+      add(
+        executor.model || t("stats.notRecorded"),
+        executor.executor || "dsh",
+        false,
+        1,
+        prompt,
+        executor.cache_read_tokens,
+        executor.output_tokens,
+        executor.duration_ms ?? 0,
+      );
+    }
+    const rows = [...groups.values()]
+      .map((group) => ({
+        ...group,
+        netNew: Math.max(0, group.prompt - group.cached),
+        cacheRate: group.prompt > 0 ? group.cached / group.prompt : 0,
+        total: group.prompt + group.output,
+      }))
+      .sort((left, right) => right.total - left.total || right.tasks - left.tasks);
+    const maxTotal = rows[0]?.total ?? 0;
+    const totals = rows.reduce(
+      (acc, row) => {
+        acc.tasks += row.tasks;
+        acc.prompt += row.prompt;
+        acc.cached += row.cached;
+        acc.netNew += row.netNew;
+        acc.output += row.output;
+        acc.durationMs += row.durationMs;
+        return acc;
+      },
+      { tasks: 0, prompt: 0, cached: 0, netNew: 0, output: 0, durationMs: 0 },
+    );
+    const body = rows
+      .map((row) => {
+        const source = row.mainBrain
+          ? t("stats.mainBrain")
+          : executorBadge(row.source);
+        const share = maxTotal > 0 ? row.total / maxTotal : 0;
+        return `<tr class="st-model-row" data-st-model-row="${escapeHtml(row.key)}">
+          <td class="st-model-cell"><strong>${escapeHtml(row.model)}</strong><span class="st-source-badge${row.mainBrain ? " is-brain" : " is-executor"}" data-st-source="${escapeHtml(row.source)}">${escapeHtml(source)}</span></td>
+          <td class="is-num">${formatCount(row.tasks)}</td>
+          <td class="st-prompt-cell"><strong>${formatTokens(row.prompt)}</strong><span>${escapeHtml(t("stats.cachedInput"))} ${formatTokens(row.cached)} · ${escapeHtml(t("stats.netNewInput"))} ${formatTokens(row.netNew)}</span></td>
+          <td class="is-num">${percentText(row.cacheRate)}</td>
+          <td class="is-num">${formatTokens(row.output)}</td>
+          <td class="is-num">${formatDuration(row.durationMs)}</td>
+          <td class="st-model-share"><span class="st-model-bar"><i style="width:${(share * 100).toFixed(1)}%"></i></span><span>${percentText(share)}</span></td>
+        </tr>`;
+      })
+      .join("");
+    const cacheRate = totals.prompt > 0 ? totals.cached / totals.prompt : 0;
+    return `
+      <div class="st-head">
+        <div class="st-title">${escapeHtml(this.payload.title || t("stats.title"))}</div>
+        <div class="st-sub">${escapeHtml(this.payload.project_name || t("stats.noProject"))} · ${escapeHtml(t("stats.byModel"))}</div>
+      </div>
+      <div class="st-table-wrap">
+        <table class="st-table st-model-table">
+          <colgroup>
+            <col style="width:23%" />
+            <col style="width:8%" />
+            <col style="width:23%" />
+            <col style="width:9%" />
+            <col style="width:9%" />
+            <col style="width:10%" />
+            <col style="width:18%" />
+          </colgroup>
+          <thead>
+            <tr>
+              <th>${escapeHtml(t("stats.model"))} · ${escapeHtml(t("stats.source"))}</th>
+              <th class="is-num">${escapeHtml(t("stats.tasks"))}</th>
+              <th class="is-num">${escapeHtml(t("stats.promptInput"))}</th>
+              <th class="is-num">${escapeHtml(t("stats.cacheHit"))}</th>
+              <th class="is-num">${escapeHtml(t("stats.outputTokens"))}</th>
+              <th class="is-num">${escapeHtml(t("stats.totalDuration"))}</th>
+              <th>${escapeHtml(t("stats.proportion"))}</th>
+            </tr>
+          </thead>
+          <tbody>${body || `<tr><td colspan="7" class="st-empty-cell">${escapeHtml(t("stats.modelEmpty"))}</td></tr>`}</tbody>
+          ${
+            rows.length
+              ? `<tfoot><tr class="st-total-row st-model-total">
+                  <td class="st-total-label">${escapeHtml(t("stats.total"))}<span class="st-total-meta">${escapeHtml(t("stats.modelCount", { n: formatCount(rows.length) }))}</span></td>
+                  <td class="is-num">${formatCount(totals.tasks)}</td>
+                  <td class="st-prompt-cell"><strong>${formatTokens(totals.prompt)}</strong><span>${escapeHtml(t("stats.cachedInput"))} ${formatTokens(totals.cached)} · ${escapeHtml(t("stats.netNewInput"))} ${formatTokens(totals.netNew)}</span></td>
+                  <td class="is-num">${percentText(cacheRate)}</td>
+                  <td class="is-num">${formatTokens(totals.output)}</td>
+                  <td class="is-num">${formatDuration(totals.durationMs)}</td>
+                  <td></td>
+                </tr></tfoot>`
+              : ""
+          }
+        </table>
+      </div>
+      <div class="st-source">${escapeHtml(t("stats.modelNote", { executors: formatCount(this.payload.executors.length) }))}</div>`;
   }
 
   private renderTurn(
@@ -813,16 +1008,17 @@ export class StatsView {
     });
     this.root.querySelectorAll<HTMLElement>("[data-st-step]").forEach((row) => {
       row.addEventListener("click", (event) => {
-        if ((event.target as HTMLElement | null)?.closest("button")) return;
+        if ((event.target as Element | null)?.closest?.("button")) return;
         const index = Number(row.dataset.stStep);
         if (!Number.isFinite(index)) return;
         if (this.state.openSteps.has(index)) {
           this.state.openSteps.delete(index);
-        } else {
-          this.state.openSteps.add(index);
-          if (!this.details.has(index)) void this.loadDetail(index);
+          this.render();
+          return;
         }
+        this.state.openSteps.add(index);
         this.render();
+        if (!this.details.has(index)) void this.loadDetail(index);
       });
     });
     this.root.querySelectorAll<HTMLElement>("[data-st-filter]").forEach((button) => {
@@ -871,6 +1067,14 @@ export class StatsView {
         "is-active",
         element.dataset.stContext === this.state.contextMode,
       );
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-st-view]").forEach((element) => {
+      const active = element.dataset.stView === this.viewMode;
+      element.classList.toggle("is-active", active);
+      element.setAttribute("aria-pressed", String(active));
+    });
+    this.root.querySelectorAll<HTMLElement>("[data-st-turn-only]").forEach((element) => {
+      element.hidden = this.viewMode !== "turn";
     });
   }
 

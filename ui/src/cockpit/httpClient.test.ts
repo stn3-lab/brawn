@@ -60,7 +60,161 @@ test("standalone client bootstraps the cookie and maps REST endpoints", async ()
 
   const stats = await client.stats({ action: "refresh" });
   assert.equal(calls[3]?.path, "/api/stats");
-  assert.deepEqual(stats, { stats: { turns: 1 } });
+  assert.deepEqual(stats, { surface: "trajectory", stats: { turns: 1 } });
+});
+
+test("stats() preserves top-level envelope fields and defaults surface to trajectory", async () => {
+  const calls: Call[] = [];
+  const client = new HttpDaemonClient({
+    sidecar: null,
+    fetchImpl: fakeFetch(calls, [
+      { ok: true },
+      {
+        surface: "trajectory",
+        conversation_id: "conv-1",
+        title: "Refactor checkout",
+        project_name: "acme",
+        stats: { turns: 3, steps: 9 },
+        steps: [{ step_index: 1 }],
+      },
+      {
+        conversation_id: "conv-2",
+        title: "Legacy envelope",
+        project_name: "beta",
+        stats: { turns: 2 },
+      },
+    ]),
+  });
+  await client.connect();
+  const full = await client.stats({ action: "refresh", conversation_id: "conv-1" });
+  assert.deepEqual(full, {
+    surface: "trajectory",
+    conversation_id: "conv-1",
+    title: "Refactor checkout",
+    project_name: "acme",
+    stats: { turns: 3, steps: 9 },
+    steps: [{ step_index: 1 }],
+  });
+
+  const legacyEnvelope = await client.stats({ action: "refresh", conversation_id: "conv-2" });
+  assert.deepEqual(legacyEnvelope, {
+    surface: "trajectory",
+    conversation_id: "conv-2",
+    title: "Legacy envelope",
+    project_name: "beta",
+    stats: { turns: 2 },
+  });
+});
+
+test("openTaskNative posts to /api/tasks/:id/open-native and adapter handles copy fallbacks", async () => {
+  const calls: Call[] = [];
+  const client = new HttpDaemonClient({
+    sidecar: null,
+    fetchImpl: fakeFetch(calls, [
+      { ok: true },
+      {
+        ok: true,
+        launched: true,
+        mode: "open",
+        executor: "codex",
+        session_id: "sess-1",
+        cwd: "/work/repo",
+        worktree_fallback: false,
+        command: "codex resume sess-1",
+        launch_target: "Terminal.app",
+      },
+      {
+        ok: true,
+        launched: false,
+        mode: "command",
+        executor: "dsh",
+        session_id: "sess-2",
+        cwd: "/work/repo",
+        worktree_fallback: true,
+        command: "dsh --resume sess-2",
+        launch_target: "dsh-desktop",
+      },
+    ]),
+  });
+  await client.connect();
+  const first = await client.openTaskNative("job/1", "open");
+  assert.equal(calls[1]?.path, "/api/tasks/job%2F1/open-native");
+  assert.equal(calls[1]?.init.method, "POST");
+  assert.equal(calls[1]?.init.body, JSON.stringify({ mode: "open" }));
+  assert.equal(first.launched, true);
+
+  const copied: string[] = [];
+  const originalNavigator = globalThis.navigator;
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      clipboard: {
+        writeText: async (text: string) => {
+          copied.push(text);
+        },
+      },
+    },
+  });
+  try {
+    const { HttpCockpitAdapter } = await import("./httpAdapter");
+    const notices: string[] = [];
+    const adapter = new HttpCockpitAdapter({
+      client,
+      dashboard: () => null,
+      cockpitState: () => null,
+      refresh: async () => undefined,
+      notify: (msg) => notices.push(msg),
+      openFullPanel: () => undefined,
+    });
+    const res = await adapter.openTaskNative("job-2", "command");
+    assert.deepEqual(res, {
+      ok: true,
+      launched: false,
+      mode: "command",
+      executor: "dsh",
+      session_id: "sess-2",
+      cwd: "/work/repo",
+      worktree_fallback: true,
+      command: "dsh --resume sess-2",
+      launch_target: "dsh-desktop",
+    });
+    assert.deepEqual(copied, ["dsh --resume sess-2"]);
+    assert.equal(notices.length, 1);
+  } finally {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: originalNavigator,
+    });
+  }
+});
+
+test("subscribeEvents reports connected, reconnecting, and disconnected status changes", async () => {
+  FakeWebSocket.instances = [];
+  const client = new HttpDaemonClient({
+    sidecar: null,
+    fetchImpl: fakeFetch([], []),
+    webSocketFactory: (url) => new FakeWebSocket(url),
+    daemonBaseUrl: "http://127.0.0.1",
+    reconnectBaseMs: 5,
+  });
+  await client.connect();
+  const statuses: string[] = [];
+  const stream = client.subscribeEvents(
+    { conversationId: "conv-status" },
+    {
+      onEvent: () => undefined,
+      onStatusChange: (status) => statuses.push(status),
+    },
+  );
+  const first = FakeWebSocket.instances[0];
+  first.emitOpen();
+  first.emitError();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+  const second = FakeWebSocket.instances[1];
+  assert.ok(second);
+  second.emitOpen();
+  stream.close();
+  assert.deepEqual(statuses, ["connected", "reconnecting", "connected", "disconnected"]);
 });
 
 test("sidecar client routes fetch through the host bridge and sends messages", async () => {
@@ -412,7 +566,7 @@ test("standalone host-only actions degrade without throwing", async () => {
   const result = await client.sendInstruction("continue");
   assert.deepEqual(result, { delivered: false, copied: false });
   assert.equal(await client.toggleAuxPane({ tabType: "fileView" }), false);
-  await client.setTabTitle("GeminIron");
+  await client.setTabTitle("Brawn");
 });
 
 test("connect never waits for a host getWorkspaceUris that never settles", async () => {
@@ -544,4 +698,33 @@ test("sidecar host globals without window.sidecar surface an explicit diagnostic
   }
   const normal = new HttpDaemonClient({ sidecar: null, fetchImpl: fakeFetch([]) });
   assert.equal(normal.hostBridgeError, "");
+});
+
+test("sidecar client adopts daemon_origin and reports polling when the sandbox blocks WebSockets", async () => {
+  FakeWebSocket.instances = [];
+  let attemptedUrl = "";
+  const client = new HttpDaemonClient({
+    sidecar: {
+      fetch: (async () =>
+        response({ ok: true, daemon_origin: "http://127.0.0.1:4567" })) as typeof fetch,
+    },
+    webSocketFactory: (url) => {
+      attemptedUrl = url;
+      throw new Error("SecurityError: WebSocket blocked by sandbox");
+    },
+  });
+  await client.connect();
+  const statuses: string[] = [];
+  const stream = client.subscribeEvents(
+    { conversationId: "conv-a" },
+    {
+      onEvent: () => undefined,
+      onStatusChange: (status) => statuses.push(status),
+    },
+  );
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.match(attemptedUrl, /^ws:\/\/127\.0\.0\.1:4567\/api\/events/);
+  assert.ok(statuses.includes("polling"), `expected polling, got ${statuses.join(",")}`);
+  assert.ok(!statuses.includes("disconnected"), "a blocked WS must not look offline");
+  stream.close();
 });

@@ -132,12 +132,13 @@ test("normalizeCockpitState exposes CLI capabilities and standby readiness", () 
     dsh: false,
     claude: false,
     codex: false,
+    agy: false,
     agentapi: true,
   });
   assert.equal(state.lifecycle, "idle");
   assert.equal(
     standaloneReadinessHint(state),
-    "仅上下文监控 · 未检测到 dsh / claude / codex CLI",
+    "仅上下文监控 · 未检测到 dsh / claude / codex / agy CLI",
   );
 
   const dshOnly = normalizeCockpitState({
@@ -692,7 +693,7 @@ test("single-item capsule uses a two-row layout so text never hits the buttons",
 
 
 
-function tmp(prefix = "geminiron-polish-"): string {
+function tmp(prefix = "brawn-polish-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -706,7 +707,7 @@ function git(cwd: string, args: string[]): void {
 }
 
 function initRepo(): string {
-  const root = tmp("geminiron-polish-repo-");
+  const root = tmp("brawn-polish-repo-");
   git(root, ["init", "-q"]);
   git(root, ["config", "user.email", "t@example.com"]);
   git(root, ["config", "user.name", "t"]);
@@ -1121,10 +1122,10 @@ test("#9 cockpit renders the dual-bar scorecard and Star Map pending capsule", (
   assert.match(adapter, /scope: scope\.scope \?\? "session"/);
 });
 
-test("#9 granularity lives in the settings popover and only one gear exists in the panel", () => {
+test("#9 settings groups replace granularity control and only one gear exists in the panel", () => {
   const settings = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/settingsView.ts"), "utf8");
-  assert.match(settings, /data-gran-opt/);
-  assert.match(settings, /settings\.granularity\.title/);
+  assert.doesNotMatch(settings, /data-gran-opt/);
+  assert.match(settings, /data-settings-group/);
   const side = fs.readFileSync(path.join(process.cwd(), "ui/src/sidePanel.ts"), "utf8");
   assert.match(side, /data-side-settings/);
   assert.match(side, /data-session-title/);

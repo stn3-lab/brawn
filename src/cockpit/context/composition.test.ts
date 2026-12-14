@@ -21,7 +21,7 @@ import { iso } from "./helpers";
 const NOW = new Date(2026, 4, 20, 12, 0, 0);
 
 function tmpBase(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-composition-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-composition-"));
 }
 
 function setup(base: string): {

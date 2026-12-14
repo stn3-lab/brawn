@@ -1,25 +1,28 @@
-// Unified persisted settings for the GeminIron backend.
+// Unified persisted settings for the Brawn backend.
 //
 // User choices live in `<stateDir>/config.json` so the MCP server, context
 // monitor, cockpit bridge, hook guard, and notifier all observe one source of
 // truth. Unknown keys (`cockpit_api`, user annotations, …) are preserved and
 // every write is atomic (sibling temp file + rename).
 //
-// Environment variables remain *read overrides*: `GEMINIRON_GRANULARITY`,
-// `GEMINIRON_DEFAULT_EXECUTOR`, `GEMINIRON_STRICT_DELEGATE`, … win for a
+// Environment variables remain *read overrides*: `BRAWN_GRANULARITY`,
+// `BRAWN_DEFAULT_EXECUTOR`, `BRAWN_STRICT_DELEGATE`, … win for a
 // process, while `config.json` keeps the user's persisted choice for the next
 // run.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import type { ExecutorName } from "../../shared/contracts/cockpit";
+import type {
+  ExecutorName,
+  SidebarTitleStyle,
+} from "../../shared/contracts/cockpit";
 import { PLUGIN_ROOT } from "./constants";
 import { atomicWriteJson, safeRealpath, withFileLock } from "./utils";
 
 type Dict = Record<string, unknown>;
 
-export const EXECUTOR_NAMES = ["dsh", "claude", "codex"] as const satisfies readonly ExecutorName[];
+export const EXECUTOR_NAMES = ["dsh", "claude", "codex", "agy"] as const satisfies readonly ExecutorName[];
 export type { ExecutorName };
 
 export const GRANULARITIES = ["coarse", "balanced", "fine"] as const;
@@ -27,6 +30,10 @@ export type DelegationGranularity = (typeof GRANULARITIES)[number];
 
 export const LANGUAGES = ["auto", "zh", "en"] as const;
 export type Language = (typeof LANGUAGES)[number];
+
+/** Prefix style for sidebar conversation titles (`emoji` or pure Unicode `symbols`). */
+export const SIDEBAR_TITLE_STYLES = ["emoji", "symbols"] as const satisfies readonly SidebarTitleStyle[];
+export type { SidebarTitleStyle };
 
 /**
  * How a normal completion is surfaced after the user sent an interjection
@@ -48,7 +55,7 @@ export const DSH_REASONING_EFFORTS = ["inherit", "low", "high", "max"] as const;
 export type DshReasoningEffort = (typeof DSH_REASONING_EFFORTS)[number];
 
 /**
- * Whether GeminIron orchestration starts paused per session (`opt_in`, default)
+ * Whether Brawn orchestration starts paused per session (`opt_in`, default)
  * or active for every conversation (`always_on`).
  */
 export const SESSION_ACTIVATION_MODES = ["opt_in", "always_on"] as const;
@@ -60,20 +67,24 @@ export type SessionActivationMode = (typeof SESSION_ACTIVATION_MODES)[number];
  * the next read would immediately revert.
  */
 export interface SettingsEnvOverrides {
-  delegation_granularity?: "GEMINIRON_GRANULARITY";
-  default_executor?: "GEMINIRON_DEFAULT_EXECUTOR";
-  strict_delegate?: "GEMINIRON_STRICT_DELEGATE";
-  poll_guard_enabled?: "GEMINIRON_POLL_GUARD_DISABLE";
-  sidebar_title_status?: "GEMINIRON_SIDEBAR_TITLE_STATUS";
-  dsh_reasoning_effort?: "GEMINIRON_DSH_REASONING_EFFORT";
-  dsh_explorer_reasoning_effort?: "GEMINIRON_DSH_EXPLORER_REASONING_EFFORT";
-  auto_open_panel?: "GEMINIRON_AUTO_OPEN_PANEL";
-  session_activation_mode?: "GEMINIRON_SESSION_ACTIVATION_MODE";
+  delegation_granularity?: "BRAWN_GRANULARITY";
+  default_executor?: "BRAWN_DEFAULT_EXECUTOR";
+  strict_delegate?: "BRAWN_STRICT_DELEGATE";
+  poll_guard_enabled?: "BRAWN_POLL_GUARD_DISABLE";
+  sidebar_title_status?: "BRAWN_SIDEBAR_TITLE_STATUS";
+  sidebar_title_style?: "BRAWN_SIDEBAR_TITLE_STYLE";
+  dsh_reasoning_effort?: "BRAWN_DSH_REASONING_EFFORT";
+  dsh_explorer_reasoning_effort?: "BRAWN_DSH_EXPLORER_REASONING_EFFORT";
+  auto_open_panel?: "BRAWN_AUTO_OPEN_PANEL";
+  session_activation_mode?: "BRAWN_SESSION_ACTIVATION_MODE";
+  update_check_enabled?: "BRAWN_UPDATE_CHECK";
 }
 
 export interface UnifiedSettings {
   delegation_granularity: DelegationGranularity;
   default_executor: ExecutorName;
+  /** Local agents disabled by the user (hard-enforced end-to-end). */
+  disabled_executors: ExecutorName[];
   /** Hook guard: deny direct AGY code edits while delegating (default true). */
   strict_delegate: boolean;
   /** Hook guard: block raw-log reads and poll loops (default true). */
@@ -86,6 +97,8 @@ export interface UnifiedSettings {
   developer_tools_enabled: boolean;
   /** Prefix managed conversation titles with live job status (default on). */
   sidebar_title_status: boolean;
+  /** Prefix style for sidebar status indicators (`emoji` or `symbols`). */
+  sidebar_title_style: SidebarTitleStyle;
   /** Interjected completion policy (Plan A by default). */
   interjected_wake_mode: InterjectedWakeMode;
   /** Quiet grace window in seconds before an interjected completion returns. */
@@ -106,12 +119,15 @@ export interface UnifiedSettings {
   auto_open_panel: boolean;
   /** Session activation policy: `opt_in` (default standby) or `always_on`. */
   session_activation_mode: SessionActivationMode;
+  /** Automatic GitHub release update checks for manual installs (default true). */
+  update_check_enabled: boolean;
   env_overrides: SettingsEnvOverrides;
 }
 
 export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   delegation_granularity: "balanced",
   default_executor: "dsh",
+  disabled_executors: [],
   strict_delegate: true,
   poll_guard_enabled: true,
   context_warn_pct: 60,
@@ -121,6 +137,7 @@ export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   language: "auto",
   developer_tools_enabled: false,
   sidebar_title_status: true,
+  sidebar_title_style: "emoji",
   interjected_wake_mode: "auto_after_grace",
   interjected_wake_grace_sec: 15,
   retention_max_jobs: 120,
@@ -129,6 +146,7 @@ export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   dsh_explorer_reasoning_effort: "inherit",
   auto_open_panel: true,
   session_activation_mode: "opt_in",
+  update_check_enabled: true,
   env_overrides: {},
 };
 
@@ -147,9 +165,15 @@ export interface SettingsReadOptions {
   pluginRoot?: string;
 }
 
+export interface SettingsWriteOptions extends SettingsReadOptions {
+  /** Currently installed/available executors for default_executor auto-failover. */
+  availableExecutors?: ReadonlySet<ExecutorName> | readonly ExecutorName[];
+}
+
 const EXECUTOR_SET = new Set<string>(EXECUTOR_NAMES);
 const GRANULARITY_SET = new Set<string>(GRANULARITIES);
 const LANGUAGE_SET = new Set<string>(LANGUAGES);
+const SIDEBAR_TITLE_STYLE_SET = new Set<string>(SIDEBAR_TITLE_STYLES);
 const INTERJECTED_WAKE_MODE_SET = new Set<string>(INTERJECTED_WAKE_MODES);
 const DSH_REASONING_EFFORT_SET = new Set<string>(DSH_REASONING_EFFORTS);
 const SESSION_ACTIVATION_MODE_SET = new Set<string>(SESSION_ACTIVATION_MODES);
@@ -163,7 +187,7 @@ function reportWarning(signature: string, message: string): void {
   if (REPORTED_WARNINGS.size > 128) REPORTED_WARNINGS.clear();
   REPORTED_WARNINGS.add(signature);
   try {
-    console.error(`[geminiron] ${message}`);
+    console.error(`[brawn] ${message}`);
   } catch {
     // Diagnostics must never throw (tests replace console.error).
   }
@@ -234,6 +258,41 @@ export function normalizeExecutor(value: unknown): ExecutorName | null {
   return EXECUTOR_SET.has(normalized) ? (normalized as ExecutorName) : null;
 }
 
+/**
+ * Normalize a `disabled_executors` list into deduplicated valid `ExecutorName`s
+ * preserving canonical `EXECUTOR_NAMES` order. When `strict` is true, non-array
+ * inputs or any unknown executor name return `null`.
+ */
+export function normalizeDisabledExecutors(
+  value: unknown,
+  strict = false,
+): ExecutorName[] | null {
+  if (!Array.isArray(value)) {
+    return strict ? null : [];
+  }
+  const seen = new Set<ExecutorName>();
+  for (const item of value) {
+    const normalized = normalizeExecutor(item);
+    if (normalized === null) {
+      if (strict) return null;
+      continue;
+    }
+    seen.add(normalized);
+  }
+  return EXECUTOR_NAMES.filter((name) => seen.has(name));
+}
+
+/** Resolve the persisted disabled executor list (deduplicated, canonical order). */
+export function resolveDisabledExecutors(stateDir: string): ExecutorName[] {
+  return normalizeDisabledExecutors(readConfig(stateDir).disabled_executors, false) ?? [];
+}
+
+/** True when every supported executor in `EXECUTOR_NAMES` is disabled. */
+export function areAllExecutorsDisabled(stateDir: string): boolean {
+  const disabled = resolveDisabledExecutors(stateDir);
+  return EXECUTOR_NAMES.every((name) => disabled.includes(name));
+}
+
 export function normalizeGranularity(value: unknown): DelegationGranularity | null {
   if (typeof value !== "string") {
     return null;
@@ -262,6 +321,18 @@ export function normalizeLanguage(value: unknown): Language | null {
   }
   const normalized = value.trim().toLowerCase();
   return LANGUAGE_SET.has(normalized) ? (normalized as Language) : null;
+}
+
+export function normalizeSidebarTitleStyle(
+  value: unknown,
+): SidebarTitleStyle | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const normalized = value.trim().toLowerCase();
+  return SIDEBAR_TITLE_STYLE_SET.has(normalized)
+    ? (normalized as SidebarTitleStyle)
+    : null;
 }
 
 /** Strictly validate a `dsh` effort value; unknown values return null. */
@@ -342,7 +413,7 @@ function readPluginConfig(pluginRoot: string | undefined): Dict {
 /**
  * Resolve delegation granularity in strict precedence order:
  *
- *   1. explicit env override (`GEMINIRON_GRANULARITY`)
+ *   1. explicit env override (`BRAWN_GRANULARITY`)
  *   2. the user's persisted `<stateDir>/config.json`
  *   3. the plugin-level `<pluginRoot>/config.json` default
  *   4. built-in `balanced`
@@ -355,7 +426,7 @@ export function resolveGranularity(
   options: SettingsReadOptions = {},
 ): DelegationGranularity {
   const env = options.env ?? process.env;
-  const envValue = normalizeGranularity(env.GEMINIRON_GRANULARITY);
+  const envValue = normalizeGranularity(env.BRAWN_GRANULARITY);
   if (envValue) {
     return envValue;
   }
@@ -377,7 +448,7 @@ export function resolveGranularity(
 /**
  * Resolve the default executor in strict precedence order:
  *
- *   1. explicit env override (`GEMINIRON_DEFAULT_EXECUTOR`)
+ *   1. explicit env override (`BRAWN_DEFAULT_EXECUTOR`)
  *   2. the user's persisted `<stateDir>/config.json`
  *   3. the plugin-level `<pluginRoot>/config.json` default
  *   4. built-in `dsh`
@@ -392,15 +463,15 @@ export function resolveDefaultExecutor(
   stateDir?: string,
   env: Record<string, string | undefined> = process.env,
 ): ExecutorName {
-  const explicit = typeof env.GEMINIRON_DEFAULT_EXECUTOR === "string"
-    ? env.GEMINIRON_DEFAULT_EXECUTOR.trim().toLowerCase()
+  const explicit = typeof env.BRAWN_DEFAULT_EXECUTOR === "string"
+    ? env.BRAWN_DEFAULT_EXECUTOR.trim().toLowerCase()
     : "";
   if (explicit) {
     if (EXECUTOR_SET.has(explicit)) {
       return explicit as ExecutorName;
     }
     throw new Error(
-      `Invalid default executor '${explicit}' from GEMINIRON_DEFAULT_EXECUTOR. ` +
+      `Invalid default executor '${explicit}' from BRAWN_DEFAULT_EXECUTOR. ` +
         `Expected one of ${JSON.stringify(EXECUTOR_NAMES)}.`,
     );
   }
@@ -420,14 +491,14 @@ export function resolveDefaultExecutor(
 /**
  * True when the user explicitly pinned a default executor through the
  * environment. Auto-fallback to another installed CLI is disabled in that case
- * so `GEMINIRON_DEFAULT_EXECUTOR` always means exactly what it says.
+ * so `BRAWN_DEFAULT_EXECUTOR` always means exactly what it says.
  */
 export function defaultExecutorPinnedByEnv(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
   return (
-    typeof env.GEMINIRON_DEFAULT_EXECUTOR === "string" &&
-    env.GEMINIRON_DEFAULT_EXECUTOR.trim() !== ""
+    typeof env.BRAWN_DEFAULT_EXECUTOR === "string" &&
+    env.BRAWN_DEFAULT_EXECUTOR.trim() !== ""
   );
 }
 
@@ -445,11 +516,11 @@ export function resolveDefaultExecutorSafe(
     return resolveDefaultExecutor(pluginRoot, stateDir, env);
   } catch (error) {
     reportWarning(
-      `env:GEMINIRON_DEFAULT_EXECUTOR:${String(env.GEMINIRON_DEFAULT_EXECUTOR ?? "")}`,
+      `env:BRAWN_DEFAULT_EXECUTOR:${String(env.BRAWN_DEFAULT_EXECUTOR ?? "")}`,
       `${(error as Error)?.message ?? String(error)} Falling back to the persisted/default executor.`,
     );
     const sanitized: Record<string, string | undefined> = { ...env };
-    delete sanitized.GEMINIRON_DEFAULT_EXECUTOR;
+    delete sanitized.BRAWN_DEFAULT_EXECUTOR;
     try {
       return resolveDefaultExecutor(pluginRoot, stateDir, sanitized);
     } catch {
@@ -461,7 +532,7 @@ export function resolveDefaultExecutorSafe(
 /**
  * Resolve the strict-delegation hook guard:
  *
- *   1. explicit non-empty `GEMINIRON_STRICT_DELEGATE`
+ *   1. explicit non-empty `BRAWN_STRICT_DELEGATE`
  *   2. the user's persisted `<stateDir>/config.json`
  *   3. built-in `true`
  */
@@ -470,7 +541,7 @@ export function resolveStrictDelegate(
   options: SettingsReadOptions = {},
 ): boolean {
   const env = options.env ?? process.env;
-  const envValue = normalizeBooleanSetting(env.GEMINIRON_STRICT_DELEGATE);
+  const envValue = normalizeBooleanSetting(env.BRAWN_STRICT_DELEGATE);
   if (envValue !== null) return envValue;
   const stateValue = readConfig(stateDir).strict_delegate;
   return typeof stateValue === "boolean"
@@ -479,7 +550,7 @@ export function resolveStrictDelegate(
 }
 
 /**
- * Resolve the poll/raw-log guard. `GEMINIRON_POLL_GUARD_DISABLE` is inverted:
+ * Resolve the poll/raw-log guard. `BRAWN_POLL_GUARD_DISABLE` is inverted:
  * a truthy value disables the guard, a falsy value explicitly enables it.
  */
 export function resolvePollGuardEnabled(
@@ -487,7 +558,7 @@ export function resolvePollGuardEnabled(
   options: SettingsReadOptions = {},
 ): boolean {
   const env = options.env ?? process.env;
-  const disable = normalizeBooleanSetting(env.GEMINIRON_POLL_GUARD_DISABLE);
+  const disable = normalizeBooleanSetting(env.BRAWN_POLL_GUARD_DISABLE);
   if (disable !== null) return !disable;
   const stateValue = readConfig(stateDir).poll_guard_enabled;
   return typeof stateValue === "boolean"
@@ -498,7 +569,7 @@ export function resolvePollGuardEnabled(
 /**
  * Resolve the sidebar status-prefix toggle:
  *
- *   1. explicit `GEMINIRON_SIDEBAR_TITLE_STATUS` override
+ *   1. explicit `BRAWN_SIDEBAR_TITLE_STATUS` override
  *   2. the user's persisted `<stateDir>/config.json`
  *   3. built-in `true`
  */
@@ -507,7 +578,7 @@ export function resolveSidebarTitleStatus(
   options: SettingsReadOptions = {},
 ): boolean {
   const env = options.env ?? process.env;
-  const envValue = normalizeBooleanSetting(env.GEMINIRON_SIDEBAR_TITLE_STATUS);
+  const envValue = normalizeBooleanSetting(env.BRAWN_SIDEBAR_TITLE_STATUS);
   if (envValue !== null) return envValue;
   const stateValue = readConfig(stateDir).sidebar_title_status;
   return typeof stateValue === "boolean"
@@ -516,9 +587,29 @@ export function resolveSidebarTitleStatus(
 }
 
 /**
+ * Resolve the sidebar conversation-title prefix style:
+ *
+ *   1. explicit `BRAWN_SIDEBAR_TITLE_STYLE` override (`emoji` | `symbols`)
+ *   2. the user's persisted `<stateDir>/config.json`
+ *   3. built-in `emoji`
+ */
+export function resolveSidebarTitleStyle(
+  stateDir: string,
+  options: SettingsReadOptions = {},
+): SidebarTitleStyle {
+  const env = options.env ?? process.env;
+  const envValue = normalizeSidebarTitleStyle(env.BRAWN_SIDEBAR_TITLE_STYLE);
+  if (envValue !== null) return envValue;
+  const stateValue = normalizeSidebarTitleStyle(
+    readConfig(stateDir).sidebar_title_style,
+  );
+  return stateValue ?? DEFAULT_UNIFIED_SETTINGS.sidebar_title_style;
+}
+
+/**
  * Resolve the automatic cockpit-panel toggle:
  *
- *   1. explicit `GEMINIRON_AUTO_OPEN_PANEL` override
+ *   1. explicit `BRAWN_AUTO_OPEN_PANEL` override
  *   2. the user's persisted `<stateDir>/config.json`
  *   3. built-in `true`
  */
@@ -527,7 +618,7 @@ export function resolveAutoOpenPanel(
   options: SettingsReadOptions = {},
 ): boolean {
   const env = options.env ?? process.env;
-  const envValue = normalizeBooleanSetting(env.GEMINIRON_AUTO_OPEN_PANEL);
+  const envValue = normalizeBooleanSetting(env.BRAWN_AUTO_OPEN_PANEL);
   if (envValue !== null) return envValue;
   const stateValue = readConfig(stateDir).auto_open_panel;
   return typeof stateValue === "boolean"
@@ -538,7 +629,7 @@ export function resolveAutoOpenPanel(
 /**
  * Resolve the session activation policy:
  *
- *   1. explicit `GEMINIRON_SESSION_ACTIVATION_MODE` override
+ *   1. explicit `BRAWN_SESSION_ACTIVATION_MODE` override
  *   2. the user's persisted `<stateDir>/config.json`
  *   3. built-in `opt_in` (standby until enabled per session)
  */
@@ -548,13 +639,33 @@ export function resolveSessionActivationMode(
 ): SessionActivationMode {
   const env = options.env ?? process.env;
   const envValue = normalizeSessionActivationMode(
-    env.GEMINIRON_SESSION_ACTIVATION_MODE,
+    env.BRAWN_SESSION_ACTIVATION_MODE,
   );
   if (envValue !== null) return envValue;
   const stateValue = normalizeSessionActivationMode(
     readConfig(stateDir).session_activation_mode,
   );
   return stateValue ?? DEFAULT_UNIFIED_SETTINGS.session_activation_mode;
+}
+
+/**
+ * Resolve the automatic GitHub update-check toggle:
+ *
+ *   1. explicit `BRAWN_UPDATE_CHECK` override
+ *   2. the user's persisted `<stateDir>/config.json`
+ *   3. built-in `true`
+ */
+export function resolveUpdateCheckEnabled(
+  stateDir: string,
+  options: SettingsReadOptions = {},
+): boolean {
+  const env = options.env ?? process.env;
+  const envValue = normalizeBooleanSetting(env.BRAWN_UPDATE_CHECK);
+  if (envValue !== null) return envValue;
+  const stateValue = readConfig(stateDir).update_check_enabled;
+  return typeof stateValue === "boolean"
+    ? stateValue
+    : DEFAULT_UNIFIED_SETTINGS.update_check_enabled;
 }
 
 /**
@@ -566,39 +677,45 @@ export function settingsEnvOverrides(
   env: Record<string, string | undefined> = process.env,
 ): SettingsEnvOverrides {
   const overrides: SettingsEnvOverrides = {};
-  if (normalizeGranularity(env.GEMINIRON_GRANULARITY)) {
-    overrides.delegation_granularity = "GEMINIRON_GRANULARITY";
+  if (normalizeGranularity(env.BRAWN_GRANULARITY)) {
+    overrides.delegation_granularity = "BRAWN_GRANULARITY";
   }
-  if (normalizeExecutor(env.GEMINIRON_DEFAULT_EXECUTOR) !== null) {
-    overrides.default_executor = "GEMINIRON_DEFAULT_EXECUTOR";
+  if (normalizeExecutor(env.BRAWN_DEFAULT_EXECUTOR) !== null) {
+    overrides.default_executor = "BRAWN_DEFAULT_EXECUTOR";
   }
-  if (normalizeBooleanSetting(env.GEMINIRON_STRICT_DELEGATE) !== null) {
-    overrides.strict_delegate = "GEMINIRON_STRICT_DELEGATE";
+  if (normalizeBooleanSetting(env.BRAWN_STRICT_DELEGATE) !== null) {
+    overrides.strict_delegate = "BRAWN_STRICT_DELEGATE";
   }
-  if (normalizeBooleanSetting(env.GEMINIRON_POLL_GUARD_DISABLE) !== null) {
-    overrides.poll_guard_enabled = "GEMINIRON_POLL_GUARD_DISABLE";
+  if (normalizeBooleanSetting(env.BRAWN_POLL_GUARD_DISABLE) !== null) {
+    overrides.poll_guard_enabled = "BRAWN_POLL_GUARD_DISABLE";
   }
-  if (normalizeBooleanSetting(env.GEMINIRON_SIDEBAR_TITLE_STATUS) !== null) {
-    overrides.sidebar_title_status = "GEMINIRON_SIDEBAR_TITLE_STATUS";
+  if (normalizeBooleanSetting(env.BRAWN_SIDEBAR_TITLE_STATUS) !== null) {
+    overrides.sidebar_title_status = "BRAWN_SIDEBAR_TITLE_STATUS";
   }
-  if (normalizeDshReasoningEffort(env.GEMINIRON_DSH_REASONING_EFFORT) !== null) {
-    overrides.dsh_reasoning_effort = "GEMINIRON_DSH_REASONING_EFFORT";
+  if (normalizeSidebarTitleStyle(env.BRAWN_SIDEBAR_TITLE_STYLE) !== null) {
+    overrides.sidebar_title_style = "BRAWN_SIDEBAR_TITLE_STYLE";
+  }
+  if (normalizeDshReasoningEffort(env.BRAWN_DSH_REASONING_EFFORT) !== null) {
+    overrides.dsh_reasoning_effort = "BRAWN_DSH_REASONING_EFFORT";
   }
   if (
-    normalizeDshReasoningEffort(env.GEMINIRON_DSH_EXPLORER_REASONING_EFFORT) !==
+    normalizeDshReasoningEffort(env.BRAWN_DSH_EXPLORER_REASONING_EFFORT) !==
     null
   ) {
     overrides.dsh_explorer_reasoning_effort =
-      "GEMINIRON_DSH_EXPLORER_REASONING_EFFORT";
+      "BRAWN_DSH_EXPLORER_REASONING_EFFORT";
   }
-  if (normalizeBooleanSetting(env.GEMINIRON_AUTO_OPEN_PANEL) !== null) {
-    overrides.auto_open_panel = "GEMINIRON_AUTO_OPEN_PANEL";
+  if (normalizeBooleanSetting(env.BRAWN_AUTO_OPEN_PANEL) !== null) {
+    overrides.auto_open_panel = "BRAWN_AUTO_OPEN_PANEL";
   }
   if (
-    normalizeSessionActivationMode(env.GEMINIRON_SESSION_ACTIVATION_MODE) !==
+    normalizeSessionActivationMode(env.BRAWN_SESSION_ACTIVATION_MODE) !==
     null
   ) {
-    overrides.session_activation_mode = "GEMINIRON_SESSION_ACTIVATION_MODE";
+    overrides.session_activation_mode = "BRAWN_SESSION_ACTIVATION_MODE";
+  }
+  if (normalizeBooleanSetting(env.BRAWN_UPDATE_CHECK) !== null) {
+    overrides.update_check_enabled = "BRAWN_UPDATE_CHECK";
   }
   return overrides;
 }
@@ -682,13 +799,15 @@ export function readUnifiedSettings(
 
   return {
     delegation_granularity: resolveGranularity(stateDir, options),
-    // A malformed GEMINIRON_DEFAULT_EXECUTOR must never break a dashboard or
+    // A malformed BRAWN_DEFAULT_EXECUTOR must never break a dashboard or
     // cockpit poll: report it once, then use the persisted/default executor.
     default_executor: resolveDefaultExecutorSafe(
       options.pluginRoot ?? PLUGIN_ROOT,
       stateDir,
       options.env ?? process.env,
     ),
+    disabled_executors:
+      normalizeDisabledExecutors(config.disabled_executors, false) ?? [],
     strict_delegate: resolveStrictDelegate(stateDir, options),
     poll_guard_enabled: resolvePollGuardEnabled(stateDir, options),
     context_warn_pct: warn,
@@ -705,6 +824,7 @@ export function readUnifiedSettings(
         ? config.developer_tools_enabled
         : DEFAULT_UNIFIED_SETTINGS.developer_tools_enabled,
     sidebar_title_status: resolveSidebarTitleStatus(stateDir, options),
+    sidebar_title_style: resolveSidebarTitleStyle(stateDir, options),
     interjected_wake_mode:
       normalizeInterjectedWakeMode(config.interjected_wake_mode) ??
       DEFAULT_UNIFIED_SETTINGS.interjected_wake_mode,
@@ -712,15 +832,16 @@ export function readUnifiedSettings(
     retention_max_jobs: retentionMaxJobs,
     retention_max_days: retentionMaxDays,
     dsh_reasoning_effort:
-      normalizeDshReasoningEffort(env.GEMINIRON_DSH_REASONING_EFFORT) ??
+      normalizeDshReasoningEffort(env.BRAWN_DSH_REASONING_EFFORT) ??
       normalizeDshReasoningEffort(config.dsh_reasoning_effort) ??
       DEFAULT_UNIFIED_SETTINGS.dsh_reasoning_effort,
     dsh_explorer_reasoning_effort:
-      normalizeDshReasoningEffort(env.GEMINIRON_DSH_EXPLORER_REASONING_EFFORT) ??
+      normalizeDshReasoningEffort(env.BRAWN_DSH_EXPLORER_REASONING_EFFORT) ??
       normalizeDshReasoningEffort(config.dsh_explorer_reasoning_effort) ??
       DEFAULT_UNIFIED_SETTINGS.dsh_explorer_reasoning_effort,
     auto_open_panel: resolveAutoOpenPanel(stateDir, options),
     session_activation_mode: resolveSessionActivationMode(stateDir, options),
+    update_check_enabled: resolveUpdateCheckEnabled(stateDir, options),
     env_overrides: settingsEnvOverrides(options.env ?? process.env),
   };
 }
@@ -728,6 +849,7 @@ export function readUnifiedSettings(
 export interface SettingsPatch {
   delegation_granularity?: unknown;
   default_executor?: unknown;
+  disabled_executors?: unknown;
   strict_delegate?: unknown;
   poll_guard_enabled?: unknown;
   context_warn_pct?: unknown;
@@ -737,6 +859,7 @@ export interface SettingsPatch {
   language?: unknown;
   developer_tools_enabled?: unknown;
   sidebar_title_status?: unknown;
+  sidebar_title_style?: unknown;
   interjected_wake_mode?: unknown;
   interjected_wake_grace_sec?: unknown;
   retention_max_jobs?: unknown;
@@ -745,11 +868,13 @@ export interface SettingsPatch {
   dsh_explorer_reasoning_effort?: unknown;
   auto_open_panel?: unknown;
   session_activation_mode?: unknown;
+  update_check_enabled?: unknown;
 }
 
 const UNIFIED_KEYS = new Set([
   "delegation_granularity",
   "default_executor",
+  "disabled_executors",
   "strict_delegate",
   "poll_guard_enabled",
   "context_warn_pct",
@@ -759,6 +884,7 @@ const UNIFIED_KEYS = new Set([
   "language",
   "developer_tools_enabled",
   "sidebar_title_status",
+  "sidebar_title_style",
   "interjected_wake_mode",
   "interjected_wake_grace_sec",
   "retention_max_jobs",
@@ -767,6 +893,7 @@ const UNIFIED_KEYS = new Set([
   "dsh_explorer_reasoning_effort",
   "auto_open_panel",
   "session_activation_mode",
+  "update_check_enabled",
 ]);
 
 const ENV_LOCKED_KEYS: Record<string, keyof SettingsEnvOverrides> = {
@@ -775,10 +902,12 @@ const ENV_LOCKED_KEYS: Record<string, keyof SettingsEnvOverrides> = {
   strict_delegate: "strict_delegate",
   poll_guard_enabled: "poll_guard_enabled",
   sidebar_title_status: "sidebar_title_status",
+  sidebar_title_style: "sidebar_title_style",
   dsh_reasoning_effort: "dsh_reasoning_effort",
   dsh_explorer_reasoning_effort: "dsh_explorer_reasoning_effort",
   auto_open_panel: "auto_open_panel",
   session_activation_mode: "session_activation_mode",
+  update_check_enabled: "update_check_enabled",
 };
 
 export function isUnifiedSettingsKey(key: string): boolean {
@@ -853,6 +982,18 @@ export function validateSettingsPatch(
       );
     }
     updated.default_executor = value;
+  }
+  if ("disabled_executors" in patch) {
+    if (!Array.isArray(patch.disabled_executors)) {
+      throw new Error("disabled_executors must be an array of executor names.");
+    }
+    const normalized = normalizeDisabledExecutors(patch.disabled_executors, true);
+    if (normalized === null) {
+      throw new Error(
+        `Invalid disabled_executors entry. Expected values from ${JSON.stringify(EXECUTOR_NAMES)}.`,
+      );
+    }
+    updated.disabled_executors = normalized;
   }
   if ("strict_delegate" in patch) {
     updated.strict_delegate = requireBoolean(patch.strict_delegate, "strict_delegate");
@@ -931,6 +1072,16 @@ export function validateSettingsPatch(
       "sidebar_title_status",
     );
   }
+  if ("sidebar_title_style" in patch) {
+    const value = normalizeSidebarTitleStyle(patch.sidebar_title_style);
+    if (value === null) {
+      throw new Error(
+        `Invalid sidebar title style '${String(patch.sidebar_title_style)}'. ` +
+          `Expected one of ${JSON.stringify(SIDEBAR_TITLE_STYLES)}.`,
+      );
+    }
+    updated.sidebar_title_style = value;
+  }
   if ("interjected_wake_mode" in patch) {
     const value = normalizeInterjectedWakeMode(patch.interjected_wake_mode);
     if (value === null) {
@@ -1005,6 +1156,12 @@ export function validateSettingsPatch(
     }
     updated.session_activation_mode = value;
   }
+  if ("update_check_enabled" in patch) {
+    updated.update_check_enabled = requireBoolean(
+      patch.update_check_enabled,
+      "update_check_enabled",
+    );
+  }
   return updated;
 }
 
@@ -1015,13 +1172,47 @@ export function validateSettingsPatch(
 export function updateUnifiedSettings(
   stateDir: string,
   patch: SettingsPatch,
-  options: SettingsReadOptions = {},
+  options: SettingsWriteOptions = {},
 ): UnifiedSettings {
   // Hold an inter-process lock for the entire read → validate → write cycle so
   // two panels cannot clobber each other's unrelated config keys.
   return withFileLock(configPath(stateDir), () => {
     const current = readUnifiedSettings(stateDir, options);
     const validated = validateSettingsPatch(patch, current);
+    const env = options.env ?? process.env;
+    const nextDisabled = validated.disabled_executors ?? current.disabled_executors;
+    const disabledSet = new Set<ExecutorName>(nextDisabled);
+    if (
+      "default_executor" in validated &&
+      !("disabled_executors" in validated) &&
+      validated.default_executor !== undefined &&
+      disabledSet.has(validated.default_executor)
+    ) {
+      throw new Error(
+        `Cannot set disabled executor '${validated.default_executor}' as default_executor. Enable it first.`,
+      );
+    }
+    if (
+      "disabled_executors" in validated &&
+      !defaultExecutorPinnedByEnv(env)
+    ) {
+      const targetDefault = validated.default_executor ?? current.default_executor;
+      if (disabledSet.has(targetDefault)) {
+        const availableSet = options.availableExecutors
+          ? new Set<ExecutorName>(options.availableExecutors)
+          : null;
+        const replacement =
+          (availableSet && availableSet.size > 0
+            ? EXECUTOR_NAMES.find(
+                (name) => !disabledSet.has(name) && availableSet.has(name),
+              )
+            : undefined) ??
+          EXECUTOR_NAMES.find((name) => !disabledSet.has(name));
+        if (replacement) {
+          validated.default_executor = replacement;
+        }
+      }
+    }
     if (Object.keys(validated).length > 0) {
       const existing = readConfig(stateDir);
       fs.mkdirSync(stateDir, { recursive: true });
@@ -1053,7 +1244,8 @@ export function resetUnifiedSettings(
         // observes the env value and the UI shows the lock.
         continue;
       }
-      next[key] = (DEFAULT_UNIFIED_SETTINGS as unknown as Dict)[key];
+      const defaultVal = (DEFAULT_UNIFIED_SETTINGS as unknown as Dict)[key];
+      next[key] = Array.isArray(defaultVal) ? [...defaultVal] : defaultVal;
     }
     fs.mkdirSync(stateDir, { recursive: true });
     atomicWriteJson(configPath(stateDir), next);

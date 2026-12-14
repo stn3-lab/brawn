@@ -5,8 +5,10 @@
 // live here because they share no state with the job store.
 
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { classifyModelProvider } from "../../shared/model_provider";
-import { fileStatSig, parseIsoTimestamp, pyString, pyStringify } from "../shared/utils";
+import { expandHomePath, fileStatSig, parseIsoTimestamp, pyString, pyStringify } from "../shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -106,6 +108,20 @@ export function normalizeModelName(value: unknown): string | null {
 }
 
 function eventModel(event: Dict): unknown {
+  if (event.event === "init" && isDict(event.init)) {
+    const initModel = event.init.model ?? event.init.model_id ?? event.init.modelId;
+    if (initModel) return initModel;
+  }
+  if (event.event === "step_update" && isDict(event.step_update)) {
+    const stepModel =
+      event.step_update.model ?? event.step_update.model_id ?? event.step_update.modelId;
+    if (stepModel) return stepModel;
+  }
+  if (event.event === "result" && isDict(event.result)) {
+    const resultModel =
+      event.result.model ?? event.result.model_id ?? event.result.modelId;
+    if (resultModel) return resultModel;
+  }
   const eventType = event.type;
   if (
     eventType === "model" ||
@@ -123,19 +139,44 @@ function eventModel(event: Dict): unknown {
       return message.model;
     }
   }
-  const model = event.model;
+  const model = event.model ?? event.model_id ?? event.modelId;
   if (typeof model === "string" && model.trim()) {
     return model;
   }
   return null;
 }
 
-function readPrefix(filePath: string, maxBytes: number): string | null {
+function readPrefix(filePath: string, maxBytes: number): { text: string; fileSize: number } | null {
   let fd: number | undefined;
   try {
     fd = fs.openSync(filePath, "r");
-    const buffer = Buffer.alloc(maxBytes);
-    const read = fs.readSync(fd, buffer, 0, maxBytes, 0);
+    const stat = fs.fstatSync(fd);
+    const toRead = Math.min(maxBytes, stat.size);
+    const buffer = Buffer.alloc(toRead);
+    const read = toRead > 0 ? fs.readSync(fd, buffer, 0, toRead, 0) : 0;
+    return { text: buffer.subarray(0, read).toString("utf8"), fileSize: stat.size };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+function readSuffix(filePath: string, maxBytes: number, fileSize: number): string | null {
+  let fd: number | undefined;
+  try {
+    const start = Math.max(0, fileSize - maxBytes);
+    const length = Math.max(0, fileSize - start);
+    if (length === 0) return null;
+    fd = fs.openSync(filePath, "r");
+    const buffer = Buffer.alloc(length);
+    const read = fs.readSync(fd, buffer, 0, length, start);
     return buffer.subarray(0, read).toString("utf8");
   } catch {
     return null;
@@ -150,13 +191,7 @@ function readPrefix(filePath: string, maxBytes: number): string | null {
   }
 }
 
-/** Read the first 64 KB of a stdout log and return the running model name. */
-export function extractModel(stdoutPath: string, executor?: string | null): string | null {
-  void executor; // Parsing is executor-agnostic; events self-describe their model.
-  const raw = readPrefix(stdoutPath, MODEL_SCAN_BYTES);
-  if (raw === null) {
-    return null;
-  }
+function scanChunkForModel(raw: string): string | null {
   for (const rawLine of raw.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line.startsWith("{")) {
@@ -177,6 +212,160 @@ export function extractModel(stdoutPath: string, executor?: string | null): stri
     }
   }
   return null;
+}
+
+/** Read the first 64 KB of a stdout log (plus tail 64 KB for `agy`) and return the running model name. */
+export function extractModel(stdoutPath: string, executor?: string | null): string | null {
+  const head = readPrefix(stdoutPath, MODEL_SCAN_BYTES);
+  if (head === null) {
+    return null;
+  }
+  const fromHead = scanChunkForModel(head.text);
+  if (fromHead) {
+    return fromHead;
+  }
+  const isAgy = typeof executor === "string" && executor.trim().toLowerCase() === "agy";
+  if (isAgy && head.fileSize > MODEL_SCAN_BYTES) {
+    const tail = readSuffix(stdoutPath, MODEL_SCAN_BYTES, head.fileSize);
+    if (tail !== null) {
+      return scanChunkForModel(tail);
+    }
+  }
+  return null;
+}
+
+export interface AgyModelLookupOptions {
+  antigravityDirs?: readonly string[];
+  homeDir?: string | null;
+  env?: Record<string, string | undefined>;
+}
+
+function extractModelFromTranscriptFile(transcriptPath: string): string | null {
+  const head = readPrefix(transcriptPath, MODEL_SCAN_BYTES);
+  if (head === null) return null;
+  const scanTranscript = (raw: string): string | null => {
+    let fallback: string | null = null;
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line.startsWith("{")) continue;
+      let entry: unknown;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (!isDict(entry)) continue;
+      const model = normalizeModelName(entry.model ?? entry.model_id ?? entry.modelId);
+      if (!model) continue;
+      const entryType = typeof entry.type === "string" ? entry.type.trim().toUpperCase() : "";
+      if (entryType === "PLANNER_RESPONSE") {
+        return model;
+      }
+      if (!fallback) fallback = model;
+    }
+    return fallback;
+  };
+  const fromHead = scanTranscript(head.text);
+  if (fromHead) return fromHead;
+  if (head.fileSize > MODEL_SCAN_BYTES) {
+    const tail = readSuffix(transcriptPath, MODEL_SCAN_BYTES, head.fileSize);
+    if (tail !== null) {
+      return scanTranscript(tail);
+    }
+  }
+  return null;
+}
+
+function readAgyConfiguredDefaultModel(homeDir: string): string | null {
+  const candidates = [
+    path.join(homeDir, ".gemini", "antigravity-cli", "settings.json"),
+    path.join(homeDir, ".gemini", "config", "config.json"),
+  ];
+  for (const target of candidates) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(target, "utf8"));
+      if (!isDict(raw)) continue;
+      const userSettings = isDict(raw.userSettings) ? raw.userSettings : {};
+      const model = normalizeModelName(
+        firstTruthy(
+          raw.model,
+          raw.defaultModel,
+          raw.default_model,
+          userSettings.defaultModel,
+          userSettings.default_model,
+          userSettings.model,
+        ),
+      );
+      if (model) return model;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolve the model used by an `agy` subagent when `stream-json` omits it.
+ *
+ * `agy -p --output-format stream-json` records its actual model on every
+ * `PLANNER_RESPONSE` step inside `<appDataDir>/brain/<sessionId>/.system_generated/logs/transcript.jsonl`
+ * (typically under `~/.gemini/antigravity-cli/brain/`). Falls back to any
+ * explicitly configured default model in Antigravity settings when present.
+ */
+export function extractAgyTranscriptModel(
+  sessionId: string | null | undefined,
+  options: AgyModelLookupOptions = {},
+): string | null {
+  const env = options.env ?? process.env;
+  const homeDir =
+    (options.homeDir && options.homeDir.trim()) ||
+    (env.HOME && env.HOME.trim()) ||
+    (env.USERPROFILE && env.USERPROFILE.trim()) ||
+    os.homedir();
+  const cleanSessionId = typeof sessionId === "string" ? sessionId.trim() : "";
+
+  if (cleanSessionId && !cleanSessionId.includes("/") && !cleanSessionId.includes("\\") && !cleanSessionId.includes("..")) {
+    const brainDirs: string[] = [];
+    const pushUnique = (dir: string | null | undefined): void => {
+      if (!dir || !dir.trim()) return;
+      const resolved = path.resolve(expandHomePath(dir.trim(), homeDir));
+      if (!brainDirs.includes(resolved)) brainDirs.push(resolved);
+    };
+
+    const brainOverride = (env.BRAWN_BRAIN_DIR ?? "").trim();
+    if (brainOverride) {
+      pushUnique(brainOverride);
+    }
+    for (const dir of options.antigravityDirs ?? []) {
+      if (dir && dir.trim()) {
+        pushUnique(path.join(dir.trim(), "brain"));
+      }
+    }
+    const envAppData = (env.ANTIGRAVITY_APP_DATA_DIR ?? "").trim();
+    if (envAppData) {
+      pushUnique(path.join(envAppData, "brain"));
+    }
+    if (homeDir) {
+      pushUnique(path.join(homeDir, ".gemini", "antigravity-cli", "brain"));
+      pushUnique(path.join(homeDir, ".gemini", "antigravity", "brain"));
+    }
+
+    for (const brainDir of brainDirs) {
+      const transcriptPath = path.join(
+        brainDir,
+        cleanSessionId,
+        ".system_generated",
+        "logs",
+        "transcript.jsonl",
+      );
+      const model = extractModelFromTranscriptFile(transcriptPath);
+      if (model) {
+        return model;
+      }
+    }
+  }
+
+  return homeDir ? readAgyConfiguredDefaultModel(homeDir) : null;
 }
 
 function stepKind(step: Dict): string {
@@ -456,6 +645,8 @@ export class StreamTracker {
   private toolDetails = new Map<string, string>();
   private codexItems = new Map<string, Step>();
   private claudeBlocks = new Map<string, Step>();
+  private agySteps = new Map<number, Step>();
+  private agyTextBuffers = new Map<number, string>();
   sessionId: string | null = null;
   lastEvent: string | null = null;
   lastText = "";
@@ -516,9 +707,137 @@ export class StreamTracker {
     const subtype = event.subtype;
     const timestamp = eventTimestamp(event);
 
-    const sessionId = firstTruthy(event.session_id, event.sessionId, event.thread_id);
+    const sessionId = firstTruthy(
+      event.session_id,
+      event.sessionId,
+      event.thread_id,
+      event.conversation_id,
+      isDict(event.step_update) ? event.step_update.conversation_id : null,
+      isDict(event.result) ? event.result.conversation_id : null,
+    );
     if (typeof sessionId === "string") {
       this.sessionId = sessionId;
+    }
+
+    // Antigravity CLI (`agy --output-format stream-json`) emits `{ event: "init" | "step_update" | "result", ... }`.
+    const agyEvent = typeof event.event === "string" ? event.event : null;
+    if (agyEvent === "init") {
+      this.lastEvent = "agy:init";
+      const init = isDict(event.init) ? event.init : {};
+      const detail = firstTruthy(init.model, init.cwd, "");
+      this.addStep("system", "Session initialized", "completed", detail, timestamp);
+      return;
+    }
+
+    if (agyEvent === "step_update" && isDict(event.step_update)) {
+      const update = event.step_update;
+      const stepType = toStr(update.step_type).trim().toLowerCase();
+      const rawState = toStr(update.state).trim().toUpperCase();
+      const stepIndex =
+        typeof update.step_index === "number" && Number.isInteger(update.step_index)
+          ? update.step_index
+          : -1;
+      const status =
+        rawState === "ERROR" || rawState === "FAILED"
+          ? "failed"
+          : rawState === "DONE" || rawState === "COMPLETED"
+            ? "completed"
+            : "in_progress";
+
+      if (stepType === "tool") {
+        const toolInfo = isDict(update.tool_info) ? update.tool_info : {};
+        const toolName = toStr(firstTruthy(update.tool_name, toolInfo.name, "tool"));
+        const params = toolInfo.parameters;
+        const target = toolTarget(params);
+        const label = `Tool: ${toolName}${target ? ` (${target})` : ""}`;
+        const failed =
+          status === "failed" ||
+          Boolean(update.error) ||
+          Boolean(toolInfo.error);
+        const effectiveStatus = failed ? "failed" : status;
+        const detail =
+          toolInfo.output !== undefined
+            ? `${clip(pyString(params))} | result: ${pyString(toolInfo.output)}`
+            : params;
+        this.lastEvent = `agy:tool:${toolName}`;
+        let step = stepIndex >= 0 ? this.agySteps.get(stepIndex) : undefined;
+        if (!step) {
+          step = this.addStep("tool_use", label, effectiveStatus, detail, timestamp);
+          if (stepIndex >= 0) {
+            this.agySteps.set(stepIndex, step);
+          }
+        } else {
+          this.updateStep(step, { status: effectiveStatus, detail, timestamp });
+          step.label = oneLine(label, DETAIL_LIMIT);
+        }
+        return;
+      }
+
+      if (stepType === "agent_response") {
+        this.lastEvent = "agy:agent_response";
+        const delta = typeof update.text_delta === "string" ? update.text_delta : "";
+        if (stepIndex >= 0) {
+          const merged = `${this.agyTextBuffers.get(stepIndex) ?? ""}${delta}`;
+          this.agyTextBuffers.set(stepIndex, merged);
+          if (merged.trim()) {
+            this.lastText = merged.trim();
+          }
+          if (status === "completed") {
+            let step = this.agySteps.get(stepIndex);
+            if (!step) {
+              step = this.addStep("text", "Assistant message", "completed", merged.trim(), timestamp);
+              this.agySteps.set(stepIndex, step);
+            } else {
+              this.updateStep(step, { status: "completed", detail: merged.trim(), timestamp });
+            }
+          }
+        } else if (delta.trim()) {
+          this.lastText = delta.trim();
+        }
+        return;
+      }
+
+      if (stepType === "thinking" || stepType === "thought") {
+        this.lastEvent = "agy:thinking";
+        const text = firstTruthy(update.text_delta, update.text, "");
+        if (status === "completed" || text) {
+          let step = stepIndex >= 0 ? this.agySteps.get(stepIndex) : undefined;
+          if (!step) {
+            step = this.addStep("thinking", "Thinking", status, text, timestamp);
+            if (stepIndex >= 0) {
+              this.agySteps.set(stepIndex, step);
+            }
+          } else {
+            this.updateStep(step, { status, detail: text || undefined, timestamp });
+          }
+        }
+        return;
+      }
+
+      if (stepType === "user_input") {
+        this.lastEvent = "agy:user_input";
+        return;
+      }
+    }
+
+    if (agyEvent === "result" && isDict(event.result)) {
+      const result = event.result;
+      this.lastEvent = "agy:result";
+      const statusText = toStr(result.status).trim().toUpperCase();
+      const failed = Boolean(result.error) || (Boolean(statusText) && statusText !== "SUCCESS");
+      this.isError = failed;
+      const response = firstTruthy(result.response, result.error, "");
+      if (typeof response === "string" && response.trim()) {
+        this.lastText = response.trim();
+      }
+      this.addStep(
+        "result",
+        "Final result",
+        failed ? "failed" : "completed",
+        response || statusText,
+        timestamp,
+      );
+      return;
     }
 
     if (eventType === "thread.started") {
@@ -1004,7 +1323,7 @@ export interface OrbOptions {
   idleSec?: number | null;
 }
 
-/** Collapse raw job signals into an explicit GeminIron orb state. */
+/** Collapse raw job signals into an explicit Brawn orb state. */
 export function orbState(status: string | null | undefined, options: OrbOptions = {}): string {
   const normalized = toStr(status).trim().toLowerCase().replace(/-/g, "_");
   const { idleState = null, stage = null, phase = null, role = null, loopHealth = null } = options;

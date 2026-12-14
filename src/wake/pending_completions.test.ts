@@ -21,7 +21,7 @@ const CONV = "cccccccc-3333-4333-8333-cccccccccccc";
 const NOW = 1_700_000_000;
 
 function tmp(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-pending-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-pending-"));
 }
 
 function cleanup(dir: string): void {
@@ -301,7 +301,7 @@ test("resume_task auto-confirms the pending entry even when resume then rejects"
 (() => {
 type Dict = Record<string, any>;
 
-function tmp(prefix = "geminiron-review-"): string {
+function tmp(prefix = "brawn-review-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -367,7 +367,7 @@ function pendingItem(id: string, conversationId: string, createdAt = 1000): pend
     task_title: id,
     status: "completed",
     summary: id,
-    message: `[GeminIron] ${id} completed`,
+    message: `[Brawn] ${id} completed`,
     created_at: createdAt,
     wake_deferred_at: createdAt,
     wake_deferred_reason: "user_moved_on",

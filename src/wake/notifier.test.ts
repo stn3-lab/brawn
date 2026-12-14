@@ -14,7 +14,7 @@ import { spawn } from "node:child_process";
 
 /// <reference lib="dom" />
 function tmpRoot(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-notify-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-notify-"));
 }
 
 const TEST_HUB = {
@@ -64,7 +64,7 @@ function writeJob(stateDir: string, opts: JobOpts): string {
     exit_code: opts.exitCode ?? 0,
     origin_conversation_id:
       opts.conversation === undefined ? "6819f072-f163-4ab9-bdf7-cf18edf3ec6b" : opts.conversation,
-    worktree: { branch: `geminiron/${opts.jobId}` },
+    worktree: { branch: `brawn/${opts.jobId}` },
     notified_at: opts.notifiedAt ?? null,
     finished_at: Date.now() / 1000,
     wake_anchor: opts.wakeAnchor ?? null,
@@ -234,7 +234,7 @@ test("dismiss_pending clears the inbox without sending a wake", async () => {
     task_title: "dismiss me",
     status: "completed",
     summary: "done",
-    message: "[GeminIron] done",
+    message: "[Brawn] done",
     created_at: 1000,
     wake_deferred_at: 1000,
     wake_deferred_reason: "user_moved_on",
@@ -435,7 +435,7 @@ test("skips jobs whose wake-up line is already in the transcript", async () => {
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
   fs.writeFileSync(
     transcript,
-    `{"content":"[GeminIron] codex-010209-eeee 已完成（codex-010209-eeee，exit 0）"}\n`,
+    `{"content":"[Brawn] codex-010209-eeee 已完成（codex-010209-eeee，exit 0）"}\n`,
   );
 
   let sends = 0;
@@ -486,7 +486,7 @@ test("notification stays compact so the wake-up is cheap", () => {
       task_title: "一个很长的任务标题".repeat(20),
       exit_code: 2,
       summary: "x".repeat(5000),
-      worktree_branch: "geminiron/codex-010211-0001",
+      worktree_branch: "brawn/codex-010211-0001",
       batch_id: "b",
       origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
       notified_at: null,
@@ -852,4 +852,60 @@ test("termination falls back to the pid when the POSIX process group is unavaila
     },
   });
   assert.equal(stuck, false);
+});
+
+test("buildNotification includes concise failure-closure reminder for failed and changes_requested tasks only", () => {
+  const baseJob = {
+    job_id: "dsh-010219-1111",
+    task_title: "Fix bug",
+    exit_code: 0,
+    summary: "Done.",
+    worktree_branch: null,
+    batch_id: null,
+    origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
+    notified_at: null,
+  };
+
+  const completedMsg = notifier.buildNotification([
+    { ...baseJob, status: "completed" },
+  ]);
+  assert.doesNotMatch(completedMsg, /cancel_task/);
+
+  const canceledMsg = notifier.buildNotification([
+    { ...baseJob, status: "canceled" },
+  ]);
+  assert.doesNotMatch(canceledMsg, /cancel_task/);
+
+  const failedMsg = notifier.buildNotification([
+    { ...baseJob, status: "failed", exit_code: 1, summary: "Tests failed" },
+  ]);
+  assert.match(failedMsg, /resume_task/);
+  assert.match(failedMsg, /cancel_task/);
+
+  const reviewMsg = notifier.buildNotification([
+    {
+      ...baseJob,
+      status: "completed",
+      review_status: "changes_requested",
+      summary: "Reviewer requested changes",
+    },
+  ]);
+  assert.match(reviewMsg, /resume_task/);
+  assert.match(reviewMsg, /cancel_task/);
+
+  const stateDir = tmpRoot();
+  const jobDir = path.join(stateDir, "jobs", "dsh-010219-2222");
+  fs.mkdirSync(jobDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(jobDir, "meta.json"),
+    JSON.stringify({
+      job_id: "dsh-010219-2222",
+      status: "completed",
+      exit_code: 0,
+      verification: { review: { status: "changes_requested" } },
+    }),
+  );
+  const snap = notifier.readJobSnapshot(jobDir);
+  assert.equal(snap?.review_status, "changes_requested");
+  assert.match(notifier.buildNotification([snap!]), /cancel_task/);
 });

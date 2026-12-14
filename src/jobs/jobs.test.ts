@@ -46,7 +46,7 @@ function jsonl(...events: Dict[]): string {
   return events.map((event) => JSON.stringify(event)).join("\n");
 }
 
-function tmp(prefix = "geminiron-srv-"): string {
+function tmp(prefix = "brawn-srv-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -780,4 +780,101 @@ async function dispatchAndWait(manager: jobs.JobManager, project: string, option
   await manager.waitOrPoll([job.job_id], 5);
   return job;
 }
+
+test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall back to disabled executors", async () => {
+  const stateDir = tmp("brawn-disabled-state-");
+  const projectDir = tmp("brawn-disabled-proj-");
+  const pluginDir = tmp("brawn-disabled-plugin-");
+  try {
+    const launched: string[] = [];
+    const manager = new jobs.JobManager(stateDir, {
+      pluginRoot: pluginDir,
+      env: {},
+      probeCapabilities: () => ({
+        dsh: true,
+        claude: true,
+        codex: true,
+        agy: false,
+        agentapi: true,
+      }),
+      buildCliCommand: (executor, _prompt, _cwd, _mode, lastMsgPath) => {
+        launched.push(executor);
+        return [
+          [
+            process.execPath,
+            "-e",
+            `require("node:fs").writeFileSync(${JSON.stringify(lastMsgPath)}, "ok"); console.log(JSON.stringify({type:"thread.started",thread_id:"sess-1"}));`,
+          ],
+          null,
+        ];
+      },
+    });
+
+    // 1. Disabling dsh & claude: explicit request for disabled executor rejects immediately.
+    manager.updateSettings({ disabled_executors: ["dsh", "claude"] });
+    assert.equal(manager.getSettings().default_executor, "codex");
+    assert.throws(
+      () => manager.dispatchTask({ executor: "dsh", prompt: "hi", cwd: projectDir }),
+      /Executor 'dsh' is disabled/,
+    );
+    assert.throws(
+      () => manager.dispatchTask({ executor: "claude", prompt: "hi", cwd: projectDir }),
+      /Executor 'claude' is disabled/,
+    );
+
+    // 2. Omitted executor selects enabled codex; never falls back to disabled executors.
+    const job = manager.dispatchTask({ prompt: "run", cwd: projectDir, role: "explorer" });
+    assert.equal(job.executor, "codex");
+    await manager.waitOrPoll([job.job_id], 5);
+    assert.deepEqual(launched, ["codex"]);
+
+    // 3. Seed session_id so resumeTask can be tested; disabling codex rejects resumeTask immediately.
+    const meta = manager.loadMeta(job.job_id);
+    meta.session_id = "sess-codex-1";
+    meta.status = "completed";
+    manager._save_meta(meta);
+    manager.updateSettings({ disabled_executors: ["dsh", "claude", "codex"] });
+    assert.throws(
+      () => manager.resumeTask({ jobId: job.job_id, prompt: "continue" }),
+      /Cannot resume job .* because executor 'codex' is disabled/,
+    );
+
+    // 4. With default CLI builder + capabilities: when all available executors are disabled,
+    //    omitted executor rejects with a clear error (never falls back to disabled or unavailable).
+    const capManager = new jobs.JobManager(stateDir, {
+      pluginRoot: pluginDir,
+      env: {},
+      probeCapabilities: () => ({
+        dsh: true,
+        claude: true,
+        codex: true,
+        agy: false,
+        agentapi: true,
+      }),
+    });
+    assert.throws(
+      () => capManager.dispatchTask({ prompt: "run", cwd: projectDir }),
+      /no enabled local agents are available/i,
+    );
+
+    // 5. BRAWN_DEFAULT_EXECUTOR pointing to a disabled executor is still hard-rejected.
+    const pinnedManager = new jobs.JobManager(stateDir, {
+      pluginRoot: pluginDir,
+      env: { BRAWN_DEFAULT_EXECUTOR: "dsh" },
+      probeCapabilities: () => ({
+        dsh: true,
+        claude: true,
+        codex: true,
+        agy: false,
+        agentapi: true,
+      }),
+    });
+    assert.throws(
+      () => pinnedManager.dispatchTask({ prompt: "run", cwd: projectDir }),
+      /Executor 'dsh' .* is disabled/,
+    );
+  } finally {
+    cleanup(stateDir, projectDir, pluginDir);
+  }
+});
 })();

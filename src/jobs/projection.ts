@@ -140,9 +140,29 @@ export function dashboardJob(
   const idleSec = status === "running" ? roundHalfEven(Math.max(0, host.clock() - lastActivityAt), 1) : 0.0;
   const currentIdleState = idleState(status, idleSec);
   const vendorName = vendor(meta.executor ?? null);
-  let resolvedModel = stream_parser.normalizeModelName(meta.model ?? null);
+  const resolvedSessionId = snapshot.session_id || meta.session_id || null;
+  let resolvedModel =
+    stream_parser.normalizeModelName(meta.model ?? null) ??
+    stream_parser.normalizeModelName(meta.resolved_model ?? null);
   if (!resolvedModel) {
     resolvedModel = stream_parser.extractModel(stdoutPath, meta.executor ?? null);
+  }
+  if (!resolvedModel && String(meta.executor ?? "").trim().toLowerCase() === "agy") {
+    resolvedModel = stream_parser.extractAgyTranscriptModel(resolvedSessionId, {
+      antigravityDirs: host.appDataDir ? [host.appDataDir] : undefined,
+      env: host.environment(),
+    });
+  }
+  if (resolvedModel && !meta.resolved_model && !host.readOnly && meta.job_id) {
+    try {
+      const latest = host.loadMeta(String(meta.job_id));
+      if (!latest.resolved_model) {
+        latest.resolved_model = resolvedModel;
+        host._save_meta(latest);
+      }
+    } catch {
+      // Best-effort persistence so later reads skip re-scanning.
+    }
   }
   const provider = modelProvider(resolvedModel);
   const orb = _orb_state(

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GeminIron UI 独立调试工作台</title>
+  <title>Brawn UI 独立调试工作台</title>
   <style>
     :root {
       color-scheme: dark;
@@ -78,7 +78,7 @@
 <body>
   <header class="wb-bar">
     <div class="wb-brand">
-      <span>GeminIron UI 调试台</span>
+      <span>Brawn UI 调试台</span>
       <span class="wb-badge">0 Token · 免会话</span>
     </div>
     <label class="wb-ctrl">数据集
@@ -145,7 +145,7 @@
 
   <main class="wb-stage">
     <div class="wb-frame-wrap" id="frame-wrap">
-      <iframe id="panel-frame" title="GeminIron UI Preview"></iframe>
+      <iframe id="panel-frame" title="Brawn UI Preview"></iframe>
     </div>
   </main>
 
@@ -230,7 +230,7 @@
           id,
           result: {
             protocolVersion: "2026-01-26",
-            hostInfo: { name: "GeminIron Workbench", version: "0.2.0" },
+            hostInfo: { name: "Brawn Workbench", version: "0.2.0" },
             hostCapabilities: { openLinks: {}, serverTools: {}, logging: {}, message: { text: {} } },
             hostContext: {
               theme: themeEl.value,
@@ -266,8 +266,8 @@
 
     function clearUiLocalCache() {
       try {
-        window.localStorage.removeItem("geminiron:cm:v1");
-        window.localStorage.removeItem("geminiron:cockpit:v1");
+        window.localStorage.removeItem("brawn:cm:v1");
+        window.localStorage.removeItem("brawn:cockpit:v1");
       } catch {}
     }
 

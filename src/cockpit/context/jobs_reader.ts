@@ -2,6 +2,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import * as stream_parser from "../../telemetry/stream_parser";
 import { Dict } from "./types";
 import {
   epoch,
@@ -91,10 +92,24 @@ export class JobTelemetryMonitor {
       const created = epoch(meta.created_at);
       const started = epoch(meta.started_at);
       const startEpoch = started !== null ? started : created;
+      const stdoutPath = text(meta.stdout_path) || path.join(jobDir, "stdout.log");
+      const resolvedModel =
+        text(meta.resolved_model) ||
+        text(meta.model) ||
+        text(meta.requested_model) ||
+        stream_parser.extractModel(stdoutPath, executor) ||
+        (executor === "agy"
+          ? stream_parser.extractAgyTranscriptModel(text(meta.session_id) || null, {
+              antigravityDirs: this.state.antigravityDir
+                ? [this.state.antigravityDir]
+                : undefined,
+            })
+          : null) ||
+        "";
       jobs.push({
         job_id: text(meta.job_id) || jobName,
         executor,
-        model: text(meta.resolved_model) || text(meta.model) || text(meta.requested_model),
+        model: resolvedModel,
         project_root: text(meta.project_root) || null,
         project_name: text(meta.project_name),
         origin_conversation_id: text(meta.origin_conversation_id) || null,

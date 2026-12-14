@@ -13,22 +13,48 @@ import { probeEnvironmentCapabilitiesAsync } from "../jobs/capabilities";
 import { ALL_PROJECTS_ROOT } from "../jobs/types";
 import { isTerminalFailureStatus } from "../jobs/resolution";
 import { normalizeConversationId } from "../shared/conversation_id";
-import { resetUnifiedSettings } from "../shared/settings";
+import {
+  EXECUTOR_NAMES,
+  resetUnifiedSettings,
+  type ExecutorName,
+} from "../shared/settings";
 import { readPanelPillState } from "../shared/panel_pill";
 import {
+  dismissLegacyGeminironNotice,
+  markOnboardingCompleted,
+} from "../shared/onboarding";
+import {
+  pauseAllActiveOrchestrationSessions,
   readSessionOrchestrationState,
   setSessionOrchestrationMode,
 } from "../shared/session_orchestration";
-import { PLUGIN_ROOT } from "../shared/constants";
+import { PLUGIN_ROOT, SERVER_VERSION } from "../shared/constants";
+import {
+  checkForUpdate,
+  dismissUpdateVersion,
+  getUpdateSnapshot,
+  performSelfUpgrade,
+  prepareMarketplaceMigration,
+  readUpdateCache,
+  type FetchLike,
+} from "../shared/updater";
 import { dismissAttention } from "../wake/attention";
 import {
   confirmPendingCompletions,
   holdPendingCompletions,
   listPendingCompletions,
+  patchPendingCompletions,
   pendingCompletionSummary,
 } from "../wake/pending_completions";
+import { statusText } from "../jobs/status";
 import { reportPendingCompletions } from "../wake/notifier";
 import type { HostAdapter, HostHookEvent } from "../adapters/types";
+import {
+  NativeOpenError,
+  openTaskNative,
+  type NativeLauncher,
+  type NativeOpenMode,
+} from "./native_open";
 import { syncConversationTitles } from "./sidebar_titles";
 import {
   cookieMutationViolation,
@@ -58,6 +84,17 @@ export interface CockpitStateBuilder {
   (options: Dict): Dict;
 }
 
+export interface DaemonUpdaterHooks {
+  fetchImpl?: FetchLike;
+  pluginRoot?: string;
+  currentVersion?: string;
+  platform?: NodeJS.Platform;
+  homeDir?: string | null;
+  configPath?: string | null;
+  now?: () => number;
+  releaseApiUrl?: string;
+}
+
 export interface DaemonServerDeps {
   manager: JobManager;
   monitor: ContextMonitor;
@@ -77,6 +114,20 @@ export interface DaemonServerDeps {
   proxyTimeoutMs?: number;
   /** Open the standalone cockpit at most once per daemon session/conversation. */
   openPanelOnce?: (conversationId: string) => void;
+  /** Test seam for `POST /api/tasks/:id/open-native`. */
+  nativeOpenLauncher?: NativeLauncher;
+  /** Test/embedding seam for update-check, self-upgrade, and Marketplace migration. */
+  updater?: DaemonUpdaterHooks;
+}
+
+function daemonOrigin(req: IncomingMessage): string {
+  const socketPort = Number(req.socket?.localPort);
+  if (Number.isInteger(socketPort) && socketPort > 0) {
+    return `http://127.0.0.1:${socketPort}`;
+  }
+  const host = String(req.headers.host ?? "");
+  const match = host.match(/:(\d+)$/);
+  return match ? `http://127.0.0.1:${match[1]}` : "";
 }
 
 interface RouteContext {
@@ -385,7 +436,7 @@ function requireAuthorized(ctx: RouteContext): void {
     sidecarToken: ctx.deps.sidecarToken,
   };
   if (!isAuthorizedRequest(ctx.req, ctx.url, auth)) {
-    ctx.res.setHeader("WWW-Authenticate", 'Bearer realm="geminiron"');
+    ctx.res.setHeader("WWW-Authenticate", 'Bearer realm="brawn"');
     throw new HttpError(401, "unauthorized");
   }
   const violation = cookieMutationViolation(ctx.req, auth);
@@ -473,7 +524,7 @@ function serveStaticUi(ctx: RouteContext, pathname: string): boolean {
       sendText(
         ctx.res,
         503,
-        "GeminIron UI bundle is not built yet. Run `npm run build:ui` and restart the Daemon.\n",
+        "Brawn UI bundle is not built yet. Run `npm run build:ui` and restart the Daemon.\n",
         "text/plain; charset=utf-8",
       );
       return true;
@@ -493,7 +544,7 @@ function serveStaticUi(ctx: RouteContext, pathname: string): boolean {
 function preloadFile(deps: DaemonServerDeps): string {
   const configured =
     deps.preloadPath ??
-    process.env.GEMINIRON_PRELOAD_PATH ??
+    process.env.BRAWN_PRELOAD_PATH ??
     process.env.ANTIGRAVITY_PRELOAD_PATH;
   if (configured) return configured;
   return path.join(
@@ -525,7 +576,7 @@ function servePreload(ctx: RouteContext): void {
   }
   ctx.res.statusCode = 200;
   const shim =
-    'window.__GEMINIRON_DAEMON__ = { mode: "standalone" };\n';
+    'window.__BRAWN_DAEMON__ = { mode: "standalone" };\n';
   ctx.res.end(ctx.req.method === "HEAD" ? undefined : shim);
 }
 
@@ -713,7 +764,50 @@ async function handleTasks(ctx: RouteContext, task: { jobId: string; action: str
     return;
   }
 
+  if (task.action === "open-native") {
+    const rawMode = asString(body.mode);
+    if (rawMode && rawMode !== "open" && rawMode !== "command") {
+      throw new HttpError(400, 'mode must be "open" or "command"');
+    }
+    const mode: NativeOpenMode = rawMode === "command" ? "command" : "open";
+    const latestMeta = reconciledMeta(manager, meta);
+    try {
+      const result = await openTaskNative(latestMeta, {
+        mode,
+        env: manager.environment?.() ?? process.env,
+        launcher: deps.nativeOpenLauncher,
+      });
+      sendJson(res, 200, result);
+    } catch (error) {
+      if (error instanceof NativeOpenError) {
+        throw new HttpError(error.status, error.message);
+      }
+      throw error;
+    }
+    return;
+  }
+
   throw new HttpError(404, "not found");
+}
+
+async function usableExecutorsForManager(
+  manager: JobManager,
+  settings = manager.getSettings(),
+): Promise<ExecutorName[]> {
+  const disabled = new Set<string>(settings.disabled_executors ?? []);
+  const capabilities =
+    typeof manager.capabilities === "function"
+      ? manager.capabilities()
+      : await probeEnvironmentCapabilitiesAsync({
+          env: manager.environment?.() ?? process.env,
+          stateDir: manager.stateDir,
+          pluginRoot: manager.pluginRoot,
+          defaultExecutor: manager.getDefaultExecutor?.() ?? "dsh",
+        });
+  const capRecord = capabilities as unknown as Record<string, unknown>;
+  return EXECUTOR_NAMES.filter(
+    (name) => capRecord[name] === true && !disabled.has(name),
+  );
 }
 
 async function handleSettings(ctx: RouteContext): Promise<void> {
@@ -731,10 +825,15 @@ async function handleSettings(ctx: RouteContext): Promise<void> {
     pluginRoot: deps.manager.pluginRoot,
   };
   const reset = body.reset === true || body.action === "reset";
+  let touchesSidebarTitle = reset;
+  let touchesDisabledExecutors = reset;
   if (reset) {
     resetUnifiedSettings(deps.manager.stateDir, options);
   } else {
     const patch = inputRecord(body.settings ?? body.patch ?? body);
+    touchesSidebarTitle =
+      "sidebar_title_status" in patch || "sidebar_title_style" in patch;
+    touchesDisabledExecutors = "disabled_executors" in patch;
     try {
       deps.manager.updateSettings(patch);
     } catch (error) {
@@ -747,7 +846,38 @@ async function handleSettings(ctx: RouteContext): Promise<void> {
     }
   }
   const settings = deps.manager.getSettings();
+  if (touchesDisabledExecutors) {
+    try {
+      const usable = await usableExecutorsForManager(deps.manager, settings);
+      if (usable.length === 0) {
+        const pausedIds = pauseAllActiveOrchestrationSessions(
+          deps.manager.stateDir,
+          options.env,
+        );
+        for (const cid of pausedIds) {
+          publish(
+            deps,
+            "settings",
+            {
+              conversation_id: cid,
+              orchestration_enabled: false,
+              orchestration_explicit: false,
+            },
+            cid,
+          );
+        }
+      }
+    } catch {
+      // Best-effort safety pause; settings save already succeeded.
+    }
+  }
   publish(deps, "settings", settings);
+  if (touchesSidebarTitle) {
+    void syncConversationTitles(deps.manager, deps.adapter, {
+      gapMs: 0,
+      flush: true,
+    }).catch(() => undefined);
+  }
   sendJson(res, 200, { ok: true, settings });
 }
 
@@ -770,6 +900,115 @@ async function handleActions(ctx: RouteContext, pathname: string): Promise<void>
       executors: capabilities.executors,
       capabilities,
     });
+    return;
+  }
+
+  if (pathname === "/api/actions/onboarding-dismiss") {
+    const rawKind = asString(body.kind) || "onboarding";
+    if (rawKind !== "onboarding" && rawKind !== "legacy_geminiron") {
+      throw new HttpError(400, 'kind must be "onboarding" or "legacy_geminiron"');
+    }
+    const onboarding =
+      rawKind === "legacy_geminiron"
+        ? dismissLegacyGeminironNotice(manager.stateDir)
+        : markOnboardingCompleted(manager.stateDir);
+    publish(deps, "settings", {
+      onboarding_dismissed: rawKind,
+      onboarding,
+    });
+    sendJson(res, 200, { ok: true, kind: rawKind, onboarding });
+    return;
+  }
+
+  if (pathname === "/api/actions/check-update") {
+    const env = manager.environment?.() ?? process.env;
+    const hooks = deps.updater ?? {};
+    const update = await checkForUpdate({
+      stateDir: manager.stateDir,
+      pluginRoot: hooks.pluginRoot ?? manager.pluginRoot,
+      currentVersion: hooks.currentVersion ?? deps.version ?? SERVER_VERSION,
+      platform: hooks.platform,
+      homeDir: hooks.homeDir ?? env.HOME ?? env.USERPROFILE ?? undefined,
+      configPath: hooks.configPath,
+      now: hooks.now,
+      fetchImpl: hooks.fetchImpl,
+      releaseApiUrl: hooks.releaseApiUrl,
+      env,
+      force: body.force !== false,
+    });
+    publish(deps, "settings", { update });
+    sendJson(res, 200, { ok: true, update });
+    return;
+  }
+
+  if (pathname === "/api/actions/self-upgrade") {
+    const env = manager.environment?.() ?? process.env;
+    const hooks = deps.updater ?? {};
+    const result = await performSelfUpgrade({
+      stateDir: manager.stateDir,
+      pluginRoot: hooks.pluginRoot ?? manager.pluginRoot,
+      currentVersion: hooks.currentVersion ?? deps.version ?? SERVER_VERSION,
+      platform: hooks.platform,
+      homeDir: hooks.homeDir ?? env.HOME ?? env.USERPROFILE ?? undefined,
+      configPath: hooks.configPath,
+      now: hooks.now,
+      fetchImpl: hooks.fetchImpl,
+      releaseApiUrl: hooks.releaseApiUrl,
+      env,
+    });
+    if (!result.ok) {
+      sendJson(res, 400, result);
+      return;
+    }
+    publish(deps, "settings", {
+      upgraded_version: result.version,
+      requires_reload: result.requires_reload,
+    });
+    sendJson(res, 200, result);
+    return;
+  }
+
+  if (pathname === "/api/actions/dismiss-update") {
+    const env = manager.environment?.() ?? process.env;
+    const hooks = deps.updater ?? {};
+    const requestedVersion =
+      asString(body.version) || readUpdateCache(manager.stateDir).latest_version || "";
+    if (!requestedVersion) {
+      throw new HttpError(400, "version is required");
+    }
+    dismissUpdateVersion(manager.stateDir, requestedVersion);
+    const update = getUpdateSnapshot({
+      stateDir: manager.stateDir,
+      pluginRoot: hooks.pluginRoot ?? manager.pluginRoot,
+      currentVersion: hooks.currentVersion ?? deps.version ?? SERVER_VERSION,
+      platform: hooks.platform,
+      homeDir: hooks.homeDir ?? env.HOME ?? env.USERPROFILE ?? undefined,
+      configPath: hooks.configPath,
+      env,
+    });
+    publish(deps, "settings", { update });
+    sendJson(res, 200, { ok: true, update });
+    return;
+  }
+
+  if (pathname === "/api/actions/prepare-marketplace-migration") {
+    const env = manager.environment?.() ?? process.env;
+    const hooks = deps.updater ?? {};
+    const cache = readUpdateCache(manager.stateDir);
+    const result = prepareMarketplaceMigration({
+      stateDir: manager.stateDir,
+      pluginRoot: hooks.pluginRoot ?? manager.pluginRoot,
+      marketplaceId: asString(body.marketplace_id) || cache.marketplace_id || undefined,
+      homeDir: hooks.homeDir ?? env.HOME ?? env.USERPROFILE ?? undefined,
+      configPath: hooks.configPath,
+      env,
+    });
+    if (!result.ok) {
+      sendJson(res, 400, result);
+      return;
+    }
+    publish(deps, "settings", { marketplace_migration_prepared: true });
+    sendJson(res, 200, result);
     return;
   }
 
@@ -798,6 +1037,18 @@ async function handleActions(ctx: RouteContext, pathname: string): Promise<void>
     if (typeof rawEnabled !== "boolean" && rawEnabled !== null) {
       throw new HttpError(400, "enabled must be a boolean or null");
     }
+    if (rawEnabled === true) {
+      const usable = await usableExecutorsForManager(manager);
+      if (usable.length === 0) {
+        sendJson(res, 400, {
+          ok: false,
+          error: "no_enabled_agents",
+          message:
+            "No enabled local agents are available. Enable at least one local agent in Settings first.",
+        });
+        return;
+      }
+    }
     const saved = setSessionOrchestrationMode(
       conversationId,
       manager.stateDir,
@@ -806,11 +1057,82 @@ async function handleActions(ctx: RouteContext, pathname: string): Promise<void>
     if (!saved) {
       throw new HttpError(503, "failed to persist session orchestration mode");
     }
+    if (rawEnabled === true) {
+      try {
+        markOnboardingCompleted(manager.stateDir);
+      } catch {
+        // Best-effort onboarding completion stamp.
+      }
+    }
     const state = readSessionOrchestrationState(
       conversationId,
       manager.stateDir,
       manager.environment(),
     );
+    let activeJobsCount: number | null = null;
+    let activeSameCwdCount: number | null = null;
+    if (rawEnabled === false) {
+      // Soft drain: keep running work alive, but stop auto-returning deferred
+      // completions into a session the user just put on standby.
+      for (const item of listPendingCompletions(manager.stateDir, conversationId)) {
+        patchPendingCompletions(
+          manager.stateDir,
+          { conversationId, ids: [item.id] },
+          {
+            hold_manual: true,
+            hold_reason: item.hold_reason ?? "orchestration_paused",
+            auto_return_at: null,
+            auto_return_retry_after: null,
+          },
+        );
+      }
+      const activeStatuses = new Set([
+        "running",
+        "starting",
+        "queued",
+        "dispatched",
+      ]);
+      activeJobsCount = 0;
+      activeSameCwdCount = 0;
+      for (const meta of manager.loadAllMetas()) {
+        if (asString(meta.origin_conversation_id) !== conversationId) continue;
+        if (!activeStatuses.has(statusText(meta.status))) continue;
+        activeJobsCount += 1;
+        const worktree =
+          meta.worktree !== null &&
+          typeof meta.worktree === "object" &&
+          !Array.isArray(meta.worktree)
+            ? (meta.worktree as Dict)
+            : null;
+        const hasWorktree = worktree !== null && Object.keys(worktree).length > 0;
+        const root = asString(meta.project_root);
+        const effectiveCwd = asString(meta.effective_cwd) || root;
+        if (
+          !hasWorktree ||
+          (root !== "" &&
+            effectiveCwd !== "" &&
+            path.resolve(effectiveCwd) === path.resolve(root))
+        ) {
+          activeSameCwdCount += 1;
+        }
+      }
+    } else if (rawEnabled === true) {
+      // Re-enabling resumes only the soft-drain holds; manual user holds and
+      // topic switches stay untouched.
+      for (const item of listPendingCompletions(manager.stateDir, conversationId)) {
+        if (item.hold_reason !== "orchestration_paused") continue;
+        patchPendingCompletions(
+          manager.stateDir,
+          { conversationId, ids: [item.id] },
+          {
+            hold_manual: false,
+            hold_reason: null,
+            auto_return_at: null,
+            auto_return_retry_after: null,
+          },
+        );
+      }
+    }
     publish(
       deps,
       "settings",
@@ -826,6 +1148,12 @@ async function handleActions(ctx: RouteContext, pathname: string): Promise<void>
       conversation_id: conversationId,
       orchestration_enabled: state.active,
       orchestration_explicit: state.explicit,
+      ...(activeJobsCount !== null
+        ? {
+            active_jobs_count: activeJobsCount,
+            active_same_cwd_count: activeSameCwdCount ?? 0,
+          }
+        : {}),
     });
     return;
   }
@@ -1029,7 +1357,7 @@ function proxyToHandoff(
       host: `127.0.0.1:${handoff.port}`,
       authorization: `Bearer ${handoff.token}`,
     };
-    delete headers["x-geminiron-token"];
+    delete headers["x-brawn-token"];
     const upstream = http.request(
       {
         host: "127.0.0.1",
@@ -1180,7 +1508,12 @@ export async function handleDaemonRequest(
       throw new HttpError(401, "unauthorized");
     }
     res.setHeader("Set-Cookie", sessionCookie(presented));
-    sendJson(res, 200, { ok: true, mode: deps.mode, host_adapter: deps.adapter.name });
+    sendJson(res, 200, {
+      ok: true,
+      mode: deps.mode,
+      host_adapter: deps.adapter.name,
+      daemon_origin: daemonOrigin(req),
+    });
     return;
   }
 
@@ -1224,7 +1557,10 @@ export async function handleDaemonRequest(
     if (!unbound && brainConversation) {
       try {
         const brain = await deps.adapter.getBrainState(brainConversation);
-        options.rpcBrainActive = brain ? brain.brain_active : null;
+        // Only an authoritative Language Server RPC verdict may override
+        // fresher disk signals (`brain_state.json` / `transcript.jsonl`).
+        options.rpcBrainActive =
+          brain && brain.source === "ls_rpc" ? brain.brain_active : null;
       } catch {
         options.rpcBrainActive = null;
       }
@@ -1454,7 +1790,26 @@ export async function handleDaemonRequest(
         ),
       projectRoot: asString(url.searchParams.get("project_root")) || null,
     });
-    sendJson(res, 200, snapshot.stats);
+    const rawSnapshot = snapshot as unknown as Dict;
+    const rawStats = isRecord(snapshot.stats) ? snapshot.stats : {};
+    const rawSteps = Array.isArray(rawSnapshot.steps) ? rawSnapshot.steps : [];
+    sendJson(res, 200, {
+      ...rawStats,
+      ok: true,
+      surface: "trajectory",
+      generated_at: snapshot.generated_at,
+      conversation_id: snapshot.conversation_id ?? null,
+      title: snapshot.title ?? "",
+      project_name: snapshot.project_name ?? "",
+      project_root: snapshot.project_root ?? null,
+      model: snapshot.model ?? "",
+      total_steps: snapshot.total_steps ?? 0,
+      returned_steps: snapshot.returned_steps ?? 0,
+      truncated: Boolean(snapshot.truncated),
+      stats: snapshot.stats,
+      steps: rawSteps,
+      executors: snapshot.executors ?? [],
+    });
     return;
   }
 

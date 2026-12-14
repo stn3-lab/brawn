@@ -225,6 +225,7 @@ function attemptView(node: CockpitNode, attempts: Map<string, number>): { node: 
       diffStat: attempt.diffStat,
       summary: attempt.summary,
       finishedAt: attempt.finishedAt,
+      sessionId: attempt.sessionId ?? node.sessionId,
       failure_code: attempt.failure_code,
       failure_duration_sec: attempt.failure_duration_sec,
       failure_touched_files: attempt.failure_touched_files,
@@ -268,19 +269,77 @@ function filesToggleMarkup(node: CockpitNode, open: boolean): string {
     </button>`;
 }
 
+const COPY_ICON_SVG = `<svg class="gi-graph-copy-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.5"/><path d="M10.5 5.5V3.5A1.5 1.5 0 0 0 9 2H3.5A1.5 1.5 0 0 0 2 3.5V9a1.5 1.5 0 0 0 1.5 1.5h2"/></svg>`;
+
+function nativeExecutorLabel(vendor: string, subtitle?: string): string {
+  switch (vendor.trim().toLowerCase()) {
+    case "dsh":
+      return "DSH";
+    case "claude":
+      return "Claude";
+    case "codex":
+      return "Codex";
+    case "agy":
+      return "AGY";
+    default:
+      return subtitle?.trim() || vendor || "CLI";
+  }
+}
+
+function accordionActionsMarkup(
+  node: CockpitNode,
+  armedCancelJobId: string | null,
+  busyActions: ReadonlySet<string>,
+): string {
+  if (node.id === "brain" || !node.jobId) return "";
+  const actions: string[] = [];
+  const running = isActiveNode(node);
+
+  if (running) {
+    const isArmed = armedCancelJobId === node.jobId;
+    const isBusy = busyActions.has(`cancel:${node.jobId}`);
+    const label = isBusy
+      ? t("side.detail.processing")
+      : isArmed
+        ? t("graph.cancelConfirm")
+        : t("graph.cancelTask");
+    actions.push(
+      `<button class="gi-btn is-danger gi-graph-cancel-btn${isArmed ? " is-armed" : ""}" type="button" data-graph-cancel="${escapeHtml(node.jobId)}"${isBusy ? " disabled" : ""}>${escapeHtml(label)}</button>`,
+    );
+  } else if ((node.sessionId ?? "").trim()) {
+    const execLabel = nativeExecutorLabel(node.vendor, node.subtitle);
+    const openLabel = t("graph.openInExecutor", { executor: execLabel });
+    const copyLabel = t("native.copyCommand");
+    const isBusy = busyActions.has(`native:${node.jobId}`);
+    actions.push(
+      `<span class="gi-graph-split-btn" data-graph-native-group>` +
+        `<button class="gi-btn gi-graph-native-open" type="button" data-graph-open-native="${escapeHtml(node.jobId)}" title="${escapeHtml(openLabel)}"${isBusy ? " disabled" : ""}>${escapeHtml(openLabel)}</button>` +
+        `<button class="gi-btn gi-graph-native-copy" type="button" data-graph-copy-command="${escapeHtml(node.jobId)}" title="${escapeHtml(copyLabel)}" aria-label="${escapeHtml(copyLabel)}"${isBusy ? " disabled" : ""}>${COPY_ICON_SVG}</button>` +
+        `</span>`,
+    );
+  }
+
+  if (node.attention.active) {
+    const isBusy = busyActions.has(`dismiss:${node.jobId}`);
+    actions.push(
+      `<button class="gi-btn quiet gi-graph-dismiss-btn" type="button" data-graph-dismiss="${escapeHtml(node.jobId)}"${isBusy ? " disabled" : ""}>${escapeHtml(t("graph.dismissAlert"))}</button>`,
+    );
+  } else if (node.attention.resolved) {
+    actions.push(`<span class="gi-graph-resolved">${escapeHtml(statusLabel(node))}</span>`);
+  }
+
+  return actions.length > 0 ? `<div class="gi-graph-actions">${actions.join("")}</div>` : "";
+}
+
 function accordionMarkup(
   node: CockpitNode,
   selectedAttempt: number,
   open: boolean,
   filesOpen: boolean,
+  armedCancelJobId: string | null = null,
+  busyActions: ReadonlySet<string> = new Set(),
 ): string {
   const add = diffTotals(node.files);
-  const attentionAction =
-    node.attention.active && node.jobId
-      ? `<button class="gi-btn is-danger" type="button" data-graph-dismiss="${escapeHtml(node.jobId)}">${escapeHtml(t("popover.dismiss"))}</button>`
-      : node.attention.resolved
-        ? `<span class="gi-graph-resolved">${escapeHtml(statusLabel(node))}</span>`
-        : "";
   const failureMarkup = node.attention.resolved
     ? resolutionNoteMarkup(node)
     : failureBannerMarkup(node, "graph");
@@ -291,7 +350,7 @@ function accordionMarkup(
     <div class="gi-graph-section-title">${escapeHtml(t("graph.files"))} <span class="mono">+${add.add} -${add.del}</span></div>
     ${filesToggleMarkup(node, filesOpen)}
     ${filesOpen ? filesMarkup(node) : ""}
-    <div class="gi-graph-actions">${attentionAction}</div>
+    ${accordionActionsMarkup(node, armedCancelJobId, busyActions)}
   </div>`;
 }
 
@@ -443,6 +502,10 @@ export class GitGraphView {
   private readonly open = new Set<string>();
   private readonly filesOpen = new Set<string>();
   private readonly attempts = new Map<string, number>();
+  private readonly busyActions = new Set<string>();
+  private armedCancelJobId: string | null = null;
+  private armedCancelNodeId: string | null = null;
+  private armedCancelTimer: ReturnType<typeof setTimeout> | undefined;
   private state: CockpitState | null = null;
   private lang = "zh";
   private assignment: GraphLaneAssignment | null = null;
@@ -454,6 +517,10 @@ export class GitGraphView {
   };
   private readonly onRootKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== "Escape") return;
+    if (this.armedCancelJobId) {
+      this.disarmCancel();
+      return;
+    }
     for (const row of this.rowsHost.querySelectorAll<HTMLElement>("[data-graph-row].is-open")) {
       if (row.dataset.graphRow) {
         this.open.delete(row.dataset.graphRow);
@@ -487,6 +554,7 @@ export class GitGraphView {
 
   dispose(): void {
     this.disposed = true;
+    this.clearCancelTimer();
     if (this.frame !== 0) {
       window.cancelAnimationFrame(this.frame);
       this.frame = 0;
@@ -502,6 +570,25 @@ export class GitGraphView {
     this.open.clear();
     this.filesOpen.clear();
     this.attempts.clear();
+    this.busyActions.clear();
+    this.clearCancelTimer();
+    this.armedCancelJobId = null;
+    this.armedCancelNodeId = null;
+  }
+
+  private clearCancelTimer(): void {
+    if (this.armedCancelTimer !== undefined) {
+      clearTimeout(this.armedCancelTimer);
+      this.armedCancelTimer = undefined;
+    }
+  }
+
+  private disarmCancel(rerender = true): void {
+    const prevNode = this.armedCancelNodeId;
+    this.clearCancelTimer();
+    this.armedCancelJobId = null;
+    this.armedCancelNodeId = null;
+    if (rerender && prevNode) this.rerenderRow(prevNode);
   }
 
   update(state: CockpitState): void {
@@ -568,12 +655,22 @@ export class GitGraphView {
     ]
       .filter(Boolean)
       .join(" ");
+    const execLabel = isBrain
+      ? node.subtitle || modelDisplayName(shown.provider)
+      : node.subtitle || nativeExecutorLabel(shown.vendor, node.subtitle) || modelDisplayName(shown.provider);
+    const resolvedModel = !isBrain ? (shown.model || "").trim() : "";
+    const engineTitle = resolvedModel
+      ? `${execLabel} · ${resolvedModel}`
+      : modelDisplayName(shown.provider) || execLabel;
+    const engineContent = resolvedModel
+      ? `<span class="gi-graph-engine-exec">${escapeHtml(execLabel)}</span><span class="gi-graph-engine-sep" aria-hidden="true"> · </span><span class="gi-graph-engine-model mono" data-graph-model>${escapeHtml(resolvedModel)}</span>`
+      : escapeHtml(execLabel);
     return `<div class="${rowClasses}" data-graph-row="${escapeHtml(node.id)}" data-graph-lane="${lane}" style="--graph-lane:${lane}">
-      <button class="gi-graph-row-head" type="button" data-graph-toggle="${escapeHtml(node.id)}" aria-expanded="${isOpen}">
+      <button class="gi-graph-row-head" type="button" data-graph-row-head data-graph-toggle="${escapeHtml(node.id)}" aria-expanded="${isOpen}">
         <span class="gi-graph-title" title="${escapeHtml(node.title)}">${escapeHtml(isBrain ? t("graph.trunk") : node.title)}</span>
         <span class="gi-graph-chevron" aria-hidden="true">${isOpen ? "▴" : "▾"}</span>
         <span class="gi-graph-meta">
-          <span class="gi-graph-engine" data-provider="${escapeHtml(node.provider)}" title="${escapeHtml(modelDisplayName(node.provider))}">${escapeHtml(node.subtitle || modelDisplayName(node.provider))}</span>
+          <span class="gi-graph-engine" data-provider="${escapeHtml(shown.provider)}" title="${escapeHtml(engineTitle)}">${engineContent}</span>
           <span class="${statusClasses}">${escapeHtml(status)}</span>
           <span class="gi-graph-elapsed mono">${formatDuration(shown.elapsedSec)}</span>
           ${timestampLabel ? `<span class="gi-graph-time mono" title="${escapeHtml(timestampTitle)}">${escapeHtml(timestampLabel)}</span>` : ""}
@@ -581,7 +678,7 @@ export class GitGraphView {
           ${node.attemptCount > 1 ? `<span class="gi-graph-retry mono" title="${escapeHtml(t("graph.runsTitle", { n: node.attemptCount }))}">${escapeHtml(t("graph.runs", { n: node.attemptCount }))}</span>` : ""}
         </span>
       </button>
-      ${accordionMarkup(shown, view.index, isOpen, this.filesOpen.has(node.id))}
+      ${accordionMarkup(shown, view.index, isOpen, this.filesOpen.has(node.id), this.armedCancelJobId, this.busyActions)}
     </div>`;
   }
 
@@ -703,7 +800,7 @@ export class GitGraphView {
 
   private async onClick(event: Event): Promise<void> {
     const target = event.target;
-    if (!(target instanceof HTMLElement)) return;
+    if (!(target instanceof Element)) return;
     const toggle = target.closest<HTMLElement>("[data-graph-toggle]");
     if (toggle?.dataset.graphToggle) {
       event.preventDefault();
@@ -762,14 +859,101 @@ export class GitGraphView {
       this.revealTask(reveal.dataset.graphReveal);
       return;
     }
+    const cancel = target.closest<HTMLElement>("[data-graph-cancel]");
+    if (cancel?.dataset.graphCancel) {
+      event.preventDefault();
+      const jobId = cancel.dataset.graphCancel;
+      const rowId = cancel.closest<HTMLElement>("[data-graph-row]")?.dataset.graphRow ?? null;
+      const busyKey = `cancel:${jobId}`;
+      if (this.busyActions.has(busyKey)) return;
+      if (this.armedCancelJobId !== jobId) {
+        this.disarmCancel(this.armedCancelNodeId !== rowId);
+        this.armedCancelJobId = jobId;
+        this.armedCancelNodeId = rowId;
+        this.armedCancelTimer = setTimeout(() => {
+          if (this.armedCancelJobId === jobId) this.disarmCancel();
+        }, 4500);
+        if (rowId) this.rerenderRow(rowId);
+        return;
+      }
+      this.disarmCancel(false);
+      if (!this.adapter?.cancelJob) {
+        if (rowId) this.rerenderRow(rowId);
+        return;
+      }
+      this.busyActions.add(busyKey);
+      if (rowId) this.rerenderRow(rowId);
+      try {
+        await this.adapter.cancelJob(jobId);
+      } catch (error) {
+        this.onNotify?.(
+          t("main.actionFailed", {
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      } finally {
+        this.busyActions.delete(busyKey);
+        if (rowId) this.rerenderRow(rowId);
+      }
+      return;
+    }
+    if (this.armedCancelJobId) {
+      this.disarmCancel();
+    }
+    const openNative = target.closest<HTMLElement>("[data-graph-open-native]");
+    if (openNative?.dataset.graphOpenNative && this.adapter?.openTaskNative) {
+      event.preventDefault();
+      const jobId = openNative.dataset.graphOpenNative;
+      const rowId = openNative.closest<HTMLElement>("[data-graph-row]")?.dataset.graphRow ?? null;
+      const busyKey = `native:${jobId}`;
+      if (this.busyActions.has(busyKey)) return;
+      this.busyActions.add(busyKey);
+      if (rowId) this.rerenderRow(rowId);
+      try {
+        await this.adapter.openTaskNative(jobId, "open");
+      } catch {
+        this.onNotify?.(t("toast.nativeOpenFailed"));
+      } finally {
+        this.busyActions.delete(busyKey);
+        if (rowId) this.rerenderRow(rowId);
+      }
+      return;
+    }
+    const copyCmd = target.closest<HTMLElement>("[data-graph-copy-command]");
+    if (copyCmd?.dataset.graphCopyCommand && this.adapter?.openTaskNative) {
+      event.preventDefault();
+      const jobId = copyCmd.dataset.graphCopyCommand;
+      const rowId = copyCmd.closest<HTMLElement>("[data-graph-row]")?.dataset.graphRow ?? null;
+      const busyKey = `native:${jobId}`;
+      if (this.busyActions.has(busyKey)) return;
+      this.busyActions.add(busyKey);
+      if (rowId) this.rerenderRow(rowId);
+      try {
+        await this.adapter.openTaskNative(jobId, "command");
+      } catch {
+        this.onNotify?.(t("toast.nativeOpenFailed"));
+      } finally {
+        this.busyActions.delete(busyKey);
+        if (rowId) this.rerenderRow(rowId);
+      }
+      return;
+    }
     const dismiss = target.closest<HTMLElement>("[data-graph-dismiss]");
     if (dismiss?.dataset.graphDismiss && this.adapter?.dismissAttention) {
+      const jobId = dismiss.dataset.graphDismiss;
+      const rowId = dismiss.closest<HTMLElement>("[data-graph-row]")?.dataset.graphRow ?? null;
+      const busyKey = `dismiss:${jobId}`;
+      if (this.busyActions.has(busyKey)) return;
+      this.busyActions.add(busyKey);
       dismiss.setAttribute("disabled", "");
       try {
-        await this.adapter.dismissAttention(dismiss.dataset.graphDismiss);
+        await this.adapter.dismissAttention(jobId);
         this.onNotify?.(t("popover.attentionResolved"));
       } catch {
         dismiss.removeAttribute("disabled");
+      } finally {
+        this.busyActions.delete(busyKey);
+        if (rowId) this.rerenderRow(rowId);
       }
     }
   }

@@ -21,7 +21,7 @@ function jsonl(...events: Dict[]): string {
   return events.map((event) => JSON.stringify(event)).join("\n");
 }
 
-function tmpDir(prefix = "geminiron-tel-"): string {
+function tmpDir(prefix = "brawn-tel-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

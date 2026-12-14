@@ -408,6 +408,7 @@ export function getDashboardState(
     claude_count: allJobs.filter((job) => job.executor === "claude").length,
     codex_count: allJobs.filter((job) => job.executor === "codex").length,
     dsh_count: allJobs.filter((job) => job.executor === "dsh").length,
+    agy_count: allJobs.filter((job) => job.executor === "agy").length,
     active_worktrees: allJobs.filter((job) => job.worktree_status === "isolated").length,
   };
 

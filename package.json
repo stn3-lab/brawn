@@ -1,9 +1,9 @@
 {
-  "name": "com.stn3.geminiron",
+  "name": "com.stn3.brawn",
   "version": "0.2.0-beta",
   "private": true,
   "type": "module",
-  "description": "GeminIron (com.stn3.geminiron) Antigravity MCP server and Node runtime.",
+  "description": "Brawn (com.stn3.brawn) Antigravity MCP server and Node runtime.",
   "engines": {
     "node": "^20.19.0 || >=22.12.0"
   },

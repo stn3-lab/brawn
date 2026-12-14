@@ -68,7 +68,7 @@ test("accepts bearer, daemon header, query, cookie, and sidecar tokens", () => {
     true,
   );
   assert.equal(
-    isAuthorizedRequest(request({ "x-geminiron-token": "daemon-token" }), url, AUTH),
+    isAuthorizedRequest(request({ "x-brawn-token": "daemon-token" }), url, AUTH),
     true,
   );
   assert.equal(
@@ -81,7 +81,7 @@ test("accepts bearer, daemon header, query, cookie, and sidecar tokens", () => {
   );
   assert.equal(
     isAuthorizedRequest(
-      request({ cookie: "other=1; geminiron_session=daemon-token" }),
+      request({ cookie: "other=1; brawn_session=daemon-token" }),
       url,
       AUTH,
     ),
@@ -101,7 +101,7 @@ test("accepts bearer, daemon header, query, cookie, and sidecar tokens", () => {
   );
   assert.equal(
     isAuthorizedRequest(
-      request({ "x-geminiron-token": "sidecar-token" }),
+      request({ "x-brawn-token": "sidecar-token" }),
       url,
       AUTH,
     ),
@@ -121,7 +121,7 @@ test("rejects missing, malformed, and prefix-sharing tokens", () => {
     false,
   );
   assert.equal(
-    isAuthorizedRequest(request({ cookie: "geminiron_session=wrong" }), url, AUTH),
+    isAuthorizedRequest(request({ cookie: "brawn_session=wrong" }), url, AUTH),
     false,
   );
   assert.equal(constantTimeTokenEqual("short", "a-much-longer-token"), false);
@@ -132,10 +132,10 @@ test("rejects missing, malformed, and prefix-sharing tokens", () => {
 test("parses cookies and presents the expected token precedence", () => {
   const req = request({
     authorization: "Bearer header-token",
-    "x-geminiron-token": "second",
-    cookie: "geminiron_session=cookie-token",
+    "x-brawn-token": "second",
+    cookie: "brawn_session=cookie-token",
   });
-  assert.deepEqual(parseCookies(req), { geminiron_session: "cookie-token" });
+  assert.deepEqual(parseCookies(req), { brawn_session: "cookie-token" });
   assert.equal(presentedDaemonToken(req, new URL("http://127.0.0.1/")), "header-token");
   const sidecar = request({ "x-sidecar-token": "side-token" });
   assert.equal(
@@ -160,14 +160,14 @@ test("browser token bootstrap sets an HttpOnly cookie and preserves other params
   assert.equal(captured.statusCode, 302);
   assert.equal(
     captured.headers["set-cookie"],
-    "geminiron_session=daemon-token; HttpOnly; SameSite=Strict; Path=/",
+    "brawn_session=daemon-token; HttpOnly; SameSite=Strict; Path=/",
   );
   assert.equal(
     captured.headers.location,
     "/?conversationId=c-1&project_root=%2Ftmp%2Fp&batch_id=b-1",
   );
   assert.equal(tokenStrippedLocation(new URL("http://x/?token=t")), "/");
-  assert.equal(sessionCookie("t"), "geminiron_session=t; HttpOnly; SameSite=Strict; Path=/");
+  assert.equal(sessionCookie("t"), "brawn_session=t; HttpOnly; SameSite=Strict; Path=/");
 });
 
 test("browser bootstrap ignores invalid tokens and non-bootstrap routes", () => {
@@ -222,12 +222,12 @@ test("sidecar bootstrap never redirects and keeps the token in the URL", () => {
   assert.equal(captured.ended, false, "the static route must serve the document");
   assert.equal(
     captured.headers["set-cookie"],
-    "geminiron_session=sidecar-token; HttpOnly; SameSite=Strict; Path=/",
+    "brawn_session=sidecar-token; HttpOnly; SameSite=Strict; Path=/",
   );
   assert.equal(captured.headers.location, undefined);
   assert.equal(
     isAuthorizedRequest(
-      request({ cookie: "geminiron_session=sidecar-token" }),
+      request({ cookie: "brawn_session=sidecar-token" }),
       new URL("http://127.0.0.1/api/events"),
       AUTH,
     ),
@@ -263,7 +263,7 @@ function cookieRequest(
 }
 
 test("cookie mutations require JSON, same-origin, and same-origin fetch metadata", () => {
-  const cookie = "geminiron_session=daemon-token";
+  const cookie = "brawn_session=daemon-token";
   const allowed = {
     cookie,
     "content-type": "application/json; charset=utf-8",

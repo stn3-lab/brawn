@@ -18,8 +18,8 @@ import type {
 function missingDshMessage(): string {
   return (
     "Cannot start DeepSeek Harness jobs because the `dsh` CLI was not found on PATH. " +
-    "Install it (install DeepSeek Harness, or set GEMINIRON_DSH_BIN / DSH_BIN), then restart Antigravity. " +
-    "GeminIron's Context & Usage monitor and dashboard still work standalone without external CLIs."
+    "Install it (install DeepSeek Harness, or set BRAWN_DSH_BIN / DSH_BIN), then restart Antigravity. " +
+    "Brawn's Context & Usage monitor and dashboard still work standalone without external CLIs."
   );
 }
 
@@ -83,7 +83,7 @@ export const dshAdapter: ExecutorAdapter = {
   name: "dsh",
   label: "DeepSeek Harness",
   cli: "dsh",
-  installHint: "install DeepSeek Harness, or set GEMINIRON_DSH_BIN / DSH_BIN",
+  installHint: "install DeepSeek Harness, or set BRAWN_DSH_BIN / DSH_BIN",
 
   buildCommand(options: ExecutorCommandOptions): [string[], string | null] {
     return buildCommand(options, null);

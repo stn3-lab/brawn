@@ -1,5 +1,5 @@
 /**
- * GeminIron entry point — thin facade.
+ * Brawn entry point — thin facade.
  *
  * The implementation lives in `./app/`, organized by responsibility:
  *

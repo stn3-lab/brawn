@@ -21,7 +21,7 @@ import {
 } from "./lifecycle";
 import type { DaemonMetadata } from "./types";
 
-function tmp(prefix = "geminiron-daemon-"): string {
+function tmp(prefix = "brawn-daemon-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

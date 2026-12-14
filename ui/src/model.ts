@@ -119,6 +119,7 @@ export interface ExecutorCapabilities {
   dsh: boolean;
   claude: boolean;
   codex: boolean;
+  agy?: boolean;
   agentapi: boolean;
 }
 

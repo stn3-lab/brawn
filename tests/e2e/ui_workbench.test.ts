@@ -181,7 +181,7 @@ test("ui workbench fixtures normalize cleanly across scenarios and windows", asy
 });
 
 test("resume_task preserves parent origin_conversation_id so auto-wakeup works", async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-resume-origin-"));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-resume-origin-"));
   try {
     const stateDir = path.join(tmp, "state");
     const projectDir = path.join(tmp, "proj");

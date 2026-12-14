@@ -47,12 +47,12 @@ export function computeBuildInfo({
   version = readPluginVersion(rootDir),
   gitSha = readGitSha(rootDir),
 } = {}) {
-  const builtAt = nonEmptyString(env.GEMINIRON_BUILT_AT) || now.toISOString();
+  const builtAt = nonEmptyString(env.BRAWN_BUILT_AT) || now.toISOString();
   const builtAtMs = Date.parse(builtAt);
   const epochSeconds = Math.floor(
     (Number.isFinite(builtAtMs) ? builtAtMs : now.getTime()) / 1000,
   );
-  const buildId = nonEmptyString(env.GEMINIRON_BUILD_ID) || `${version}+${gitSha}.${epochSeconds}`;
+  const buildId = nonEmptyString(env.BRAWN_BUILD_ID) || `${version}+${gitSha}.${epochSeconds}`;
   return {
     version,
     git_sha: gitSha,
@@ -114,7 +114,7 @@ export function canReuseBuildInfo(
   // expires: same version + same commit means the paired build identity is
   // still valid.
   if (!Number.isFinite(handoffMtimeMs)) return false;
-  const override = nonEmptyString(env.GEMINIRON_BUILD_ID);
+  const override = nonEmptyString(env.BRAWN_BUILD_ID);
   if (override && override !== info.build_id) return false;
   return Boolean(info.build_id);
 }

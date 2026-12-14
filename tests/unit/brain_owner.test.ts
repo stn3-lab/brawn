@@ -12,7 +12,7 @@ import {
   recordBrainRunning,
 } from "../../src/cockpit/brain_state";
 
-function tmp(prefix = "geminiron-brain-"): string {
+function tmp(prefix = "brawn-brain-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

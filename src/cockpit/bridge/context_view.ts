@@ -192,6 +192,7 @@ export function sessionScorecardFor(
     dsh: { tasks: 0, tokens: 0, token_share: 0 },
     claude: { tasks: 0, tokens: 0, token_share: 0 },
     codex: { tasks: 0, tokens: 0, token_share: 0 },
+    agy: { tasks: 0, tokens: 0, token_share: 0 },
   };
 
   for (const job of jobs) {
@@ -215,7 +216,7 @@ export function sessionScorecardFor(
     wallMs += Math.max(0, Math.round(asNumber(job.elapsed_sec) * 1000));
 
     const executor = statusText(job.executor);
-    if (executor === "dsh" || executor === "claude" || executor === "codex") {
+    if (executor === "dsh" || executor === "claude" || executor === "codex" || executor === "agy") {
       byExecutor[executor].tasks += 1;
       byExecutor[executor].tokens += tokens;
     }
@@ -271,6 +272,7 @@ export function sessionScorecardFor(
       dsh: { ...byExecutor.dsh },
       claude: { ...byExecutor.claude },
       codex: { ...byExecutor.codex },
+      agy: { ...byExecutor.agy },
     },
     brain_context_tokens: brainTokens,
     brain_context_limit: brainLimit,

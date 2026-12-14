@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Build deterministic, cross-platform GeminIron release archives.
+// Build deterministic, cross-platform Brawn release archives.
 //
 // The packager runs the verification gate, stages the runtime whitelist into a
 // temporary directory, writes a .tar.gz and a .zip with pure Node.js (no tar,
@@ -37,7 +37,6 @@ const RUNTIME_FILES = [
   "README.md",
   "README.zh-CN.md",
   "CHANGELOG.md",
-  "DEVELOPMENT.md",
   "LICENSE",
 ];
 const RUNTIME_DIRS = ["assets", "rules", "skills", "sidecars", "dist"];
@@ -488,8 +487,8 @@ async function main() {
     }
   }
 
-  const stagingDir = mkdtempSync(path.join(os.tmpdir(), "geminiron-release-"));
-  const archiveBase = `geminiron-v${version}`;
+  const stagingDir = mkdtempSync(path.join(os.tmpdir(), "brawn-release-"));
+  const archiveBase = `brawn-v${version}`;
   const tarPath = path.join(RELEASE_DIR, `${archiveBase}.tar.gz`);
   const zipPath = path.join(RELEASE_DIR, `${archiveBase}.zip`);
   try {
@@ -519,9 +518,33 @@ async function main() {
       .join("\n");
     writeFileSync(path.join(RELEASE_DIR, "SHA256SUMS.txt"), `${checksums}\n`, "utf8");
 
+    const rawUrgency = String(process.env.BRAWN_UPDATE_URGENCY ?? "normal").trim().toLowerCase();
+    const updateManifest = {
+      schema_version: 1,
+      version,
+      tag: expectedTag,
+      urgency: rawUrgency === "critical" ? "critical" : "normal",
+      min_version: String(process.env.BRAWN_UPDATE_MIN_VERSION ?? "").trim() || null,
+      summary: String(process.env.BRAWN_UPDATE_SUMMARY ?? "").trim() || null,
+      published_at: new Date(mtime * 1000).toISOString(),
+      release_url: `https://github.com/stn3-lab/brawn/releases/tag/${expectedTag}`,
+      marketplace_id: String(process.env.BRAWN_MARKETPLACE_ID ?? "").trim() || null,
+      marketplace_url: String(process.env.BRAWN_MARKETPLACE_URL ?? "").trim() || null,
+      assets: {
+        tar_gz: path.basename(tarPath),
+        zip: path.basename(zipPath),
+        sha256sums: "SHA256SUMS.txt",
+      },
+    };
+    writeFileSync(
+      path.join(RELEASE_DIR, "update-manifest.json"),
+      `${JSON.stringify(updateManifest, null, 2)}\n`,
+      "utf8",
+    );
+
     const size = (file) => `${(statSync(file).size / 1024).toFixed(1)} KiB`;
     console.log(
-      `[package-release] Verified ${stagedFiles.size} runtime files; wrote ${path.basename(tarPath)} (${size(tarPath)}), ${path.basename(zipPath)} (${size(zipPath)}), and SHA256SUMS.txt.`,
+      `[package-release] Verified ${stagedFiles.size} runtime files; wrote ${path.basename(tarPath)} (${size(tarPath)}), ${path.basename(zipPath)} (${size(zipPath)}), SHA256SUMS.txt, and update-manifest.json.`,
     );
   } finally {
     rmSync(stagingDir, { recursive: true, force: true });

@@ -51,7 +51,7 @@ export class CockpitHarness {
         return ok({
           protocolVersion: params.protocolVersion || "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "geminiron", version: "0.2.0-beta" },
+          serverInfo: { name: "brawn", version: "0.2.0-beta" },
         });
       }
       if (method === "ping") return ok({});

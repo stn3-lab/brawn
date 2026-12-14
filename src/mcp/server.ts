@@ -21,7 +21,7 @@ export { DaemonClient } from "./daemon_client";
 export { TOOL_DEFINITIONS, TOOL_NAMES } from "./tools";
 
 /** Build the MCP server without attaching a transport. */
-export function createGeminIronServer(
+export function createBrawnServer(
   client: DaemonClient,
   options: RegisterToolsOptions = {},
 ): McpServer {
@@ -33,7 +33,7 @@ export function createGeminIronServer(
 /** Start the stdio bridge used by MCP hosts. */
 export async function main(): Promise<void> {
   const client = new DaemonClient({ dataDir: resolveStateDir() });
-  const server = createGeminIronServer(client);
+  const server = createBrawnServer(client);
   await server.connect(new StdioServerTransport());
 }
 
@@ -47,7 +47,7 @@ function isEntrypoint(): boolean {
 if (isEntrypoint()) {
   main().catch((error: unknown) => {
     const detail = error instanceof Error ? error.stack ?? error.message : String(error);
-    process.stderr.write(`[geminiron] MCP bridge failed: ${detail}\n`);
+    process.stderr.write(`[brawn] MCP bridge failed: ${detail}\n`);
     process.exitCode = 1;
   });
 }

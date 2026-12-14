@@ -15,6 +15,11 @@ import type { JobManager } from "../jobs/jobs";
 import { startDaemon } from "./index";
 import { createDaemonServer, type DaemonServer } from "./server";
 import type { DaemonEventType } from "./types";
+import {
+  addPendingCompletion,
+  readPendingCompletions,
+} from "../wake/pending_completions";
+import { readOnboardingState } from "../shared/onboarding";
 
 type Dict = Record<string, unknown>;
 
@@ -35,7 +40,7 @@ interface Fixture {
   base: string;
 }
 
-function tmp(prefix = "geminiron-daemon-srv-"): string {
+function tmp(prefix = "brawn-daemon-srv-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -209,7 +214,7 @@ async function buildFixture(): Promise<Fixture> {
   const dir = tmp();
   const uiDir = path.join(dir, "ui");
   fs.mkdirSync(path.join(uiDir, "assets"), { recursive: true });
-  fs.writeFileSync(path.join(uiDir, "side-panel.html"), "<!doctype html><title>GeminIron</title>");
+  fs.writeFileSync(path.join(uiDir, "side-panel.html"), "<!doctype html><title>Brawn</title>");
   fs.writeFileSync(path.join(uiDir, "assets", "app.js"), "console.log('ui');");
 
   const tasks: Dict[] = [
@@ -235,7 +240,15 @@ async function buildFixture(): Promise<Fixture> {
   const settings: Dict = {
     delegation_granularity: "balanced",
     default_executor: "dsh",
+    disabled_executors: [],
     language: "auto",
+  };
+  const capabilities: Dict = {
+    dsh: true,
+    claude: true,
+    codex: true,
+    agy: true,
+    agentapi: true,
   };
   const adapterCalls: Dict[] = [];
   const hookEvents: HostHookEvent[] = [];
@@ -251,6 +264,7 @@ async function buildFixture(): Promise<Fixture> {
     appDataDir: dir,
     now: () => 1_700_000_000,
     environment: () => ({}),
+    capabilities: () => ({ ...capabilities }),
     getDefaultExecutor: () => "dsh",
     loadAllMetas: () => tasks.map((task) => ({ ...task })),
     loadMeta: (jobId: string) => tasks.find((task) => task.job_id === jobId) ?? {},
@@ -309,7 +323,15 @@ async function buildFixture(): Promise<Fixture> {
   const monitor = {
     trajectorySnapshot: (options: Dict) => ({
       surface: "trajectory",
+      generated_at: "2026-01-01T00:00:00.000Z",
       conversation_id: options.conversationId ?? null,
+      title: "Demo conversation",
+      project_name: "project-a",
+      project_root: "/tmp/project-a",
+      model: "gemini-3",
+      total_steps: 5,
+      returned_steps: 5,
+      truncated: false,
       turns: [],
       stats: { turns: 2, steps: 5, llm_ms: 10, tool_ms: 20 },
       executors: [],
@@ -427,7 +449,7 @@ test("protected routes reject missing and invalid tokens", async () => {
 test("accepts bearer, daemon header, query token, and sidecar token", async () => {
   for (const headers of [
     auth(),
-    { "X-GeminIron-Token": "daemon-secret" },
+    { "X-Brawn-Token": "daemon-secret" },
     { "X-Sidecar-Token": "sidecar-secret" },
   ]) {
     const response = await fetch(`${fixture.base}/api/tasks`, { headers });
@@ -443,7 +465,7 @@ test("accepts bearer, daemon header, query token, and sidecar token", async () =
 
 test("WebSocket upgrades enforce token/cookie auth and CSWSH origins", async () => {
   const endpoint = wsUrl(fixture.base, "/api/events");
-  const cookie = "geminiron_session=daemon-secret";
+  const cookie = "brawn_session=daemon-secret";
 
   assert.equal(await upgradeStatus(endpoint), 401);
   assert.equal(
@@ -567,16 +589,16 @@ test("browser token bootstrap sets a cookie that authenticates later requests", 
   assert.equal(response.status, 302);
   assert.equal(response.headers.get("location"), "/?conversationId=c-1&batch_id=b-1");
   const cookie = response.headers.get("set-cookie") ?? "";
-  assert.match(cookie, /geminiron_session=daemon-secret; HttpOnly; SameSite=Strict; Path=\//);
+  assert.match(cookie, /brawn_session=daemon-secret; HttpOnly; SameSite=Strict; Path=\//);
 
   const authenticated = await fetch(`${fixture.base}/api/tasks`, {
-    headers: { Cookie: "geminiron_session=daemon-secret" },
+    headers: { Cookie: "brawn_session=daemon-secret" },
   });
   assert.equal(authenticated.status, 200);
 });
 
 test("cookie-authenticated mutations reject cross-site and non-JSON requests", async () => {
-  const cookie = "geminiron_session=daemon-secret";
+  const cookie = "brawn_session=daemon-secret";
   const origin = fixture.base;
   const url = `${fixture.base}/api/settings`;
   const body = JSON.stringify({ settings: { language: "zh" } });
@@ -654,17 +676,20 @@ test("POST /api/auth/session exchanges a header token for a session cookie", asy
   assert.equal(response.status, 200);
   assert.match(
     response.headers.get("set-cookie") ?? "",
-    /geminiron_session=daemon-secret; HttpOnly; SameSite=Strict; Path=\//,
+    /brawn_session=daemon-secret; HttpOnly; SameSite=Strict; Path=\//,
   );
   const body = await json(response);
   assert.equal(body.ok, true);
   assert.equal(body.mode, "standalone");
+  // Standalone tabs adopt this origin for the WebSocket so a sidecar sandbox
+  // blocking relative WS URLs can still reach the daemon.
+  assert.equal(body.daemon_origin, fixture.base);
 });
 
 test("serves the UI, static assets, standalone preload shim, and blocks traversal", async () => {
   const page = await fetch(`${fixture.base}/`);
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /GeminIron/);
+  assert.match(await page.text(), /Brawn/);
 
   const asset = await fetch(`${fixture.base}/assets/app.js`);
   assert.equal(asset.status, 200);
@@ -673,7 +698,7 @@ test("serves the UI, static assets, standalone preload shim, and blocks traversa
 
   const preload = await fetch(`${fixture.base}/preload.js`);
   assert.equal(preload.status, 200);
-  assert.match(await preload.text(), /__GEMINIRON_DAEMON__/);
+  assert.match(await preload.text(), /__BRAWN_DAEMON__/);
   assert.match(await (await fetch(`${fixture.base}/preload.js`)).text(), /standalone/);
 
   const traversal = await fetch(`${fixture.base}/assets/%2e%2e%2fsecret.txt`);
@@ -995,8 +1020,21 @@ test("cockpit, trajectory, step/executor detail, and stats payloads stay intact"
   const stats = await json(
     await fetch(`${fixture.base}/api/stats?conversation_id=c-1`, { headers: auth() }),
   );
+  assert.equal(stats.ok, true);
+  assert.equal(stats.surface, "trajectory");
+  assert.equal(stats.conversation_id, "c-1");
+  assert.equal(stats.title, "Demo conversation");
+  assert.equal(stats.project_name, "project-a");
   assert.equal(stats.turns, 2);
-  assert.equal(stats.steps, 5);
+  assert.deepEqual(stats.steps, []);
+  assert.ok(Array.isArray(stats.executors), "/api/stats must expose executor aggregates");
+  assert.deepEqual(stats.executors, []);
+  assert.deepEqual(stats.stats, {
+    turns: 2,
+    steps: 5,
+    llm_ms: 10,
+    tool_ms: 20,
+  });
 });
 
 test("settings read, write, and publish a settings event", async () => {
@@ -1209,13 +1247,13 @@ test("sidecar mode serves /?token=... as 200 with a cookie and never redirects",
     assert.equal(page.headers.get("location"), null);
     assert.match(
       page.headers.get("set-cookie") ?? "",
-      /geminiron_session=sidecar-ui-secret; HttpOnly; SameSite=Strict; Path=\//,
+      /brawn_session=sidecar-ui-secret; HttpOnly; SameSite=Strict; Path=\//,
     );
-    assert.match(await page.text(), /GeminIron/);
+    assert.match(await page.text(), /Brawn/);
 
     // The cookie attached to the 200 document authenticates the live stream.
     const state = await fetch(`${bound.url}/api/state/cockpit`, {
-      headers: { Cookie: `geminiron_session=${sidecarToken}` },
+      headers: { Cookie: `brawn_session=${sidecarToken}` },
     });
     assert.equal(state.status, 200);
     assert.equal(((await json(state)) as Dict).ok, true);
@@ -1234,7 +1272,7 @@ test("sidecar mode serves /?token=... as 200 with a cookie and never redirects",
     assert.equal(session.status, 200);
     assert.match(
       session.headers.get("set-cookie") ?? "",
-      /geminiron_session=sidecar-ui-secret/,
+      /brawn_session=sidecar-ui-secret/,
     );
   } finally {
     await sidecar.stop();
@@ -1294,7 +1332,7 @@ test("handoff mode proxies protected API calls with the existing daemon token", 
 });
 
 test("deferred sidecar daemon proxies HTTP and WebSocket events to the live standalone daemon", async () => {
-  const dir = tmp("geminiron-handoff-integration-");
+  const dir = tmp("brawn-handoff-integration-");
   let first: Awaited<ReturnType<typeof startDaemon>> | null = null;
   let second: Awaited<ReturnType<typeof startDaemon>> | null = null;
   try {
@@ -1475,7 +1513,7 @@ test("an aborted handoff upgrade handshake neither crashes nor leaks the daemon"
 });
 
 test("stopping a handoff daemon disconnects live proxied WebSocket clients", async () => {
-  const dir = tmp("geminiron-handoff-stop-");
+  const dir = tmp("brawn-handoff-stop-");
   let first: Awaited<ReturnType<typeof startDaemon>> | null = null;
   let second: Awaited<ReturnType<typeof startDaemon>> | null = null;
   try {
@@ -1732,6 +1770,298 @@ test("POST /api/actions/session-mode validates and toggles per-session orchestra
   const pauseBody = await json(pauseRes);
   assert.equal(pauseBody.orchestration_enabled, false);
   assert.equal(pauseBody.orchestration_explicit, false);
+});
+
+test("session-mode pause reports active job counts and re-enable un-holds only paused items", async () => {
+  const cid = "22222222-3333-4444-8555-666666666666";
+  const baselineTasks = fixture.tasks.length;
+  const seed = (id: string, holdReason: "orchestration_paused" | "user_held") => {
+    addPendingCompletion(fixture.dir, {
+      id,
+      job_id: id,
+      conversation_id: cid,
+      batch_id: "batch-mode",
+      task_title: id,
+      status: "completed",
+      summary: "done",
+      message: `[Brawn] ${id} done`,
+      created_at: 1_700_000_000,
+      wake_deferred_at: 1_700_000_010,
+      wake_deferred_reason:
+        holdReason === "orchestration_paused" ? "orchestration_paused" : "user_moved_on",
+      confirmed_at: null,
+      confirmed_by: null,
+      hold_manual: true,
+      hold_reason: holdReason,
+      auto_return_at: null,
+    });
+  };
+  seed("pending-paused", "orchestration_paused");
+  seed("pending-user", "user_held");
+  fixture.tasks.push({
+    job_id: "session-running",
+    status: "running",
+    origin_conversation_id: cid,
+    project_root: "/tmp/session-project",
+    created_at: 1_700_000_000,
+  });
+  fixture.tasks.push({
+    job_id: "session-worktree",
+    status: "running",
+    origin_conversation_id: cid,
+    project_root: "/tmp/session-project",
+    effective_cwd: "/tmp/session-project/.worktrees/session-worktree",
+    worktree: { branch: "brawn/session-worktree" },
+    created_at: 1_700_000_000,
+  });
+
+  const pauseRes = await fetch(`${fixture.base}/api/actions/session-mode`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ conversation_id: cid, enabled: false }),
+  });
+  assert.equal(pauseRes.status, 200);
+  const pauseBody = await json(pauseRes);
+  assert.equal(pauseBody.active_jobs_count, 2);
+  assert.equal(pauseBody.active_same_cwd_count, 1);
+
+  const afterPause = readPendingCompletions(fixture.dir).filter(
+    (item) => item.conversation_id === cid,
+  );
+  assert.equal(afterPause.find((item) => item.id === "pending-user")?.hold_reason, "user_held");
+
+  const enableRes = await fetch(`${fixture.base}/api/actions/session-mode`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ conversation_id: cid, enabled: true }),
+  });
+  assert.equal(enableRes.status, 200);
+  const afterEnable = readPendingCompletions(fixture.dir).filter(
+    (item) => item.conversation_id === cid,
+  );
+  const paused = afterEnable.find((item) => item.id === "pending-paused");
+  const userHeld = afterEnable.find((item) => item.id === "pending-user");
+  assert.equal(paused?.hold_manual, false);
+  assert.equal(paused?.hold_reason, null);
+  assert.equal(userHeld?.hold_manual, true);
+  assert.equal(userHeld?.hold_reason, "user_held");
+  fixture.tasks.length = baselineTasks;
+});
+
+test("POST /api/actions/session-mode rejects activation with 400 no_enabled_agents and POST /api/settings pauses active sessions", async () => {
+  const cid = "33333333-4444-4555-8666-777777777777";
+  const prevDisabled = fixture.settings.disabled_executors;
+  try {
+    // Enable session while agents are enabled.
+    const enableOk = await fetch(`${fixture.base}/api/actions/session-mode`, {
+      method: "POST",
+      headers: auth({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ conversation_id: cid, enabled: true }),
+    });
+    assert.equal(enableOk.status, 200);
+    assert.equal((await json(enableOk)).orchestration_enabled, true);
+
+    // Disabling all available executors via POST /api/settings pauses active sessions.
+    const disableAll = await fetch(`${fixture.base}/api/settings`, {
+      method: "POST",
+      headers: auth({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        settings: { disabled_executors: ["dsh", "claude", "codex", "agy"] },
+      }),
+    });
+    assert.equal(disableAll.status, 200);
+
+    // Attempting to re-enable session-mode with 0 usable agents returns 400 no_enabled_agents.
+    const blocked = await fetch(`${fixture.base}/api/actions/session-mode`, {
+      method: "POST",
+      headers: auth({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ conversation_id: cid, enabled: true }),
+    });
+    assert.equal(blocked.status, 400);
+    const blockedBody = await json(blocked);
+    assert.equal(blockedBody.ok, false);
+    assert.equal(blockedBody.error, "no_enabled_agents");
+    assert.equal(typeof blockedBody.message, "string");
+  } finally {
+    fixture.settings.disabled_executors = prevDisabled ?? [];
+  }
+});
+
+test("cockpit only forwards ls_rpc brain verdict to rpcBrainActive, ignoring stale hook entries", async () => {
+  const seenOptions: Dict[] = [];
+  const server = createDaemonServer({
+    manager: fixture.manager,
+    monitor: fixture.monitor,
+    adapter: {
+      ...fixture.adapter,
+      getBrainState: async (conversationId) => ({
+        conversation_id: conversationId,
+        brain_active: false,
+        source: conversationId === "conv-rpc" ? "ls_rpc" : "hook",
+        reason: conversationId === "conv-rpc" ? "RUN_STATE_IDLE" : "brain_idle",
+        updated_at: new Date().toISOString(),
+      }),
+    },
+    mode: "standalone",
+    token: "rpc-gate-token",
+    cockpitStateBuilder: (options) => {
+      seenOptions.push({ ...options });
+      return { priority_state: "calm", brain: { state: "working" } };
+    },
+  });
+  const bound = await server.start(0);
+  try {
+    await fetch(`${bound.url}/api/state/cockpit?conversation_id=conv-hook`, {
+      headers: { Authorization: "Bearer rpc-gate-token" },
+    });
+    await fetch(`${bound.url}/api/state/cockpit?conversation_id=conv-rpc`, {
+      headers: { Authorization: "Bearer rpc-gate-token" },
+    });
+    assert.equal(seenOptions[0]?.rpcBrainActive, null);
+    assert.equal(seenOptions[1]?.rpcBrainActive, false);
+  } finally {
+    await server.stop();
+  }
+});
+
+test("POST /api/tasks/:id/open-native enforces auth, status 409, session_id 400, and safe launch", async () => {
+  const launchCalls: Dict[] = [];
+  const server = createDaemonServer({
+    manager: fixture.manager,
+    monitor: fixture.monitor,
+    adapter: fixture.adapter,
+    mode: "standalone",
+    token: "open-native-token",
+    nativeOpenLauncher: (req) => {
+      launchCalls.push({ ...req });
+      return true;
+    },
+  });
+  const bound = await server.start(0);
+  const baselineTasks = fixture.tasks.length;
+  fixture.tasks.push(
+    {
+      job_id: "job-open-active",
+      status: "running",
+      executor: "claude",
+      session_id: "claude-sess-active",
+      project_root: "/tmp/project-a",
+    },
+    {
+      job_id: "job-no-session",
+      status: "completed",
+      executor: "claude",
+      session_id: "",
+      project_root: "/tmp/project-a",
+    },
+    {
+      job_id: "job-open-ok",
+      status: "completed",
+      executor: "claude",
+      session_id: "claude-sess-99",
+      project_root: "/tmp/project-a",
+    },
+  );
+  try {
+    const unauth = await fetch(`${bound.url}/api/tasks/job-open-ok/open-native`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ mode: "command" }),
+    });
+    assert.equal(unauth.status, 401);
+
+    const active = await fetch(`${bound.url}/api/tasks/job-open-active/open-native`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer open-native-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ mode: "command" }),
+    });
+    assert.equal(active.status, 409);
+
+    const noSession = await fetch(`${bound.url}/api/tasks/job-no-session/open-native`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer open-native-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ mode: "command" }),
+    });
+    assert.equal(noSession.status, 400);
+
+    const commandRes = await fetch(`${bound.url}/api/tasks/job-open-ok/open-native`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer open-native-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ mode: "command" }),
+    });
+    assert.equal(commandRes.status, 200);
+    const commandBody = await json(commandRes);
+    assert.equal(commandBody.ok, true);
+    assert.equal(commandBody.launched, false);
+    assert.equal(commandBody.mode, "command");
+    assert.equal(commandBody.executor, "claude");
+    assert.equal(commandBody.session_id, "claude-sess-99");
+    assert.match(String(commandBody.command), /--resume claude-sess-99$/);
+    assert.equal(launchCalls.length, 0);
+
+    const openRes = await fetch(`${bound.url}/api/tasks/job-open-ok/open-native`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer open-native-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ mode: "open" }),
+    });
+    assert.equal(openRes.status, 200);
+    const openBody = await json(openRes);
+    assert.equal(openBody.ok, true);
+    assert.equal(openBody.mode, "open");
+    if (process.platform === "darwin") {
+      assert.equal(openBody.launched, true);
+      assert.equal(launchCalls.length, 1);
+    }
+  } finally {
+    fixture.tasks.length = baselineTasks;
+    await server.stop();
+  }
+});
+
+test("POST /api/actions/onboarding-dismiss marks onboarding or legacy_geminiron dismissed and validates kind", async () => {
+  const onboardingFile = path.join(fixture.dir, "onboarding.json");
+  fs.rmSync(onboardingFile, { force: true });
+
+  const bad = await fetch(`${fixture.base}/api/actions/onboarding-dismiss`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ kind: "invalid" }),
+  });
+  assert.equal(bad.status, 400);
+
+  const dismissOnboarding = await fetch(`${fixture.base}/api/actions/onboarding-dismiss`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({}),
+  });
+  assert.equal(dismissOnboarding.status, 200);
+  const onboardingBody = await json(dismissOnboarding);
+  assert.equal(onboardingBody.ok, true);
+  assert.equal(onboardingBody.kind, "onboarding");
+  assert.ok(readOnboardingState(fixture.dir).completed_at !== null);
+
+  const dismissLegacy = await fetch(`${fixture.base}/api/actions/onboarding-dismiss`, {
+    method: "POST",
+    headers: auth({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ kind: "legacy_geminiron" }),
+  });
+  assert.equal(dismissLegacy.status, 200);
+  const legacyBody = await json(dismissLegacy);
+  assert.equal(legacyBody.ok, true);
+  assert.equal(legacyBody.kind, "legacy_geminiron");
+  assert.ok(readOnboardingState(fixture.dir).dismissed_legacy_geminiron_at !== null);
 });
 
 test("graceful shutdown refuses active jobs and closes when idle", async () => {

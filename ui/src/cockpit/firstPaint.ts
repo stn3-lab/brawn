@@ -1,7 +1,7 @@
 // First-paint policy for the side panel.
 //
 // The backend snapshot is the single source of truth for settings. The
-// `geminiron:cockpit:v1` localStorage snapshot is only a visual cache, so its
+// `brawn:cockpit:v1` localStorage snapshot is only a visual cache, so its
 // settings block must never win over a fresh poll or a stored language choice.
 // Keeping this logic in a tiny pure module makes the rule testable without
 // booting the whole panel.

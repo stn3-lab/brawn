@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to GeminIron are documented here. The format follows
+All notable changes to Brawn are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
@@ -8,7 +8,7 @@ All notable changes to GeminIron are documented here. The format follows
 
 ## [0.2.0-beta] - 2026-12-10
 
-First public beta of the cross-platform GeminIron plugin.
+First public beta of the cross-platform Brawn plugin.
 
 ### Added
 
@@ -38,9 +38,9 @@ First public beta of the cross-platform GeminIron plugin.
 
 ### Fixed
 
-- Publishing now refuses to clean a non-empty target directory that does not belong to GeminIron,
-  preventing accidental deletion when `GEMINIRON_PLUGIN_DIR` points at an unrelated folder.
+- Publishing now refuses to clean a non-empty target directory that does not belong to Brawn,
+  preventing accidental deletion when `BRAWN_PLUGIN_DIR` points at an unrelated folder.
 - Node 20 test runs skip `node:sqlite`-dependent cases instead of crashing during module import.
 
-[Unreleased]: https://github.com/stn3-lab/geminiron/compare/v0.2.0-beta...HEAD
-[0.2.0-beta]: https://github.com/stn3-lab/geminiron/releases/tag/v0.2.0-beta
+[Unreleased]: https://github.com/stn3-lab/brawn/compare/v0.2.0-beta...HEAD
+[0.2.0-beta]: https://github.com/stn3-lab/brawn/releases/tag/v0.2.0-beta

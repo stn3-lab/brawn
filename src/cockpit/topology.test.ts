@@ -48,7 +48,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-phase2-"): string {
+function tmp(prefix = "brawn-phase2-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -210,6 +210,7 @@ test("cockpit nodes expose effective_cwd and context exposes project/settings fi
       "default_executor",
       "delegation_granularity",
       "developer_tools_enabled",
+      "disabled_executors",
       "dsh_explorer_reasoning_effort",
       "dsh_reasoning_effort",
       "env_overrides",
@@ -221,12 +222,14 @@ test("cockpit nodes expose effective_cwd and context exposes project/settings fi
       "retention_max_jobs",
       "session_activation_mode",
       "sidebar_title_status",
+      "sidebar_title_style",
       "strict_delegate",
       "ttl_warning_enabled",
       "ttl_warning_minutes",
+      "update_check_enabled",
     ]);
     assert.equal(state.settings.default_executor, "dsh");
-    assert.equal(state.executors.length, 3);
+    assert.equal(state.executors.length, 4);
     assert.ok(state.executors.some((item) => item.is_default));
   } finally {
     cleanup(fixture.base);
@@ -240,7 +243,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-v5-"): string {
+function tmp(prefix = "brawn-v5-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

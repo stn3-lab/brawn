@@ -380,7 +380,7 @@ interface LiveFixture {
 }
 
 function setup(): Fixture {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-contracts-"));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-contracts-"));
   cleanupDirs.push(base);
   const antigravity = path.join(base, "antigravity");
   const plugins = path.join(base, "plugins");
@@ -582,6 +582,7 @@ test("live buildCockpitState wire payload normalizes through the UI contract wit
     dsh: wire.capabilities.dsh,
     claude: wire.capabilities.claude,
     codex: wire.capabilities.codex,
+    agy: wire.capabilities.agy === true,
     agentapi: wire.capabilities.agentapi,
   });
   assert.equal(normalized.executors.length, wire.executors.length);

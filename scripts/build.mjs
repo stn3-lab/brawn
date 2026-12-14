@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Bundle the GeminIron production entrypoints into self-contained ESM files.
+// Bundle the Brawn production entrypoints into self-contained ESM files.
 
 import { build } from "esbuild";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
@@ -13,7 +13,7 @@ const rootDir = path.resolve(scriptsDir, "..");
 const buildInfo = computeBuildInfo({ rootDir });
 
 // The SDK's optional AJV provider is only used for JSON-Schema output
-// validation. GeminIron registers Zod input schemas and no output schema, so
+// validation. Brawn registers Zod input schemas and no output schema, so
 // bundle a tiny in-memory shim instead of pulling AJV's code generator into
 // every runtime artifact.
 const ajvShimPlugin = {
@@ -92,11 +92,11 @@ async function buildEntrypoints() {
       banner: {
         js:
           "#!/usr/bin/env node\n" +
-          'import { createRequire as __geminironCreateRequire } from "node:module";\n' +
-          "const require = __geminironCreateRequire(import.meta.url);",
+          'import { createRequire as __brawnCreateRequire } from "node:module";\n' +
+          "const require = __brawnCreateRequire(import.meta.url);",
       },
       define: {
-        __GEMINIRON_BUILD_INFO__: JSON.stringify(buildInfo),
+        __BRAWN_BUILD_INFO__: JSON.stringify(buildInfo),
       },
       logLevel: "warning",
       plugins: [ajvShimPlugin, wsOptionalNativeStub],

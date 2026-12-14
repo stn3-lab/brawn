@@ -5,7 +5,7 @@
  * ambient halo / running pulse, the model badge, and the timer/attempt labels
  * below it all count toward the node's bounding box. Keeping this calculation
  * DOM-free makes the safe-area guarantees unit-testable at both the narrow
- * side-panel width (~360-520px) and the wide GeminIron width (~680-1000px).
+ * side-panel width (~360-520px) and the wide Brawn width (~680-1000px).
  */
 
 export interface TopoNodeMetrics {
@@ -265,7 +265,11 @@ export const STAR_BRAIN_PRIMARY_GAP = 28;
 export const STAR_BRAIN_BADGE_EXTRA = 38;
 /** Air below the Brain's full badge footprint before a root tether starts. */
 export const STAR_TETHER_BRAIN_GAP = 4;
-/** Star Map naturally fills the side panel instead of collapsing to ~210px. */
+/** Compact height when only the Brain Orb is present (idle session). */
+export const STAR_IDLE_HEIGHT = 164;
+/** Minimum canvas height once active/alert orbs appear (without settled tray). */
+export const STAR_ACTIVE_MIN_HEIGHT = 280;
+/** Star Map naturally fills the side panel once settled gems appear. */
 export const STAR_MIN_HEIGHT = 380;
 const STAR_HALO = 7;
 const STAR_LABEL_WIDTH = 84;
@@ -851,13 +855,37 @@ export function computeStarMapLayout(input: {
   const overflowNodes: StarPlacedNode[] = [];
   const cluster: StarCluster | null = null;
 
-  // Bottom-anchor the settled zone: any extra breathing room from the minimum
-  // canvas height belongs BETWEEN the primary stage and the settled strip,
-  // never as dead whitespace under the last gem row.
-  const height = Math.max(
-    STAR_MIN_HEIGHT,
-    Math.ceil((hasSettled ? settledBottom : primaryBottom) + margin),
-  );
+  // Adaptive height: shrink cleanly around the centered Brain Orb when idle
+  // (only the brain node), expand smoothly to 280px+ when active orbs appear,
+  // and 380px+ with bottom-anchored settled gems.
+  const isIdleOnly = stageNodes.length === 0 && !hasSettled;
+  let height: number;
+  if (isIdleOnly) {
+    height = Math.max(STAR_IDLE_HEIGHT, Math.ceil(primaryBottom + margin));
+    const brainPlaced = placed.find((node) => node.tier === "brain");
+    if (brainPlaced) {
+      const extra = Math.max(0, height - (primaryBottom + margin));
+      const shift = extra / 2;
+      if (shift > 0) {
+        brainPlaced.y += shift;
+        brainPlaced.bounds = {
+          ...brainPlaced.bounds,
+          top: brainPlaced.bounds.top + shift,
+          bottom: brainPlaced.bounds.bottom + shift,
+        };
+        primaryBottom += shift;
+        settledHeaderY = primaryBottom;
+        settledTop = primaryBottom;
+        settledBottom = primaryBottom;
+      }
+    }
+  } else {
+    const minStageHeight = hasSettled ? STAR_MIN_HEIGHT : STAR_ACTIVE_MIN_HEIGHT;
+    height = Math.max(
+      minStageHeight,
+      Math.ceil((hasSettled ? settledBottom : primaryBottom) + margin),
+    );
+  }
   if (hasSettled) {
     const shift = Math.max(0, height - margin - settledBottom);
     if (shift > 0) {

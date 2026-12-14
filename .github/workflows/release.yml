@@ -61,9 +61,10 @@ jobs:
         with:
           name: release-archives
           path: |
-            release/geminiron-v*.tar.gz
-            release/geminiron-v*.zip
+            release/brawn-v*.tar.gz
+            release/brawn-v*.zip
             release/SHA256SUMS.txt
+            release/update-manifest.json
           if-no-files-found: error
 
   archive-smoke:
@@ -88,8 +89,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/archive-smoke"
-          tar -xzf release/geminiron-v*.tar.gz -C "$RUNNER_TEMP/archive-smoke"
-          unzip -t release/geminiron-v*.zip
+          tar -xzf release/brawn-v*.tar.gz -C "$RUNNER_TEMP/archive-smoke"
+          unzip -t release/brawn-v*.zip
           test -f "$RUNNER_TEMP/archive-smoke/plugin.json"
           test -f "$RUNNER_TEMP/archive-smoke/THIRD_PARTY_LICENSES.txt"
 
@@ -98,8 +99,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\archive-smoke" | Out-Null
-          Expand-Archive -Path (Get-ChildItem release\geminiron-v*.zip).FullName -DestinationPath "$env:RUNNER_TEMP\archive-smoke" -Force
-          tar -xzf (Get-ChildItem release\geminiron-v*.tar.gz).FullName -C "$env:RUNNER_TEMP\archive-smoke"
+          Expand-Archive -Path (Get-ChildItem release\brawn-v*.zip).FullName -DestinationPath "$env:RUNNER_TEMP\archive-smoke" -Force
+          tar -xzf (Get-ChildItem release\brawn-v*.tar.gz).FullName -C "$env:RUNNER_TEMP\archive-smoke"
           if (-not (Test-Path "$env:RUNNER_TEMP\archive-smoke\plugin.json")) { throw "plugin.json missing" }
           if (-not (Test-Path "$env:RUNNER_TEMP\archive-smoke\THIRD_PARTY_LICENSES.txt")) { throw "notices missing" }
 
@@ -127,8 +128,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            release/geminiron-v*.tar.gz
-            release/geminiron-v*.zip
+            release/brawn-v*.tar.gz
+            release/brawn-v*.zip
             release/SHA256SUMS.txt
+            release/update-manifest.json
           generate_release_notes: true
           prerelease: ${{ contains(github.ref_name, '-') }}

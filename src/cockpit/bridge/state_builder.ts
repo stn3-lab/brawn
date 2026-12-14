@@ -8,11 +8,19 @@ import {
 import type { JobManager } from "../../jobs/jobs";
 import { ALL_PROJECTS_ROOT } from "../../jobs/types";
 import { getBackendBuildInfo } from "../../shared/build_info";
+import { SERVER_VERSION } from "../../shared/constants";
 import { getCachedDoctor } from "../doctor";
 import { normalizeConversationId } from "../../shared/conversation_id";
+import {
+  detectLegacyGeminiron,
+  hasAnyHistoricalJobs,
+  isOnboardingNeeded,
+  readOnboardingState,
+} from "../../shared/onboarding";
 import { UNBOUND_CONVERSATION_SENTINEL } from "../../shared/panel_session";
 import { readSessionOrchestrationState } from "../../shared/session_orchestration";
 import { readUnifiedSettings } from "../../shared/settings";
+import { getUpdateSnapshot } from "../../shared/updater";
 import {
   listPendingCompletions,
   pendingCompletionSummary,
@@ -297,6 +305,7 @@ export function buildCockpitState(
     dsh: rawCapabilities.dsh === true,
     claude: rawCapabilities.claude === true,
     codex: rawCapabilities.codex === true,
+    agy: rawCapabilities.agy === true,
     agentapi: rawCapabilities.agentapi === true,
     ...(Array.isArray(rawCapabilities.executors)
       ? { executors: rawCapabilities.executors }
@@ -366,6 +375,14 @@ export function buildCockpitState(
     jobManager.stateDir,
     jobManager.environment(),
   );
+  const disabledSet = new Set<string>(settings.disabled_executors ?? []);
+  const hasUsableExecutor = executors.some(
+    (executor) => executor.available && !disabledSet.has(executor.name),
+  );
+  const orchestrationEnabled =
+    disabledSet.size > 0 && !hasUsableExecutor
+      ? false
+      : orchestrationState.active;
   const session: CockpitSession = {
     conversation_id: scopedConversationId,
     title: unbound ? null : conversationTitle ?? (asString(sessionInfo.title) || null),
@@ -376,7 +393,7 @@ export function buildCockpitState(
     pinned: false,
     unbound,
     opened_at: null,
-    orchestration_enabled: orchestrationState.active,
+    orchestration_enabled: orchestrationEnabled,
     orchestration_explicit: orchestrationState.explicit,
     recent_sessions: recentSessions,
   };
@@ -413,6 +430,37 @@ export function buildCockpitState(
     attention,
     brain,
   );
+  let hasAnyJobs = allJobs.length > 0;
+  if (!hasAnyJobs && typeof jobManager.loadAllMetas === "function") {
+    try {
+      hasAnyJobs = jobManager.loadAllMetas().length > 0;
+    } catch {
+      hasAnyJobs = false;
+    }
+  }
+  if (!hasAnyJobs) {
+    hasAnyJobs = hasAnyHistoricalJobs(jobManager.stateDir);
+  }
+  const onboardingState = readOnboardingState(jobManager.stateDir);
+  const env = jobManager.environment();
+  const legacyGeminiron = detectLegacyGeminiron({
+    homeDir: env.HOME || env.USERPROFILE || undefined,
+    stateDir: jobManager.stateDir,
+  });
+  const onboarding = {
+    needed: isOnboardingNeeded(jobManager.stateDir, hasAnyJobs),
+    completed_at: onboardingState.completed_at,
+    legacy_geminiron_detected:
+      legacyGeminiron.legacyPluginPresent &&
+      onboardingState.dismissed_legacy_geminiron_at === null,
+  };
+  const update = getUpdateSnapshot({
+    stateDir: jobManager.stateDir,
+    pluginRoot: jobManager.pluginRoot,
+    currentVersion: SERVER_VERSION,
+    env,
+    homeDir: env.HOME || env.USERPROFILE || undefined,
+  });
 
   return {
     generated_at: asNumber(dashboard.generated_at, jobManager.now()),
@@ -427,6 +475,8 @@ export function buildCockpitState(
       env: jobManager.environment(),
       defaultExecutor,
     }),
+    onboarding,
+    update,
     capabilities: dashboardCapabilities,
     executors,
     settings,

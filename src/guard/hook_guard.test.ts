@@ -6,14 +6,18 @@ import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PLUGIN_ROOT } from "../../tests/helpers/pluginRoot";
-import { pathKey } from "../../src/guard/hook_guard";
+import {
+  pathKey,
+  syncPreToolUseBrain,
+} from "../../src/guard/hook_guard";
+import { readBrainHookState, recordBrainIdle } from "../../src/cockpit/brain_state";
 
 /// <reference lib="dom" />
 const PLUGIN_DIR = PLUGIN_ROOT;
 const GUARD = path.join(PLUGIN_DIR, "dist", "hook-guard.mjs");
 const PROJECT_ROOT = "/srv/work/example-project";
 const JOBS_LOG =
-  path.join(os.homedir(), ".gemini", "antigravity", "plugin_data", "geminiron", "jobs") +
+  path.join(os.homedir(), ".gemini", "antigravity", "plugin_data", "brawn", "jobs") +
   "/claude-101010-abcdef/stdout.log";
 const ARTIFACT =
   "/home/tester/.gemini/antigravity/brain/" +
@@ -41,10 +45,13 @@ function runHook(
   envOverrides?: Record<string, string>,
 ): { status: number | null; output: Record<string, any>; stderr: string } {
   const env: NodeJS.ProcessEnv = { ...process.env };
+  delete env.PLUGIN_DATA;
+  delete env.BRAWN_STATE_DIR;
   delete env.AGY_DIRECT_EDIT_EMERGENCY;
-  delete env.GEMINIRON_DIRECT_EDIT_EMERGENCY;
-  delete env.GEMINIRON_STRICT_DELEGATE;
-  delete env.GEMINIRON_NATIVE_CONFLICT_PROMPT;
+  delete env.BRAWN_DIRECT_EDIT_EMERGENCY;
+  delete env.BRAWN_STRICT_DELEGATE;
+  delete env.BRAWN_NATIVE_CONFLICT_PROMPT;
+  delete env.BRAWN_SESSION_ACTIVATION_MODE;
   if (envOverrides) {
     Object.assign(env, envOverrides);
   }
@@ -95,7 +102,7 @@ test("denies read_file of stdout log", () => {
   const output = assertDenied(payload("read_file", { Path: JOBS_LOG }));
   assert.ok(String(output.reason).includes("inspect_task"));
   assert.ok(String(output.reason).includes("side panel"));
-  assert.ok(String(output.reason).includes("GeminIron"));
+  assert.ok(String(output.reason).includes("Brawn"));
 });
 
 test("denies view_file of stderr log camel case", () => {
@@ -115,12 +122,12 @@ test("denies tail stderr log via run_command camel case", () => {
   );
 });
 
-const ACTIVE_MODE = { GEMINIRON_SESSION_ACTIVATION_MODE: "always_on" };
+const ACTIVE_MODE = { BRAWN_SESSION_ACTIVATION_MODE: "always_on" };
 
 test("standby opt-in default allows direct edits and native orchestrator surfaces", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-standby-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-standby-"));
   const conv = "12121212-3434-4567-89ab-cdef01234567";
-  const env = { GEMINIRON_STATE_DIR: stateDir };
+  const env = { BRAWN_STATE_DIR: stateDir };
   assertAllowed(
     { ...payload("edit_file", { Path: path.join(PROJECT_ROOT, "server", "jobs.py") }), conversationId: conv },
     env,
@@ -155,8 +162,8 @@ test("denies direct code and config edits when session orchestration is active",
     path.join(PROJECT_ROOT, "config", "app.json"),
   ]) {
     const output = assertDenied(payload("edit_file", { Path: value }), ACTIVE_MODE);
-    assert.ok(String(output.reason).includes("GEMINIRON_STRICT_DELEGATE=0"));
-    assert.ok(String(output.reason).includes("GEMINIRON_DIRECT_EDIT_EMERGENCY=1"));
+    assert.ok(String(output.reason).includes("BRAWN_STRICT_DELEGATE=0"));
+    assert.ok(String(output.reason).includes("BRAWN_DIRECT_EDIT_EMERGENCY=1"));
     assert.ok(String(output.reason).includes("dispatch_task"));
   }
   assertDenied(
@@ -173,20 +180,20 @@ test("strict delegate opt-out allows direct edits", () => {
   for (const value of ["0", "false", "off", "no", "FALSE", "Off"]) {
     assertAllowed(
       payload("edit_file", { Path: path.join(PROJECT_ROOT, "server", "jobs.py") }),
-      { GEMINIRON_STRICT_DELEGATE: value },
+      { BRAWN_STRICT_DELEGATE: value },
     );
   }
   assertAllowed(
     payload("write_to_file", { path: path.join(PROJECT_ROOT, "ui", "src", "flow.ts") }),
-    { GEMINIRON_STRICT_DELEGATE: "0" },
+    { BRAWN_STRICT_DELEGATE: "0" },
   );
 });
 
 test("allows artifact writes under brain", () => {
   assertAllowed(payload("write_file", { Path: ARTIFACT }));
   assertAllowed(payload("edit_file", { path: ARTIFACT }));
-  assertAllowed(payload("write_file", { Path: ARTIFACT }), { GEMINIRON_STRICT_DELEGATE: "1" });
-  assertAllowed(payload("write_file", { Path: ARTIFACT }), { GEMINIRON_STRICT_DELEGATE: "0" });
+  assertAllowed(payload("write_file", { Path: ARTIFACT }), { BRAWN_STRICT_DELEGATE: "1" });
+  assertAllowed(payload("write_file", { Path: ARTIFACT }), { BRAWN_STRICT_DELEGATE: "0" });
 });
 
 test("allows antigravity cli brain artifacts", () => {
@@ -203,7 +210,7 @@ test("allows ordinary source read", () => {
 });
 
 test("edit emergency env bypasses strict edit guard", () => {
-  for (const key of ["GEMINIRON_DIRECT_EDIT_EMERGENCY", "AGY_DIRECT_EDIT_EMERGENCY"]) {
+  for (const key of ["BRAWN_DIRECT_EDIT_EMERGENCY", "AGY_DIRECT_EDIT_EMERGENCY"]) {
     assertAllowed(
       payload("edit_file", { Path: path.join(PROJECT_ROOT, "server", "jobs.py") }),
       { [key]: "1" },
@@ -215,7 +222,7 @@ test("hook guard source contains no personal paths or stale-cwd repair", () => {
   const source = fs.readFileSync(path.join(PLUGIN_DIR, "src", "guard", "hook_guard.ts"), "utf8");
   assert.ok(!/\/Users\/[A-Za-z0-9._-]+/.test(source));
   for (const marker of [
-    "GEMINIRON_REPO_ROOT",
+    "BRAWN_REPO_ROOT",
     "STALE_REPO_SUFFIXES",
     "repairStaleCwd",
     "checkStaleCwd",
@@ -282,7 +289,7 @@ test("denies node script that reads a raw executor log", () => {
 // ---------------------------------------------------------------------------
 
 function pollStatePath(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-poll-guard-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-poll-guard-"));
   return path.join(dir, "polls.json");
 }
 
@@ -294,7 +301,7 @@ function pollStatePath(): string {
  * reminders that merely mention a job.
  */
 function stateWithRunningJob(): Record<string, string> {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-state-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-state-"));
   const jobDir = path.join(stateDir, "jobs", "claude-010423-064c21");
   fs.mkdirSync(jobDir, { recursive: true });
   fs.writeFileSync(
@@ -313,7 +320,7 @@ function lockPayload(tool: string, args: Record<string, unknown>): Record<string
 
 function inspectCall(taskId: string): Record<string, unknown> {
   return lockPayload("call_mcp_tool", {
-    ServerName: "geminiron_geminiron_bridge",
+    ServerName: "brawn_brawn_bridge",
     ToolName: "inspect_task",
     Arguments: JSON.stringify({ task_id: taskId, log_tail_lines: 20 }),
   });
@@ -356,7 +363,7 @@ test("recognises dsh job ids in schedule and details guards", () => {
   writeJobMeta(stateDir, dshJobId, "running");
   assertAllowed(inspectCall(dshJobId), {
     PLUGIN_DATA: stateDir,
-    GEMINIRON_POLL_GUARD_STATE: pollStatePath(),
+    BRAWN_POLL_GUARD_STATE: pollStatePath(),
   });
 });
 
@@ -365,7 +372,7 @@ test("denies schedule prompt that polls or watches a job by plain wording", () =
   for (const prompt of [
     "Poll the two v2 parallel worktree jobs",
     "Watch the export jobs and report back",
-    "Check status of geminiron job and continue the workflow.",
+    "Check status of brawn job and continue the workflow.",
     "Once completed, merge the worktree and publish.",
     "Check app_get_dashboard_state for stat3-v2-visual-polish; once running==0, dispatch triage.",
   ]) {
@@ -378,7 +385,7 @@ test("denies schedule prompt that calls inspect_task", () => {
   assertDenied(
     payload("schedule", {
       DurationSeconds: 60,
-      Prompt: "Check status of geminiron job claude-013720-579cee via inspect_task.",
+      Prompt: "Check status of brawn job claude-013720-579cee via inspect_task.",
     }),
     env,
   );
@@ -410,7 +417,7 @@ test("schedule guard survives a differently shaped prompt field", () => {
 test("schedule polling is allowed when nothing is running", () => {
   // No running jobs means the prompt cannot be a poll loop; genuine reminders
   // and cron reports that merely mention a job must still work.
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-state-idle-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-state-idle-"));
   assertAllowed(
     payload("schedule", {
       DurationSeconds: 90,
@@ -429,12 +436,12 @@ function readBinding(stateDir: string): string | null {
   }
 }
 
-test("only GeminIron MCP calls claim the completion wake-up target", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-bind-"));
+test("only Brawn MCP calls claim the completion wake-up target", () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-bind-"));
   const env = { PLUGIN_DATA: stateDir };
   const dispatchCall = {
     ...lockPayload("call_mcp_tool", {
-      ServerName: "geminiron_geminiron_bridge",
+      ServerName: "brawn_brawn_bridge",
       ToolName: "dispatch_task",
       Arguments: JSON.stringify({ executor: "codex", prompt: "do work" }),
     }),
@@ -484,8 +491,8 @@ function writeJobMeta(stateDir: string, jobId: string, status: string): void {
 }
 
 test("repeated inspect_task on a running task is throttled", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-detail-"));
-  const env = { PLUGIN_DATA: stateDir, GEMINIRON_POLL_GUARD_STATE: pollStatePath() };
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-detail-"));
+  const env = { PLUGIN_DATA: stateDir, BRAWN_POLL_GUARD_STATE: pollStatePath() };
   const jobId = "codex-101010-aa11";
   writeJobMeta(stateDir, jobId, "running");
 
@@ -495,8 +502,8 @@ test("repeated inspect_task on a running task is throttled", () => {
 });
 
 test("inspect_task on a finished task is never throttled", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-detail-"));
-  const env = { PLUGIN_DATA: stateDir, GEMINIRON_POLL_GUARD_STATE: pollStatePath() };
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-detail-"));
+  const env = { PLUGIN_DATA: stateDir, BRAWN_POLL_GUARD_STATE: pollStatePath() };
   const jobId = "codex-101010-bb22";
   writeJobMeta(stateDir, jobId, "completed");
 
@@ -510,12 +517,12 @@ test("inspect_task on a finished task is never throttled", () => {
  * never matched, so the throttle silently did nothing in production.
  */
 test("inspect_task throttle recognises a JSON-quoted ToolName", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-detail-"));
-  const env = { PLUGIN_DATA: stateDir, GEMINIRON_POLL_GUARD_STATE: pollStatePath() };
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-detail-"));
+  const env = { PLUGIN_DATA: stateDir, BRAWN_POLL_GUARD_STATE: pollStatePath() };
   const jobId = "codex-101010-cc33";
   writeJobMeta(stateDir, jobId, "running");
   const quoted = lockPayload("call_mcp_tool", {
-    ServerName: '"geminiron_geminiron_bridge"',
+    ServerName: '"brawn_brawn_bridge"',
     ToolName: '"inspect_task"',
     Arguments: JSON.stringify({ task_id: jobId, log_tail_lines: 20 }),
   });
@@ -526,7 +533,7 @@ test("inspect_task throttle recognises a JSON-quoted ToolName", () => {
 });
 
 test("Stop hook records AGY's own fullyIdle verdict per conversation", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-stop-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-stop-"));
   const env = { PLUGIN_DATA: stateDir };
   const conversationId = "44444444-4444-4444-8444-444444444444";
 
@@ -582,15 +589,15 @@ function readPanelSession(stateDir: string): Record<string, any> | null {
 }
 
 test("only a human PreInvocation refreshes the scoped binding; Stop/tool calls never do", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-panel-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-panel-"));
   const env = { PLUGIN_DATA: stateDir };
   const bound = "66666666-6666-4666-8666-666666666666";
   const fresh = "77777777-7777-4777-8777-777777777777";
 
-  // A real GeminIron dispatch establishes the wake-routing binding.
+  // A real Brawn dispatch establishes the wake-routing binding.
   const dispatch = {
     ...lockPayload("call_mcp_tool", {
-      ServerName: "geminiron_geminiron_bridge",
+      ServerName: "brawn_brawn_bridge",
       ToolName: "dispatch_task",
       Arguments: JSON.stringify({ executor: "codex", prompt: "do work" }),
     }),
@@ -599,7 +606,7 @@ test("only a human PreInvocation refreshes the scoped binding; Stop/tool calls n
   assertAllowed(dispatch, env);
   assert.equal(readBinding(stateDir), bound);
 
-  // Talking in a brand-new conversation without calling any GeminIron tool
+  // Talking in a brand-new conversation without calling any Brawn tool
   // must move the panel tracker and leave the wake binding alone. The brain
   // artifact directory is not a workspace and must never become project_root.
   assertAllowed(
@@ -649,7 +656,7 @@ test("only a human PreInvocation refreshes the scoped binding; Stop/tool calls n
   assertAllowed(
     {
       ...lockPayload("call_mcp_tool", {
-        ServerName: "geminiron_geminiron_bridge",
+        ServerName: "brawn_brawn_bridge",
         ToolName: "list_tasks",
         Arguments: JSON.stringify({ conversation_id: bound }),
       }),
@@ -662,7 +669,7 @@ test("only a human PreInvocation refreshes the scoped binding; Stop/tool calls n
 });
 
 test("production PreInvocation records wake activity and a human turn clears it", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-preinvoke-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-preinvoke-"));
   const conversation = "99999999-9999-4999-8999-999999999999";
   try {
     const env = { PLUGIN_DATA: stateDir };
@@ -673,7 +680,7 @@ test("production PreInvocation records wake activity and a human turn clears it"
       {
         hookEventName: "PreInvocation",
         conversationId: conversation,
-        prompt: "[GeminIron] job completed",
+        prompt: "[Brawn] job completed",
       },
       env,
     );
@@ -715,7 +722,7 @@ test("production PreInvocation records wake activity and a human turn clears it"
 });
 
 test("B4 project_root comes from workspace fields and exact values are preserved", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-panel-root-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-panel-root-"));
   const env = { PLUGIN_DATA: stateDir };
   const conversation = "88888888-8888-4888-8888-888888888888";
 
@@ -781,7 +788,7 @@ function assertAllowedExact(
   assert.equal(result.output.decision, "allow", JSON.stringify(result.output));
 }
 
-test("native swarm write/control actions ask before running beside GeminIron", () => {
+test("native swarm write/control actions ask before running beside Brawn", () => {
   for (const action of ["add", "title", "model", "kill", "restart", "ADD"]) {
     assertAsked(payload("swarm", { action }), ACTIVE_MODE);
   }
@@ -792,7 +799,7 @@ test("native swarm write/control actions ask before running beside GeminIron", (
   }
 });
 
-test("native run_workflow always asks before running beside GeminIron", () => {
+test("native run_workflow always asks before running beside Brawn", () => {
   assertAsked(payload("run_workflow", { prompt: "implement the feature" }), ACTIVE_MODE);
 });
 
@@ -811,22 +818,22 @@ test("complementary native subagents coexist silently", () => {
   }
 });
 
-test("GEMINIRON_NATIVE_CONFLICT_PROMPT falsy values bypass the conflict prompt", () => {
+test("BRAWN_NATIVE_CONFLICT_PROMPT falsy values bypass the conflict prompt", () => {
   for (const value of ["0", "false", "off", "no", "FALSE"]) {
-    const env = { ...ACTIVE_MODE, GEMINIRON_NATIVE_CONFLICT_PROMPT: value };
+    const env = { ...ACTIVE_MODE, BRAWN_NATIVE_CONFLICT_PROMPT: value };
     assertAllowedExact(payload("swarm", { action: "add" }), env);
     assertAllowedExact(payload("run_workflow", {}), env);
     assertAllowedExact(payload("invoke_subagent", { TypeName: "self" }), env);
   }
   assertAsked(payload("swarm", { action: "add" }), {
     ...ACTIVE_MODE,
-    GEMINIRON_NATIVE_CONFLICT_PROMPT: "1",
+    BRAWN_NATIVE_CONFLICT_PROMPT: "1",
   });
 });
 
 test("workspace enum values never become project_root", () => {
   for (const workspace of ["share", "branch", "inherit"]) {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-workspace-enum-"));
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-workspace-enum-"));
     const conversation = "cccccccc-3333-4333-8333-333333333333";
     assertAllowed(
       {
@@ -857,7 +864,7 @@ test("workspace enum values never become project_root", () => {
 });
 
 test("tilde workspace roots become absolute project roots", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-workspace-tilde-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-workspace-tilde-"));
   const conversation = "abababab-9999-4999-8999-999999999999";
   assertAllowed(
     {
@@ -884,7 +891,7 @@ test("tilde workspace roots become absolute project roots", () => {
   }
 });
 
-test("daemon schedules are exempt even while a GeminIron job runs", () => {
+test("daemon schedules are exempt even while a Brawn job runs", () => {
   const env = stateWithRunningJob();
   const prompt = "Poll job claude-010423-064c21 via inspect_task every 30s";
   for (const key of ["IsDaemon", "isDaemon", "is_daemon"]) {
@@ -920,7 +927,7 @@ test("native board tools own focus for exactly their conversation", () => {
   const otherId = "eeeeeeee-5555-4555-8555-555555555555";
   const freshId = "ffffffff-6666-4666-8666-666666666666";
   for (const tool of ["read_board", "swarm_wait", "post_board"]) {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-native-board-"));
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-native-board-"));
     const env = { PLUGIN_DATA: stateDir };
 
     // Another conversation currently owns the panel/wake focus.
@@ -992,11 +999,11 @@ test("host-neutral tool aliases stay guarded", () => {
 const AUTHORITATIVE_CONVERSATION = "aaaaaaaa-1111-4111-8111-111111111111";
 const FOREIGN_CONVERSATION = "bbbbbbbb-2222-4222-8222-222222222222";
 
-function geminironWrapper(
+function brawnWrapper(
   toolName: string,
   args: Record<string, unknown>,
   conversationId: string,
-  serverName = "geminiron_geminiron_bridge",
+  serverName = "brawn_brawn_bridge",
 ): Record<string, unknown> {
   return {
     ...lockPayload("call_mcp_tool", {
@@ -1009,10 +1016,10 @@ function geminironWrapper(
 }
 
 test("PreToolUse injects authoritative conversation_id into a wrapped dispatch", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-overwrite-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
   const output = assertAllowed(
-    geminironWrapper(
+    brawnWrapper(
       "dispatch_task",
       { executor: "codex", prompt: "do work", cwd: "/srv/work/example-project" },
       AUTHORITATIVE_CONVERSATION,
@@ -1031,11 +1038,11 @@ test("PreToolUse injects authoritative conversation_id into a wrapped dispatch",
 });
 
 test("PreToolUse overwrites a mismatched conversation_id on dispatch, resume, and list", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-overwrite-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
   for (const toolName of ["dispatch_task", "resume_task", "list_tasks"]) {
     const output = assertAllowed(
-      geminironWrapper(
+      brawnWrapper(
         toolName,
         { conversation_id: FOREIGN_CONVERSATION, prompt: "continue", task_id: "job-1" },
         AUTHORITATIVE_CONVERSATION,
@@ -1054,10 +1061,10 @@ test("PreToolUse overwrites a mismatched conversation_id on dispatch, resume, an
 });
 
 test("PreToolUse emits a plain allow when conversation_id already matches", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-overwrite-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
   const output = assertAllowed(
-    geminironWrapper(
+    brawnWrapper(
       "dispatch_task",
       { conversation_id: AUTHORITATIVE_CONVERSATION, prompt: "do work" },
       AUTHORITATIVE_CONVERSATION,
@@ -1068,11 +1075,11 @@ test("PreToolUse emits a plain allow when conversation_id already matches", () =
 });
 
 test("PreToolUse injects a top-level conversation_id for a direct MCP dispatch", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-overwrite-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
   const output = assertAllowed(
     {
-      ...payload("mcp__geminiron_geminiron_bridge__dispatch_task", {
+      ...payload("mcp__brawn_brawn_bridge__dispatch_task", {
         executor: "codex",
         prompt: "direct call",
       }),
@@ -1087,16 +1094,16 @@ test("PreToolUse injects a top-level conversation_id for a direct MCP dispatch",
 });
 
 test("list_tasks never overwrites the conversation binding", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-overwrite-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
   assertAllowed(
-    geminironWrapper("dispatch_task", { prompt: "do work" }, AUTHORITATIVE_CONVERSATION),
+    brawnWrapper("dispatch_task", { prompt: "do work" }, AUTHORITATIVE_CONVERSATION),
     env,
   );
   assert.equal(readBinding(stateDir), AUTHORITATIVE_CONVERSATION);
 
   const output = assertAllowed(
-    geminironWrapper(
+    brawnWrapper(
       "list_tasks",
       { conversation_id: FOREIGN_CONVERSATION },
       FOREIGN_CONVERSATION,
@@ -1112,12 +1119,12 @@ test("list_tasks never overwrites the conversation binding", () => {
 });
 
 test("PreToolUse preserves string-encoded call_mcp_tool Arguments", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-overwrite-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
   const output = assertAllowed(
     {
       ...lockPayload("call_mcp_tool", {
-        ServerName: "geminiron_geminiron_bridge",
+        ServerName: "brawn_brawn_bridge",
         ToolName: "dispatch_task",
         Arguments: JSON.stringify({
           executor: "codex",
@@ -1140,12 +1147,12 @@ test("PreToolUse preserves string-encoded call_mcp_tool Arguments", () => {
 });
 
 test("PreToolUse leaves malformed string Arguments untouched", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-overwrite-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
   const output = assertAllowed(
     {
       ...lockPayload("call_mcp_tool", {
-        ServerName: "geminiron_geminiron_bridge",
+        ServerName: "brawn_brawn_bridge",
         ToolName: "dispatch_task",
         Arguments: "{not json",
       }),
@@ -1157,16 +1164,16 @@ test("PreToolUse leaves malformed string Arguments untouched", () => {
 });
 
 test("list_tasks gets conversation_id without moving wake routing", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-overwrite-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
   assertAllowed(
-    geminironWrapper("dispatch_task", { prompt: "wake owner" }, AUTHORITATIVE_CONVERSATION),
+    brawnWrapper("dispatch_task", { prompt: "wake owner" }, AUTHORITATIVE_CONVERSATION),
     env,
   );
   assert.equal(readBinding(stateDir), AUTHORITATIVE_CONVERSATION);
 
   const output = assertAllowed(
-    geminironWrapper(
+    brawnWrapper(
       "list_tasks",
       { project_root: "/srv/work/example-project" },
       FOREIGN_CONVERSATION,
@@ -1186,10 +1193,10 @@ test("list_tasks gets conversation_id without moving wake routing", () => {
 });
 
 test("resume_task without conversation_id is bound to the calling conversation", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-overwrite-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
   const output = assertAllowed(
-    geminironWrapper(
+    brawnWrapper(
       "resume_task",
       { task_id: "claude-010203-abcdef", prompt: "continue" },
       AUTHORITATIVE_CONVERSATION,
@@ -1277,7 +1284,7 @@ async function withHookDaemon<T>(
 }
 
 test("Stop and PreInvocation push bounded events to the Daemon", async () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-hook-push-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-hook-push-"));
   const conversationId = "cccccccc-3333-4333-8333-333333333333";
   try {
     await withHookDaemon(stateDir, async (requests) => {
@@ -1326,7 +1333,7 @@ test("Stop and PreInvocation push bounded events to the Daemon", async () => {
 });
 
 test("lifecycle hooks fall back silently when the Daemon is offline", async () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-hook-offline-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-hook-offline-"));
   const conversationId = "dddddddd-4444-4444-8444-444444444444";
   // Accept the connection but never respond: only the 400ms abort budget can
   // end this hook, so a regression to a longer timeout is visible here.
@@ -1379,13 +1386,13 @@ test("lifecycle hooks fall back silently when the Daemon is offline", async () =
  * ------------------------------------------------------------------ */
 
 test("colon-prefixed direct tools receive the authoritative conversation_id", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-colon-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-colon-"));
   const env = { PLUGIN_DATA: stateDir };
   try {
     for (const [tool, args] of [
-      ["geminiron_geminiron_bridge:dispatch_task", { prompt: "work" }],
-      ["geminiron_geminiron_bridge:resume_task", { task_id: "job-1", prompt: "more" }],
-      ["geminiron_geminiron_bridge:list_tasks", { batch_id: "batch-1" }],
+      ["brawn_brawn_bridge:dispatch_task", { prompt: "work" }],
+      ["brawn_brawn_bridge:resume_task", { task_id: "job-1", prompt: "more" }],
+      ["brawn_brawn_bridge:list_tasks", { batch_id: "batch-1" }],
     ] as const) {
       const output = assertAllowed(
         {
@@ -1402,12 +1409,12 @@ test("colon-prefixed direct tools receive the authoritative conversation_id", ()
 });
 
 test("colon-prefixed wrapper tools inject conversation_id too", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-colon-wrap-"));
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-colon-wrap-"));
   const env = { PLUGIN_DATA: stateDir };
   try {
     const output = assertAllowed(
-      geminironWrapper(
-        "geminiron_geminiron_bridge:dispatch_task",
+      brawnWrapper(
+        "brawn_brawn_bridge:dispatch_task",
         { prompt: "work", task_id: "job-1" },
         AUTHORITATIVE_CONVERSATION,
       ),
@@ -1425,13 +1432,13 @@ test("colon-prefixed wrapper tools inject conversation_id too", () => {
 
 test("inspect_task repeat guard works for mcp__ and colon tool forms", () => {
   for (const [prefix, jobId] of [
-    ["mcp__geminiron_geminiron_bridge__", "codex-101010-dd44"],
-    ["geminiron_geminiron_bridge:", "codex-101010-ee55"],
+    ["mcp__brawn_brawn_bridge__", "codex-101010-dd44"],
+    ["brawn_brawn_bridge:", "codex-101010-ee55"],
   ] as const) {
-    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-colon-inspect-"));
+    const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-colon-inspect-"));
     const env = {
       PLUGIN_DATA: stateDir,
-      GEMINIRON_POLL_GUARD_STATE: pollStatePath(),
+      BRAWN_POLL_GUARD_STATE: pollStatePath(),
     };
     try {
       writeJobMeta(stateDir, jobId, "running");
@@ -1507,4 +1514,105 @@ test("denies apply_patch with a benign path field but no patch headers", () => {
     ACTIVE_MODE,
   );
   assert.match(String(output.reason), /could not determine/i);
+});
+
+test("PreInvocation pushes hook event to Daemon BEFORE emitting stdout", async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-push-order-"));
+  const timeline: string[] = [];
+  const received: Array<Record<string, unknown>> = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    req.on("end", () => {
+      timeline.push("daemon_post");
+      received.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      // Delay response slightly to prove stdout waits for the bounded push.
+      setTimeout(() => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end('{"ok":true}');
+      }, 40);
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  fs.writeFileSync(
+    path.join(stateDir, "daemon.json"),
+    JSON.stringify({
+      pid: process.pid,
+      port: address.port,
+      token: "test-token",
+      mode: "standalone",
+      version: "0.0.0",
+      started_at: new Date().toISOString(),
+      host_adapter: "agy",
+    }),
+  );
+
+  try {
+    const convId = "11111111-2222-4333-8444-555555555555";
+    await new Promise<void>((resolve, reject) => {
+      const child = execFile(
+        process.execPath,
+        [GUARD],
+        { env: { ...process.env, PLUGIN_DATA: stateDir } },
+        (error) => {
+          if (error) reject(error);
+          else resolve();
+        },
+      );
+      child.stdout?.on("data", (chunk) => {
+        if (String(chunk).trim()) timeline.push("stdout");
+      });
+      child.stdin?.end(
+        JSON.stringify({
+          hookEventName: "PreInvocation",
+          conversationId: convId,
+        }),
+      );
+    });
+    assert.deepEqual(timeline, ["daemon_post", "stdout"]);
+    assert.equal(received.length, 1);
+    assert.equal(received[0].event, "pre_invocation");
+    assert.equal(received[0].conversationId, convId);
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("PreToolUse throttle-records brain running (2s) and pushes tool_use on transition or >5s", async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-pretool-brain-"));
+  const env = { PLUGIN_DATA: stateDir };
+  const convId = "22222222-3333-4444-8555-666666666666";
+  const toolPayload = {
+    ...payload("read_file", { Path: "/tmp/demo.txt" }),
+    conversationId: convId,
+  };
+
+  try {
+    recordBrainIdle(stateDir, convId, 1000);
+    // Transition idle -> running: writes and requests push.
+    const first = syncPreToolUseBrain(toolPayload, env, 1001);
+    assert.deepEqual(first, { wrote: true, shouldPush: true });
+    assert.equal(readBrainHookState(stateDir, convId)?.status, "running");
+    assert.equal(readBrainHookState(stateDir, convId)?.updated_at, 1001);
+
+    // Within 2s: skips disk write and skips push.
+    const second = syncPreToolUseBrain(toolPayload, env, 1002);
+    assert.deepEqual(second, { wrote: false, shouldPush: false });
+    assert.equal(readBrainHookState(stateDir, convId)?.updated_at, 1001);
+
+    // Between 2s and 5s: refreshes disk stamp, does not push.
+    const third = syncPreToolUseBrain(toolPayload, env, 1004);
+    assert.deepEqual(third, { wrote: true, shouldPush: false });
+    assert.equal(readBrainHookState(stateDir, convId)?.updated_at, 1004);
+
+    // >5s after previous running stamp: refreshes disk and pushes tool_use.
+    const fourth = syncPreToolUseBrain(toolPayload, env, 1010);
+    assert.deepEqual(fourth, { wrote: true, shouldPush: true });
+    assert.equal(readBrainHookState(stateDir, convId)?.updated_at, 1010);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
 });

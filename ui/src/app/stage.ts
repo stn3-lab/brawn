@@ -77,7 +77,7 @@ export function inlineBatchTitle(): string {
   return (
     scopedBatches().find((batch) => batch.id === state.activeBatchId)?.title ||
     state.activeProject.projectName ||
-    "GeminIron"
+    "Brawn"
   );
 }
 
@@ -137,7 +137,7 @@ export function ensureShell(): { shell: HTMLElement; stage: HTMLElement } {
     shell = root.querySelector<HTMLElement>(".app-shell");
   }
   const stage = root.querySelector<HTMLElement>("#canvas-stage");
-  if (!shell || !stage) throw new Error("GeminIron shell could not be mounted");
+  if (!shell || !stage) throw new Error("Brawn shell could not be mounted");
   if (!ui.flowRouter) ui.flowRouter = mountFlowRouter(stage, []);
   patchInlineHeader(shell);
   return { shell, stage };

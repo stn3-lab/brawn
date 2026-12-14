@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Standalone UI Workbench server for GeminIron (`npm run dev:ui` / `npm --prefix ui run dev`).
+ * Standalone UI Workbench server for Brawn (`npm run dev:ui` / `npm --prefix ui run dev`).
  *
  * Serves `ui/dev/workbench.html` + `dist/ui/side-panel.html` strictly on 127.0.0.1
  * so frontend layout, interactions, and fixtures can be debugged directly in a
@@ -63,8 +63,8 @@ function ensureFreshUiBundle(force = false) {
 
 function injectSurfaceMeta(html, surface) {
   const safeSurface = surface === "inline" ? "inline" : "side_panel";
-  const tag = `<meta name="geminiron-surface" content="${safeSurface}">`;
-  const existing = /<meta\s+name=["']geminiron-surface["'][^>]*>/i.exec(html);
+  const tag = `<meta name="brawn-surface" content="${safeSurface}">`;
+  const existing = /<meta\s+name=["']brawn-surface["'][^>]*>/i.exec(html);
   if (existing) {
     return html.slice(0, existing.index) + tag + html.slice(existing.index + existing[0].length);
   }
@@ -121,7 +121,7 @@ const fixtureResponder = createFixtureResponder();
 function workbenchPreload() {
   return `(() => {
   if (window.sidecar) return;
-  const meta = document.querySelector('meta[name="geminiron-workbench-scenario"]');
+  const meta = document.querySelector('meta[name="brawn-workbench-scenario"]');
   const scenario = meta ? meta.getAttribute("content") || "" : "";
   if (!scenario) return;
   const call = async (url, init = {}) => {
@@ -237,7 +237,7 @@ function parsePort() {
     const n = Number(process.argv[idx + 1]);
     if (Number.isInteger(n) && n >= 0 && n <= 65535) return n;
   }
-  return Number(process.env.GEMINIRON_UI_DEV_PORT ?? 4173);
+  return Number(process.env.BRAWN_UI_DEV_PORT ?? 4173);
 }
 
 export function createWorkbenchServer(options = {}) {
@@ -268,7 +268,7 @@ export function createWorkbenchServer(options = {}) {
         ensureBundle(url.searchParams.get("rebuild") === "1");
         const surface = url.searchParams.get("surface") || "side_panel";
         const scenario = url.searchParams.get("scenario") || "v5_showcase";
-        const scenarioTag = `<meta name="geminiron-workbench-scenario" content="${scenario.replace(/[^a-z0-9_-]/gi, "")}">`;
+        const scenarioTag = `<meta name="brawn-workbench-scenario" content="${scenario.replace(/[^a-z0-9_-]/gi, "")}">`;
         let html = injectSurfaceMeta(fs.readFileSync(distHtmlPath, "utf8"), surface);
         html = html.replace(/<head([^>]*)>/i, `<head$1>${scenarioTag}`);
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
@@ -366,6 +366,6 @@ if (isEntrypoint()) {
   server.listen(requestedPort, "127.0.0.1", () => {
     const addr = server.address();
     const port = typeof addr === "object" && addr ? addr.port : requestedPort;
-    console.log(`GeminIron UI Workbench ready at http://127.0.0.1:${port}/`);
+    console.log(`Brawn UI Workbench ready at http://127.0.0.1:${port}/`);
   });
 }

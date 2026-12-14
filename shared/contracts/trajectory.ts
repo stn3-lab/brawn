@@ -164,6 +164,8 @@ export interface TrajectoryStepStat {
   label: string;
   detail: string;
   status: string;
+  /** Model that produced this step, when the transcript recorded one. */
+  model: string;
   started_at: string;
   context_tokens: number;
   output_tokens: number;

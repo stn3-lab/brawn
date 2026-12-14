@@ -10,31 +10,46 @@ import { t, setLanguage, storeLanguage, onLanguageChange, type UiLanguage } from
 import { escapeHtml } from "../format";
 import {
   clampContextThresholds,
+  CONTEXT_CRITICAL_MAX,
+  CONTEXT_CRITICAL_MIN,
+  CONTEXT_THRESHOLD_GAP,
+  CONTEXT_WARN_MAX,
+  CONTEXT_WARN_MIN,
   formatSanitizedDiagnostics,
   normalizeSettingsPatch,
   type CockpitBuildInfo,
-  type CockpitGranularity,
+  type CockpitSelfUpgradeResult,
   type CockpitSettingsSaveResult,
   type CockpitState,
   type CockpitStorageCleanupResult,
   type CockpitUiSettings,
+  type CockpitUpdate,
+  type ExecutorName,
 } from "./cockpitContract";
 import { formatBuildLine, getUiBuildInfo, isBuildMismatch } from "./buildInfo";
 
+export const SETTINGS_GROUP_KEYS = [
+  "orchestration",
+  "automation",
+  "context",
+  "interface",
+] as const;
+
+export type SettingsGroupKey = (typeof SETTINGS_GROUP_KEYS)[number];
+
 export const SETTINGS_SECTION_KEYS = [
-  "appearance",
-  "granularity",
+  "activation",
+  "agents",
   "guards",
   "panel",
+  "interjected",
+  "sidebar",
   "context",
   "ttl",
-  "interjected",
-  "agents",
-  "dsh",
-  "environment",
   "language",
-  "sidebar",
   "developer",
+  "update",
+  "environment",
 ] as const;
 
 export interface SettingsViewHost {
@@ -44,6 +59,10 @@ export interface SettingsViewHost {
   probeExecutors?(): Promise<CockpitState["executors"]>;
   /** Remove aged terminal jobs and orphan worktrees, then return the report. */
   cleanupStorage?(): Promise<CockpitStorageCleanupResult | void>;
+  /** Trigger an explicit GitHub update check. */
+  checkUpdate?(force?: boolean): Promise<CockpitUpdate | null>;
+  /** Trigger SHA-256 verified self-upgrade for manual GitHub installs. */
+  selfUpgrade?(): Promise<CockpitSelfUpgradeResult>;
   notify?(message: string): void;
   onBack?(): void;
   /** Apply a setting locally before the next host poll lands. */
@@ -79,40 +98,39 @@ function normalizeUiLanguage(value: unknown): UiLanguage | null {
   return value === "auto" || value === "zh" || value === "en" ? value : null;
 }
 
-function granularityHint(value: CockpitGranularity): string {
-  return t(`settings.granularity.hint.${value}`);
-}
-
-function themeLabel(): string {
-  const theme = typeof document !== "undefined" ? document.documentElement.dataset.theme : "";
-  return theme === "light" ? t("settings.appearance.light") : t("settings.appearance.dark");
+export function themeLabel(): string {
+  const theme =
+    typeof document !== "undefined"
+      ? (document.documentElement?.dataset?.theme ?? "").trim().toLowerCase()
+      : "";
+  if (theme === "light") return t("settings.appearance.light");
+  if (theme === "dark") return t("settings.appearance.dark");
+  const prefersLight =
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-color-scheme: light)")?.matches === true;
+  return prefersLight ? t("settings.appearance.light") : t("settings.appearance.dark");
 }
 
 function sectionHeading(title: string, body: string, extra = ""): string {
   return `<section class="gi-settings-section">${extra}<div class="gi-settings-section-head"><h3>${escapeHtml(title)}</h3></div>${body}</section>`;
 }
 
-export function renderGranularitySection(settings: CockpitUiSettings): string {
-  const lockedBy = settings.envOverrides?.delegationGranularity;
-  const options = (["coarse", "balanced", "fine"] as CockpitGranularity[])
-    .map(
-      (value) =>
-        `<button class="gi-seg-btn${settings.delegationGranularity === value ? " is-active" : ""}" type="button" role="radio" aria-checked="${settings.delegationGranularity === value}" aria-disabled="${Boolean(lockedBy)}" data-gran-opt="${value}"${lockedBy ? " disabled" : ""}>${escapeHtml(t(`settings.granularity.${value}`))}</button>`,
-    )
-    .join("");
-  const hint = lockedBy
-    ? t("settings.env.locked", { env: lockedBy })
-    : granularityHint(settings.delegationGranularity);
-  return sectionHeading(
-    t("settings.granularity.title"),
-    `<div class="gi-seg-control" role="radiogroup" data-env-locked="${escapeHtml(lockedBy ?? "")}">${options}</div>
-     <p class="gi-settings-hint" data-gran-hint>${escapeHtml(hint)}</p>`,
-  );
+function renderSettingsGroup(
+  groupKey: SettingsGroupKey,
+  title: string,
+  items: string[],
+): string {
+  const inner = items
+    .filter(Boolean)
+    .join('<hr class="gi-settings-divider" aria-hidden="true" />');
+  return `<section class="gi-settings-group" data-settings-group="${groupKey}" aria-label="${escapeHtml(title)}">
+    <h2 class="gi-settings-group-head">${escapeHtml(title)}</h2>
+    <div class="gi-settings-group-card">${inner}</div>
+  </section>`;
 }
 
-export function renderGuardsSection(settings: CockpitUiSettings): string {
-  const strictLocked = settings.envOverrides?.strictDelegate;
-  const pollLocked = settings.envOverrides?.pollGuardEnabled;
+export function renderSessionActivationSection(settings: CockpitUiSettings): string {
   const activationLocked = settings.envOverrides?.sessionActivationMode;
   const activationMode = settings.sessionActivationMode === "always_on" ? "always_on" : "opt_in";
   const activationButtons = (["opt_in", "always_on"] as const)
@@ -122,36 +140,46 @@ export function renderGuardsSection(settings: CockpitUiSettings): string {
     )
     .join("");
   const activationHint = activationLocked
-    ? t("settings.env.locked", { env: activationLocked })
-    : t(`settings.guards.activation.hint.${activationMode}`);
+    ? `<p class="gi-settings-hint" data-session-activation-hint>${escapeHtml(
+        t("settings.env.locked", { env: activationLocked }),
+      )}</p>`
+    : "";
+  return sectionHeading(
+    t("settings.guards.activation.title"),
+    `<div class="gi-seg-control" role="radiogroup" data-env-locked="${escapeHtml(
+      activationLocked ?? "",
+    )}">${activationButtons}</div>${activationHint}`,
+  );
+}
+
+export function renderGuardsSection(settings: CockpitUiSettings): string {
+  const strictLocked = settings.envOverrides?.strictDelegate;
   const row = (
     key: string,
     label: string,
     enabled: boolean,
     lockedBy: string | undefined,
+    hint?: string,
   ): string =>
     `<div class="gi-settings-line gi-settings-guard" data-guard-row="${key}">
       <span>${escapeHtml(label)}</span>
       <button class="gi-switch${enabled ? " is-on" : ""}" type="button" role="switch" aria-checked="${enabled}" data-setting="${key}" aria-label="${escapeHtml(label)}"${lockedBy ? " disabled" : ""}><span></span></button>
     </div>
+    ${hint ? `<p class="gi-settings-hint" data-guard-hint="${escapeHtml(key)}">${escapeHtml(hint)}</p>` : ""}
     ${lockedBy ? `<p class="gi-settings-hint">${escapeHtml(t("settings.env.locked", { env: lockedBy }))}</p>` : ""}`;
   return sectionHeading(
     t("settings.guards.title"),
-    `<div class="gi-settings-subhead">${escapeHtml(t("settings.guards.activation.title"))}</div>
-    <div class="gi-seg-control" role="radiogroup" data-env-locked="${escapeHtml(activationLocked ?? "")}">${activationButtons}</div>
-    <p class="gi-settings-hint" data-session-activation-hint>${escapeHtml(activationHint)}</p>
-    <div class="gi-settings-guards">
-      ${row("strict-delegate", t("settings.guards.strict"), settings.strictDelegate !== false, strictLocked)}
-      ${row("poll-guard", t("settings.guards.poll"), settings.pollGuardEnabled !== false, pollLocked)}
-    </div>
-    <p class="gi-settings-hint">${escapeHtml(t("settings.guards.hint"))}</p>`,
+    `<div class="gi-settings-guards">
+      ${row("strict-delegate", t("settings.guards.strict"), settings.strictDelegate !== false, strictLocked, t("settings.guards.strictHint"))}
+    </div>`,
   );
 }
 
 export function renderResetSection(): string {
   return `<div class="gi-settings-reset" data-settings-reset>
-    <button class="gi-btn gi-settings-danger" type="button" data-reset-defaults>${escapeHtml(t("settings.reset.button"))}</button>
-    <p class="gi-settings-hint">${escapeHtml(t("settings.reset.hint"))}</p>
+    <button class="gi-btn gi-settings-danger" type="button" data-reset-defaults>${escapeHtml(
+      t("settings.reset.button"),
+    )}</button>
   </div>`;
 }
 
@@ -167,8 +195,7 @@ export function renderContextSection(settings: CockpitUiSettings): string {
       <label for="gi-critical-pct">${escapeHtml(t("settings.context.critical"))}</label>
       <input id="gi-critical-pct" type="range" min="40" max="98" step="1" value="${settings.contextCriticalPct}" data-range="critical" />
       <output class="mono" data-output="critical">${settings.contextCriticalPct}%</output>
-    </div>
-    <p class="gi-settings-hint">${escapeHtml(t("settings.context.hint"))}</p>`,
+    </div>`,
   );
 }
 
@@ -179,12 +206,11 @@ export function renderTtlSection(settings: CockpitUiSettings): string {
       <span>${escapeHtml(t("settings.ttl.enable"))}</span>
       <button class="gi-switch${settings.ttlWarningEnabled ? " is-on" : ""}" type="button" role="switch" aria-checked="${settings.ttlWarningEnabled}" data-setting="ttl"><span></span></button>
     </div>
-    <div class="gi-range-row">
+    <div class="gi-range-row" data-ttl-minutes-row${settings.ttlWarningEnabled ? "" : " hidden"}>
       <label for="gi-ttl-minutes">${escapeHtml(t("settings.ttl.minutes"))}</label>
       <input id="gi-ttl-minutes" type="range" min="1" max="30" step="1" value="${settings.ttlWarningMinutes}" data-range="ttl-minutes" ${settings.ttlWarningEnabled ? "" : "disabled"} />
       <output class="mono" data-output="ttl-minutes">${settings.ttlWarningMinutes}m</output>
-    </div>
-    <p class="gi-settings-hint">${escapeHtml(t("settings.ttl.hint"))}</p>`,
+    </div>`,
   );
 }
 
@@ -199,35 +225,23 @@ export function renderInterjectedSection(settings: CockpitUiSettings): string {
   const grace = Math.round(
     Math.min(300, Math.max(0, settings.interjectedWakeGraceSec ?? 15)),
   );
-  const modes: Array<{ value: "auto_after_grace" | "manual"; key: string }> = [
-    { value: "auto_after_grace", key: "settings.interjected.modeAuto" },
-    { value: "manual", key: "settings.interjected.modeManual" },
-  ];
-  const modeButtons = modes
-    .map(
-      (entry) =>
-        `<button class="gi-seg-btn${mode === entry.value ? " is-active" : ""}" type="button" role="radio" aria-checked="${mode === entry.value}" data-interjected-mode="${entry.value}">${escapeHtml(t(entry.key))}</button>`,
-    )
-    .join("");
+  const auto = mode === "auto_after_grace";
   const presets = INTERJECTED_GRACE_PRESETS.map(
     (value) =>
       `<button class="gi-preset-pill${grace === value ? " is-active" : ""}" type="button" data-grace-preset="${value}" aria-pressed="${grace === value}">${value}s</button>`,
   ).join("");
   const gracePanel =
     `<div class="gi-settings-grace" data-grace-group${mode === "auto_after_grace" ? "" : " hidden"}>
-      <label class="gi-settings-grace-label" for="gi-grace-sec">${escapeHtml(t("settings.interjected.grace"))}</label>
+      <span class="gi-settings-grace-label">${escapeHtml(t("settings.interjected.grace"))}</span>
       <div class="gi-preset-row" role="group" aria-label="${escapeHtml(t("settings.interjected.grace"))}">${presets}</div>
-      <div class="gi-settings-number-row">
-        <input id="gi-grace-sec" class="gi-settings-number" type="number" inputmode="numeric" min="0" max="300" step="1" value="${grace}" data-grace-input aria-label="${escapeHtml(t("settings.interjected.grace"))}" />
-        <span class="gi-settings-number-unit">s</span>
-      </div>
-      <p class="gi-settings-hint">${escapeHtml(t("settings.interjected.graceHint"))}</p>
     </div>`;
   return sectionHeading(
     t("settings.interjected.title"),
-    `<div class="gi-seg-control is-stacked" role="radiogroup">${modeButtons}</div>
-     ${gracePanel}
-     <p class="gi-settings-hint">${escapeHtml(t("settings.interjected.hint"))}</p>`,
+    `<div class="gi-settings-line">
+      <span data-interjected-mode-label>${escapeHtml(t(auto ? "settings.interjected.modeAuto" : "settings.interjected.modeManual"))}</span>
+      <button class="gi-switch${auto ? " is-on" : ""}" type="button" role="switch" aria-checked="${auto}" data-setting="interjected-auto"><span></span></button>
+    </div>
+     ${gracePanel}`,
   );
 }
 
@@ -268,8 +282,7 @@ export function renderDshEffortSection(settings: CockpitUiSettings): string {
     `<div class="gi-settings-efforts">
       ${row("dsh", "settings.dsh.base", settings.dshReasoningEffort ?? "inherit", baseLocked)}
       ${row("explorer", "settings.dsh.explorer", settings.dshExplorerReasoningEffort ?? "inherit", explorerLocked)}
-    </div>
-    <p class="gi-settings-hint">${escapeHtml(t("settings.dsh.hint"))}</p>`,
+    </div>`,
   );
 }
 
@@ -282,14 +295,16 @@ export function renderAutoOpenPanelSection(settings: CockpitUiSettings): string 
       <span>${escapeHtml(t("settings.panel.toggle"))}</span>
       <button class="gi-switch${enabled ? " is-on" : ""}" type="button" role="switch" aria-checked="${enabled}" data-setting="auto-open-panel" aria-label="${escapeHtml(t("settings.panel.toggle"))}"${lockedBy ? " disabled" : ""}><span></span></button>
     </div>
-    <p class="gi-settings-hint">${escapeHtml(lockedBy ? t("settings.env.locked", { env: lockedBy }) : t("settings.panel.hint"))}</p>`,
+    ${lockedBy ? `<p class="gi-settings-hint">${escapeHtml(t("settings.env.locked", { env: lockedBy }))}</p>` : ""}`,
   );
 }
 
-export function renderAgentsSection(state: CockpitState): string {  const executorLockedBy = state.settings.envOverrides?.defaultExecutor;
+export function renderAgentsSection(state: CockpitState): string {
+  const executorLockedBy = state.settings.envOverrides?.defaultExecutor;
+  const disabledSet = new Set<string>(state.settings.disabledExecutors ?? []);
   const executors = state.executors.length > 0
     ? state.executors
-    : (["dsh", "claude", "codex"] as const).map((name) => ({
+    : (["dsh", "claude", "codex", "agy"] as const).map((name) => ({
         name,
         available: false,
         path: "",
@@ -298,28 +313,53 @@ export function renderAgentsSection(state: CockpitState): string {  const execut
       }));
   const rows = executors
     .map((executor) => {
-      const defaulted = executor.name === state.settings.defaultExecutor;
-      const label = executor.name === "dsh" ? "DSH" : executor.name === "claude" ? "Claude Code" : executor.name === "codex" ? "Codex" : executor.name;
+      const isDisabled = disabledSet.has(executor.name);
+      const isEnabled = !isDisabled;
+      const defaulted = executor.name === state.settings.defaultExecutor && isEnabled;
+      const label = executor.name === "dsh" ? "DSH" : executor.name === "claude" ? "Claude Code" : executor.name === "codex" ? "Codex" : executor.name === "agy" ? "Antigravity CLI" : executor.name;
+      const badgeClass = isDisabled ? " is-disabled" : executor.available ? " is-ok" : " is-muted";
+      const badgeText = isDisabled
+        ? t("settings.agents.disabled")
+        : executor.available
+          ? t("settings.agents.available")
+          : t("settings.agents.unavailable");
       const action = defaulted
         ? `<span class="gi-agent-default is-active" data-executor-active="${escapeHtml(executor.name)}" title="${escapeHtml(t("settings.agents.defaultActive"))}" aria-label="${escapeHtml(t("settings.agents.defaultActive"))}">${escapeHtml(t("settings.agents.defaultActive"))}</span>`
-        : `<button class="gi-agent-default is-action" type="button" data-executor="${escapeHtml(executor.name)}" ${executor.available && !executorLockedBy ? "" : "disabled"} aria-pressed="false">${escapeHtml(t("settings.agents.setDefault"))}</button>`;
-      return `<div class="gi-agent-row${executor.available ? "" : " is-missing"}" data-executor-row="${escapeHtml(executor.name)}">
-        <span class="gi-agent-dot${executor.available ? " is-on" : ""}" aria-hidden="true"></span>
+        : `<button class="gi-agent-default is-action" type="button" data-executor="${escapeHtml(executor.name)}" ${executor.available && isEnabled && !executorLockedBy ? "" : "disabled"} aria-pressed="false">${escapeHtml(t("settings.agents.setDefault"))}</button>`;
+      const toggle = `<button class="gi-switch${isEnabled ? " is-on" : ""}" type="button" role="switch" aria-checked="${isEnabled}" data-executor-toggle="${escapeHtml(executor.name)}" aria-label="${escapeHtml(t("settings.agents.toggleAria", { name: label }))}"><span></span></button>`;
+      return `<div class="gi-agent-row${executor.available ? "" : " is-missing"}${isDisabled ? " is-disabled" : ""}" data-executor-row="${escapeHtml(executor.name)}">
+        <span class="gi-agent-dot${executor.available && isEnabled ? " is-on" : ""}" aria-hidden="true"></span>
         <span class="gi-agent-name">${escapeHtml(label)}</span>
-        <span class="gi-badge${executor.available ? " is-ok" : " is-muted"}">${escapeHtml(executor.available ? t("settings.agents.available") : t("settings.agents.unavailable"))}</span>
+        <span class="gi-badge${badgeClass}">${escapeHtml(badgeText)}</span>
         <span class="gi-agent-version mono">${executor.version ? `${escapeHtml(t("settings.agents.version"))} ${escapeHtml(executor.version)}` : ""}</span>
         ${action}
+        ${toggle}
       </div>`;
     })
     .join("");
+  const availableExecutors = executors.filter((executor) => executor.available);
+  const enabledAvailableCount = availableExecutors.filter(
+    (executor) => !disabledSet.has(executor.name),
+  ).length;
+  const allExecutorsDisabled = executors.every((executor) =>
+    disabledSet.has(executor.name),
+  );
+  const allDisabledBanner =
+    (availableExecutors.length > 0 && enabledAvailableCount === 0) ||
+    allExecutorsDisabled
+      ? `<div class="gi-settings-warning" role="alert" data-all-agents-disabled>${escapeHtml(t("settings.agents.allDisabledWarning"))}</div>`
+      : "";
   const hint = executorLockedBy
-    ? t("settings.env.locked", { env: executorLockedBy })
-    : t("settings.agents.defaultHint");
+    ? `<p class="gi-settings-hint">${escapeHtml(
+        t("settings.env.locked", { env: executorLockedBy }),
+      )}</p>`
+    : "";
   return sectionHeading(
     t("settings.agents.title"),
     `<div class="gi-agent-list">${rows}</div>
+     ${allDisabledBanner}
      <div class="gi-agent-foot" data-env-locked="${escapeHtml(executorLockedBy ?? "")}">
-      <span class="gi-settings-hint">${escapeHtml(hint)}</span>
+      ${hint}
       <button class="gi-btn gi-settings-secondary" type="button" data-probe>${escapeHtml(t("common.recheck"))}</button>
      </div>`,
   );
@@ -337,6 +377,52 @@ export interface EnvironmentCardState {
   copyState?: "idle" | "copied" | "failed";
   cleanupBusy?: boolean;
   cleanupMessage?: string;
+  updateCheckBusy?: boolean;
+  upgradeBusy?: boolean;
+  upgradedVersion?: string;
+}
+
+export function renderUpdateSection(
+  state: CockpitState,
+  card: EnvironmentCardState = {},
+): string {
+  const settings = state.settings;
+  const enabled = settings.updateCheckEnabled !== false;
+  const lockedBy = settings.envOverrides?.updateCheckEnabled;
+  const update = state.update ?? null;
+  const versionText = update?.available && update.latestVersion
+    ? t("update.settings.available", { version: update.latestVersion })
+    : update?.currentVersion
+      ? t("update.settings.current", { version: update.currentVersion })
+      : "";
+  const statusPill = card.upgradedVersion
+    ? `<p class="gi-settings-hint" data-settings-update-reload>${escapeHtml(t("update.reloadRequired", { version: card.upgradedVersion }))}</p>`
+    : update?.available && update.latestVersion
+      ? `<p class="gi-settings-hint gi-update-settings-available" data-settings-update-indicator>${escapeHtml(versionText)}${update.summary ? ` · ${escapeHtml(update.summary)}` : ""}</p>`
+      : versionText
+        ? `<p class="gi-settings-hint" data-settings-update-indicator>${escapeHtml(versionText)}</p>`
+        : "";
+  const actions: string[] = [];
+  if (update?.installSource === "github" || !update) {
+    actions.push(
+      `<button class="gi-btn gi-settings-secondary" type="button" data-settings-check-update${card.updateCheckBusy ? " disabled" : ""}>${escapeHtml(card.updateCheckBusy ? t("update.checking") : t("update.checkNow"))}</button>`,
+    );
+  }
+  if (update?.available && update.canSelfUpgrade && !card.upgradedVersion) {
+    actions.push(
+      `<button class="gi-btn gi-settings-secondary" type="button" data-settings-upgrade-now${card.upgradeBusy ? " disabled" : ""}>${escapeHtml(card.upgradeBusy ? t("update.upgrading") : t("update.upgradeNow"))}</button>`,
+    );
+  }
+  return sectionHeading(
+    t("update.settings.title"),
+    `<div class="gi-settings-line gi-settings-update">
+      <span>${escapeHtml(t("update.settings.autoCheck"))}</span>
+      <button class="gi-switch${enabled ? " is-on" : ""}" type="button" role="switch" aria-checked="${enabled}" data-setting="update-check" aria-label="${escapeHtml(t("update.settings.autoCheck"))}"${lockedBy ? " disabled" : ""}><span></span></button>
+    </div>
+    ${lockedBy ? `<p class="gi-settings-hint">${escapeHtml(t("settings.env.locked", { env: lockedBy }))}</p>` : ""}
+    ${statusPill}
+    ${actions.length > 0 ? `<div class="gi-health-actions">${actions.join("")}</div>` : ""}`,
+  );
 }
 
 export function renderEnvironmentSection(
@@ -351,11 +437,12 @@ export function renderEnvironmentSection(
   const actions = `<div class="gi-health-actions">
     <button class="gi-btn gi-settings-secondary" type="button" data-cleanup${card.cleanupBusy ? " disabled" : ""}>${escapeHtml(card.cleanupBusy ? t("settings.environment.cleaning") : t("settings.environment.cleanup"))}</button>
     <button class="gi-btn gi-settings-secondary" type="button" data-copy-diagnostics>${escapeHtml(copyLabel)}</button>
+    <button class="gi-btn gi-settings-danger" type="button" data-reset-defaults>${escapeHtml(t("settings.reset.button"))}</button>
   </div>`;
   if (!doctor) {
     return sectionHeading(
       t("settings.environment.title"),
-      `<p class="gi-settings-hint" data-health-unavailable>${escapeHtml(t("settings.environment.unavailable"))}</p>${actions}`,
+      `<p class="gi-settings-empty" data-health-unavailable>${escapeHtml(t("settings.environment.unavailable"))}</p>${actions}`,
     );
   }
   const rows: Array<[string, string]> = [
@@ -408,24 +495,55 @@ export function renderEnvironmentSection(
     : "";
   return sectionHeading(
     t("settings.environment.title"),
-    `<div class="gi-health-grid">${rowMarkup}</div>
-     <div class="gi-health-executors" data-health-executors>${executors || escapeHtml(t("settings.environment.unavailable"))}</div>
+    `<details class="gi-health-details">
+      <summary>${escapeHtml(t("settings.environment.details"))}</summary>
+      <div class="gi-health-grid">${rowMarkup}</div>
+      <div class="gi-health-executors" data-health-executors>${executors || escapeHtml(t("settings.environment.unavailable"))}</div>
+     </details>
      ${actions}
-     ${result}
-     <p class="gi-settings-hint">${escapeHtml(t("settings.environment.hint"))}</p>`,
+     ${result}`,
   );
 }
 
 export function renderSidebarTitleSection(settings: CockpitUiSettings): string {
   const enabled = settings.sidebarTitleStatus !== false;
-  const lockedBy = settings.envOverrides?.sidebarTitleStatus;
+  const style = settings.sidebarTitleStyle === "symbols" ? "symbols" : "emoji";
+  const activeMode: "off" | "emoji" | "symbols" = !enabled ? "off" : style;
+  const statusLockedBy = settings.envOverrides?.sidebarTitleStatus;
+  const styleLockedBy = settings.envOverrides?.sidebarTitleStyle;
+  const isDisabled = (value: "off" | "emoji" | "symbols"): boolean => {
+    if (value === "off") return Boolean(statusLockedBy);
+    if (statusLockedBy && !enabled) return true;
+    if (styleLockedBy && value !== style) return true;
+    return false;
+  };
+  const options: Array<{ value: "off" | "emoji" | "symbols"; label: string }> = [
+    { value: "off", label: t("settings.sidebar.modeOff") },
+    { value: "emoji", label: t("settings.sidebar.modeEmoji") },
+    { value: "symbols", label: t("settings.sidebar.modeSymbols") },
+  ];
+  const buttons = options
+    .map((option) => {
+      const disabled = isDisabled(option.value);
+      return `<button class="gi-seg-btn${activeMode === option.value ? " is-active" : ""}" type="button" role="radio" aria-checked="${activeMode === option.value}" aria-disabled="${disabled}" data-sidebar-mode="${option.value}"${disabled ? " disabled" : ""}>${escapeHtml(option.label)}</button>`;
+    })
+    .join("");
+  const lockHints = [
+    statusLockedBy
+      ? `<p class="gi-settings-hint">${escapeHtml(
+          t("settings.env.locked", { env: statusLockedBy }),
+        )}</p>`
+      : "",
+    styleLockedBy
+      ? `<p class="gi-settings-hint">${escapeHtml(
+          t("settings.env.locked", { env: styleLockedBy }),
+        )}</p>`
+      : "",
+  ].join("");
   return sectionHeading(
     t("settings.sidebar.title"),
-    `<div class="gi-settings-line gi-settings-sidebar-title">
-      <span>${escapeHtml(t("settings.sidebar.toggle"))}</span>
-      <button class="gi-switch${enabled ? " is-on" : ""}" type="button" role="switch" aria-checked="${enabled}" data-setting="sidebar-title" aria-label="${escapeHtml(t("settings.sidebar.toggle"))}"${lockedBy ? " disabled" : ""}><span></span></button>
-    </div>
-    <p class="gi-settings-hint">${escapeHtml(lockedBy ? t("settings.env.locked", { env: lockedBy }) : t("settings.sidebar.hint"))}</p>`,
+    `<div class="gi-seg-control" role="radiogroup" aria-label="${escapeHtml(t("settings.sidebar.title"))}">${buttons}</div>
+    ${lockHints}`,
   );
 }
 
@@ -436,8 +554,7 @@ export function renderDeveloperSection(settings: CockpitUiSettings): string {
     `<div class="gi-settings-line gi-settings-developer">
       <span>${escapeHtml(t("settings.developer.showTabs"))}</span>
       <button class="gi-switch${enabled ? " is-on" : ""}" type="button" role="switch" aria-checked="${enabled}" data-setting="developer-tools" aria-label="${escapeHtml(t("settings.developer.showTabs"))}"><span></span></button>
-    </div>
-    <p class="gi-settings-hint">${escapeHtml(t("settings.developer.hint"))}</p>`,
+    </div>`,
   );
 }
 
@@ -475,8 +592,7 @@ export function renderLanguageSection(settings: CockpitUiSettings): string {
     .join("");
   return sectionHeading(
     t("settings.language.title"),
-    `<div class="gi-seg-control" role="radiogroup">${buttons}</div>
-     <p class="gi-settings-hint">${escapeHtml(t("settings.language.hint"))}</p>`,
+    `<div class="gi-seg-control" role="radiogroup">${buttons}</div>`,
   );
 }
 
@@ -485,10 +601,12 @@ export function renderSettingsMarkup(
   errorMessage = "",
   uiBuildInfo: CockpitBuildInfo | null = getUiBuildInfo(),
   environment: EnvironmentCardState = {},
+  advancedOpen = false,
 ): string {
   const fallbackSettings: CockpitUiSettings = {
     delegationGranularity: "balanced",
     defaultExecutor: "dsh",
+    disabledExecutors: [],
     strictDelegate: true,
     pollGuardEnabled: true,
     contextWarnPct: 60,
@@ -499,11 +617,13 @@ export function renderSettingsMarkup(
     theme: "auto",
     developerToolsEnabled: false,
     sidebarTitleStatus: true,
+    sidebarTitleStyle: "emoji",
     interjectedWakeMode: "auto_after_grace",
     interjectedWakeGraceSec: 15,
     dshReasoningEffort: "inherit",
     dshExplorerReasoningEffort: "inherit",
     autoOpenPanel: true,
+    updateCheckEnabled: true,
     envOverrides: {},
   };
   const settings = state?.settings ?? fallbackSettings;
@@ -521,27 +641,31 @@ export function renderSettingsMarkup(
     </header>
     ${errorMessage ? `<div class="gi-settings-error" role="alert" data-settings-error>${escapeHtml(errorMessage)}</div>` : ""}
     <div class="gi-settings-body">
-      ${sectionHeading(
-        t("settings.appearance.title"),
-        `<div class="gi-appearance-auto" data-appearance-auto>
-          <span class="gi-theme-dot" aria-hidden="true"></span>
-          <span>${escapeHtml(t("settings.appearance.auto", { theme: themeLabel() }))}</span>
+      ${renderSettingsGroup("orchestration", t("settings.group.orchestration"), [
+        renderSessionActivationSection(settings),
+        renderAgentsSection(safeState),
+        renderGuardsSection(settings),
+      ])}
+      ${renderSettingsGroup("automation", t("settings.group.automation"), [
+        renderAutoOpenPanelSection(settings),
+        renderInterjectedSection(settings),
+        renderSidebarTitleSection(settings),
+      ])}
+      <details class="gi-settings-advanced" data-settings-advanced${advancedOpen ? " open" : ""}>
+        <summary class="gi-settings-advanced-summary">${escapeHtml(t("settings.advanced.title"))}</summary>
+        <div class="gi-settings-advanced-body">
+          ${renderSettingsGroup("context", t("settings.group.context"), [
+            renderContextSection(settings),
+            renderTtlSection(settings),
+          ])}
+          ${renderSettingsGroup("interface", t("settings.group.interface"), [
+            renderLanguageSection(settings),
+            renderDeveloperSection(settings),
+            renderUpdateSection(safeState, environment),
+            renderEnvironmentSection(safeState, environment),
+          ])}
         </div>
-        <p class="gi-settings-hint">${escapeHtml(t("settings.appearance.hint"))}</p>`,
-      )}
-      ${renderGranularitySection(settings)}
-      ${renderGuardsSection(settings)}
-      ${renderAutoOpenPanelSection(settings)}
-      ${renderContextSection(settings)}
-      ${renderTtlSection(settings)}
-      ${renderInterjectedSection(settings)}
-      ${renderAgentsSection(safeState)}
-      ${renderDshEffortSection(settings)}
-      ${renderEnvironmentSection(safeState, environment)}
-      ${renderLanguageSection(settings)}
-      ${renderSidebarTitleSection(settings)}
-      ${renderDeveloperSection(settings)}
-      ${renderResetSection()}
+      </details>
     </div>
     ${renderBuildFooter(state?.buildInfo ?? null, uiBuildInfo)}
   </div>`;
@@ -554,6 +678,7 @@ export const SETTINGS_OPTIMISTIC_HOLD_MS = 4000;
 export const SETTINGS_PATCH_TO_FIELD: Record<string, keyof CockpitUiSettings> = {
   delegation_granularity: "delegationGranularity",
   default_executor: "defaultExecutor",
+  disabled_executors: "disabledExecutors",
   strict_delegate: "strictDelegate",
   poll_guard_enabled: "pollGuardEnabled",
   developer_tools_enabled: "developerToolsEnabled",
@@ -564,12 +689,14 @@ export const SETTINGS_PATCH_TO_FIELD: Record<string, keyof CockpitUiSettings> = 
   language: "language",
   theme: "theme",
   sidebar_title_status: "sidebarTitleStatus",
+  sidebar_title_style: "sidebarTitleStyle",
   interjected_wake_mode: "interjectedWakeMode",
   interjected_wake_grace_sec: "interjectedWakeGraceSec",
   dsh_reasoning_effort: "dshReasoningEffort",
   dsh_explorer_reasoning_effort: "dshExplorerReasoningEffort",
   auto_open_panel: "autoOpenPanel",
   session_activation_mode: "sessionActivationMode",
+  update_check_enabled: "updateCheckEnabled",
 };
 
 export type OptimisticSettings = ReadonlyMap<
@@ -629,6 +756,10 @@ export class SettingsView {
   private copyTimer: ReturnType<typeof setTimeout> | undefined;
   private cleanupBusy = false;
   private cleanupMessage = "";
+  private updateCheckBusy = false;
+  private upgradeBusy = false;
+  private upgradedVersion = "";
+  private advancedOpen = false;
 
   constructor(host: HTMLElement, options: SettingsViewOptions) {
     this.host = host;
@@ -710,11 +841,15 @@ export class SettingsView {
       executors: this.state?.executors ?? null,
       buildInfo: this.state?.buildInfo ?? null,
       doctor: this.state?.doctor ?? null,
-      theme: typeof document !== "undefined" ? document.documentElement.dataset.theme ?? "" : "",
+      update: this.state?.update ?? null,
+      theme: themeLabel(),
       error: this.errorMessage,
       copyState: this.copyState,
       cleanupBusy: this.cleanupBusy,
       cleanupMessage: this.cleanupMessage,
+      updateCheckBusy: this.updateCheckBusy,
+      upgradeBusy: this.upgradeBusy,
+      upgradedVersion: this.upgradedVersion,
     });
     if (signature === this.signature) return;
     this.signature = signature;
@@ -726,8 +861,21 @@ export class SettingsView {
         copyState: this.copyState,
         cleanupBusy: this.cleanupBusy,
         cleanupMessage: this.cleanupMessage,
+        updateCheckBusy: this.updateCheckBusy,
+        upgradeBusy: this.upgradeBusy,
+        upgradedVersion: this.upgradedVersion,
       },
+      this.advancedOpen,
     );
+    const advanced = this.host.querySelector<HTMLDetailsElement>("[data-settings-advanced]");
+    if (advanced) {
+      advanced.addEventListener("toggle", () => {
+        this.advancedOpen =
+          typeof advanced.open === "boolean"
+            ? advanced.open
+            : advanced.hasAttribute("open");
+      });
+    }
   }
 
   /** Mark controls as locally authoritative before the host round-trip. */
@@ -765,8 +913,45 @@ export class SettingsView {
     if (!(target instanceof HTMLInputElement)) return;
     const range = target.dataset.range;
     if (!range) return;
-    if (range === "warn") this.warnPct = Number(target.value);
-    if (range === "critical") this.criticalPct = Number(target.value);
+    if (range === "warn" || range === "critical") {
+      const warnInput = this.host.querySelector<HTMLInputElement>('[data-range="warn"]');
+      const criticalInput = this.host.querySelector<HTMLInputElement>('[data-range="critical"]');
+      const warnOutput = this.host.querySelector<HTMLElement>('[data-output="warn"]');
+      const criticalOutput = this.host.querySelector<HTMLElement>('[data-output="critical"]');
+      const raw = Number(target.value);
+      if (range === "warn") {
+        const nextWarn = Math.min(
+          CONTEXT_WARN_MAX,
+          Math.max(CONTEXT_WARN_MIN, Math.trunc(Number.isFinite(raw) ? raw : this.warnPct)),
+        );
+        const rawCritical = Number(criticalInput?.value ?? this.criticalPct);
+        const currentCritical = Math.trunc(Number.isFinite(rawCritical) ? rawCritical : this.criticalPct);
+        const nextCritical = Math.min(
+          CONTEXT_CRITICAL_MAX,
+          Math.max(CONTEXT_CRITICAL_MIN, currentCritical, nextWarn + CONTEXT_THRESHOLD_GAP),
+        );
+        this.warnPct = nextWarn;
+        this.criticalPct = nextCritical;
+      } else {
+        const nextCritical = Math.min(
+          CONTEXT_CRITICAL_MAX,
+          Math.max(CONTEXT_CRITICAL_MIN, Math.trunc(Number.isFinite(raw) ? raw : this.criticalPct)),
+        );
+        const rawWarn = Number(warnInput?.value ?? this.warnPct);
+        const currentWarn = Math.trunc(Number.isFinite(rawWarn) ? rawWarn : this.warnPct);
+        const nextWarn = Math.max(
+          CONTEXT_WARN_MIN,
+          Math.min(CONTEXT_WARN_MAX, currentWarn, nextCritical - CONTEXT_THRESHOLD_GAP),
+        );
+        this.warnPct = nextWarn;
+        this.criticalPct = nextCritical;
+      }
+      if (warnInput) warnInput.value = String(this.warnPct);
+      if (criticalInput) criticalInput.value = String(this.criticalPct);
+      if (warnOutput) warnOutput.textContent = `${this.warnPct}%`;
+      if (criticalOutput) criticalOutput.textContent = `${this.criticalPct}%`;
+      return;
+    }
     const output = this.host.querySelector<HTMLElement>(`[data-output="${range}"]`);
     if (output) output.textContent = range === "ttl-minutes" ? `${target.value}m` : `${target.value}%`;
   }
@@ -1127,19 +1312,6 @@ export class SettingsView {
       return;
     }
     const hostRoot = this.host;
-    const gran = ownControl(hostRoot, target, "button[data-gran-opt]");
-    if (gran?.dataset.granOpt) {
-      if (this.state?.settings.envOverrides?.delegationGranularity) return;
-      const value = gran.dataset.granOpt as CockpitGranularity;
-      for (const button of this.host.querySelectorAll<HTMLElement>("[data-gran-opt]")) {
-        button.classList.toggle("is-active", button === gran);
-        button.setAttribute("aria-checked", String(button === gran));
-      }
-      const hint = this.host.querySelector<HTMLElement>("[data-gran-hint]");
-      if (hint) hint.textContent = granularityHint(value);
-      await this.persist({ delegation_granularity: value });
-      return;
-    }
     const language = ownControl(hostRoot, target, "button[data-language]");
     if (language?.dataset.language) {
       const value = language.dataset.language as UiLanguage;
@@ -1172,6 +1344,23 @@ export class SettingsView {
       );
       return;
     }
+    const executorToggle = ownControl<HTMLButtonElement>(
+      hostRoot,
+      target,
+      "button[data-executor-toggle]",
+    );
+    if (executorToggle?.dataset.executorToggle && !executorToggle.disabled) {
+      const name = executorToggle.dataset.executorToggle as ExecutorName;
+      const currentDisabled = new Set<string>(this.state?.settings.disabledExecutors ?? []);
+      if (currentDisabled.has(name)) currentDisabled.delete(name);
+      else currentDisabled.add(name);
+      const nextDisabled = (["dsh", "claude", "codex", "agy"] as const).filter((item) =>
+        currentDisabled.has(item),
+      );
+      this.options.onSettingChange?.({ disabled_executors: nextDisabled });
+      await this.persist({ disabled_executors: nextDisabled });
+      return;
+    }
     const executor = ownControl<HTMLButtonElement>(
       hostRoot,
       target,
@@ -1190,6 +1379,58 @@ export class SettingsView {
     const cleanup = ownControl<HTMLButtonElement>(hostRoot, target, "button[data-cleanup]");
     if (cleanup) {
       if (!cleanup.disabled) await this.runCleanup();
+      return;
+    }
+    const checkUpdateBtn = ownControl<HTMLButtonElement>(
+      hostRoot,
+      target,
+      "button[data-settings-check-update]",
+    );
+    if (checkUpdateBtn && !checkUpdateBtn.disabled) {
+      if (!this.options.checkUpdate || this.updateCheckBusy) return;
+      this.updateCheckBusy = true;
+      this.signature = "";
+      this.render();
+      try {
+        const update = await this.options.checkUpdate(true);
+        if (update && this.state) {
+          this.state = { ...this.state, update };
+        }
+        this.options.notify?.(
+          update?.available && update.latestVersion
+            ? t("update.settings.available", { version: update.latestVersion })
+            : t("update.upToDate"),
+        );
+      } catch {
+        this.options.notify?.(t("settings.failed"));
+      } finally {
+        this.updateCheckBusy = false;
+        this.signature = "";
+        this.render();
+      }
+      return;
+    }
+    const upgradeBtn = ownControl<HTMLButtonElement>(
+      hostRoot,
+      target,
+      "button[data-settings-upgrade-now]",
+    );
+    if (upgradeBtn && !upgradeBtn.disabled) {
+      if (!this.options.selfUpgrade || this.upgradeBusy) return;
+      this.upgradeBusy = true;
+      this.signature = "";
+      this.render();
+      try {
+        const result = await this.options.selfUpgrade();
+        if (result.ok) {
+          this.upgradedVersion =
+            result.version || this.state?.update?.latestVersion || "";
+        }
+      } finally {
+        this.upgradeBusy = false;
+        this.signature = "";
+        this.render();
+      }
       return;
     }
     const probe = ownControl(hostRoot, target, "button[data-probe]");
@@ -1215,6 +1456,66 @@ export class SettingsView {
       }
       return;
     }
+    const sidebarMode = ownControl<HTMLButtonElement>(
+      hostRoot,
+      target,
+      "button[data-sidebar-mode]",
+    );
+    if (sidebarMode?.dataset.sidebarMode && !sidebarMode.disabled) {
+      const mode = sidebarMode.dataset.sidebarMode;
+      const statusLocked = Boolean(this.state?.settings.envOverrides?.sidebarTitleStatus);
+      const styleLocked = Boolean(this.state?.settings.envOverrides?.sidebarTitleStyle);
+      const currentEnabled = this.state?.settings.sidebarTitleStatus !== false;
+      const currentStyle =
+        this.state?.settings.sidebarTitleStyle === "symbols" ? "symbols" : "emoji";
+      let patch: Record<string, unknown>;
+      if (mode === "off") {
+        if (statusLocked) return;
+        patch = { sidebar_title_status: false };
+      } else {
+        const nextStyle = mode === "symbols" ? "symbols" : "emoji";
+        if (statusLocked && !currentEnabled) return;
+        if (styleLocked && nextStyle !== currentStyle) return;
+        patch = styleLocked
+          ? { sidebar_title_status: true }
+          : { sidebar_title_status: true, sidebar_title_style: nextStyle };
+      }
+      for (const button of this.host.querySelectorAll<HTMLElement>(
+        "button[data-sidebar-mode]",
+      )) {
+        button.classList.toggle("is-active", button === sidebarMode);
+        button.setAttribute("aria-checked", String(button === sidebarMode));
+      }
+      this.options.onSettingChange?.(patch);
+      await this.persist(patch);
+      return;
+    }
+    const sidebarStyle = ownControl<HTMLButtonElement>(
+      hostRoot,
+      target,
+      "button[data-sidebar-style]",
+    );
+    if (sidebarStyle?.dataset.sidebarStyle && !sidebarStyle.disabled) {
+      if (this.state?.settings.envOverrides?.sidebarTitleStyle) return;
+      const value =
+        sidebarStyle.dataset.sidebarStyle === "symbols" ? "symbols" : "emoji";
+      for (const button of this.host.querySelectorAll<HTMLElement>(
+        "button[data-sidebar-style]",
+      )) {
+        button.classList.toggle("is-active", button === sidebarStyle);
+        button.setAttribute("aria-checked", String(button === sidebarStyle));
+      }
+      const hint = this.host.querySelector<HTMLElement>("[data-sidebar-hint]");
+      if (hint && !this.state?.settings.envOverrides?.sidebarTitleStatus) {
+        hint.textContent =
+          value === "symbols"
+            ? t("settings.sidebar.hintSymbols")
+            : t("settings.sidebar.hint");
+      }
+      this.options.onSettingChange?.({ sidebar_title_style: value });
+      await this.persist({ sidebar_title_style: value });
+      return;
+    }
     const setting = ownControl(hostRoot, target, "button[data-setting]");
     if (setting?.dataset.setting === "sidebar-title") {
       if (
@@ -1226,6 +1527,14 @@ export class SettingsView {
       const enabled = setting.getAttribute("aria-checked") !== "true";
       setting.setAttribute("aria-checked", String(enabled));
       setting.classList.toggle("is-on", enabled);
+      const styleLocked = Boolean(this.state?.settings.envOverrides?.sidebarTitleStyle);
+      for (const button of this.host.querySelectorAll<HTMLButtonElement>(
+        "button[data-sidebar-style]",
+      )) {
+        button.disabled = !enabled || styleLocked;
+      }
+      const styleRow = this.host.querySelector<HTMLElement>("[data-sidebar-style-row]");
+      if (styleRow) styleRow.hidden = !enabled;
       this.options.onSettingChange?.({ sidebar_title_status: enabled });
       await this.persist({ sidebar_title_status: enabled });
       return;
@@ -1252,12 +1561,28 @@ export class SettingsView {
       await this.persist({ developer_tools_enabled: enabled });
       return;
     }
+    if (setting?.dataset.setting === "update-check") {
+      if (
+        this.state?.settings.envOverrides?.updateCheckEnabled ||
+        (setting as HTMLButtonElement).disabled
+      ) {
+        return;
+      }
+      const enabled = setting.getAttribute("aria-checked") !== "true";
+      setting.setAttribute("aria-checked", String(enabled));
+      setting.classList.toggle("is-on", enabled);
+      this.options.onSettingChange?.({ update_check_enabled: enabled });
+      await this.persist({ update_check_enabled: enabled });
+      return;
+    }
     if (setting?.dataset.setting === "ttl") {
       const enabled = setting.getAttribute("aria-checked") !== "true";
       setting.setAttribute("aria-checked", String(enabled));
       setting.classList.toggle("is-on", enabled);
       const range = this.host.querySelector<HTMLInputElement>('[data-range="ttl-minutes"]');
       if (range) range.disabled = !enabled;
+      const row = this.host.querySelector<HTMLElement>("[data-ttl-minutes-row]");
+      if (row) row.hidden = !enabled;
       await this.persist({ ttl_warning_enabled: enabled });
       return;
     }
@@ -1275,6 +1600,27 @@ export class SettingsView {
       setting.setAttribute("aria-checked", String(enabled));
       setting.classList.toggle("is-on", enabled);
       await this.persist({ poll_guard_enabled: enabled });
+      return;
+    }
+    if (setting?.dataset.setting === "interjected-auto") {
+      const enabled = setting.getAttribute("aria-checked") !== "true";
+      setting.setAttribute("aria-checked", String(enabled));
+      setting.classList.toggle("is-on", enabled);
+      const group = this.host.querySelector<HTMLElement>("[data-grace-group]");
+      if (group) group.hidden = !enabled;
+      const label = this.host.querySelector<HTMLElement>(
+        "[data-interjected-mode-label]",
+      );
+      if (label) {
+        label.textContent = t(
+          enabled
+            ? "settings.interjected.modeAuto"
+            : "settings.interjected.modeManual",
+        );
+      }
+      await this.persist({
+        interjected_wake_mode: enabled ? "auto_after_grace" : "manual",
+      });
       return;
     }
     const activationBtn = ownControl(
@@ -1330,8 +1676,6 @@ export class SettingsView {
       const seconds = Math.round(
         Math.min(300, Math.max(0, Number(preset.dataset.gracePreset) || 0)),
       );
-      const input = this.host.querySelector<HTMLInputElement>("[data-grace-input]");
-      if (input) input.value = String(seconds);
       this.syncGracePresets(seconds);
       await this.persist({ interjected_wake_grace_sec: seconds });
       return;

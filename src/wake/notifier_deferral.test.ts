@@ -9,7 +9,7 @@ import * as pending from "./pending_completions";
 import { clearWakeAnchorCache } from "./wake_anchor";
 
 function tmpRoot(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-wake-debounce-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-wake-debounce-"));
 }
 
 const CONVERSATION = "a1b2c3d4-1111-4222-8333-444455556666";

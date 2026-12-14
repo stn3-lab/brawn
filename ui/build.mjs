@@ -63,8 +63,8 @@ const sidePanel = await build({
   charset: "utf8",
   absWorkingDir: root,
   define: {
-    __GEMINIRON_UI_BUILD_INFO__: JSON.stringify(buildInfo),
-    __GEMINIRON_APP_VERSION__: JSON.stringify(String(packageJson.version)),
+    __BRAWN_UI_BUILD_INFO__: JSON.stringify(buildInfo),
+    __BRAWN_APP_VERSION__: JSON.stringify(String(packageJson.version)),
   },
   metafile: true,
 });
@@ -110,7 +110,7 @@ const htmlHead = `<!doctype html>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
-  <title>GeminIron</title>
+  <title>Brawn</title>
   <!-- Execute the host bridge before the app bundle, exactly like Antigravity's
        built-in swarm_board/index.html. Sidecar fetch calls and the initial
        ?token= read depend on window.sidecar existing. -->

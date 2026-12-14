@@ -66,7 +66,7 @@ function testTarget() {
 (() => {
 type Dict = Record<string, any>;
 
-function tmp(prefix = "geminiron-review-"): string {
+function tmp(prefix = "brawn-review-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -132,7 +132,7 @@ function pendingItem(id: string, conversationId: string, createdAt = 1000): pend
     task_title: id,
     status: "completed",
     summary: id,
-    message: `[GeminIron] ${id} completed`,
+    message: `[Brawn] ${id} completed`,
     created_at: createdAt,
     wake_deferred_at: createdAt,
     wake_deferred_reason: "user_moved_on",
@@ -269,7 +269,7 @@ const NOW_SEC = NOW_MS / 1000;
 const CONV_A = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa";
 const CONV_B = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb";
 
-function tmp(prefix = "geminiron-hijack-"): string {
+function tmp(prefix = "brawn-hijack-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -399,7 +399,7 @@ test("the notifier records a wake token before delivery and a failed delivery re
         batch_id: null,
         exit_code: 0,
         origin_conversation_id: conversation,
-        worktree: { branch: "geminiron/x" },
+        worktree: { branch: "brawn/x" },
         notified_at: null,
         finished_at: NOW_SEC - 1,
         wake_anchor: null,
@@ -431,7 +431,7 @@ test("the notifier records a wake token before delivery and a failed delivery re
         job_id: "dsh-040506-abcd",
         status: "completed",
         origin_conversation_id: conversation,
-        worktree: { branch: "geminiron/y" },
+        worktree: { branch: "brawn/y" },
         notified_at: null,
         finished_at: NOW_SEC - 1,
         wake_anchor: null,
@@ -515,14 +515,14 @@ test("overlapping wakes are preserved: one token per consume, null cancel is a n
   }
 });
 
-test("human prose mentioning [GeminIron] mid-sentence is a genuine user_prompt", () => {
+test("human prose mentioning [Brawn] mid-sentence is a genuine user_prompt", () => {
   const stateDir = tmp();
   try {
     const payload = {
       hookEventName: "PreInvocation",
       conversationId: CONV_A,
       workspaceRoot: "/work/a",
-      prompt: "为什么 [GeminIron] 的侧栏不显示？",
+      prompt: "为什么 [Brawn] 的侧栏不显示？",
     };
     // Mid-sentence product mentions are NOT wake headers.
     assert.equal(isWakePromptPayload(payload), false);
@@ -534,16 +534,16 @@ test("human prose mentioning [GeminIron] mid-sentence is a genuine user_prompt",
     // Real structured wake messages (single + batch) still match their exact
     // first-line prefix.
     assert.equal(
-      isWakePromptPayload({ prompt: "[GeminIron] dsh-010203-abcd completed（dsh-010203-abcd, exit 0）" }),
+      isWakePromptPayload({ prompt: "[Brawn] dsh-010203-abcd completed（dsh-010203-abcd, exit 0）" }),
       true,
     );
     assert.equal(
-      isWakePromptPayload({ prompt: "[GeminIron] 2 个子任务已结束：\n- one" }),
+      isWakePromptPayload({ prompt: "[Brawn] 2 个子任务已结束：\n- one" }),
       true,
     );
     // A header on a later line is prose/context, not the wake preamble.
     assert.equal(
-      isWakePromptPayload({ prompt: "look here\n[GeminIron] dsh-010203-abcd completed" }),
+      isWakePromptPayload({ prompt: "look here\n[Brawn] dsh-010203-abcd completed" }),
       false,
     );
   } finally {

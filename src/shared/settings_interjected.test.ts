@@ -12,7 +12,7 @@ import {
   updateUnifiedSettings,
 } from "./settings";
 
-function tmp(prefix = "geminiron-settings-interjected-"): string {
+function tmp(prefix = "brawn-settings-interjected-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

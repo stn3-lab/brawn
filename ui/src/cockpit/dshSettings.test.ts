@@ -26,41 +26,20 @@ function stateWithEffort(
   } as CockpitState;
 }
 
-test("settings render both dsh effort controls in EN and ZH", () => {
+test("settings omit DSH Reasoning Effort UI in both EN and ZH", () => {
   setLanguage("en");
   const en = renderSettingsMarkup(stateWithEffort("low", "max"));
-  assert.match(en, /DSH Reasoning Effort/);
-  assert.match(en, /Default jobs/);
-  assert.match(en, /Explorer jobs/);
-  assert.match(en, /data-effort="dsh"/);
-  assert.match(en, /data-effort="explorer"/);
-  assert.match(en, /aria-checked="true" data-effort="dsh" data-effort-value="low"/);
-  assert.match(
-    en,
-    /aria-checked="true" data-effort="explorer" data-effort-value="max"/,
-  );
-  assert.match(en, /data-effort-value="inherit"/);
+  assert.doesNotMatch(en, /DSH Reasoning Effort/);
+  assert.doesNotMatch(en, /data-effort="dsh"/);
+  assert.doesNotMatch(en, /data-effort="explorer"/);
 
   setLanguage("zh");
   const zh = renderSettingsMarkup(stateWithEffort("inherit", "high"));
-  assert.match(zh, /DSH 推理强度/);
-  assert.match(zh, /跟随默认/);
-  assert.match(zh, /最高/);
+  assert.doesNotMatch(zh, /DSH 推理强度/);
+  assert.doesNotMatch(zh, /data-effort=/);
 });
 
-test("settings lock labels come from the env override map", () => {
-  setLanguage("en");
-  const state = stateWithEffort("low", "high");
-  state.settings.envOverrides = {
-    ...state.settings.envOverrides,
-    dshReasoningEffort: "GEMINIRON_DSH_REASONING_EFFORT",
-  };
-  const markup = renderSettingsMarkup(state);
-  assert.match(markup, /GEMINIRON_DSH_REASONING_EFFORT/);
-  assert.match(markup, /data-effort="dsh" data-effort-value="inherit" disabled/);
-});
-
-test("settings patch normalization maps both effort keys", () => {
+test("settings patch normalization keeps backwards-compatible mapping for effort keys", () => {
   assert.equal(SETTINGS_PATCH_TO_FIELD.dsh_reasoning_effort, "dshReasoningEffort");
   assert.equal(
     SETTINGS_PATCH_TO_FIELD.dsh_explorer_reasoning_effort,

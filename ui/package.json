@@ -1,9 +1,9 @@
 {
-  "name": "com.stn3.geminiron",
+  "name": "com.stn3.brawn",
   "version": "0.2.0-beta",
   "private": true,
   "type": "module",
-  "description": "GeminIron (com.stn3.geminiron) HTTP/WebSocket cockpit UI for GeminIron.",
+  "description": "Brawn (com.stn3.brawn) HTTP/WebSocket cockpit UI for Brawn.",
   "scripts": {
     "build": "node build.mjs",
     "dev": "node ../scripts/ui-dev.mjs",

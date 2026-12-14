@@ -14,6 +14,7 @@ import type {
   CockpitFailureDiagnostics,
   CockpitLifecycle,
   CockpitSessionSource,
+  ExecutorName,
 } from "../../../../shared/contracts/cockpit";
 import type { OrbModel } from "../../orbFamily";
 import type { OrbState } from "../../orbs";
@@ -34,6 +35,7 @@ export type {
   CockpitFailureDiagnostics,
   CockpitLifecycle,
   CockpitSessionSource,
+  ExecutorName,
   FailureCode,
   FailureDiagnostics,
 } from "../../../../shared/contracts/cockpit";
@@ -82,6 +84,10 @@ export interface CockpitRecentSession {
   /** Project that owns the conversation; used for the cross-project tag. */
   projectRoot: string;
   projectName: string;
+  /** Number of currently running subagents in this conversation (optional). */
+  runningCount?: number;
+  /** Number of unresolved attention alerts in this conversation (optional). */
+  attentionCount?: number;
 }
 
 export interface CockpitSession {
@@ -99,7 +105,7 @@ export interface CockpitSession {
   unbound: boolean;
   /** Legacy wire field; Plan A keeps the unbound clock out of the panel. */
   openedAt: number | null;
-  /** True when GeminIron session orchestration is active for this conversation. */
+  /** True when Brawn session orchestration is active for this conversation. */
   orchestrationEnabled?: boolean;
   /** Explicit per-session override (`true`/`false`), or `null` when inheriting default. */
   orchestrationExplicit?: boolean | null;
@@ -111,7 +117,8 @@ export type CockpitPendingAutoReturnStatus =
   | "waiting_idle"
   | "manual_held"
   | "manual_mode"
-  | "manual_topic_switched";
+  | "manual_topic_switched"
+  | "manual_paused";
 
 export interface CockpitPendingCompletion {
   id: string;
@@ -127,7 +134,12 @@ export interface CockpitPendingCompletion {
   /** Configured quiet grace window, echoed for accurate copy. */
   graceSec?: number;
   holdManual?: boolean;
-  holdReason?: "user_held" | "topic_switched" | "manual_mode" | null;
+  holdReason?:
+    | "user_held"
+    | "topic_switched"
+    | "manual_mode"
+    | "orchestration_paused"
+    | null;
 }
 
 export interface CockpitAttention {
@@ -194,6 +206,7 @@ export interface CockpitSessionScorecard {
     dsh: CockpitSessionScorecardExecutor;
     claude: CockpitSessionScorecardExecutor;
     codex: CockpitSessionScorecardExecutor;
+    agy?: CockpitSessionScorecardExecutor;
   };
   brainContextTokens: number;
   brainContextLimit: number;
@@ -231,6 +244,8 @@ export interface CockpitAttempt extends CockpitFailureDiagnostics {
   logTail: string[];
   tokens: number;
   cacheHit: number | null;
+  /** Native executor session id used for resume/open-native. */
+  sessionId?: string;
 }
 
 export interface CockpitNode extends CockpitFailureDiagnostics {
@@ -276,6 +291,8 @@ export interface CockpitNode extends CockpitFailureDiagnostics {
   /** Alias of `finishedAt` matching the backend `ended_at` field. */
   endedAt: number | null;
   batchId: string;
+  /** Native executor session id used for resume/open-native. */
+  sessionId?: string;
 }
 
 export interface CockpitEdge {
@@ -355,6 +372,8 @@ export interface CockpitEnvOverrides {
   pollGuardEnabled?: string;
   /** Env var name that currently locks the sidebar-title-status control. */
   sidebarTitleStatus?: string;
+  /** Env var name that currently locks the sidebar-title-style control. */
+  sidebarTitleStyle?: string;
   /** Env var name that currently locks the default `dsh` effort control. */
   dshReasoningEffort?: string;
   /** Env var name that currently locks the explorer `dsh` effort control. */
@@ -363,11 +382,15 @@ export interface CockpitEnvOverrides {
   autoOpenPanel?: string;
   /** Env var name that currently locks the session activation policy. */
   sessionActivationMode?: string;
+  /** Env var name that currently locks automatic GitHub update checks. */
+  updateCheckEnabled?: string;
 }
 
 export interface CockpitUiSettings {
   delegationGranularity: CockpitGranularity;
   defaultExecutor: string;
+  /** Disabled local agents (deduplicated canonical order). */
+  disabledExecutors: ExecutorName[];
   /** Hook guard: deny direct AGY code edits while delegating (default true). */
   strictDelegate: boolean;
   /** Hook guard: block raw executor log reads and poll loops (default true). */
@@ -382,6 +405,8 @@ export interface CockpitUiSettings {
   developerToolsEnabled: boolean;
   /** Live job-status prefix on left-sidebar conversation titles; default true. */
   sidebarTitleStatus: boolean;
+  /** Prefix style for sidebar conversation titles (`emoji` or `symbols`). */
+  sidebarTitleStyle?: "emoji" | "symbols";
   /** Plan A interjected-completion policy (optional for older payloads). */
   interjectedWakeMode?: "auto_after_grace" | "manual";
   /** Quiet grace window in seconds (0..300). */
@@ -397,6 +422,8 @@ export interface CockpitUiSettings {
   autoOpenPanel: boolean;
   /** Session activation policy: `opt_in` (standby default) or `always_on`. */
   sessionActivationMode?: "opt_in" | "always_on";
+  /** Automatic GitHub release update checks for manual installs (default true). */
+  updateCheckEnabled?: boolean;
   /** Explicit read-only env overrides, so settings controls can lock visibly. */
   envOverrides: CockpitEnvOverrides;
 }
@@ -459,6 +486,7 @@ export interface CockpitCapabilities {
   dsh: boolean;
   claude: boolean;
   codex: boolean;
+  agy?: boolean;
   agentapi: boolean;
 }
 
@@ -468,6 +496,44 @@ export interface CockpitBuildInfo {
   gitSha: string;
   builtAt: string;
   buildId: string;
+}
+
+/** First-run onboarding & legacy `geminiron` notice state. */
+export interface CockpitOnboarding {
+  needed: boolean;
+  completedAt: number | null;
+  legacyGeminironDetected: boolean;
+}
+
+/** Cached GitHub release update & Marketplace migration state. */
+export interface CockpitUpdate {
+  currentVersion: string;
+  latestVersion: string | null;
+  available: boolean;
+  urgency: "normal" | "critical";
+  summary: string | null;
+  releaseUrl: string | null;
+  checkedAt: number | null;
+  installSource: "marketplace" | "github" | "dev_repo";
+  canSelfUpgrade: boolean;
+  dismissed: boolean;
+  marketplaceId: string | null;
+  marketplaceUrl: string | null;
+  upgradeCommand: string;
+}
+
+export interface CockpitSelfUpgradeResult {
+  ok: boolean;
+  version?: string;
+  requiresReload?: boolean;
+  error?: string;
+}
+
+export interface CockpitMarketplaceMigrationResult {
+  ok: boolean;
+  deepLink?: string;
+  cliCommand?: string;
+  error?: string;
 }
 
 export interface CockpitState {
@@ -497,6 +563,10 @@ export interface CockpitState {
   buildInfo: CockpitBuildInfo | null;
   /** Compact environment health snapshot; null when the payload omitted it. */
   doctor: CockpitDoctorWire | null;
+  /** First-run onboarding & legacy plugin notice state (optional for synthetic fixtures). */
+  onboarding?: CockpitOnboarding;
+  /** Cached GitHub update & Marketplace migration state (null when omitted). */
+  update?: CockpitUpdate | null;
   executors: CockpitExecutorStatus[];
   attentionOpenCount: number;
   projectRoot: string;
@@ -507,6 +577,20 @@ export interface CockpitJobDetails {
   stdout_tail?: string;
   stderr_tail?: string;
   changed_files?: string[];
+}
+
+export type CockpitNativeOpenMode = "open" | "command";
+
+export interface CockpitNativeOpenResult {
+  ok: boolean;
+  launched: boolean;
+  mode: CockpitNativeOpenMode;
+  executor: string;
+  session_id: string;
+  cwd: string;
+  worktree_fallback: boolean;
+  command: string;
+  launch_target: string;
 }
 
 /** Actions the cockpit can perform without spending a brain turn. */
@@ -534,8 +618,25 @@ export interface CockpitAdapter {
   probeExecutors?(): Promise<CockpitExecutorStatus[]>;
   /** Dismiss an unresolved attention item (`dismiss_attention`). */
   dismissAttention?(jobId: string): Promise<void>;
-  /** Toggle GeminIron orchestration for a specific conversation session. */
+  /** Toggle Brawn orchestration for a specific conversation session. */
   setSessionOrchestrationMode?(conversationId: string, enabled: boolean): Promise<void>;
+  /** Dismiss the first-run onboarding card or legacy `geminiron` notice. */
+  dismissOnboarding?(kind?: "onboarding" | "legacy_geminiron"): Promise<void>;
+  /** Check GitHub releases for an update (honors cache unless `force` is true). */
+  checkUpdate?(force?: boolean): Promise<CockpitUpdate | null>;
+  /** Download, SHA-256 verify, and apply a self-upgrade for manual GitHub installs. */
+  selfUpgrade?(): Promise<CockpitSelfUpgradeResult>;
+  /** Dismiss a normal update version until a newer release arrives. */
+  dismissUpdate?(version: string): Promise<void>;
+  /** Remove manual plugin dir (preserving plugin_data) and return Marketplace install details. */
+  prepareMarketplaceMigration?(
+    marketplaceId?: string | null,
+  ): Promise<CockpitMarketplaceMigrationResult>;
+  /** Open a subagent session in its native CLI/app, or copy its resume command. */
+  openTaskNative?(
+    jobId: string,
+    mode?: CockpitNativeOpenMode,
+  ): Promise<CockpitNativeOpenResult>;
   prefillOrSendPrompt?(text: string): Promise<void>;
   openFullPanel?(target: "agent_flow"): void;
 }

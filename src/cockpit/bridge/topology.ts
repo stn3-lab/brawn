@@ -42,6 +42,7 @@ export function attemptFromJob(job: Dict, fallbackIndex: number): CockpitTopolog
       const value = asNumber(job.finished_at, Number.NaN);
       return Number.isFinite(value) ? value : null;
     })(),
+    session_id: asString(job.session_id) || null,
     changed_files: Array.isArray(job.changed_files) ? job.changed_files.map(String) : [],
     changed_file_stats: changedFileStats(job),
     ...failureDiagnosticsFor(job),
@@ -88,6 +89,7 @@ export function nodeFromJob(
     diff_stat: asString(job.diff_stat),
     summary_excerpt: asString(job.summary_preview),
     elapsed_sec: asNumber(job.elapsed_sec),
+    session_id: asString(job.session_id) || null,
     ...failureDiagnosticsFor(job),
     effective_cwd: asString(job.effective_cwd) || asString(job.project_root) || null,
     project_root: asString(job.project_root) || null,
@@ -155,6 +157,7 @@ export function brainNode(
     diff_stat: "",
     summary_excerpt: pulse.label,
     elapsed_sec: jobs.reduce((max, job) => Math.max(max, asNumber(job.elapsed_sec)), 0),
+    session_id: null,
     effective_cwd: null,
     project_root: null,
     attention: neutralAttention(),

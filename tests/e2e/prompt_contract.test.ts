@@ -11,7 +11,7 @@ import { PLUGIN_ROOT } from "../helpers/pluginRoot";
 // The resident prompt (`rules/AGENTS.md`) is injected into every single turn, so
 // letting it grow is a permanent tax on the context window. This suite caps its
 // size, asserts that the non-negotiable behavioral invariants survive edits to
-// either prompt, rejects retired terminology, and cross-checks every GeminIron
+// either prompt, rejects retired terminology, and cross-checks every Brawn
 // tool/argument the prompts mention against the real MCP schema so the prompt can
 // never drift away from the code.
 
@@ -153,11 +153,11 @@ test("prompts forbid the polling and raw-log anti-patterns", () => {
 test("strict delegation opt-outs are documented where agents will read them", () => {
   for (const [label, text] of PROMPTS) {
     assert.ok(
-      text.includes("GEMINIRON_STRICT_DELEGATE"),
+      text.includes("BRAWN_STRICT_DELEGATE"),
       `${label} must document the strict-delegation opt-out`,
     );
     assert.ok(
-      text.includes("GEMINIRON_DIRECT_EDIT_EMERGENCY"),
+      text.includes("BRAWN_DIRECT_EDIT_EMERGENCY"),
       `${label} must document the emergency edit bypass`,
     );
   }
@@ -228,7 +228,7 @@ function toolReferences(text: string): Array<{ tool: string; args: string }> {
 test("every tool named in the prompts exists in TOOL_DEFINITIONS", () => {
   for (const [label, text] of PROMPTS) {
     const refs = toolReferences(text);
-    assert.ok(refs.length > 0, `${label} should reference at least one GeminIron tool`);
+    assert.ok(refs.length > 0, `${label} should reference at least one Brawn tool`);
     for (const ref of refs) {
       assert.ok(
         toolByName.has(ref.tool),
@@ -289,7 +289,7 @@ test("the key dispatch parameters the prompts teach are real schema fields", () 
     assert.ok(resumeProperties.has(param), `resume_task schema must expose ${param}`);
   }
 
-  // Any argument the prompts teach must exist on some GeminIron tool schema. The
+  // Any argument the prompts teach must exist on some Brawn tool schema. The
   // few names that are job-payload fields rather than tool arguments are listed
   // explicitly so the check stays honest instead of skipping snake_case entirely.
   const known = new Set<string>(["timeout_reason"]);
@@ -301,7 +301,7 @@ test("the key dispatch parameters the prompts teach are real schema fields", () 
       const name = match[1];
       assert.ok(
         known.has(name),
-        `${label} teaches \`${name}=\` but no GeminIron tool schema defines that argument`,
+        `${label} teaches \`${name}=\` but no Brawn tool schema defines that argument`,
       );
     }
   }
@@ -311,7 +311,7 @@ test("prompts never reference the removed context-monitor entrypoint", () => {
   for (const [label, text] of PROMPTS) {
     assert.ok(!text.includes("open_context_monitor"), `${label} must not reference open_context_monitor`);
     assert.ok(
-      !text.includes("ui://geminiron/context-monitor.html"),
+      !text.includes("ui://brawn/context-monitor.html"),
       `${label} must not reference the retired context monitor resource`,
     );
   }

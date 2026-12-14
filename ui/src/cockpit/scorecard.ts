@@ -134,7 +134,8 @@ function rowMarkup(
   geometry: StackedBarGeometry,
   meta: string,
 ): string {
-  return `<div class="gi-dual-row is-${kind}" data-score-row="${kind}" title="${t("scorecard.tip")}">
+  const breakdownTitle = `${t("scorecard.tip")} · ${t("scorecard.legend.cached")}: ${formatCompactTokens(geometry.cachedTokens)} · ${t("scorecard.legend.netNew")}: ${formatCompactTokens(geometry.netTokens)}`;
+  return `<div class="gi-dual-row is-${kind}" data-score-row="${kind}" title="${breakdownTitle}">
     <div class="gi-dual-head">
       <span class="gi-dual-identity">
         <span class="gi-dual-label">${t(kind === "brain" ? "scorecard.brain" : "scorecard.subagents")}</span>
@@ -144,6 +145,20 @@ function rowMarkup(
     </div>
     ${barMarkup(geometry)}
     ${meta ? `<div class="gi-dual-meta mono">${meta}</div>` : ""}
+  </div>`;
+}
+
+function legendTooltipMarkup(
+  main: StackedBarGeometry,
+  sub: StackedBarGeometry,
+): string {
+  return `<div class="gi-dual-legend-tip" role="tooltip" data-scorecard-legend>
+    <div class="gi-dual-legend-item"><i class="gi-dual-swatch is-net" aria-hidden="true"></i><span>${t("scorecard.legend.netNewBar")}</span></div>
+    <div class="gi-dual-legend-item"><i class="gi-dual-swatch is-cached" aria-hidden="true"></i><span>${t("scorecard.legend.cachedBar")}</span></div>
+    <div class="gi-dual-legend-detail mono">
+      <span>${t("scorecard.brain")}: ${formatCompactTokens(main.netTokens)} + ${formatCompactTokens(main.cachedTokens)}</span>
+      <span>${t("scorecard.subagents")}: ${formatCompactTokens(sub.netTokens)} + ${formatCompactTokens(sub.cachedTokens)}</span>
+    </div>
   </div>`;
 }
 
@@ -176,6 +191,7 @@ export function renderDualBarScorecard(comparison: CockpitSessionComparison): st
       subGeometry,
       formatSubagentMeta(comparison.subagents),
     )}
+    ${legendTooltipMarkup(mainGeometry, subGeometry)}
   </section>`;
 }
 
@@ -204,6 +220,7 @@ export function emptyScorecard(): import("./cockpitContract").CockpitSessionScor
       dsh: { tasks: 0, tokens: 0, tokenShare: 0 },
       claude: { tasks: 0, tokens: 0, tokenShare: 0 },
       codex: { tasks: 0, tokens: 0, tokenShare: 0 },
+      agy: { tasks: 0, tokens: 0, tokenShare: 0 },
     },
     brainContextTokens: 0,
     brainContextLimit: 512_000,

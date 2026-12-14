@@ -49,6 +49,8 @@ export function normalizeSession(source: Json, context: CockpitContext): Cockpit
         active: bool(pick(item, "active")),
         projectRoot: firstText(pick(item, "project_root", "projectRoot")),
         projectName: firstText(pick(item, "project_name", "projectName")),
+        runningCount: Math.max(0, num(pick(item, "running_count", "runningCount")) ?? 0),
+        attentionCount: Math.max(0, num(pick(item, "attention_count", "attentionCount")) ?? 0),
       };
     })
     .filter((entry): entry is CockpitRecentSession => entry !== null)
@@ -100,12 +102,15 @@ export function normalizePendingCompletions(source: Json): CockpitPendingComplet
         rawStatus === "waiting_idle" ||
         rawStatus === "manual_held" ||
         rawStatus === "manual_mode" ||
-        rawStatus === "manual_topic_switched"
+        rawStatus === "manual_topic_switched" ||
+        rawStatus === "manual_paused"
           ? rawStatus
           : holdManual
             ? holdReasonRaw === "topic_switched"
               ? "manual_topic_switched"
-              : "manual_held"
+              : holdReasonRaw === "orchestration_paused"
+                ? "manual_paused"
+                : "manual_held"
             : // Older payloads had no auto-return state: preserve the old
               // strict manual-confirmation capsule.
               "manual_held";
@@ -136,7 +141,8 @@ export function normalizePendingCompletions(source: Json): CockpitPendingComplet
         holdReason:
           holdReasonRaw === "user_held" ||
           holdReasonRaw === "topic_switched" ||
-          holdReasonRaw === "manual_mode"
+          holdReasonRaw === "manual_mode" ||
+          holdReasonRaw === "orchestration_paused"
             ? holdReasonRaw
             : null,
       };
@@ -171,6 +177,7 @@ export function deriveScorecard(
     dsh: { tasks: 0, tokens: 0, tokenShare: 0 },
     claude: { tasks: 0, tokens: 0, tokenShare: 0 },
     codex: { tasks: 0, tokens: 0, tokenShare: 0 },
+    agy: { tasks: 0, tokens: 0, tokenShare: 0 },
   };
   for (const job of jobs) {
     if (isDone(job)) completed += 1;
@@ -182,7 +189,7 @@ export function deriveScorecard(
     toolCalls += job.toolCalls;
     wallMs += Math.round(job.elapsedSec * 1000);
     netNew += job.netNewInput;
-    if (job.executor === "dsh" || job.executor === "claude" || job.executor === "codex") {
+    if (job.executor === "dsh" || job.executor === "claude" || job.executor === "codex" || job.executor === "agy") {
       byExecutor[job.executor].tasks += 1;
       byExecutor[job.executor].tokens += job.tokens;
     }
@@ -267,6 +274,9 @@ export function normalizeScorecard(
       codex: Object.keys(rec(pick(byExecutorRaw, "codex"))).length
         ? scorecardExecutor(pick(byExecutorRaw, "codex"))
         : fallback.byExecutor.codex,
+      agy: Object.keys(rec(pick(byExecutorRaw, "agy"))).length
+        ? scorecardExecutor(pick(byExecutorRaw, "agy"))
+        : fallback.byExecutor.agy,
     },
     brainContextTokens:
       num(pick(raw, "brain_context_tokens", "brainContextTokens")) ?? fallback.brainContextTokens,

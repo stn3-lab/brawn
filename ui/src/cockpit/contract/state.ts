@@ -17,7 +17,7 @@ import type { Json } from "./schemas";
 import { normalizePendingCompletions, normalizeScorecard, normalizeSession } from "./session";
 import { normalizeBrain, normalizeExecutorStatuses, normalizeSettings } from "./settings";
 import { buildNodes, edgesForNodes, foldTopologyNodes, readTopologyNodes } from "./topology";
-import type { CockpitBuildInfo, CockpitCapabilities, CockpitDoctorWire, CockpitEdge, CockpitSegmentKey, CockpitState, CockpitTone } from "./types";
+import type { CockpitBuildInfo, CockpitCapabilities, CockpitDoctorWire, CockpitEdge, CockpitOnboarding, CockpitSegmentKey, CockpitState, CockpitTone, CockpitUpdate } from "./types";
 import { hasDispatchExecutor } from "../../executorRegistry";
 import { t } from "../../i18n";
 
@@ -37,14 +37,14 @@ function normalizeDoctor(value: unknown): CockpitDoctorWire | null {
       : "unavailable";
   const defaultRaw = str(pick(raw, "default_executor", "defaultExecutor")).toLowerCase();
   const defaultExecutor =
-    defaultRaw === "dsh" || defaultRaw === "claude" || defaultRaw === "codex"
+    defaultRaw === "dsh" || defaultRaw === "claude" || defaultRaw === "codex" || defaultRaw === "agy"
       ? defaultRaw
       : null;
   const executors = arr(pick(raw, "executors"))
     .map((entry): CockpitDoctorWire["executors"][number] | null => {
       const item = rec(entry);
       const name = str(pick(item, "name")).toLowerCase();
-      if (name !== "dsh" && name !== "claude" && name !== "codex") return null;
+      if (name !== "dsh" && name !== "claude" && name !== "codex" && name !== "agy") return null;
       const version = firstText(pick(item, "version"));
       const pathRedacted = firstText(pick(item, "path_redacted", "pathRedacted"));
       return {
@@ -80,6 +80,46 @@ function normalizeDoctor(value: unknown): CockpitDoctorWire | null {
       ),
     },
     checked_at: str(pick(raw, "checked_at", "checkedAt")),
+  };
+}
+
+function normalizeOnboarding(value: unknown): CockpitOnboarding {
+  const raw = rec(value);
+  const completedRaw = num(pick(raw, "completed_at", "completedAt"));
+  return {
+    needed: bool(pick(raw, "needed")),
+    completedAt: completedRaw !== null && completedRaw > 0 ? Math.trunc(completedRaw) : null,
+    legacyGeminironDetected: bool(
+      pick(raw, "legacy_geminiron_detected", "legacyGeminironDetected"),
+    ),
+  };
+}
+
+export function normalizeUpdate(value: unknown): CockpitUpdate | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const raw = rec(value);
+  if (Object.keys(raw).length === 0) return null;
+  const currentVersion = str(pick(raw, "current_version", "currentVersion"));
+  const installRaw = str(pick(raw, "install_source", "installSource")).toLowerCase();
+  const installSource: CockpitUpdate["installSource"] =
+    installRaw === "marketplace" || installRaw === "dev_repo" ? installRaw : "github";
+  const urgencyRaw = str(pick(raw, "urgency")).toLowerCase();
+  const urgency: CockpitUpdate["urgency"] = urgencyRaw === "critical" ? "critical" : "normal";
+  const checkedRaw = num(pick(raw, "checked_at", "checkedAt"));
+  return {
+    currentVersion,
+    latestVersion: firstText(pick(raw, "latest_version", "latestVersion")) || null,
+    available: bool(pick(raw, "available")),
+    urgency,
+    summary: firstText(pick(raw, "summary")) || null,
+    releaseUrl: firstText(pick(raw, "release_url", "releaseUrl")) || null,
+    checkedAt: checkedRaw !== null && checkedRaw > 0 ? Math.trunc(checkedRaw) : null,
+    installSource,
+    canSelfUpgrade: bool(pick(raw, "can_self_upgrade", "canSelfUpgrade")),
+    dismissed: bool(pick(raw, "dismissed")),
+    marketplaceId: firstText(pick(raw, "marketplace_id", "marketplaceId")) || null,
+    marketplaceUrl: firstText(pick(raw, "marketplace_url", "marketplaceUrl")) || null,
+    upgradeCommand: str(pick(raw, "upgrade_command", "upgradeCommand")),
   };
 }
 
@@ -205,6 +245,7 @@ export function normalizeCockpitState(raw: unknown): CockpitState {
     dsh: hasCapabilities ? bool(pick(capabilitiesRaw, "dsh")) : true,
     claude: hasCapabilities ? bool(pick(capabilitiesRaw, "claude")) : true,
     codex: hasCapabilities ? bool(pick(capabilitiesRaw, "codex")) : true,
+    agy: hasCapabilities ? bool(pick(capabilitiesRaw, "agy")) : false,
     agentapi: hasCapabilities ? bool(pick(capabilitiesRaw, "agentapi")) : true,
   };
 
@@ -231,6 +272,8 @@ export function normalizeCockpitState(raw: unknown): CockpitState {
     settings,
     buildInfo: normalizeBuildInfo(pick(source, "build_info", "buildInfo")),
     doctor: normalizeDoctor(pick(source, "doctor")),
+    onboarding: normalizeOnboarding(pick(source, "onboarding")),
+    update: normalizeUpdate(pick(source, "update")),
     executors,
     attentionOpenCount: Math.max(0, attentionOpenCount),
     projectRoot: firstText(pick(source, "project_root", "projectRoot"), context.activeProjectRoot),

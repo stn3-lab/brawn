@@ -1,5 +1,5 @@
 // Model-facing tool handlers: dispatch, polling, resume, details, merge,
-// manage, and opening either GeminIron surface.
+// manage, and opening either Brawn surface.
 
 import {
   listPendingCompletions,

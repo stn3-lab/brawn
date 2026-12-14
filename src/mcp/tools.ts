@@ -1,4 +1,4 @@
-// The six model-facing tools exposed by the GeminIron MCP bridge.
+// The six model-facing tools exposed by the Brawn MCP bridge.
 //
 // Every handler forwards to the local Daemon over loopback HTTP. No tool owns
 // domain state here, so the bridge can restart independently of running jobs.
@@ -29,7 +29,7 @@ const CONVERSATION_DESCRIPTION =
   "Conversation id. Antigravity's PreToolUse hook injects the authoritative value; " +
   "other hosts may omit it and the bridge uses its connection-scoped id.";
 const TASK_ID_DESCRIPTION = "Task id returned by dispatch_task.";
-const EXECUTORS = ["dsh", "claude", "codex"] as const;
+const EXECUTORS = ["dsh", "claude", "codex", "agy"] as const;
 const ROLES = ["explorer", "implementer", "reviewer", "tester"] as const;
 const PHASES = ["explore", "plan", "execute", "review", "verify", "other"] as const;
 const dispatchShape = {
@@ -48,7 +48,7 @@ const dispatchShape = {
   reasoning_effort: z
     .enum(["inherit", "low", "medium", "high"])
     .optional()
-    .describe("Optional reasoning effort override for dsh/codex/claude (default: inherit user config)."),
+    .describe("Optional reasoning effort override for dsh/codex/claude/agy (default: inherit user config)."),
   use_worktree: z.boolean().default(false).describe("Run in an isolated git worktree."),
   allowed_paths: z.array(z.string()).optional().describe("Paths the executor may modify."),
   task_title: z.string().optional().describe("Short human-readable title."),
@@ -140,7 +140,7 @@ function spec(name: ToolName, description: string, shape: z.ZodRawShape): ToolSp
 }
 
 export const TOOL_SPECS: ToolSpec[] = [
-  spec("dispatch_task", "Dispatch a coding task asynchronously to a local executor (dsh, claude, or codex). Optionally supersede already-failed task ids so their red state clears. Returns immediately with a task id; the Daemon owns the job and the host is woken when it reaches a terminal state.", dispatchShape),
+  spec("dispatch_task", "Dispatch a coding task asynchronously to a local executor (dsh, claude, codex, or agy). Optionally supersede already-failed task ids so their red state clears. Returns immediately with a task id; the Daemon owns the job and the host is woken when it reaches a terminal state.", dispatchShape),
   spec("resume_task", "Continue an existing task with its recorded executor session so the follow-up keeps prior context.", resumeShape),
   spec("inspect_task", "Read bounded details for one task: status, exit code, telemetry, loop health, optional diff, and optional log tails.", inspectShape),
   spec("list_tasks", "List tasks for a conversation, project, batch, or status. Read-only.", listShape),
@@ -191,7 +191,7 @@ function errorResult(error: unknown) {
         ? error.message
         : String(error);
   return {
-    content: [{ type: "text" as const, text: `GeminIron error: ${message}` }],
+    content: [{ type: "text" as const, text: `Brawn error: ${message}` }],
     isError: true,
   };
 }

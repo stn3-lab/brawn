@@ -16,6 +16,7 @@ export type PendingHoldReason =
   | "user_held"
   | "topic_switched"
   | "manual_mode"
+  | "orchestration_paused"
   | null;
 
 export type PendingAutoReturnStatus =
@@ -23,7 +24,8 @@ export type PendingAutoReturnStatus =
   | "waiting_idle"
   | "manual_held"
   | "manual_mode"
-  | "manual_topic_switched";
+  | "manual_topic_switched"
+  | "manual_paused";
 
 export interface PendingCompletion {
   /** Stable inbox id (the job id, so one job can never be queued twice). */
@@ -105,7 +107,8 @@ function normalizeItem(raw: unknown): PendingCompletion | null {
     hold_reason:
       raw.hold_reason === "user_held" ||
       raw.hold_reason === "topic_switched" ||
-      raw.hold_reason === "manual_mode"
+      raw.hold_reason === "manual_mode" ||
+      raw.hold_reason === "orchestration_paused"
         ? raw.hold_reason
         : null,
     auto_return_at:
@@ -139,6 +142,7 @@ export function pendingAutoReturnStatus(
   if (item.hold_manual === true) {
     if (item.hold_reason === "topic_switched") return "manual_topic_switched";
     if (item.hold_reason === "manual_mode") return "manual_mode";
+    if (item.hold_reason === "orchestration_paused") return "manual_paused";
     return "manual_held";
   }
   return item.auto_return_at !== null && item.auto_return_at !== undefined

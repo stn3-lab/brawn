@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { inferOutcomeFromLog } from "./outcome";
 import {
   MODEL_SCAN_BYTES,
+  extractAgyTranscriptModel,
   extractExecutedCommands,
   extractModel,
   modelProvider,
@@ -31,7 +32,7 @@ function jsonl(...events: Dict[]): string {
   return events.map((event) => JSON.stringify(event)).join("\n");
 }
 
-function tmpDir(prefix = "geminiron-util-"): string {
+function tmpDir(prefix = "brawn-util-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -48,10 +49,10 @@ function git(cwd: string, args: string[]): string {
 }
 
 function initRepo(): string {
-  const repo = tmpDir("geminiron-git-");
+  const repo = tmpDir("brawn-git-");
   git(repo, ["init", "-q"]);
-  git(repo, ["config", "user.email", "tests@geminiron.local"]);
-  git(repo, ["config", "user.name", "GeminIron Tests"]);
+  git(repo, ["config", "user.email", "tests@brawn.local"]);
+  git(repo, ["config", "user.name", "Brawn Tests"]);
   fs.writeFileSync(path.join(repo, "a.txt"), "one\n", "utf8");
   fs.mkdirSync(path.join(repo, "sub"), { recursive: true });
   fs.writeFileSync(path.join(repo, "sub", "inner.txt"), "inner\n", "utf8");
@@ -584,5 +585,63 @@ test("parseStdout memoizes by (size, mtime) and survives appends", () => {
     assert.equal(third.last_text, "Done.");
   } finally {
     cleanup(dir);
+  }
+});
+
+test("extractModel reads agy init/step_update/result and scans tail events beyond 64KB", () => {
+  const dir = tmpDir();
+  try {
+    const stepLog = path.join(dir, "step.log");
+    fs.writeFileSync(
+      stepLog,
+      jsonl(
+        { event: "init", conversation_id: "c1", init: { cwd: "/tmp" } },
+        { event: "step_update", step_update: { step_index: 1, model: "gemini-4-neon-high" } },
+      ),
+      "utf8",
+    );
+    assert.equal(extractModel(stepLog, "agy"), "gemini-4-neon-high");
+
+    const bigLog = path.join(dir, "big.log");
+    const padLine = JSON.stringify({ event: "step_update", step_update: { text_delta: "x".repeat(4000) } });
+    const lines = Array.from({ length: 22 }, () => padLine);
+    lines.push(JSON.stringify({ event: "result", result: { status: "SUCCESS", model: "gemini-3-pro" } }));
+    fs.writeFileSync(bigLog, lines.join("\n"), "utf8");
+    assert.ok(fs.statSync(bigLog).size > MODEL_SCAN_BYTES);
+    assert.equal(extractModel(bigLog, "agy"), "gemini-3-pro");
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("extractAgyTranscriptModel resolves agy subagent model from antigravity-cli transcript", () => {
+  const home = tmpDir();
+  try {
+    const sessionId = "d850528b-cef6-4982-9f14-a2650a28f97c";
+    const transcript = path.join(
+      home,
+      ".gemini",
+      "antigravity-cli",
+      "brain",
+      sessionId,
+      ".system_generated",
+      "logs",
+      "transcript.jsonl",
+    );
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(
+      transcript,
+      jsonl(
+        { step_index: 0, type: "USER_INPUT", content: "hi" },
+        { step_index: 1, type: "PLANNER_RESPONSE", model: "gemini-4-neon-high", content: "ok" },
+      ),
+      "utf8",
+    );
+    assert.equal(
+      extractAgyTranscriptModel(sessionId, { homeDir: home, env: { HOME: home } }),
+      "gemini-4-neon-high",
+    );
+  } finally {
+    cleanup(home);
   }
 });

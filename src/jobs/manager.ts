@@ -17,10 +17,12 @@ import {
 } from "./capabilities";
 import { PLUGIN_ROOT, conversationBindingPath } from "../shared/constants";
 import {
+  EXECUTOR_NAMES,
   normalizeExecutor as normalizeExecutorSetting,
   readConfig,
   readUnifiedSettings,
   updateUnifiedSettings,
+  type ExecutorName,
   type UnifiedSettings,
 } from "../shared/settings";
 import {
@@ -197,7 +199,7 @@ export class JobManager implements JobManagerHost {
   }
 
   /**
-   * Conversation that most recently invoked a GeminIron tool.
+   * Conversation that most recently invoked a Brawn tool.
    *
    * Antigravity's MCP transport does not tell the server which conversation a
    * `tools/call` came from. Precedence is deliberately fresh-first:
@@ -640,9 +642,19 @@ export class JobManager implements JobManagerHost {
    * preserving unrelated keys (`cockpit_api`, user annotations, …).
    */
   updateSettings(patch: Dict): UnifiedSettings {
+    let availableExecutors: ExecutorName[] | undefined;
+    if ("disabled_executors" in patch) {
+      try {
+        const caps = this.capabilities() as unknown as Record<string, unknown>;
+        availableExecutors = EXECUTOR_NAMES.filter((name) => caps[name] === true);
+      } catch {
+        availableExecutors = undefined;
+      }
+    }
     const updated = updateUnifiedSettings(this.stateDir, patch, {
       pluginRoot: this.pluginRoot,
       env: this.env,
+      availableExecutors,
     });
     return updated;
   }

@@ -26,7 +26,7 @@ test("the side-panel tab title is posted only when it changes", async () => {
       nodes: [],
     });
     assert.equal(session.applyCockpitSession(alpha), true);
-    assert.deepEqual(calls, ["GeminIron · Alpha"]);
+    assert.deepEqual(calls, ["Brawn · Alpha"]);
 
     // A periodic refresh with the same snapshot must not spam the host.
     assert.equal(session.applyCockpitSession(alpha), true);
@@ -38,7 +38,7 @@ test("the side-panel tab title is posted only when it changes", async () => {
       nodes: [],
     });
     assert.equal(session.applyCockpitSession(beta), true);
-    assert.deepEqual(calls, ["GeminIron · Alpha", "GeminIron · Beta"]);
+    assert.deepEqual(calls, ["Brawn · Alpha", "Brawn · Beta"]);
   } finally {
     client.setTabTitle = original;
   }

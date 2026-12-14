@@ -18,7 +18,7 @@ import { TERMINAL_FAILURE_STATUSES } from "./status";
 
 export type Dict = Record<string, any>;
 
-export const VALID_EXECUTORS = ["dsh", "claude", "codex"] as const;
+export const VALID_EXECUTORS = ["dsh", "claude", "codex", "agy"] as const;
 export const VALID_ROLES = ["explorer", "implementer", "reviewer", "tester"] as const;
 export const VALID_MODES = ["read_only", "workspace_write"] as const;
 export const VALID_PHASES = ["explore", "plan", "execute", "review", "verify", "other"] as const;

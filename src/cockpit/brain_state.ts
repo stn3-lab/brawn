@@ -200,6 +200,53 @@ export function readBrainHookState(
 }
 
 /**
+ * Read every per-conversation hook record currently stored in `brain_state.json`.
+ *
+ * Supports both the canonical `{ conversation_id, status, updated_at, conversations }`
+ * layout and the legacy top-level map shape so callers watching the file on disk
+ * see all tracked conversations.
+ */
+export function readAllBrainHookStates(
+  stateDir: string,
+): Map<string, BrainHookState> {
+  const result = new Map<string, BrainHookState>();
+  const document = readJsonObject(brainStatePath(stateDir));
+  const recordEntry = (candidate: BrainHookState | null): void => {
+    if (!candidate) return;
+    const existing = result.get(candidate.conversation_id);
+    if (!existing || candidate.updated_at >= existing.updated_at) {
+      result.set(candidate.conversation_id, candidate);
+    }
+  };
+  if (isDict(document.conversations)) {
+    for (const [key, value] of Object.entries(document.conversations)) {
+      if (isDict(value)) {
+        recordEntry(normalizeHookState({ conversation_id: key, ...value }, null));
+      }
+    }
+  }
+  recordEntry(normalizeHookState(document, null));
+  for (const [key, value] of Object.entries(document)) {
+    if (
+      key === "version" ||
+      key === "conversation_id" ||
+      key === "conversationId" ||
+      key === "status" ||
+      key === "updated_at" ||
+      key === "updatedAt" ||
+      key === "at" ||
+      key === "conversations"
+    ) {
+      continue;
+    }
+    if (isDict(value)) {
+      recordEntry(normalizeHookState({ conversation_id: key, ...value }, null));
+    }
+  }
+  return result;
+}
+
+/**
  * Atomically record hook activity. Never throws: hooks must fail open.
  *
  * The top-level fields are kept for easy inspection; `conversations` preserves

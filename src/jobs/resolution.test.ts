@@ -15,7 +15,7 @@ import { conversationTitleStates } from "../daemon/sidebar_titles";
 
 type Dict = Record<string, any>;
 
-function tmp(prefix = "geminiron-resolution-"): string {
+function tmp(prefix = "brawn-resolution-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

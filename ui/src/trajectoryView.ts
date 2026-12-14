@@ -1,5 +1,5 @@
 /**
- * DSH Trajectory ledger for the GeminIron side panel.
+ * DSH Trajectory ledger for the Brawn side panel.
  *
  * The ledger answers "what happened" for one AGY conversation: turns, model
  * messages, one row per tool call, explicit nested dispatches, and compaction
@@ -173,6 +173,7 @@ function sameProjectPath(left: string | null, right: string | null): boolean {
 interface RenderState {
   collapsedTurns: Set<string>;
   collapsedCalls: Set<string>;
+  collapsedSubcalls: Set<string>;
   selectedStep: number | null;
   query: string;
   loading: boolean;
@@ -231,6 +232,7 @@ export class TrajectoryView {
   private state: RenderState = {
     collapsedTurns: new Set(),
     collapsedCalls: new Set(),
+    collapsedSubcalls: new Set(),
     selectedStep: null,
     query: "",
     loading: false,
@@ -256,7 +258,7 @@ export class TrajectoryView {
   private searchTimer: number | undefined;
   private readonly onKeyDown = (event: KeyboardEvent): void => this.handleKeyDown(event);
   private readonly unsubscribeLanguage: () => void;
-  private static readonly STORAGE_KEY = "geminiron:trajectory:v2";
+  private static readonly STORAGE_KEY = "brawn:trajectory:v2";
 
   constructor(root: HTMLElement, options: TrajectoryViewOptions) {
     this.root = root;
@@ -336,7 +338,7 @@ export class TrajectoryView {
     this.root.innerHTML = `
       <div class="tj-toolbar" role="toolbar" aria-label="${escapeHtml(t("trajectory.toolbar"))}">
         <div class="tj-toolbar-group">
-          <button type="button" class="tj-tool" data-tj-duration aria-pressed="true" title="${escapeHtml(t("trajectory.durationTitle"))}">◷ ${escapeHtml(t("trajectory.duration"))}</button>
+          <button type="button" class="tj-tool" data-tj-duration aria-pressed="false" title="${escapeHtml(t("trajectory.durationTitle"))}">◷ ${escapeHtml(t("trajectory.mode.sequence"))}</button>
           <button type="button" class="tj-tool" data-tj-actual-time aria-pressed="false" title="${escapeHtml(t("trajectory.actualTimeTitle"))}">↔ ${escapeHtml(t("trajectory.actualTime"))}</button>
           <button type="button" class="tj-tool" data-tj-toggle-turns aria-pressed="false" title="${escapeHtml(t("trajectory.toggleTurnsTitle"))}">⊟ ${escapeHtml(t("trajectory.toggleTurns"))}</button>
           <button type="button" class="tj-tool" data-tj-zoom-out title="${escapeHtml(t("trajectory.zoomOut"))}">−</button>
@@ -373,6 +375,7 @@ export class TrajectoryView {
       if (this.state.collapsedTurns.size > 0) this.state.collapsedTurns.clear();
       else for (const turn of this.payload.turns) this.state.collapsedTurns.add(turn.id);
       this.renderLedger();
+      this.syncToolbar();
     });
     this.root.querySelector<HTMLElement>("[data-tj-zoom-in]")?.addEventListener("click", () =>
       this.zoomTimeline(1 / 1.6),
@@ -394,14 +397,18 @@ export class TrajectoryView {
       if (this.state.collapsedCalls.size > 0) this.state.collapsedCalls.clear();
       else for (const id of ids) this.state.collapsedCalls.add(id);
       this.renderLedger();
+      this.syncToolbar();
     });
     this.root.querySelector<HTMLElement>("[data-tj-toggle-subcalls]")?.addEventListener("click", () => {
       const ids = this.payload.turns.flatMap((turn) =>
-        turn.steps.filter((step) => step.kind === "subtool").map((step) => String(step.parent_step_index)),
+        turn.steps
+          .filter((step) => step.kind === "subtool" && step.parent_step_index !== null)
+          .map((step) => String(step.parent_step_index)),
       );
-      if (this.state.collapsedCalls.size > 0) this.state.collapsedCalls.clear();
-      else for (const id of ids) if (id !== "null") this.state.collapsedCalls.add(id);
+      if (this.state.collapsedSubcalls.size > 0) this.state.collapsedSubcalls.clear();
+      else for (const id of ids) this.state.collapsedSubcalls.add(id);
       this.renderLedger();
+      this.syncToolbar();
     });
     const search = this.root.querySelector<HTMLInputElement>("[data-tj-search]");
     search?.addEventListener("input", () => {
@@ -669,7 +676,7 @@ export class TrajectoryView {
    */
   private zoomTimeline(factor: number): boolean {
     const mode = timelineModeOf(this.state);
-    const model = deriveTrajectoryTimeline(this.payload.turns, mode);
+    const model = deriveTrajectoryTimeline(this.payload.turns, mode, this.payload.executors);
     if (!model || model.spans.length === 0) return false;
     const full = Math.max(1, model.end - model.start);
     const minimum = Math.min(
@@ -711,7 +718,6 @@ export class TrajectoryView {
   private renderAll(): void {
     this.renderTimeline();
     this.renderLedger();
-    this.renderExecutors();
     this.syncToolbar();
   }
 
@@ -725,7 +731,7 @@ export class TrajectoryView {
       duration.setAttribute(
         "title",
         this.state.actualDuration
-          ? t("trajectory.durationTitle")
+          ? t("trajectory.sequenceTitle")
           : t("trajectory.durationTitle"),
       );
     }
@@ -733,6 +739,10 @@ export class TrajectoryView {
     if (actualTime) {
       actualTime.setAttribute("aria-pressed", String(this.state.actualTime));
       actualTime.setAttribute("title", t("trajectory.actualTimeTitle"));
+    }
+    const turnsBtn = this.root.querySelector<HTMLElement>("[data-tj-toggle-turns]");
+    if (turnsBtn) {
+      turnsBtn.setAttribute("aria-pressed", String(this.state.collapsedTurns.size > 0));
     }
     const hasCalls = this.payload.turns.some((turn) =>
       turn.steps.some((step) => step.kind === "assistant" && step.tool_calls.length > 0),
@@ -742,8 +752,14 @@ export class TrajectoryView {
     );
     const calls = this.root.querySelector<HTMLElement>("[data-tj-toggle-calls]");
     const subcalls = this.root.querySelector<HTMLElement>("[data-tj-toggle-subcalls]");
-    if (calls) calls.hidden = !hasCalls;
-    if (subcalls) subcalls.hidden = !hasSubcalls;
+    if (calls) {
+      calls.hidden = !hasCalls;
+      calls.setAttribute("aria-pressed", String(this.state.collapsedCalls.size > 0));
+    }
+    if (subcalls) {
+      subcalls.hidden = !hasSubcalls;
+      subcalls.setAttribute("aria-pressed", String(this.state.collapsedSubcalls.size > 0));
+    }
   }
 
   /**
@@ -757,7 +773,7 @@ export class TrajectoryView {
     const host = this.root.querySelector<HTMLElement>("[data-tj-timeline]");
     if (!host) return;
     const mode = timelineModeOf(this.state);
-    const model = deriveTrajectoryTimeline(this.payload.turns, mode);
+    const model = deriveTrajectoryTimeline(this.payload.turns, mode, this.payload.executors);
     if (!model || model.spans.length === 0) {
       this.viewport = null;
       this.timelineRange = null;
@@ -792,6 +808,7 @@ export class TrajectoryView {
         <span class="tj-timeline-lane-label">${escapeHtml(t("trajectory.input"))}</span>
         <span class="tj-timeline-lane-label">${escapeHtml(t("trajectory.model"))}</span>
         <span class="tj-timeline-lane-label is-tool">${escapeHtml(t("trajectory.toolLane"))}</span>
+        <span class="tj-timeline-lane-label is-sub">${escapeHtml(t("trajectory.subLane"))}</span>
         <div class="tj-timeline-track" tabindex="0" title="${escapeHtml(t("trajectory.trackTitle"))}">
           <span class="tj-timeline-spans"></span>
         </div>
@@ -1063,7 +1080,14 @@ export class TrajectoryView {
           const span = model.spans.find((entry) => entry.index === spanIndex);
           if (span) {
             this.timelineRange = null;
-            void this.openInspectorByIndex(span.index);
+            if (span.executorJobId) {
+              const executor = this.payload.executors.find(
+                (entry) => entry.job_id === span.executorJobId,
+              );
+              if (executor) void this.openExecutor(executor);
+            } else {
+              void this.openInspectorByIndex(span.index);
+            }
             return;
           }
         }
@@ -1127,7 +1151,7 @@ export class TrajectoryView {
     track.querySelectorAll("[data-tj-selection]").forEach((element) => element.remove());
     const range = this.draftRange ?? this.timelineRange;
     const mode = timelineModeOf(this.state);
-    const model = deriveTrajectoryTimeline(this.payload.turns, mode);
+    const model = deriveTrajectoryTimeline(this.payload.turns, mode, this.payload.executors);
     if (!range || !model) return;
     const full = Math.max(1, model.end - model.start);
     const duration = this.viewport === null
@@ -1149,7 +1173,7 @@ export class TrajectoryView {
 
   private focusNearest(time: number): void {
     const mode = timelineModeOf(this.state);
-    const model = deriveTrajectoryTimeline(this.payload.turns, mode);
+    const model = deriveTrajectoryTimeline(this.payload.turns, mode, this.payload.executors);
     if (!model || model.spans.length === 0) return;
     let nearest = model.spans[0];
     let distance = Number.POSITIVE_INFINITY;
@@ -1185,7 +1209,6 @@ export class TrajectoryView {
             ? t("trajectory.noMatch")
             : t("trajectory.noSession")
       }</div>`;
-      this.renderExecutors();
       return;
     }
     const focus = this.timelineFocusIndexes();
@@ -1229,7 +1252,6 @@ export class TrajectoryView {
       : "";
     ledger.innerHTML = `${older}${turns}`;
     this.bindLedger(ledger);
-    this.renderExecutors();
   }
 
   private renderTurnRows(
@@ -1237,16 +1259,135 @@ export class TrajectoryView {
     focus: ReadonlySet<number> | null = null,
   ): string {
     const visibleSteps = new Set(turn.steps.map((step) => step.step_index));
-    return turn.steps
-      .filter(
-        (step) =>
-          step.kind !== "subtool" ||
-          step.parent_step_index === null ||
-          !this.state.collapsedCalls.has(String(step.parent_step_index)) ||
-          this.state.collapsedCalls.has(String(step.step_index)),
-      )
-      .map((step) => this.renderRow(step, visibleSteps, focus))
-      .join("");
+    const visible = turn.steps.filter(
+      (step) =>
+        step.kind !== "subtool" ||
+        step.parent_step_index === null ||
+        !this.state.collapsedSubcalls.has(String(step.parent_step_index)),
+    );
+    const anchors = this.executorAnchors();
+    const matched = anchors.byStep;
+    const unmatched = [...(anchors.unmatchedByTurn.get(turn.id) ?? [])].sort(
+      (left, right) => Date.parse(left.created_at) - Date.parse(right.created_at),
+    );
+    const parts: string[] = [];
+    const takeBefore = (iso: string): string => {
+      const at = Date.parse(iso);
+      if (!Number.isFinite(at)) return "";
+      let markup = "";
+      while (
+        unmatched.length > 0 &&
+        Date.parse(unmatched[0]?.created_at ?? "") <= at
+      ) {
+        const executor = unmatched.shift();
+        if (executor) markup += this.renderExecutorRow(executor);
+      }
+      return markup;
+    };
+    for (const step of visible) {
+      parts.push(takeBefore(step.created_at));
+      parts.push(this.renderRow(step, visibleSteps, focus));
+      for (const executor of matched.get(step.step_index) ?? []) {
+        parts.push(this.renderExecutorRow(executor));
+      }
+    }
+    for (const executor of unmatched) parts.push(this.renderExecutorRow(executor));
+    return parts.join("");
+  }
+
+  /**
+   * Place each subagent under its dispatch/resume call when the job id appears
+   * in that call, otherwise in the turn whose wall-clock window contains it.
+   */
+  private executorAnchors(): {
+    byStep: Map<number, TrajectoryExecutor[]>;
+    unmatchedByTurn: Map<string, TrajectoryExecutor[]>;
+  } {
+    const byStep = new Map<number, TrajectoryExecutor[]>();
+    const unmatchedByTurn = new Map<string, TrajectoryExecutor[]>();
+    const turns = this.payload.turns;
+    for (const executor of this.payload.executors) {
+      let matched = false;
+      for (const turn of turns) {
+        for (const step of turn.steps) {
+          const dispatch = step.tool_calls.some((call) => {
+            const name = `${call.name} ${call.label}`.toLowerCase();
+            if (!name.includes("dispatch_task") && !name.includes("resume_task")) {
+              return false;
+            }
+            return `${call.args_preview}\n${call.result_preview}`.includes(
+              executor.job_id,
+            );
+          });
+          if (!dispatch) continue;
+          byStep.set(step.step_index, [
+            ...(byStep.get(step.step_index) ?? []),
+            executor,
+          ]);
+          matched = true;
+          break;
+        }
+        if (matched) break;
+      }
+      if (matched) continue;
+      const at = Date.parse(executor.created_at);
+      let target = turns.find((turn) => {
+        const start = Date.parse(turn.started_at);
+        const end = Date.parse(turn.ended_at);
+        return (
+          Number.isFinite(at) &&
+          Number.isFinite(start) &&
+          Number.isFinite(end) &&
+          at >= start &&
+          at <= end
+        );
+      });
+      if (!target && turns.length > 0) {
+        target = [...turns].sort(
+          (left, right) =>
+            Math.abs(Date.parse(left.started_at) - at) -
+            Math.abs(Date.parse(right.started_at) - at),
+        )[0];
+      }
+      if (!target) continue;
+      unmatchedByTurn.set(target.id, [
+        ...(unmatchedByTurn.get(target.id) ?? []),
+        executor,
+      ]);
+    }
+    return { byStep, unmatchedByTurn };
+  }
+
+  private renderExecutorRow(executor: TrajectoryExecutor): string {
+    const engine = executorBadge(executor.executor);
+    const model = executor.model || t("trajectory.modelNotRecorded");
+    return `<article class="tj-row tj-executor-row" data-tj-executor="${escapeHtml(
+      executor.job_id,
+    )}" data-kind="executor" tabindex="0" role="button" aria-label="${escapeHtml(
+      `${engine} ${model} ${executor.status}`,
+    )}">
+      <span class="tj-row-time" title="${dateTimeOf(executor.created_at)}">${clockOf(
+        executor.created_at,
+      )}</span>
+      <span class="tj-row-kind"><span class="tj-badge is-executor" title="${escapeHtml(
+        engine,
+      )}">↳</span><span class="tj-kind-label">${escapeHtml(engine)}</span></span>
+      <span class="tj-row-main">
+        <span class="tj-row-text"><span class="tj-engine-badge">${escapeHtml(
+          engine,
+        )}</span>${escapeHtml(executor.title)}</span>
+        <span class="tj-executor-inline-meta">${escapeHtml(model)} · ${escapeHtml(
+          executor.status,
+        )} · ${escapeHtml(elapsed(executor.duration_ms))} · ${compactTokens(
+          executor.total_tokens,
+          "0",
+        )} tok</span>
+      </span>
+      <span class="tj-row-metric">${compactTokens(executor.input_tokens, "0")}</span>
+      <span class="tj-row-metric">${compactTokens(executor.output_tokens, "0")}</span>
+      <span class="tj-row-metric">${compactTokens(executor.total_tokens, "0")}</span>
+      <span class="tj-row-time-end">${elapsed(executor.duration_ms)}</span>
+    </article>`;
   }
 
   private bindLedger(ledger: HTMLElement): void {
@@ -1292,6 +1433,13 @@ export class TrajectoryView {
         const executor = this.payload.executors.find((entry) => entry.job_id === id);
         if (executor) void this.openExecutor(executor);
       });
+      element.addEventListener("keydown", (event) => {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        const id = element.dataset.tjExecutor;
+        const executor = this.payload.executors.find((entry) => entry.job_id === id);
+        if (executor) void this.openExecutor(executor);
+      });
     });
     ledger.querySelector<HTMLElement>("[data-tj-older]")?.addEventListener("click", () => {
       void this.refresh({ older: true });
@@ -1318,6 +1466,7 @@ export class TrajectoryView {
     const calls = step.tool_calls;
     const isMessage = step.kind === "assistant" && calls.length > 0;
     const callCollapsed = this.state.collapsedCalls.has(String(step.step_index));
+    const subcallCollapsed = this.state.collapsedSubcalls.has(String(step.step_index));
     const subCalls = step.kind === "tool"
       ? this.payload.turns
           .flatMap((turn) => turn.steps)
@@ -1348,7 +1497,7 @@ export class TrajectoryView {
         ? `<div class="tj-tool-result">${escapeHtml(step.preview)}</div>`
         : "";
     const subMarkup =
-      subCalls.length && !callCollapsed
+      subCalls.length && !subcallCollapsed
         ? `<div class="tj-subcalls">${subCalls
             .map(
               (sub) =>
@@ -1386,56 +1535,6 @@ export class TrajectoryView {
         <span class="tj-row-metric">${step.thinking_len ? escapeHtml(t("trajectory.thinkingChars", { n: compactTokens(step.thinking_len) })) : "—"}</span>
         <span class="tj-row-time-end">${time || "—"}</span>
       </article>`;
-  }
-
-  private renderExecutors(): void {
-    let host = this.root.querySelector<HTMLElement>("[data-tj-executors]");
-    if (!host) {
-      host = document.createElement("section");
-      host.className = "tj-executors";
-      host.dataset.tjExecutors = "";
-      const ledger = this.root.querySelector<HTMLElement>("[data-tj-ledger]");
-      ledger?.after(host);
-    }
-    const executors = this.payload.executors;
-    if (executors.length === 0) {
-      host.innerHTML = "";
-      host.hidden = true;
-      return;
-    }
-    host.hidden = false;
-    host.innerHTML = `
-      <header class="tj-executors-head">
-        <span>${escapeHtml(t("trajectory.executor"))}</span>
-        <span>${escapeHtml(t("trajectory.executorSummary", { n: executors.length }))}</span>
-      </header>
-      <div class="tj-executor-list">
-        ${executors
-          .map(
-            (executor) => `<button type="button" class="tj-executor" data-tj-executor="${escapeHtml(
-              executor.job_id,
-            )}">
-              <span class="tj-executor-title">${escapeHtml(executor.title)}</span>
-              <span class="tj-executor-meta">${escapeHtml(executorBadge(executor.executor))} · ${escapeHtml(
-                executor.model || t("trajectory.modelNotRecorded"),
-              )} · ${escapeHtml(executor.status)} · ${elapsed(executor.duration_ms)}</span>
-              <span class="tj-executor-stats">${escapeHtml(
-                t("trajectory.executorStats", {
-                  tokens: compactTokens(executor.total_tokens, "0"),
-                  n: executor.event_count,
-                }),
-              )}</span>
-            </button>`,
-          )
-          .join("")}
-      </div>`;
-    host.querySelectorAll<HTMLElement>("[data-tj-executor]").forEach((element) => {
-      element.addEventListener("click", () => {
-        const id = element.dataset.tjExecutor;
-        const executor = executors.find((entry) => entry.job_id === id);
-        if (executor) void this.openExecutor(executor);
-      });
-    });
   }
 
   private renderInspector(
@@ -1634,6 +1733,7 @@ export class TrajectoryView {
     this.selectedExecutor = null;
     this.state.collapsedTurns.clear();
     this.state.collapsedCalls.clear();
+    this.state.collapsedSubcalls.clear();
     this.state.selectedStep = null;
     this.state.error = "";
     if (this.inflight) {
@@ -1654,6 +1754,7 @@ export class TrajectoryView {
     this.selectedExecutor = null;
     this.state.collapsedTurns.clear();
     this.state.collapsedCalls.clear();
+    this.state.collapsedSubcalls.clear();
     this.state.selectedStep = null;
     this.state.error = "";
     this.resetInspector();

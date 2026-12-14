@@ -13,7 +13,7 @@ import type { ActiveProject, BatchInfo, BatchScope, DashboardState, Job, Project
 import type { InspectorTab } from "../sidePanel";
 import { resetTransientUiSelection } from "../cockpit/sessionState";
 import type { HttpCockpitAdapter } from "../cockpit/httpAdapter";
-import type { UiCapabilities } from "../cockpit/httpClient";
+import type { EventStreamStatus, UiCapabilities } from "../cockpit/httpClient";
 import { buildFlowGraph } from "../flow";
 import { statusKind } from "../labels";
 import { SidePanel } from "../sidePanel";
@@ -50,6 +50,7 @@ export const state = {
   pollTimer: undefined as number | undefined,
   cockpitPollTimer: undefined as number | undefined,
   connected: false,
+  streamStatus: "connected" as EventStreamStatus,
   busyActions: new Set<string>(),
   armedAction: null as string | null,
   armTimer: undefined as number | undefined,

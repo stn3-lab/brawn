@@ -449,27 +449,33 @@ test("settings exposes every section and switches zh/en live", async () => {
   setLanguage("zh");
   const zh = renderSettingsMarkup(state);
   for (const key of SETTINGS_SECTION_KEYS) assert.ok(key.length > 0);
-  assert.equal((zh.match(/class="gi-settings-section"/g) ?? []).length, 13);
-  assert.match(zh, /外观/);
-  assert.match(zh, /DSH 推理强度/);
-  assert.match(zh, /data-effort="dsh"/);
-  assert.match(zh, /调度粒度/);
+  assert.equal((zh.match(/class="gi-settings-section"/g) ?? []).length, SETTINGS_SECTION_KEYS.length);
+  assert.match(zh, /编排与执行器/);
+  assert.doesNotMatch(zh, /DSH 推理强度/);
+  assert.doesNotMatch(zh, /data-effort="dsh"/);
+  assert.doesNotMatch(zh, /调度粒度/);
+  assert.doesNotMatch(zh, /data-gran-opt/);
   assert.match(zh, /Hook 安全护栏/);
   assert.match(zh, /会话默认模式/);
   assert.match(zh, /data-session-activation-mode="opt_in"/);
   assert.match(zh, /data-session-activation-mode="always_on"/);
   assert.match(zh, /data-setting="strict-delegate"/);
-  assert.match(zh, /data-setting="poll-guard"/);
+  assert.match(zh, /data-guard-hint="strict-delegate"/);
+  assert.doesNotMatch(zh, /data-setting="poll-guard"/);
+  assert.match(zh, /<details class="gi-settings-advanced" data-settings-advanced>/);
+  assert.match(zh, /高级设置/);
   assert.match(zh, /data-reset-defaults/);
   assert.match(zh, /上下文预警/);
   assert.match(zh, /TTL 缓存预警/);
   assert.match(zh, /本地 Agent 状态/);
+  assert.match(zh, /data-executor-toggle="dsh"/);
   assert.match(zh, /环境自检/);
   assert.match(zh, /data-cleanup/);
   assert.match(zh, /data-copy-diagnostics/);
   assert.match(zh, /data-health-executor="dsh"/);
+  assert.match(zh, /<details class="gi-health-details">/);
   assert.match(zh, /界面语言/);
-  assert.match(zh, /data-gran-opt="coarse"/);
+  assert.doesNotMatch(zh, /data-appearance-auto/);
   assert.match(zh, /data-range="warn"/);
   assert.match(zh, /data-range="critical"/);
   assert.match(zh, /data-setting="ttl"/);
@@ -478,14 +484,17 @@ test("settings exposes every section and switches zh/en live", async () => {
   assert.match(zh, /开发者工具/);
   assert.match(zh, /data-setting="developer-tools"/);
   assert.match(zh, /左侧会话标题/);
-  assert.match(zh, /data-setting="sidebar-title"/);
+  assert.match(zh, /data-sidebar-mode="off"/);
+  assert.match(zh, /data-sidebar-mode="emoji"/);
+  assert.match(zh, /data-sidebar-mode="symbols"/);
+  assert.doesNotMatch(zh, /data-setting="sidebar-title"/);
   assert.match(zh, /role="switch"[^>]*aria-checked="false"/);
   assert.match(zh, /gi-settings-secondary/);
   assert.equal((zh.match(/>✓ 默认</g) ?? []).length, 1, "only the active executor gets the filled default badge");
   assert.equal((zh.match(/>设为默认</g) ?? []).length, 2, "the other available executors get a Set-default action");
 
   const css = read("ui/src/cockpit/cockpit.css");
-  assert.match(css, /\.gi-star-canvas \{[\s\S]*?min-height: 380px/);
+  assert.match(css, /\.gi-star-canvas \{[\s\S]*?min-height: 164px/);
   assert.match(css, /\.gi-star-settled-bar \{[\s\S]*?cursor: pointer/);
   assert.match(css, /\.gi-graph-row-head \{[\s\S]*?flex-wrap: wrap/);
   assert.match(css, /\.gi-graph-title \{[\s\S]*?text-overflow: ellipsis/);
@@ -496,10 +505,12 @@ test("settings exposes every section and switches zh/en live", async () => {
   setLanguage("en");
   assert.equal(t("settings.title"), "Settings");
   const en = renderSettingsMarkup(state);
-  assert.match(en, /Appearance/);
-  assert.match(en, /DSH Reasoning Effort/);
-  assert.match(en, /data-effort="explorer"/);
-  assert.match(en, /Delegation granularity/);
+  assert.match(en, /Orchestration &amp; Executors/);
+  assert.doesNotMatch(en, /DSH Reasoning Effort/);
+  assert.doesNotMatch(en, /data-effort="explorer"/);
+  assert.match(en, /Advanced Settings/);
+  assert.match(en, /Saves main session context by delegating edits/);
+  assert.doesNotMatch(en, /Delegation granularity/);
   assert.match(en, /Context alerts/);
   assert.match(en, /Cache TTL alert \(Est\.\)/);
   assert.match(en, /Local agents/);
@@ -535,7 +546,7 @@ test("environment card renders doctor health and copies sanitized diagnostics", 
     built_at: "2026-11-29T09:30:00Z",
     build_id: "fixture",
   });
-  assert.match(report, /## GeminIron Environment Diagnostics/);
+  assert.match(report, /## Brawn Environment Diagnostics/);
   assert.match(report, /Platform/);
   assert.match(report, /Orphan worktrees/);
   assert.doesNotMatch(report, /alice|csrf|api[_-]?key/i);
@@ -1589,6 +1600,7 @@ test("settings guard blocks stale poll rollbacks during save and the hold window
   const base: CockpitUiSettings = {
     delegationGranularity: "balanced",
     defaultExecutor: "dsh",
+    disabledExecutors: [],
     strictDelegate: true,
     pollGuardEnabled: true,
     contextWarnPct: 60,
@@ -1645,8 +1657,8 @@ test("env-overridden settings controls lock with a bilingual hint", () => {
       delegation_granularity: "fine",
       default_executor: "codex",
       env_overrides: {
-        delegation_granularity: "GEMINIRON_GRANULARITY",
-        default_executor: "GEMINIRON_DEFAULT_EXECUTOR",
+        delegation_granularity: "BRAWN_GRANULARITY",
+        default_executor: "BRAWN_DEFAULT_EXECUTOR",
       },
     },
     executors: [
@@ -1656,26 +1668,22 @@ test("env-overridden settings controls lock with a bilingual hint", () => {
     ],
   });
   assert.deepEqual(state.settings.envOverrides, {
-    delegationGranularity: "GEMINIRON_GRANULARITY",
-    defaultExecutor: "GEMINIRON_DEFAULT_EXECUTOR",
+    delegationGranularity: "BRAWN_GRANULARITY",
+    defaultExecutor: "BRAWN_DEFAULT_EXECUTOR",
   });
 
   setLanguage("zh");
   const zh = renderSettingsMarkup(state);
-  assert.match(zh, /由环境变量 GEMINIRON_GRANULARITY 锁定/);
-  assert.match(zh, /data-gran-opt="coarse"[^>]*disabled/);
-  assert.match(zh, /data-gran-opt="fine"[^>]*disabled/);
-  assert.match(zh, /由环境变量 GEMINIRON_DEFAULT_EXECUTOR 锁定/);
+  assert.doesNotMatch(zh, /data-gran-opt/);
+  assert.match(zh, /由环境变量 BRAWN_DEFAULT_EXECUTOR 锁定/);
   assert.match(zh, /data-executor="claude"[^>]*disabled/);
 
   setLanguage("en");
   const en = renderSettingsMarkup(state);
-  assert.match(en, /Locked by env GEMINIRON_GRANULARITY/);
-  assert.match(en, /Locked by env GEMINIRON_DEFAULT_EXECUTOR/);
+  assert.match(en, /Locked by env BRAWN_DEFAULT_EXECUTOR/);
   setLanguage("auto");
 
   const view = read("ui/src/cockpit/settingsView.ts");
-  assert.match(view, /settings\.envOverrides\?\.delegationGranularity/);
   assert.match(view, /settings\.envOverrides\?\.defaultExecutor/);
 });
 

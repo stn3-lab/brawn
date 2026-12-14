@@ -3,13 +3,13 @@ name: delegate-and-review
 description: >-
   Use this skill for coding, debugging, refactoring, UI, or codebase exploration
   work when AGY should stay product-facing while delegating all execution to local
-  DeepSeek Harness (default), Claude Code, and Codex CLI workers through GeminIron's
-  geminiron_bridge MCP server and the GeminIron side panel.
+  DeepSeek Harness (default), Claude Code, and Codex CLI workers through Brawn's
+  brawn_bridge MCP server and the Brawn side panel.
 ---
 
 # Product-First High-Trust Delegation Workflow
 
-GeminIron runs in **session-scoped mode** (Standby by default unless enabled for the current session or configured as `always_on`). When active for a session, AGY acts as a **High-Trust Contract Manager** — owning product intent, architectural boundaries, and PR-diff acceptance — while subagent executors own end-to-end exploration, coding, and testing inside one warm-cache session. The resident constraints live in `rules/AGENTS.md`; this skill is the staged operating procedure and parameter reference.
+Brawn runs in **session-scoped mode** (Standby by default unless enabled for the current session or configured as `always_on`). When active for a session, AGY acts as a **High-Trust Contract Manager** — owning product intent, architectural boundaries, and PR-diff acceptance — while subagent executors own end-to-end exploration, coding, and testing inside one warm-cache session. The resident constraints live in `rules/AGENTS.md`; this skill is the staged operating procedure and parameter reference.
 
 The MCP bridge is a thin stdio server in front of one local Daemon. It exposes exactly
 `dispatch_task`, `resume_task`, `inspect_task`, `list_tasks`, `merge_task`, and `cancel_task`. Every
@@ -17,14 +17,14 @@ task-addressing call uses `task_id`; there is no polling tool and no app-only to
 
 ## Native Antigravity Orchestrator
 
-Normal coding uses GeminIron delegation, while complementary native subagents (`browser`, `research`,
+Normal coding uses Brawn delegation, while complementary native subagents (`browser`, `research`,
 `image-generator`) work directly alongside. Before `/swarm` (except read-only `status`/`models`),
 `run_workflow`, or an `invoke_subagent` type outside that non-coding allowlist, the PreToolUse guard
-returns `decision: "ask"` because those surfaces conflict with GeminIron's global rules, MCP tools, and
+returns `decision: "ask"` because those surfaces conflict with Brawn's global rules, MCP tools, and
 strict delegation hook; rejecting
-and temporarily disabling **GeminIron** in the left-sidebar **Customizations** keeps the session clean
-(Allow proceeds anyway, and disable Strict Delegate in GeminIron Settings if workers need write
-access). Set `GEMINIRON_NATIVE_CONFLICT_PROMPT=0` (`false`/`off`/`no`) only when you deliberately want
+and temporarily disabling **Brawn** in the left-sidebar **Customizations** keeps the session clean
+(Allow proceeds anyway, and disable Strict Delegate in Brawn Settings if workers need write
+access). Set `BRAWN_NATIVE_CONFLICT_PROMPT=0` (`false`/`off`/`no`) only when you deliberately want
 to bypass that prompt.
 
 A failed attempt has two clean exits. `resume_task` continues its session and marks the parent `resumed`.
@@ -34,7 +34,7 @@ archive a terminal failure without rerunning it; `cleanup_worktree=true` also re
 
 **Default executor is `dsh` (DeepSeek Harness).** `dispatch_task` defaults `executor` to `"dsh"` when it
 is omitted, so normal delegation needs no executor argument. Override the default with
-`GEMINIRON_DEFAULT_EXECUTOR` or `config.json` `{"default_executor": "..."}`. Use `executor: "claude"` or
+`BRAWN_DEFAULT_EXECUTOR` or `config.json` `{"default_executor": "..."}`. Use `executor: "claude"` or
 `"codex"` only for an explicit user request or a cross-engine review.
 
 ## Phase 0: Product Direction
@@ -49,13 +49,13 @@ is omitted, so normal delegation needs no executor argument. Override the defaul
 1. Identify the project root `cwd`.
 2. **Trust the IC — prefer One-Shot Ownership over serial `explore` loops**: For focused features and bug fixes, skip separate read-only `explore` dispatches and write a crisp **Contract Brief (~500–1,000 chars)** directly to an `implementer` so one worker explores, implements, and verifies inside a single warm-cache session (target 3–5 min turnaround to keep cloud prompt cache hot).
 3. Use a single read-only `explorer` only when you genuinely need a high-level architectural map before choosing between competing designs:
-   - `dispatch_task(conversation_id="<your id from <user_information>>", role="explorer", cwd="<repo>", prompt="...", task_title="<用户语言标题>", batch_id="<feature>", phase="explore", depends_on=[], assignment_reason="Read-only codebase mapping")` — `executor` is omitted and uses the configured default (`dsh` unless changed in Settings / `GEMINIRON_DEFAULT_EXECUTOR`).
+   - `dispatch_task(conversation_id="<your id from <user_information>>", role="explorer", cwd="<repo>", prompt="...", task_title="<用户语言标题>", batch_id="<feature>", phase="explore", depends_on=[], assignment_reason="Read-only codebase mapping")` — `executor` is omitted and uses the configured default (`dsh` unless changed in Settings / `BRAWN_DEFAULT_EXECUTOR`).
    - Ask for relevant paths, current behavior, constraints, and risks under 400 words — never ask an explorer to paginate verbatim source code back into AGY.
-4. Open the **GeminIron** side panel from Antigravity so the user can watch the batch. The panel is the
+4. Open the **Brawn** side panel from Antigravity so the user can watch the batch. The panel is the
    primary surface and scopes itself to the current workspace root; it is not an MCP tool and needs no
    model call. Use the project root, not a subdirectory; switch to the cross-project view only when the
    user explicitly asks for it.
-5. End the turn immediately. GeminIron wakes this conversation itself when the job finishes; there is
+5. End the turn immediately. Brawn wakes this conversation itself when the job finishes; there is
    nothing to wait on, schedule, or poll. Keep talking to the user in the meantime if they ask something —
    a completion never pre-empts an active answer.
 
@@ -63,7 +63,7 @@ is omitted, so normal delegation needs no executor argument. Override the defaul
 
 Choose task boundaries by **natural problem boundaries** — architecture, file domain, or the
 explore/implement/review handoffs — not by expected duration or turn count. Read the active mode from
-`GEMINIRON_GRANULARITY`, then `<state_dir>/config.json`, then the plugin-root `config.json`, or the
+`BRAWN_GRANULARITY`, then `<state_dir>/config.json`, then the plugin-root `config.json`, or the
 dashboard's `delegation_granularity` field. The default is `balanced`.
 
 - `coarse`: Use one strong executor end-to-end for tightly coupled work.
@@ -72,7 +72,7 @@ dashboard's `delegation_granularity` field. The default is `balanced`.
 
 ## Phase 2: Dispatch Execution
 
-In an active GeminIron session, use **High-Trust Contract Delegation**: dispatch workspace code, UI, test, and config edits through `dispatch_task` with a crisp 3-part Delta Contract (~500–1,000 chars: Goal & Non-goals, Key Invariants & Pitfalls, and Exact Targeted Verification Command — never parrot huge verbatim specs or request unrelated repo-wide test sweeps) rather than micromanaging line-by-line edits. Optionally pass `reasoning_effort` (`medium` for routine fixes, `high` for complex debugging/reviews; omit to inherit user config). When the worker finishes, review its inline PR diff directly (`inspect_task(include_diff=true)`) without re-reading full modified files or re-running passing tests locally unless the diff reveals a concrete issue; use `resume_task` on the same warm session for targeted refinements, and reserve cross-engine `reviewer` jobs for high-risk changes (<2 min focused diff review).
+In an active Brawn session, use **High-Trust Contract Delegation**: dispatch workspace code, UI, test, and config edits through `dispatch_task` with a crisp 3-part Delta Contract (~500–1,000 chars: Goal & Non-goals, Key Invariants & Pitfalls, and Exact Targeted Verification Command — never parrot huge verbatim specs or request unrelated repo-wide test sweeps) rather than micromanaging line-by-line edits. Optionally pass `reasoning_effort` (`medium` for routine fixes, `high` for complex debugging/reviews; omit to inherit user config). When the worker finishes, review its inline PR diff directly (`inspect_task(include_diff=true)`) without re-reading full modified files or re-running passing tests locally unless the diff reveals a concrete issue; use `resume_task` on the same warm session for targeted refinements, and reserve cross-engine `reviewer` jobs for high-risk changes (<2 min focused diff review).
 
 Every dispatch must include:
 
@@ -103,13 +103,13 @@ Also:
   `project_health_summary`.
 - `hooks.json` always denies raw executor log reads. Direct edits to code/config files are **denied by
   default** (strict delegation) outside `~/.gemini/antigravity/brain/`; opt out with
-  `GEMINIRON_STRICT_DELEGATE=0` (`false`/`off`/`no`), and `GEMINIRON_DIRECT_EDIT_EMERGENCY=1` (alias
+  `BRAWN_STRICT_DELEGATE=0` (`false`/`off`/`no`), and `BRAWN_DIRECT_EDIT_EMERGENCY=1` (alias
   `AGY_DIRECT_EDIT_EMERGENCY=1`) is the emergency bypass.
 
 ## Phase 3: Go Idle and Translate
 
 1. After every `dispatch_task`, **end the turn**. The dispatch response carries `end_your_turn: true`;
-   GeminIron's notifier watches the task with pure filesystem reads and injects one short message into
+   Brawn's notifier watches the task with pure filesystem reads and injects one short message into
    this conversation when it reaches a terminal state. Five parallel tasks in one batch still produce a
    single wake-up.
 2. Do not schedule or poll, never read raw `jobs/<id>/stdout.log` / `stderr.log`, and never read large
@@ -155,6 +155,6 @@ Also:
 ## Emergency Exception
 
 Direct edits are denied by default (strict delegation). They are allowed only for MCP bridge emergency
-recovery (`GEMINIRON_DIRECT_EDIT_EMERGENCY=1` or alias `AGY_DIRECT_EDIT_EMERGENCY=1`) or when the user
-explicitly opts out with `GEMINIRON_STRICT_DELEGATE=0`. Even then, keep direct work narrow and return to
+recovery (`BRAWN_DIRECT_EDIT_EMERGENCY=1` or alias `AGY_DIRECT_EDIT_EMERGENCY=1`) or when the user
+explicitly opts out with `BRAWN_STRICT_DELEGATE=0`. Even then, keep direct work narrow and return to
 delegation immediately.

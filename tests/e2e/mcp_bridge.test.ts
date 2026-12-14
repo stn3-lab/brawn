@@ -12,7 +12,7 @@ import { createDaemonServer, type DaemonServer } from "../../src/daemon/server";
 import type { DaemonMetadata } from "../../src/daemon/types";
 import type { JobManager } from "../../src/jobs/jobs";
 import { DaemonClient, type FetchLike } from "../../src/mcp/daemon_client";
-import { createGeminIronServer } from "../../src/mcp/server";
+import { createBrawnServer } from "../../src/mcp/server";
 import { resolveConversationId, TOOL_NAMES } from "../../src/mcp/tools";
 
 type Dict = Record<string, any>;
@@ -27,7 +27,7 @@ const EXPECTED_TOOLS = [
 ];
 
 function tmp(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-bridge-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-bridge-"));
 }
 
 function metadata(port: number, token = "bridge-token"): DaemonMetadata {
@@ -163,7 +163,7 @@ async function withBridge(
     env: {},
     ensureDaemon: async () => metadata(bound.port),
   });
-  const mcp = createGeminIronServer(daemonClient, {
+  const mcp = createBrawnServer(daemonClient, {
     sessionId: "mcp-fallback-session",
     env: {},
   });
@@ -382,7 +382,7 @@ test("DaemonClient re-discovers metadata and retries once after ECONNREFUSED", a
     };
   };
   const client = new DaemonClient({
-    dataDir: "/tmp/geminiron-bridge-reconnect",
+    dataDir: "/tmp/brawn-bridge-reconnect",
     env: {},
     fetchImpl,
     ensureDaemon: async () => {
@@ -415,12 +415,12 @@ test("omitted conversation_id uses the connection-scoped fallback", async () => 
     };
   };
   const client = new DaemonClient({
-    dataDir: "/tmp/geminiron-bridge-session",
+    dataDir: "/tmp/brawn-bridge-session",
     env: {},
     fetchImpl,
     ensureDaemon: async () => metadata(3333),
   });
-  const mcp = createGeminIronServer(client, {
+  const mcp = createBrawnServer(client, {
     sessionId: "mcp-connection-123",
     env: {},
   });
@@ -455,7 +455,7 @@ test("omitted conversation_id uses the connection-scoped fallback", async () => 
 
 test("HTTP failures surface as structured tool errors", async () => {
   const client = new DaemonClient({
-    dataDir: "/tmp/geminiron-bridge-error",
+    dataDir: "/tmp/brawn-bridge-error",
     env: {},
     fetchImpl: async () => ({
       ok: false,
@@ -465,7 +465,7 @@ test("HTTP failures surface as structured tool errors", async () => {
     }),
     ensureDaemon: async () => metadata(4444),
   });
-  const mcp = createGeminIronServer(client, { sessionId: "mcp-error", env: {} });
+  const mcp = createBrawnServer(client, { sessionId: "mcp-error", env: {} });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await mcp.connect(serverTransport);
   const sdkClient = new Client({ name: "error-test", version: "1.0.0" });
@@ -495,7 +495,7 @@ test("POST is never retried after ECONNRESET or a truncated response", async () 
   let calls = 0;
   let ensures = 0;
   const resetClient = new DaemonClient({
-    dataDir: "/tmp/geminiron-bridge-post-reset",
+    dataDir: "/tmp/brawn-bridge-post-reset",
     env: {},
     ensureDaemon: async () => {
       ensures += 1;
@@ -513,7 +513,7 @@ test("POST is never retried after ECONNRESET or a truncated response", async () 
   calls = 0;
   ensures = 0;
   const truncatedClient = new DaemonClient({
-    dataDir: "/tmp/geminiron-bridge-post-truncated",
+    dataDir: "/tmp/brawn-bridge-post-truncated",
     env: {},
     ensureDaemon: async () => {
       ensures += 1;
@@ -541,7 +541,7 @@ test("POST retries once after ECONNREFUSED by re-discovering the Daemon", async 
   let ensures = 0;
   let calls = 0;
   const client = new DaemonClient({
-    dataDir: "/tmp/geminiron-bridge-post-refused",
+    dataDir: "/tmp/brawn-bridge-post-refused",
     env: {},
     ensureDaemon: async () => {
       ensures += 1;

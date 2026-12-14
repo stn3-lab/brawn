@@ -67,7 +67,7 @@ function testTarget() {
   };
 }
 
-function tmp(prefix = "geminiron-auto-return-"): string {
+function tmp(prefix = "brawn-auto-return-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -170,7 +170,7 @@ function addItem(
     task_title: "completed task",
     status: "completed",
     summary: "done",
-    message: "[GeminIron] completed task done",
+    message: "[Brawn] completed task done",
     created_at: NOW - 30,
     wake_deferred_at: NOW - 20,
     wake_deferred_reason: "user_moved_on",
@@ -594,7 +594,7 @@ test("pruneStalePendingCompletions never wipes an active countdown or topic-swit
         task_title: "stale auto item",
         status: "completed",
         summary: "done",
-        message: "[GeminIron] stale auto item",
+        message: "[Brawn] stale auto item",
         created_at: NOW - 30,
         wake_deferred_at: NOW - 20,
         wake_deferred_reason: "user_moved_on",
@@ -1163,6 +1163,116 @@ test("a pending item with no quiet-idle proof stays unconfirmed for the next tic
     assert.equal(item.id, "still-busy-job");
     assert.equal(item.confirmed_at, null, "a busy conversation must not confirm the card");
     assert.equal(item.confirmed_by, null);
+  } finally {
+    cleanup(stateDir, appDataDir);
+  }
+});
+
+function writeOrchestrationMode(
+  stateDir: string,
+  conversationId: string,
+  enabled: boolean,
+): void {
+  const target = conversationIdlePath(conversationId, stateDir);
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(
+    target,
+    JSON.stringify({
+      conversation_id: conversationId,
+      orchestration_enabled: enabled,
+      at: NOW,
+    }),
+    "utf8",
+  );
+}
+
+test("completed job is parked in the inbox and never wakes a paused orchestration session", async () => {
+  const stateDir = tmp();
+  const appDataDir = tmp();
+  const conversation = "0a0a0a0a-1111-4111-8111-aaaaaaaaaaaa";
+  try {
+    writeOrchestrationMode(stateDir, conversation, false);
+    const jobDir = path.join(stateDir, "jobs", "paused-job");
+    fs.mkdirSync(jobDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(jobDir, "meta.json"),
+      JSON.stringify({
+        job_id: "paused-job",
+        status: "completed",
+        origin_conversation_id: conversation,
+        batch_id: "batch-paused",
+        task_title: "Paused task",
+        exit_code: 0,
+        created_at: NOW - 30,
+        finished_at: NOW - 5,
+        notified_at: null,
+        worktree: { branch: "brawn/paused-job" },
+      }),
+    );
+    fs.writeFileSync(path.join(jobDir, "last_message.md"), "implemented cleanly");
+
+    const sends: Array<{ conversationId: string; message: string }> = [];
+    const result = await runNotifierTick({
+      stateDir,
+      appDataDir,
+      now: () => NOW,
+      verifyDelivery: false,
+      resolveTarget: testTarget,
+      deliver: async (conversationId, message) => {
+        sends.push({ conversationId, message });
+        return { ok: true, detail: "" };
+      },
+    });
+
+    assert.equal(sends.length, 0, "a paused session must not receive a wake");
+    assert.ok(
+      result.skipped.some(
+        (entry) =>
+          entry.job_id === "paused-job" &&
+          /orchestration paused; queued pending/.test(entry.reason),
+      ),
+      JSON.stringify(result.skipped),
+    );
+    const items = readPendingCompletions(stateDir);
+    assert.equal(items.length, 1);
+    assert.equal(items[0].job_id, "paused-job");
+    assert.equal(items[0].hold_manual, true);
+    assert.equal(items[0].hold_reason, "orchestration_paused");
+    assert.equal(items[0].auto_return_at, null);
+    assert.equal(pendingCompletionSummary(items, { mode: "auto_after_grace" })[0].auto_return_status, "manual_paused");
+
+    const meta = JSON.parse(fs.readFileSync(path.join(jobDir, "meta.json"), "utf8"));
+    assert.equal(meta.notified_at, NOW);
+    assert.equal(meta.wake_deferred_at, NOW);
+    assert.equal(meta.wake_deferred_reason, "orchestration_paused");
+  } finally {
+    cleanup(stateDir, appDataDir);
+  }
+});
+
+test("auto-return is skipped and countdown cleared while orchestration is paused", async () => {
+  const stateDir = tmp();
+  const appDataDir = tmp();
+  const conversation = "0b0b0b0b-2222-4222-8222-bbbbbbbbbbbb";
+  try {
+    writeOrchestrationMode(stateDir, conversation, false);
+    addItem(stateDir, conversation, {
+      id: "paused-auto-job",
+      auto_return_at: NOW_MS + 5_000,
+    });
+
+    const { result, sends } = await run({ stateDir, appDataDir, graceSec: 0 });
+    assert.equal(sends.length, 0, "paused orchestration must not auto-deliver");
+    assert.ok(
+      result.skipped.some((entry) => entry.reason === "orchestration paused"),
+      JSON.stringify(result.skipped),
+    );
+    const [item] = readPendingCompletions(stateDir);
+    assert.equal(item.hold_manual, true);
+    assert.equal(item.hold_reason, "orchestration_paused");
+    assert.equal(item.auto_return_at, null);
+    assert.equal(item.auto_return_retry_after, null);
+    assert.equal(item.confirmed_at, null);
   } finally {
     cleanup(stateDir, appDataDir);
   }

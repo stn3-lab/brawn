@@ -1,0 +1,241 @@
+import { test } from "vitest";
+import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import {
+  escapeAppleScriptString,
+  NativeOpenError,
+  openTaskNative,
+  shellQuote,
+  type NativeLaunchRequest,
+} from "./native_open";
+
+test("openTaskNative rejects active tasks with 409 and missing session_id with 400", async () => {
+  for (const status of ["running", "queued", "pending", "starting", "in_progress"]) {
+    await assert.rejects(
+      openTaskNative({
+        executor: "claude",
+        status,
+        session_id: "sess-1",
+        project_root: "/tmp/proj",
+      }),
+      (err: unknown) => err instanceof NativeOpenError && err.status === 409,
+    );
+  }
+
+  await assert.rejects(
+    openTaskNative({
+      executor: "claude",
+      status: "completed",
+      session_id: "   ",
+      project_root: "/tmp/proj",
+    }),
+    (err: unknown) => err instanceof NativeOpenError && err.status === 400,
+  );
+
+  await assert.rejects(
+    openTaskNative({
+      executor: "claude",
+      status: "completed",
+      session_id: "sess-1\nrm -rf /",
+      project_root: "/tmp/proj",
+    }),
+    (err: unknown) => err instanceof NativeOpenError && err.status === 400,
+  );
+});
+
+test("openTaskNative builds expected commands for claude, codex, agy, and dsh (tui + desktop)", async () => {
+  const baseMeta = {
+    status: "completed",
+    session_id: "sess-42",
+    project_root: "/tmp/proj",
+  };
+
+  const claude = await openTaskNative(
+    { ...baseMeta, executor: "claude" },
+    { mode: "command", resolveBin: () => "/usr/local/bin/claude" },
+  );
+  assert.deepEqual(claude, {
+    ok: true,
+    launched: false,
+    mode: "command",
+    executor: "claude",
+    session_id: "sess-42",
+    cwd: "/tmp/proj",
+    worktree_fallback: false,
+    command: "/usr/local/bin/claude --resume sess-42",
+    launch_target: "command",
+  });
+
+  const codex = await openTaskNative(
+    { ...baseMeta, executor: "codex" },
+    { mode: "command", resolveBin: () => "codex" },
+  );
+  assert.equal(codex.command, "codex resume sess-42");
+
+  const agy = await openTaskNative(
+    { ...baseMeta, executor: "agy" },
+    { mode: "command", resolveBin: () => "agy" },
+  );
+  assert.equal(agy.command, "agy --conversation sess-42");
+
+  const dshTui = await openTaskNative(
+    { ...baseMeta, executor: "dsh" },
+    {
+      mode: "command",
+      resolveBin: () => "/opt/bin/dsh",
+      hasDshTuiProfile: () => true,
+    },
+  );
+  assert.equal(dshTui.command, "/opt/bin/dsh tui --resume sess-42");
+
+  const dshDesktop = await openTaskNative(
+    { ...baseMeta, executor: "dsh" },
+    {
+      mode: "command",
+      platform: "darwin",
+      resolveBin: () => "/Applications/DeepSeek Harness.app/Contents/Resources/dsh",
+      hasDshTuiProfile: () => false,
+    },
+  );
+  assert.equal(
+    dshDesktop.command,
+    "'/Applications/DeepSeek Harness.app/Contents/Resources/dsh' --profile headless --session-id sess-42",
+  );
+});
+
+test("openTaskNative prefers existing worktree_path and falls back with worktree_fallback=true", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-native-open-"));
+  const wtDir = path.join(dir, "wt-exists");
+  const projDir = path.join(dir, "proj");
+  fs.mkdirSync(wtDir, { recursive: true });
+  fs.mkdirSync(projDir, { recursive: true });
+  try {
+    const kept = await openTaskNative(
+      {
+        executor: "codex",
+        status: "completed",
+        session_id: "s-1",
+        worktree_path: wtDir,
+        project_root: projDir,
+      },
+      { mode: "command", resolveBin: () => "codex" },
+    );
+    assert.equal(kept.cwd, wtDir);
+    assert.equal(kept.worktree_fallback, false);
+
+    const missing = await openTaskNative(
+      {
+        executor: "codex",
+        status: "completed",
+        session_id: "s-1",
+        worktree_path: path.join(dir, "wt-deleted"),
+        project_root: projDir,
+      },
+      { mode: "command", resolveBin: () => "codex" },
+    );
+    assert.equal(missing.cwd, projDir);
+    assert.equal(missing.worktree_fallback, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("openTaskNative safely quotes shell args and launches via execFile on macOS", async () => {
+  const execCalls: Array<{ file: string; args: readonly string[] }> = [];
+  const execFileImpl = (
+    file: string,
+    args: readonly string[],
+    _options: { timeout?: number; windowsHide?: boolean },
+    callback: (error: Error | null, stdout: string, stderr: string) => void,
+  ) => {
+    execCalls.push({ file, args });
+    callback(null, "", "");
+  };
+
+  const trickySession = `sess'$(whoami)";echo pwn`;
+  const trickyCwd = `/tmp/my "repo" 'dir'`;
+
+  const result = await openTaskNative(
+    {
+      executor: "claude",
+      status: "completed",
+      session_id: trickySession,
+      cwd: trickyCwd,
+    },
+    {
+      mode: "open",
+      platform: "darwin",
+      terminalApp: "terminal",
+      resolveBin: () => "claude",
+      execFileImpl,
+    },
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.launched, true);
+  assert.equal(result.launch_target, "terminal");
+  assert.equal(result.command, `claude --resume ${shellQuote(trickySession)}`);
+  assert.equal(execCalls.length, 1);
+  assert.equal(execCalls[0].file, "osascript");
+  assert.equal(execCalls[0].args[0], "-e");
+  const script = execCalls[0].args[1];
+  assert.match(script, /tell application "Terminal"/);
+  assert.ok(
+    script.includes(
+      escapeAppleScriptString(
+        `cd -- ${shellQuote(trickyCwd)} && ${result.command}`,
+      ),
+    ),
+  );
+
+  // dsh without TUI profile on macOS opens DeepSeek Harness.app directly via `open -a`
+  const dshDesktop = await openTaskNative(
+    {
+      executor: "dsh",
+      status: "failed",
+      session_id: "dsh-sess-9",
+      project_root: "/tmp/proj",
+    },
+    {
+      mode: "open",
+      platform: "darwin",
+      hasDshTuiProfile: () => false,
+      resolveBin: () => "dsh",
+      execFileImpl,
+    },
+  );
+  assert.equal(dshDesktop.launched, true);
+  assert.equal(dshDesktop.launch_target, "deepseek_harness_app");
+  assert.equal(dshDesktop.command, "dsh --profile headless --session-id dsh-sess-9");
+  assert.equal(execCalls[1].file, "open");
+  assert.deepEqual(execCalls[1].args, ["-a", "DeepSeek Harness"]);
+
+  // iTerm2 launcher via injectable launcher seam
+  const requests: NativeLaunchRequest[] = [];
+  const iterm = await openTaskNative(
+    {
+      executor: "dsh",
+      status: "completed",
+      session_id: "dsh-tui-1",
+      project_root: "/tmp/proj",
+    },
+    {
+      mode: "open",
+      platform: "darwin",
+      terminalApp: "iterm2",
+      hasDshTuiProfile: () => true,
+      resolveBin: () => "dsh",
+      launcher: (req) => {
+        requests.push(req);
+        return true;
+      },
+    },
+  );
+  assert.equal(iterm.launched, true);
+  assert.equal(iterm.launch_target, "iterm2");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].file, "osascript");
+  assert.match(requests[0].args[1], /tell application "iTerm"/);
+});

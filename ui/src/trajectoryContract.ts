@@ -171,6 +171,7 @@ function stepStatValue(value: unknown): TrajectoryStepStat {
     label: stringValue(raw.label),
     detail: stringValue(raw.detail),
     status: stringValue(raw.status),
+    model: stringValue(raw.model),
     started_at: stringValue(raw.started_at),
     context_tokens: numberValue(raw.context_tokens),
     output_tokens: numberValue(raw.output_tokens),

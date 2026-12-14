@@ -3,7 +3,7 @@ import { test } from "vitest";
 
 import { claudeAdapter } from "./claude";
 
-const NO_PATH_ENV = { PATH: "", GEMINIRON_DISABLE_PATH_FALLBACKS: "1" };
+const NO_PATH_ENV = { PATH: "", BRAWN_DISABLE_PATH_FALLBACKS: "1" };
 
 test("claude buildCommand and buildResumeCommand preserve permissions and forward effort", () => {
   const [execCmd, execStdin] = claudeAdapter.buildCommand({

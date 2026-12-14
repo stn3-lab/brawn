@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 
 import * as git_ops from "./git_ops";
 import { inferOutcomeFromLog, logQuietSec } from "../telemetry/outcome";
+import * as stream_parser from "../telemetry/stream_parser";
 import * as telemetry from "../telemetry/telemetry";
 import {
   PRIVATE_FILE_MODE,
@@ -476,6 +477,24 @@ export async function spawnWorker(
 
   if (parsedSessionId) {
     meta.session_id = parsedSessionId;
+  }
+
+  if (!meta.resolved_model) {
+    let discoveredModel =
+      stream_parser.normalizeModelName(meta.model ?? null) ??
+      stream_parser.extractModel(stdoutPath, executor);
+    if (!discoveredModel && executor === "agy") {
+      discoveredModel = stream_parser.extractAgyTranscriptModel(
+        typeof meta.session_id === "string" ? meta.session_id : null,
+        {
+          antigravityDirs: host.appDataDir ? [host.appDataDir] : undefined,
+          env: host.environment(),
+        },
+      );
+    }
+    if (discoveredModel) {
+      meta.resolved_model = discoveredModel;
+    }
   }
 
   const analysis = telemetry.analyzeStdout(stdoutPath, executor);

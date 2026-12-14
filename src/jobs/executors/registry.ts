@@ -2,6 +2,7 @@
 
 import { VALID_EXECUTORS } from "../types";
 import type { CliBuildExtras } from "../types";
+import { agyAdapter } from "./agy";
 import { claudeAdapter } from "./claude";
 import { codexAdapter } from "./codex";
 import { dshAdapter } from "./dsh";
@@ -11,7 +12,7 @@ import type {
   ExecutorResult,
 } from "./types";
 
-const ADAPTERS: readonly ExecutorAdapter[] = [dshAdapter, claudeAdapter, codexAdapter];
+const ADAPTERS: readonly ExecutorAdapter[] = [dshAdapter, claudeAdapter, codexAdapter, agyAdapter];
 
 const BY_NAME = new Map<string, ExecutorAdapter>(
   ADAPTERS.map((adapter) => [adapter.name, adapter]),
@@ -81,11 +82,11 @@ export function missingExecutorMessage(executor: string): string {
 export function missingAnyExecutorsMessage(): string {
   return (
     "Cannot start a job because none of the supported executor CLIs were found: " +
-    "`dsh` (DeepSeek Harness), `claude` (Claude Code), or `codex` (Codex). " +
+    "`dsh` (DeepSeek Harness), `claude` (Claude Code), `codex` (Codex), or `agy` (Antigravity CLI). " +
     "Install at least one of them and restart Antigravity: " +
-    "DeepSeek Harness (`dsh`, or set GEMINIRON_DSH_BIN / DSH_BIN), " +
-    "npm install -g @anthropic-ai/claude-code, or npm install -g @openai/codex. " +
-    "GeminIron's Context & Usage monitor and dashboard still work standalone without external CLIs."
+    "DeepSeek Harness (`dsh`, or set BRAWN_DSH_BIN / DSH_BIN), " +
+    "npm install -g @anthropic-ai/claude-code, npm install -g @openai/codex, or Antigravity CLI (`agy`). " +
+    "Brawn's Context & Usage monitor and dashboard still work standalone without external CLIs."
   );
 }
 

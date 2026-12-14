@@ -37,7 +37,7 @@ function loadDatabaseSync(): DatabaseSyncConstructor | null {
 
 const DatabaseSync = loadDatabaseSync();
 
-function tmp(prefix = "geminiron-store-"): string {
+function tmp(prefix = "brawn-store-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

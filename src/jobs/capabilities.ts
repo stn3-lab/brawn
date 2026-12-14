@@ -1,4 +1,4 @@
-// Lightweight detection of the external CLIs GeminIron can orchestrate.
+// Lightweight detection of the external CLIs Brawn can orchestrate.
 //
 // The MCP server, Context Monitor, dashboard, and waiter all work without any
 // external CLI installed. Dispatch and wake-ups are the only features that
@@ -21,6 +21,7 @@ import {
 } from "../shared/executable";
 import { resolveSpawnCommand, terminateProcessGroup } from "../shared/utils";
 import { resolveDshBin } from "./dsh";
+import { resolveAgyBin } from "./executors/agy";
 import {
   EXECUTOR_NAMES,
   resolveDefaultExecutorSafe,
@@ -39,6 +40,7 @@ export interface EnvironmentCapabilities {
   claude: boolean;
   codex: boolean;
   dsh: boolean;
+  agy?: boolean;
   agentapi: boolean;
   /**
    * Detailed executor status. Optional so injected probes in tests / embedding
@@ -105,6 +107,9 @@ function resolveExecutorPath(
 ): string | null {
   if (name === "dsh") {
     return resolveDshBin({ env, platform, homeDir });
+  }
+  if (name === "agy") {
+    return resolveAgyBin(env, platform);
   }
   return findExecutable(name, env, platform);
 }
@@ -237,6 +242,7 @@ function buildCapabilities(
     claude: byName.get("claude")?.available === true,
     codex: byName.get("codex")?.available === true,
     dsh: byName.get("dsh")?.available === true,
+    agy: byName.get("agy")?.available === true,
     agentapi: hasAgentapi(env, platform, homeDir),
     executors: statuses.map((status) => ({ ...status })),
   };
@@ -250,8 +256,9 @@ function cacheKey(
 ): string {
   const pathValue = executableEnvValue(env, "PATH", "Path", "path");
   const overrides = [
-    executableEnvValue(env, "GEMINIRON_DSH_BIN"),
+    executableEnvValue(env, "BRAWN_DSH_BIN"),
     executableEnvValue(env, "DSH_BIN"),
+    executableEnvValue(env, "BRAWN_AGY_BIN"),
   ].join("\u0000");
   return `${platform}\u0000${homeDir}\u0000${pathValue}\u0000${overrides}\u0000${defaultExecutor}`;
 }

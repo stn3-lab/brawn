@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>GeminIron · 原生驾驶舱 V2.1 交互原型</title>
+  <title>Brawn · 原生驾驶舱 V2.1 交互原型</title>
   <style>
     /* ============================================================
-       GeminIron Native Cockpit · V2 Interactive Prototype
+       Brawn Native Cockpit · V2 Interactive Prototype
        Obsidian titanium tokens aligned with ui/src/styles.css
        ============================================================ */
     :root {
@@ -703,7 +703,7 @@
   <!-- ======================= Prototype Harness ======================= -->
   <header class="proto-bar">
     <div class="proto-brand">
-      <strong>GeminIron</strong>
+      <strong>Brawn</strong>
       <span class="v2">V2.1</span>
       <span class="proto-badge">原生驾驶舱 · 交互原型</span>
     </div>
@@ -726,7 +726,7 @@
   <div class="host-layout">
     <aside class="host-sidebar">
       <div class="sidebar-section-title">Workspace</div>
-      <div class="sidebar-item is-active"><span>geminiron</span><span class="sidebar-dot"></span></div>
+      <div class="sidebar-item is-active"><span>brawn</span><span class="sidebar-dot"></span></div>
       <div class="sidebar-item"><span>billing-service</span></div>
       <div class="sidebar-section-title">Recent Threads</div>
       <div class="sidebar-item is-active"><span>流式任务解析与单测</span></div>
@@ -746,7 +746,7 @@
           <span>流式任务解析与单测</span>
           <span class="model-chip">Gemini 4 Neon · 大脑模式</span>
         </div>
-        <span class="model-chip mono">project: geminiron</span>
+        <span class="model-chip mono">project: brawn</span>
       </div>
 
       <div class="chat-scroll" id="chat-scroll">
@@ -786,7 +786,7 @@
                 <button class="l2-tab" data-tab="context" id="tab-context">上下文与省 Token 账本</button>
               </div>
               <div class="l2-head-right">
-                <span class="mono l2-scope" id="l2-scope">geminiron · balanced</span>
+                <span class="mono l2-scope" id="l2-scope">brawn · balanced</span>
                 <button class="l2-gear" id="qs-btn" title="快捷设置">⚙</button>
                 <button class="l2-close" id="l2-close" aria-label="关闭抽屉">×</button>
               </div>
@@ -903,7 +903,7 @@
         <button class="l2-close" id="l3-close" aria-label="关闭侧边栏">×</button>
       </div>
       <div class="l3-tabs" id="l3-tabs">
-        <button class="l3-tab is-active" data-view="flow">GeminIron 拓扑</button>
+        <button class="l3-tab is-active" data-view="flow">Brawn 拓扑</button>
         <button class="l3-tab" data-view="usage">Context &amp; Usage</button>
         <button class="l3-tab" data-view="diff">文件 Diff</button>
       </div>
@@ -916,7 +916,7 @@
 
   <script>
     /* ============================================================
-       GeminIron Native Cockpit V2 · prototype runtime
+       Brawn Native Cockpit V2 · prototype runtime
        Pure-Node backend references: context_monitor.ts · telemetry.ts
        ============================================================ */
 
@@ -1368,7 +1368,7 @@
 
       idle: {
         tone: "idle",
-        pulseText: "◇ GeminIron 就绪",
+        pulseText: "◇ Brawn 就绪",
         pulseTip: "无活跃任务 · 上下文健康。提出需求后将自动按均衡粒度派发。",
         ctxTokens: 28800,
         ctxPct: 18,
@@ -2075,7 +2075,7 @@
       var html = "<div class=\"topo-foot\">";
       html += "<span>本轮进度：" + esc(s.progress || "") +
         "<span class=\"dot-sep\">·</span>" + nodes.length + " nodes</span>";
-      html += "<button class=\"btn-mini quiet\" data-act=\"open-flow\">在 GeminIron 展开全图 ↗</button>";
+      html += "<button class=\"btn-mini quiet\" data-act=\"open-flow\">在 Brawn 展开全图 ↗</button>";
       html += "</div>";
       return html;
     }
@@ -2190,7 +2190,7 @@
       drawer.hidden = false;
       $("tab-tasks").classList.toggle("is-active", state.drawerTab === "tasks");
       $("tab-context").classList.toggle("is-active", state.drawerTab === "context");
-      $("l2-scope").textContent = "geminiron · " + state.granularity;
+      $("l2-scope").textContent = "brawn · " + state.granularity;
       $("qs-pop").hidden = !state.qsOpen;
       $("qs-btn").classList.toggle("is-open", state.qsOpen);
 
@@ -2339,7 +2339,7 @@
       var g = GRAN_META[state.granularity];
       $("l1-gran-full").textContent = "粒度 · " + g.cn + " ▾";
       $("l1-gran-short").textContent = g.short + " ▾";
-      $("l2-scope").textContent = "geminiron · " + state.granularity;
+      $("l2-scope").textContent = "brawn · " + state.granularity;
 
       var opts = $("gran-menu").querySelectorAll(".gran-opt");
       opts.forEach(function (b) {

@@ -192,22 +192,47 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
       `Invalid executor '${requestedExecutor}'. Expected one of ${JSON.stringify(VALID_EXECUTORS)}.`,
     );
   }
+  const currentSettings = host.getSettings();
+  const disabledExecutors = new Set<string>(currentSettings.disabled_executors ?? []);
+  if (requestedExecutor !== undefined && disabledExecutors.has(requestedExecutor)) {
+    throw new Error(
+      `Executor '${requestedExecutor}' is disabled in Brawn Settings. Enable it in Settings or choose an enabled executor.`,
+    );
+  }
   let executor =
     requestedExecutor ?? resolveDefaultExecutor(host.pluginRoot, host.stateDir, host.env);
   let executorFallback: { requested: string; selected: string } | null = null;
   const available = host.usesDefaultCliBuilder ? availableExecutors(host) : null;
-  if (requestedExecutor === undefined && available !== null && !available.has(executor)) {
-    // An explicit GEMINIRON_DEFAULT_EXECUTOR pin must fail instead of silently
-    // running a different CLI; an unpinned configured default may fall back.
+  const isUsable = (name: string): boolean =>
+    !disabledExecutors.has(name) && (available === null || available.has(name));
+  if (requestedExecutor === undefined && !isUsable(executor)) {
     if (defaultExecutorPinnedByEnv(host.env)) {
+      if (disabledExecutors.has(executor)) {
+        throw new Error(
+          `Executor '${executor}' (from BRAWN_DEFAULT_EXECUTOR) is disabled in Brawn Settings. Enable it in Settings or unset BRAWN_DEFAULT_EXECUTOR.`,
+        );
+      }
       throw new Error(missingExecutorMessage(executor));
     }
-    const fallback = EXECUTOR_NAMES.find((name) => available.has(name));
+    const fallback = EXECUTOR_NAMES.find((name) => isUsable(name));
     if (fallback === undefined) {
+      if (
+        disabledExecutors.size >= EXECUTOR_NAMES.length ||
+        (available !== null && available.size > 0)
+      ) {
+        throw new Error(
+          "Cannot start a job because no enabled local agents are available. Enable at least one local agent in Brawn Settings.",
+        );
+      }
       throw new Error(missingAnyExecutorsMessage());
     }
     executorFallback = { requested: executor, selected: fallback };
     executor = fallback;
+  }
+  if (disabledExecutors.has(executor)) {
+    throw new Error(
+      `Executor '${executor}' is disabled in Brawn Settings. Enable it in Settings or choose an enabled executor.`,
+    );
   }
   const executorRequested = executorFallback?.requested ?? executor;
   const prompt = opts.prompt;
@@ -264,7 +289,7 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
   let worktreeInfo: Dict | null = null;
   let effectiveCwd = baseCwd;
   if (useWorktree && !resumeSessionId) {
-    const branchName = `geminiron/${jobId}`;
+    const branchName = `brawn/${jobId}`;
     const wtRoot = path.join(host.worktreesDir, jobId);
     worktreeInfo = git_ops.createWorktree(baseCwd, wtRoot, branchName) as Dict;
     effectiveCwd = String(worktreeInfo.effective_cwd);
@@ -460,7 +485,7 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     log_dir: jobDir,
     end_your_turn: true,
     next_step:
-      "End this turn now. GeminIron wakes this conversation automatically when " +
+      "End this turn now. Brawn wakes this conversation automatically when " +
       "the job reaches a terminal state; do not schedule, poll, or wait for progress.",
   };
   if (batchId) {
@@ -501,6 +526,14 @@ export function resumeTaskWithArgs(
 export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict {
   const jobId = opts.jobId ?? opts.job_id ?? "";
   const prev = host.loadMeta(jobId);
+  const prevExecutor =
+    typeof prev.executor === "string" ? prev.executor.trim().toLowerCase() : "";
+  const disabledExecutors = new Set<string>(host.getSettings().disabled_executors ?? []);
+  if (prevExecutor && disabledExecutors.has(prevExecutor)) {
+    throw new Error(
+      `Cannot resume job ${jobId} because executor '${prevExecutor}' is disabled in Brawn Settings. Enable it in Settings to resume this task.`,
+    );
+  }
   // Inspecting/resuming a deferred job acknowledges its inbox entry; the
   // pending module notifies the sidebar-title lifecycle synchronously.
   try {

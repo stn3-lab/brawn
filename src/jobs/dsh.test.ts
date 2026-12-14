@@ -54,7 +54,7 @@ function jsonl(...events: Dict[]): string {
   return events.map((event) => JSON.stringify(event)).join("\n");
 }
 
-function tmpDir(prefix = "geminiron-util-"): string {
+function tmpDir(prefix = "brawn-util-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -71,10 +71,10 @@ function git(cwd: string, args: string[]): string {
 }
 
 function initRepo(): string {
-  const repo = tmpDir("geminiron-git-");
+  const repo = tmpDir("brawn-git-");
   git(repo, ["init", "-q"]);
-  git(repo, ["config", "user.email", "tests@geminiron.local"]);
-  git(repo, ["config", "user.name", "GeminIron Tests"]);
+  git(repo, ["config", "user.email", "tests@brawn.local"]);
+  git(repo, ["config", "user.name", "Brawn Tests"]);
   fs.writeFileSync(path.join(repo, "a.txt"), "one\n", "utf8");
   fs.mkdirSync(path.join(repo, "sub"), { recursive: true });
   fs.writeFileSync(path.join(repo, "sub", "inner.txt"), "inner\n", "utf8");

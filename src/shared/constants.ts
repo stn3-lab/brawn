@@ -1,4 +1,4 @@
-// Canonical GeminIron identifiers, state paths, and environment resolution.
+// Canonical Brawn identifiers, state paths, and environment resolution.
 //
 // These values define the on-disk layout and environment resolution the whole
 // runtime shares.
@@ -10,10 +10,10 @@ import { fileURLToPath } from "node:url";
 
 import { expandHomePath, safeRealpath } from "./utils";
 
-export const PACKAGE_ID = "com.stn3.geminiron";
-export const PLUGIN_ID = "geminiron";
-export const DISPLAY_NAME = "GeminIron";
-export const SERVER_NAME = "geminiron";
+export const PACKAGE_ID = "com.stn3.brawn";
+export const PLUGIN_ID = "brawn";
+export const DISPLAY_NAME = "Brawn";
+export const SERVER_NAME = "brawn";
 export const SERVER_VERSION = "0.2.0-beta";
 
 /**
@@ -47,7 +47,7 @@ export const PLUGIN_ROOT = resolvePluginRoot();
 
 /** Canonical state root used by the published default install. */
 export function canonicalDefaultStateDir(): string {
-  return path.resolve(os.homedir(), ".gemini", "antigravity", "plugin_data", "geminiron");
+  return path.resolve(os.homedir(), ".gemini", "antigravity", "plugin_data", "brawn");
 }
 
 export const DEFAULT_STATE_DIR = canonicalDefaultStateDir();
@@ -84,7 +84,7 @@ export function conversationIdlePath(
 /**
  * Resolve the first non-empty value between two environment variable names.
  *
- * `resolveEnv("GEMINIRON_GRANULARITY", "GEMINIRON_GRANULARITY_FALLBACK")`
+ * `resolveEnv("BRAWN_GRANULARITY", "BRAWN_GRANULARITY_FALLBACK")`
  * prefers the primary variable and may consult an optional fallback. Values
  * that still contain an unexpanded `${...}` placeholder are ignored.
  */
@@ -101,7 +101,7 @@ export function resolveEnv(primary: string, fallback?: string | null): string | 
 
 /** Resolve the persisted state directory, honouring explicit overrides. */
 export function resolveStateDir(env: Record<string, string | undefined> = process.env): string {
-  for (const key of ["PLUGIN_DATA", "GEMINIRON_STATE_DIR"]) {
+  for (const key of ["PLUGIN_DATA", "BRAWN_STATE_DIR"]) {
     const value = env[key];
     if (value && !value.includes("${")) {
       return safeRealpath(path.resolve(expandHomePath(value)));

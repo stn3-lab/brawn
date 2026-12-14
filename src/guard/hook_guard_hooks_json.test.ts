@@ -53,8 +53,8 @@ test("hooks.json keeps PreInvocation and Stop as flat handler arrays (no matcher
     }
     for (const entry of group.PreToolUse ?? []) {
       assert.ok(Array.isArray(entry.hooks), "PreToolUse is matcher-grouped");
-      assert.match(String(entry.matcher), /mcp__geminiron/);
-      assert.match(String(entry.matcher), /geminiron\[\^:\]\*:\.\*/);
+      assert.match(String(entry.matcher), /mcp__brawn/);
+      assert.match(String(entry.matcher), /brawn\[\^:\]\*:\.\*/);
     }
   }
 });

@@ -19,15 +19,15 @@ function stateWithPanel(enabled: boolean): CockpitState {
   } as CockpitState;
 }
 
-test("settings render the auto_open_panel toggle with both modes explained", () => {
+test("settings render the compact auto_open_panel toggle", () => {
   setLanguage("en");
   const enabled = renderSettingsMarkup(stateWithPanel(true));
   assert.match(enabled, /Auto-open Cockpit/);
   assert.match(enabled, /data-setting="auto-open-panel"/);
   assert.match(enabled, /aria-checked="true" data-setting="auto-open-panel"/);
-  assert.match(enabled, /sidecar:\/\/geminiron\/cockpit\//);
-  assert.match(enabled, /Antigravity Sidecar mode/);
-  assert.match(enabled, /Standalone browser mode/);
+  // The old sidecar/browser explanatory hint paragraphs were removed.
+  assert.doesNotMatch(enabled, /Antigravity Sidecar mode/);
+  assert.doesNotMatch(enabled, /Standalone browser mode/);
 
   const disabled = renderSettingsMarkup(stateWithPanel(false));
   assert.match(disabled, /aria-checked="false" data-setting="auto-open-panel"/);
@@ -35,7 +35,7 @@ test("settings render the auto_open_panel toggle with both modes explained", () 
   setLanguage("zh");
   const zh = renderSettingsMarkup(stateWithPanel(true));
   assert.match(zh, /自动打开驾驶舱/);
-  assert.match(zh, /独立浏览器模式/);
+  assert.doesNotMatch(zh, /独立浏览器模式/);
 });
 
 test("auto_open_panel env lock disables the toggle and names the variable", () => {
@@ -43,10 +43,10 @@ test("auto_open_panel env lock disables the toggle and names the variable", () =
   const state = stateWithPanel(true);
   state.settings.envOverrides = {
     ...state.settings.envOverrides,
-    autoOpenPanel: "GEMINIRON_AUTO_OPEN_PANEL",
+    autoOpenPanel: "BRAWN_AUTO_OPEN_PANEL",
   };
   const markup = renderSettingsMarkup(state);
-  assert.match(markup, /GEMINIRON_AUTO_OPEN_PANEL/);
+  assert.match(markup, /BRAWN_AUTO_OPEN_PANEL/);
   assert.match(markup, /data-setting="auto-open-panel" aria-label="[^"]*" disabled/);
 });
 
@@ -72,33 +72,16 @@ test("auto_open_panel normalizes from snake_case settings", () => {
   );
 });
 
-test("dsh effort rows show their own env-lock hints", () => {
+test("dsh effort UI stays omitted even when env overrides are present", () => {
   setLanguage("en");
   const state = stateWithPanel(true);
   state.settings.envOverrides = {
     ...state.settings.envOverrides,
-    dshReasoningEffort: "GEMINIRON_DSH_REASONING_EFFORT",
-    dshExplorerReasoningEffort: "GEMINIRON_DSH_EXPLORER_REASONING_EFFORT",
-  };
-  const markup = renderSettingsMarkup(state);
-  assert.match(markup, /data-effort-lock="dsh">[^<]*GEMINIRON_DSH_REASONING_EFFORT/);
-  assert.match(
-    markup,
-    /data-effort-lock="explorer">[^<]*GEMINIRON_DSH_EXPLORER_REASONING_EFFORT/,
-  );
-});
-
-test("only the locked dsh row carries a hint", () => {
-  setLanguage("en");
-  const state = stateWithPanel(true);
-  state.settings.envOverrides = {
-    ...state.settings.envOverrides,
-    dshExplorerReasoningEffort: "GEMINIRON_DSH_EXPLORER_REASONING_EFFORT",
+    dshReasoningEffort: "BRAWN_DSH_REASONING_EFFORT",
+    dshExplorerReasoningEffort: "BRAWN_DSH_EXPLORER_REASONING_EFFORT",
   };
   const markup = renderSettingsMarkup(state);
   assert.ok(!markup.includes('data-effort-lock="dsh"'));
-  assert.match(
-    markup,
-    /data-effort-lock="explorer">[^<]*GEMINIRON_DSH_EXPLORER_REASONING_EFFORT/,
-  );
+  assert.ok(!markup.includes('data-effort-lock="explorer"'));
+  assert.ok(!markup.includes('data-effort="dsh"'));
 });

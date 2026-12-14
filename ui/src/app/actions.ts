@@ -6,7 +6,7 @@ import { refreshTelemetryAndDashboard } from "./session";
 import { asString, client, describeError, first, requestRefresh, root } from "./shell";
 import type { ActionName } from "./shell";
 import { disarmAction, setNotice, state } from "./state";
-import { fetchDashboard, schedulePolling } from "./transport";
+import { fetchDashboard } from "./transport";
 import { t } from "../i18n";
 import { jobTitle, statusKind, vendorLabel } from "../labels";
 import type { Job } from "../model";
@@ -69,13 +69,7 @@ export function openDrawer(jobId: string): void {
   const changedJob = state.selectedJobId !== jobId;
   state.selectedJobId = jobId;
   if (changedJob) state.sideTab = "overview";
-  if (state.surface === "side_panel") {
-    state.drawerOpen = false;
-    state.sideDetailOpen = true;
-    requestRefresh();
-    void fetchDashboard({ manual: true }).then(() => schedulePolling());
-    return;
-  }
+  if (state.surface === "side_panel") return;
   state.drawerOpen = true;
   // Pin the visible batch so live polling cannot swap the stage out from under the
   // drawer the user is reading.
@@ -161,24 +155,9 @@ function handleRootClick(event: MouseEvent): void {
     closeDrawer();
     return;
   }
-  if (target.closest("[data-back-overview]")) {
-    state.sideDetailOpen = false;
-    state.sideTab = "overview";
-    requestRefresh();
-    return;
-  }
   if (target.closest("[data-toggle-topology]")) {
     state.topologyCollapsed = !state.topologyCollapsed;
     requestRefresh();
-    return;
-  }
-  const inspectorTab = target.closest<HTMLButtonElement>("[data-inspector-tab]");
-  if (inspectorTab?.dataset.inspectorTab) {
-    const tab = inspectorTab.dataset.inspectorTab;
-    if (tab === "overview" || tab === "files" || tab === "logs") {
-      state.sideTab = tab;
-      requestRefresh();
-    }
     return;
   }
   const action = target.closest<HTMLButtonElement>("[data-action]");
@@ -215,13 +194,6 @@ function handleRootClick(event: MouseEvent): void {
  * `handleRootClick`.
  */
 function handleRootKeydown(event: KeyboardEvent): void {
-  if (event.key === "Escape" && state.surface === "side_panel" && state.sideDetailOpen) {
-    event.preventDefault();
-    state.sideDetailOpen = false;
-    state.sideTab = "overview";
-    requestRefresh();
-    return;
-  }
   if (event.key === "Escape" && state.drawerOpen) {
     event.preventDefault();
     closeDrawer();

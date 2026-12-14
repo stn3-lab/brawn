@@ -18,7 +18,7 @@
 //
 // Wire-visible field names stay snake_case so the existing dashboard, waiters,
 // and MCP tool schemas keep working unchanged. Isolated worktrees are created
-// on branch `geminiron/${jobId}` by dispatchTask.
+// on branch `brawn/${jobId}` by dispatchTask.
 
 export {
   ALL_BATCHES,

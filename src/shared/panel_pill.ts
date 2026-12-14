@@ -13,7 +13,7 @@ import {
 } from "./conversation_state";
 
 /** Exact markdown pill the sidecar understands. */
-export const PANEL_PILL_MARKDOWN = "[GeminIron](sidecar://geminiron/cockpit/)";
+export const PANEL_PILL_MARKDOWN = "[Brawn](sidecar://brawn/cockpit/)";
 
 export interface PanelPillState {
   pending: boolean;

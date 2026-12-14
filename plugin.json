@@ -1,12 +1,18 @@
 {
-  "name": "geminiron",
-  "displayName": "GeminIron",
+  "name": "brawn",
+  "displayName": "Brawn",
   "version": "0.2.0-beta",
   "description": "An orchestration layer for Antigravity that delegates execution to the local coding agents you already have, powered by any LLM.",
+  "author": {
+    "name": "stn3-lab",
+    "url": "https://github.com/stn3-lab"
+  },
+  "homepage": "https://github.com/stn3-lab/brawn",
+  "repository": "https://github.com/stn3-lab/brawn",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
-    "Use GeminIron to explore this repository and propose an implementation plan",
-    "Build this feature across parallel DeepSeek Harness, Claude Code, and Codex worktrees with GeminIron, then review the diff",
-    "Open the unified GeminIron side panel"
+    "Use Brawn to explore this repository and propose a step-by-step implementation plan",
+    "Build this feature in parallel across DeepSeek Harness, Claude Code, Codex, or Antigravity CLI worktrees with Brawn, then cross-review the diff",
+    "Open the Brawn side panel to monitor subagents, diffs, and Context & Usage"
   ]
 }

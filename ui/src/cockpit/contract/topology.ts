@@ -40,6 +40,7 @@ export function attemptFromJob(job: JobView, fallbackIndex: number): CockpitAtte
     logTail: job.logTail.slice(-8),
     tokens: job.tokens,
     cacheHit: job.cacheHit,
+    sessionId: job.sessionId,
     failure_code: job.failureCode,
     failure_duration_sec: job.failureDurationSec,
     failure_touched_files: job.failureTouchedFiles,
@@ -117,6 +118,7 @@ export function buildNodes(jobs: readonly JobView[], lifecycle: CockpitLifecycle
       finishedAt: null,
       endedAt: null,
       batchId: "",
+      sessionId: "",
       failure_code: null,
       failure_duration_sec: null,
       failure_touched_files: false,
@@ -161,6 +163,7 @@ export function buildNodes(jobs: readonly JobView[], lifecycle: CockpitLifecycle
       finishedAt: job.finishedAt,
       endedAt: job.finishedAt,
       batchId: job.batchId || "",
+      sessionId: job.sessionId,
       failure_code: job.failureCode,
       failure_duration_sec: job.failureDurationSec,
       failure_touched_files: job.failureTouchedFiles,
@@ -231,6 +234,7 @@ export function buildNodes(jobs: readonly JobView[], lifecycle: CockpitLifecycle
       finishedAt: null,
       endedAt: null,
       batchId: "",
+      sessionId: "",
       failure_code: null,
       failure_duration_sec: null,
       failure_touched_files: false,
@@ -359,6 +363,7 @@ export function readTopologyAttempt(
     })(),
     tokens: source?.tokens ?? Math.max(0, num(pick(entry, "tokens", "total_tokens")) ?? 0),
     cacheHit: source?.cacheHit ?? pct(pick(entry, "cache_hit_rate", "cacheHitRate")),
+    sessionId: firstText(pick(entry, "session_id", "sessionId"), source?.sessionId),
     ...readFailureDiagnostics(entry, source),
   };
 }
@@ -500,6 +505,7 @@ export function readTopologyNodes(value: unknown, jobs: readonly JobView[], life
         finishedAt: stamp(pick(node, "finished_at", "finishedAt", "ended_at", "endedAt")) ?? source?.finishedAt ?? null,
         endedAt: stamp(pick(node, "ended_at", "endedAt", "finished_at", "finishedAt")) ?? source?.finishedAt ?? null,
         batchId: firstText(pick(node, "batch_id", "batchId"), source?.batchId ?? ""),
+        sessionId: isBrainNode ? "" : firstText(pick(node, "session_id", "sessionId"), source?.sessionId),
         ...readFailureDiagnostics(node, source),
       };
     })

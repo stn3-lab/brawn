@@ -79,6 +79,19 @@ export function inferOutcomeFromLog(
     }
     if (!isDict(event)) break;
     const type = String(event.type ?? "");
+    if (executor === "agy") {
+      const agyEvent = String(event.event ?? "");
+      if (agyEvent === "result" && isDict(event.result)) {
+        if (typeof event.result.response === "string" && event.result.response.trim()) {
+          summary = event.result.response.trim();
+        }
+        const status = String(event.result.status ?? "").trim().toUpperCase();
+        const failed = Boolean(event.result.error) || (Boolean(status) && status !== "SUCCESS");
+        return finish(failed ? { status: "failed", exitCode: 1 } : { status: "completed", exitCode: 0 });
+      }
+      // Trailing step_update / init means the worker exited before emitting a result.
+      break;
+    }
     if (executor === "claude") {
       if (type === "result") {
         if (typeof event.result === "string" && event.result.trim()) {

@@ -145,7 +145,9 @@ test("Execution Graph is expanded by default, including session transitions", ()
   const view = read("ui/src/cockpit/cockpitView.ts");
   assert.match(view, /private graphOpen = true;/);
   assert.match(view, /data-graph-accordion-toggle aria-expanded="true"/);
-  assert.match(view, /data-graph-accordion-chevron aria-hidden="true">▴/);
+  assert.match(view, /data-graph-accordion-chevron aria-hidden="true">▾/);
+  // Static chevron glyph rotated via CSS `.is-open` to avoid double-flip.
+  assert.doesNotMatch(view, /this\.graphChevron\.textContent\s*=/);
   // A conversation switch restores the expanded default rather than collapsing.
   assert.match(
     view,
@@ -1095,7 +1097,7 @@ const NOW_SEC = NOW_MS / 1000;
 const OLD_CONVERSATION = "11111111-1111-4111-8111-111111111111";
 const NEW_CONVERSATION = "22222222-2222-4222-8222-222222222222";
 
-function tmp(prefix = "geminiron-session-"): string {
+function tmp(prefix = "brawn-session-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

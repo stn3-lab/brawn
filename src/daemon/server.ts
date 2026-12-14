@@ -30,7 +30,9 @@ import {
   sendJson,
   type CockpitStateBuilder,
   type DaemonServerDeps,
+  type DaemonUpdaterHooks,
 } from "./routes";
+import type { NativeLauncher } from "./native_open";
 import {
   browserOpenSuppressed,
   daemonPanelUrl,
@@ -59,6 +61,10 @@ export interface CreateDaemonServerDeps {
   proxyTimeoutMs?: number;
   /** Deterministic test seam; replaces the platform browser opener. */
   openBrowser?: (url: string) => void;
+  /** Deterministic test seam for `POST /api/tasks/:id/open-native`. */
+  nativeOpenLauncher?: NativeLauncher;
+  /** Deterministic test seam for update checks, self-upgrade, and migration. */
+  updater?: DaemonUpdaterHooks;
 }
 
 export interface DaemonAddress {
@@ -77,6 +83,10 @@ export interface PanelOpenerOptions {
   address: () => DaemonAddress | null;
   /** Deterministic test seam; replaces the platform browser opener. */
   openBrowser?: (url: string) => void;
+  /** Deterministic test seam for `POST /api/tasks/:id/open-native`. */
+  nativeOpenLauncher?: NativeLauncher;
+  /** Deterministic test seam for update checks, self-upgrade, and migration. */
+  updater?: DaemonUpdaterHooks;
 }
 
 /**
@@ -248,7 +258,7 @@ function proxyWebSocketUpgrade(
     host: `127.0.0.1:${handoff.port}`,
     authorization: `Bearer ${handoff.token}`,
   };
-  delete headers["x-geminiron-token"];
+  delete headers["x-brawn-token"];
   let settled = false;
   let timer: NodeJS.Timeout | null = null;
   let upstream: http.ClientRequest | null = null;
@@ -404,6 +414,8 @@ export function createDaemonServer(
     startedAt,
     proxyTimeoutMs: deps.proxyTimeoutMs,
     openPanelOnce,
+    nativeOpenLauncher: deps.nativeOpenLauncher,
+    updater: deps.updater,
     onShutdown: () => {
       void stop().finally(() => deps.onShutdown?.());
     },

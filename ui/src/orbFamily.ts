@@ -1,5 +1,5 @@
 /**
- * GeminIron orb family.
+ * Brawn orb family.
  *
  * One visual grammar for every agent harness:
  *   - static 3D silhouette = harness identity
@@ -24,6 +24,39 @@ export type OrbHealth = "normal" | "slow" | "stalled" | "failed";
 export type OrbHarness = "claude" | "codex" | "agy" | "dsh";
 export type OrbModel = "anthropic" | "openai" | "google" | "deepseek";
 
+export const BRAIN_BOOT_DURATION_SEC = 0.95;
+export const BRAIN_SHUTDOWN_DURATION_SEC = 0.55;
+export const BRAIN_REDUCED_TRANSITION_SEC = 0.18;
+
+export interface OrbOrchestrationTransition {
+  kind: "boot" | "shutdown";
+  /** Normalized progress in [0, 1]. */
+  progress: number;
+  /** When true, skip radial burst/swirl and use a simple opacity crossfade. */
+  reducedMotion?: boolean;
+}
+
+export interface OrchestrationVisual {
+  /** 0 = fully active, 1 = fully dormant standby. */
+  dormantMix: number;
+  /** Core scale multiplier (1 normal, dips to 0.94 during boot charge). */
+  coreScale: number;
+  /** Outer dust shell opacity multiplier in [0, 1]. 0 hides the dust shell. */
+  dustAlpha: number;
+  /** Outer dust radial scale relative to normal orbit (0.2 -> 1.0 on boot, 1.0 -> 0.2 on shutdown). */
+  dustRadialScale: number;
+  /** Tangential swirl angle in radians applied to dust dots during bloom/contraction. */
+  dustSwirlRad: number;
+  /** Mark layer opacity multiplier in [0, 1]. */
+  markAlpha: number;
+  /** Expanding ignition pulse ring progress in [0, 1]. */
+  ignitionRingProgress: number;
+  /** Expanding ignition pulse ring opacity in [0, 1]. */
+  ignitionRingAlpha: number;
+  /** Static dormant rim glow intensity in [0, 1]. */
+  dormantRimAlpha: number;
+}
+
 export interface OrbFamilySpec {
   harness: OrbHarness;
   /** Empty when the model is unknown; the harness identity still renders. */
@@ -32,6 +65,10 @@ export interface OrbFamilySpec {
   health: OrbHealth;
   /** Optional state-driven shell palette (used by the Brain Orb). */
   palette?: { hue: string; accent: string };
+  /** Session orchestration state; defaults to true (non-brain orbs always active). */
+  orchestrationActive?: boolean;
+  /** Optional one-shot boot-up / shut-down animation state (Brain Orb only). */
+  transition?: OrbOrchestrationTransition | null;
 }
 
 export type BrainOrbState = "idle" | "working" | "warning" | "error";
@@ -173,7 +210,120 @@ const ease = (x: number): number => {
   const t = clamp(x, 0, 1);
   return t * t * (3 - 2 * t);
 };
+const easeOutCubic = (x: number): number => {
+  const t = clamp(x, 0, 1);
+  return 1 - Math.pow(1 - t, 3);
+};
 const smoothStep = (a: number, b: number, x: number): number => ease((x - a) / (b - a));
+
+/**
+ * Pure choreography helper for the Brain Orb's Standby / Boot-Up / Shut-Down states.
+ * Exported so animation curves can be verified deterministically without a GPU.
+ */
+export function computeOrchestrationVisual(
+  isBrain: boolean,
+  orchestrationActive = true,
+  transition: OrbOrchestrationTransition | null = null,
+): OrchestrationVisual {
+  if (!isBrain) {
+    return {
+      dormantMix: 0,
+      coreScale: 1,
+      dustAlpha: 1,
+      dustRadialScale: 1,
+      dustSwirlRad: 0,
+      markAlpha: 1,
+      ignitionRingProgress: 0,
+      ignitionRingAlpha: 0,
+      dormantRimAlpha: 0,
+    };
+  }
+  if (!transition) {
+    if (orchestrationActive === false) {
+      return {
+        dormantMix: 1,
+        coreScale: 1,
+        dustAlpha: 0,
+        dustRadialScale: 0.2,
+        dustSwirlRad: 0,
+        markAlpha: 0,
+        ignitionRingProgress: 0,
+        ignitionRingAlpha: 0,
+        dormantRimAlpha: 1,
+      };
+    }
+    return {
+      dormantMix: 0,
+      coreScale: 1,
+      dustAlpha: 1,
+      dustRadialScale: 1,
+      dustSwirlRad: 0,
+      markAlpha: 1,
+      ignitionRingProgress: 0,
+      ignitionRingAlpha: 0,
+      dormantRimAlpha: 0,
+    };
+  }
+
+  const p = clamp(transition.progress, 0, 1);
+  if (transition.reducedMotion) {
+    const e = easeOutCubic(p);
+    const activeLevel = transition.kind === "boot" ? e : 1 - e;
+    return {
+      dormantMix: 1 - activeLevel,
+      coreScale: 1,
+      dustAlpha: activeLevel,
+      dustRadialScale: 1,
+      dustSwirlRad: 0,
+      markAlpha: activeLevel,
+      ignitionRingProgress: 0,
+      ignitionRingAlpha: 0,
+      dormantRimAlpha: 1 - activeLevel,
+    };
+  }
+
+  if (transition.kind === "boot") {
+    // 0-20%: core inward charge (scale 0.94 at peak) + soft radial ignition pulse ring.
+    const coreScale = p < 0.2 ? 1 - 0.06 * Math.sin((p / 0.2) * Math.PI) : 1;
+    const ringWindow = 0.42;
+    const ignitionRingProgress = p < ringWindow ? p / ringWindow : 1;
+    const ignitionRingAlpha =
+      p < ringWindow
+        ? (1 - ignitionRingProgress) *
+          Math.sin(clamp(p / 0.12, 0, 1) * Math.PI * 0.5) *
+          0.52
+        : 0;
+    // 20-85%: dust blooms radially outward (0.2R -> 1.0R) with tangential swirl & easeOutCubic opacity.
+    // 85-100%: seamless lock-in (radialScale=1, swirl=0, dustAlpha=1) to normal thinking-orbs orbit.
+    const bloomU = clamp((p - 0.2) / 0.65, 0, 1);
+    const bloomEased = easeOutCubic(bloomU);
+    return {
+      dormantMix: 1 - easeOutCubic(clamp(p / 0.35, 0, 1)),
+      coreScale,
+      dustAlpha: p < 0.2 ? 0 : bloomEased,
+      dustRadialScale: 0.2 + 0.8 * bloomEased,
+      dustSwirlRad: (1 - bloomEased) * 0.9,
+      markAlpha: p < 0.25 ? 0 : easeOutCubic(clamp((p - 0.25) / 0.65, 0, 1)),
+      ignitionRingProgress,
+      ignitionRingAlpha,
+      dormantRimAlpha: 1 - easeOutCubic(clamp(p / 0.25, 0, 1)),
+    };
+  }
+
+  // Shut-down (~0.55s): dust contracts softly back into core and fades out.
+  const e = easeOutCubic(p);
+  return {
+    dormantMix: e,
+    coreScale: 1,
+    dustAlpha: 1 - e,
+    dustRadialScale: 1 - 0.8 * e,
+    dustSwirlRad: -0.45 * e,
+    markAlpha: clamp(1 - e * 1.3, 0, 1),
+    ignitionRingProgress: 0,
+    ignitionRingAlpha: 0,
+    dormantRimAlpha: smoothStep(0.35, 1, p),
+  };
+}
 const rand = (n: number): number => {
   const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
   return x - Math.floor(x);
@@ -191,6 +341,8 @@ type Rgb = readonly [number, number, number];
 
 /** Neutral core tint used when the model behind a harness is unknown. */
 const UNKNOWN_MODEL_CORE: Rgb = [198, 208, 222];
+/** Cool-silver dormant palette for the Brain Orb in Standby mode. */
+const DORMANT_SILVER: Rgb = [176, 190, 208];
 
 function hexRgb(hex: string): Rgb {
   const n = Number.parseInt(hex.slice(1), 16);
@@ -708,8 +860,10 @@ function drawEngineShell(
   st: { dim: number; failed: boolean; stalled: boolean },
   lifecycle: OrbLifecycle,
   tt: number,
+  transform?: { alpha: number; radialScale: number; swirlRad: number },
 ): void {
   if (lifecycle === "completed") return;
+  if (transform && transform.alpha <= 0.005) return;
   const baseSize: OrbSize = size >= 96 ? 64 : size >= 40 ? 32 : 20;
   const preset = resolvePreset(LIFECYCLE_ENGINE_STATE[lifecycle], baseSize);
   const opts = engineOpts(size, preset.opts);
@@ -733,10 +887,28 @@ function drawEngineShell(
     painted = { ...frame, dots };
   }
 
+  if (transform && (transform.radialScale !== 1 || transform.swirlRad !== 0)) {
+    const cx = size / 2;
+    const cy = size / 2;
+    const cos = Math.cos(transform.swirlRad);
+    const sin = Math.sin(transform.swirlRad);
+    const dots = painted.dots.map((d) => {
+      const dx = d.x - cx;
+      const dy = d.y - cy;
+      return {
+        ...d,
+        x: cx + (dx * cos - dy * sin) * transform.radialScale,
+        y: cy + (dx * sin + dy * cos) * transform.radialScale,
+      };
+    });
+    painted = { ...painted, dots };
+  }
+
   const tint = { r: Math.round(hue[0]), g: Math.round(hue[1]), b: Math.round(hue[2]) };
   ctx.save();
   const lamp = st.failed ? failureFlicker(tt) : 1;
-  ctx.globalAlpha = clamp(st.dim * (st.failed ? 0.72 * lamp : 1), 0, 1);
+  const alphaMul = transform ? clamp(transform.alpha, 0, 1) : 1;
+  ctx.globalAlpha = clamp(st.dim * (st.failed ? 0.72 * lamp : 1) * alphaMul, 0, 1);
   paintFrame(ctx, painted, true, tint);
   ctx.restore();
 }
@@ -1008,6 +1180,68 @@ function drawModelLogo(
   ctx.restore();
 }
 
+function drawIgnitionPulseRing(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  hue: Rgb,
+  progress: number,
+  alpha: number,
+): void {
+  if (alpha <= 0.005) return;
+  const cx = size / 2;
+  const cy = size / 2;
+  const R = size * 0.47;
+  const Rc = R * CORE_R;
+  const radius = Rc * 0.96 + (R * 1.02 - Rc * 0.96) * easeOutCubic(progress);
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  const ringGrad = ctx.createRadialGradient(
+    cx,
+    cy,
+    Math.max(0, radius - Math.max(2, size * 0.06)),
+    cx,
+    cy,
+    radius + Math.max(2, size * 0.05),
+  );
+  ringGrad.addColorStop(0, mixWhite(hue, 0.35, 0));
+  ringGrad.addColorStop(0.55, mixWhite(hue, 0.45, alpha));
+  ringGrad.addColorStop(1, mixWhite(hue, 0.35, 0));
+  ctx.strokeStyle = ringGrad;
+  ctx.lineWidth = Math.max(1.2, size * 0.038 * (1 - progress * 0.55));
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, TAU);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawDormantRimGlow(
+  ctx: CanvasRenderingContext2D,
+  size: number,
+  alpha: number,
+): void {
+  if (alpha <= 0.005) return;
+  const cx = size / 2;
+  const cy = size / 2;
+  const Rc = size * 0.47 * CORE_R;
+  ctx.save();
+  ctx.globalCompositeOperation = "lighter";
+  const aura = ctx.createRadialGradient(cx, cy, Rc * 0.75, cx, cy, Rc * 1.95);
+  aura.addColorStop(0, mixWhite(DORMANT_SILVER, 0.35, 0.14 * alpha));
+  aura.addColorStop(0.45, mixWhite(DORMANT_SILVER, 0.2, 0.065 * alpha));
+  aura.addColorStop(1, mixWhite(DORMANT_SILVER, 0.1, 0));
+  ctx.fillStyle = aura;
+  ctx.beginPath();
+  ctx.arc(cx, cy, Rc * 1.95, 0, TAU);
+  ctx.fill();
+
+  ctx.strokeStyle = mixWhite(DORMANT_SILVER, 0.65, 0.32 * alpha);
+  ctx.lineWidth = Math.max(0.9, size * 0.018);
+  ctx.beginPath();
+  ctx.arc(cx, cy, Rc * 1.12, 0, TAU);
+  ctx.stroke();
+  ctx.restore();
+}
+
 function drawCore(
   ctx: CanvasRenderingContext2D,
   size: number,
@@ -1016,6 +1250,7 @@ function drawCore(
   health: OrbHealth,
   t: number,
   paletteHue?: Rgb,
+  options?: { coreScale?: number; staticPulse?: boolean },
 ): void {
   if (size < 22) return;
   const cx = size / 2;
@@ -1023,9 +1258,11 @@ function drawCore(
   const V = visualOf(lifecycle, health);
   const st = V;
   const tt = V.clock(t);
-  const pulse = health === "failed"
-    ? 0.82
-    : 0.9 + 0.1 * Math.sin(tt * (lifecycle === "executing" ? 2.6 : 1.25));
+  const pulse = options?.staticPulse
+    ? 0.94
+    : health === "failed"
+      ? 0.82
+      : 0.9 + 0.1 * Math.sin(tt * (lifecycle === "executing" ? 2.6 : 1.25));
   const hue =
     paletteHue ??
     (model
@@ -1033,7 +1270,7 @@ function drawCore(
       : health === "normal"
         ? UNKNOWN_MODEL_CORE
         : hexRgb(STATUS_COLOR[health]));
-  const Rc = size * 0.47 * CORE_R;
+  const Rc = size * 0.47 * CORE_R * (options?.coreScale ?? 1);
   const coreLamp = health === "failed" ? failureFlicker(tt) : 1;
 
   ctx.save();
@@ -1125,17 +1362,78 @@ export function drawOrbFamily(
   if (size <= 0) return;
   const V = visualOf(spec.lifecycle, spec.health);
   const tt = V.clock(timeSeconds);
-  const hue = spec.palette
+  const isBrain = spec.harness === "agy" || Boolean(spec.palette);
+  const orch = computeOrchestrationVisual(
+    isBrain,
+    spec.orchestrationActive ?? true,
+    spec.transition ?? null,
+  );
+  const activeHue = spec.palette
     ? mixRgb(hexRgb(spec.palette.hue), hexRgb(spec.palette.accent), 0.42)
     : shellHue(spec.harness, spec.health);
+  const activePaletteHue = spec.palette ? activeHue : undefined;
+  const effectivePaletteHue =
+    orch.dormantMix > 0
+      ? mixRgb(activePaletteHue ?? activeHue, DORMANT_SILVER, orch.dormantMix)
+      : activePaletteHue;
 
   ctx.clearRect(0, 0, size, size);
-  const paletteHue = spec.palette
-    ? mixRgb(hexRgb(spec.palette.hue), hexRgb(spec.palette.accent), 0.42)
-    : undefined;
-  drawAmbient(ctx, size, spec.harness, spec.health, paletteHue);
-  if (spec.lifecycle === "completed") drawTerminalShell(ctx, size, hue, V.dim);
-  drawMarkLayer(ctx, size, spec.harness, spec.lifecycle, spec.health, V.dim, tt, dpr, paletteHue);
-  drawEngineShell(ctx, size, hue, V, spec.lifecycle, tt);
-  drawCore(ctx, size, spec.model, spec.lifecycle, spec.health, timeSeconds, paletteHue);
+  drawAmbient(ctx, size, spec.harness, spec.health, effectivePaletteHue);
+
+  if (orch.dustAlpha > 0.005) {
+    if (spec.lifecycle === "completed") {
+      ctx.save();
+      ctx.globalAlpha = orch.dustAlpha;
+      drawTerminalShell(ctx, size, activeHue, V.dim);
+      ctx.restore();
+    }
+    if (orch.markAlpha > 0.005) {
+      ctx.save();
+      if (orch.markAlpha < 0.999) ctx.globalAlpha = orch.markAlpha;
+      drawMarkLayer(
+        ctx,
+        size,
+        spec.harness,
+        spec.lifecycle,
+        spec.health,
+        V.dim,
+        tt,
+        dpr,
+        activePaletteHue,
+      );
+      ctx.restore();
+    }
+    drawEngineShell(ctx, size, activeHue, V, spec.lifecycle, tt, {
+      alpha: orch.dustAlpha,
+      radialScale: orch.dustRadialScale,
+      swirlRad: orch.dustSwirlRad,
+    });
+  }
+
+  if (orch.ignitionRingAlpha > 0.005) {
+    drawIgnitionPulseRing(
+      ctx,
+      size,
+      activeHue,
+      orch.ignitionRingProgress,
+      orch.ignitionRingAlpha,
+    );
+  }
+  if (orch.dormantRimAlpha > 0.005) {
+    drawDormantRimGlow(ctx, size, orch.dormantRimAlpha);
+  }
+
+  drawCore(
+    ctx,
+    size,
+    spec.model,
+    spec.lifecycle,
+    spec.health,
+    timeSeconds,
+    effectivePaletteHue,
+    {
+      coreScale: orch.coreScale,
+      staticPulse: orch.dormantMix >= 0.99,
+    },
+  );
 }

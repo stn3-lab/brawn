@@ -88,7 +88,7 @@ function cmd(partial: Partial<ProbeCommandResult> = {}): ProbeCommandResult {
   };
 }
 
-function tmp(prefix = "geminiron-discovery-"): string {
+function tmp(prefix = "brawn-discovery-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

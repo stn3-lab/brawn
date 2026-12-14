@@ -16,7 +16,10 @@ import type { SessionTokenUsage } from "./monitor";
 export type Dict = Record<string, any>;
 
 /** Canonical executor identity shared by the runtime, settings and wire DTOs. */
-export type ExecutorName = "dsh" | "claude" | "codex";
+export type ExecutorName = "dsh" | "claude" | "codex" | "agy";
+
+/** Sidebar status prefix style on managed Antigravity conversation titles. */
+export type SidebarTitleStyle = "emoji" | "symbols";
 
 export type CockpitLifecycle = "tripped" | "warn" | "running" | "done" | "idle";
 export type CockpitNodeKind = "brain" | "worker" | "reviewer";
@@ -116,6 +119,7 @@ export interface CockpitTopologyAttemptWire extends FailureDiagnostics {
   elapsed_sec: number;
   created_at: number | null;
   finished_at: number | null;
+  session_id?: string | null;
   changed_files: string[];
   changed_file_stats: CockpitChangedFileStat[];
 }
@@ -172,6 +176,7 @@ export interface CockpitTopologyNodeWire extends FailureDiagnostics {
   diff_stat: string;
   summary_excerpt: string;
   elapsed_sec: number;
+  session_id?: string | null;
   effective_cwd: string | null;
   project_root: string | null;
   attention: CockpitAttentionWire;
@@ -260,6 +265,8 @@ export interface CockpitRecentSessionWire {
   /** Project that owns this conversation, so the switcher can tag it. */
   project_root: string | null;
   project_name: string | null;
+  running_count?: number;
+  attention_count?: number;
 }
 
 export interface CockpitSessionWire {
@@ -276,7 +283,7 @@ export interface CockpitSessionWire {
   unbound: boolean;
   /** Epoch seconds when the manual open happened (drives `unbound_since`). */
   opened_at: number | null;
-  /** True when GeminIron session orchestration is currently active for this conversation. */
+  /** True when Brawn session orchestration is currently active for this conversation. */
   orchestration_enabled?: boolean;
   /** Explicit per-session toggle (`true`/`false`), or `null` when inheriting global mode. */
   orchestration_explicit?: boolean | null;
@@ -336,6 +343,7 @@ export interface CockpitSessionScorecardWire {
     dsh: CockpitSessionScorecardExecutorWire;
     claude: CockpitSessionScorecardExecutorWire;
     codex: CockpitSessionScorecardExecutorWire;
+    agy?: CockpitSessionScorecardExecutorWire;
   };
   brain_context_tokens: number;
   brain_context_limit: number;
@@ -372,6 +380,7 @@ export interface CockpitJobWire {
   changed_files?: string[];
   changed_file_stats?: CockpitChangedFileStat[];
   diff_stat?: string;
+  session_id?: string | null;
   failure_code?: FailureCode;
   failure_duration_sec?: number | null;
   failure_touched_files?: boolean;
@@ -383,6 +392,7 @@ export interface CockpitCapabilitiesWire {
   dsh: boolean;
   claude: boolean;
   codex: boolean;
+  agy?: boolean;
   agentapi: boolean;
   executors?: CockpitExecutorWire[];
 }
@@ -403,6 +413,33 @@ export interface CockpitBuildInfoWire {
   build_id: string;
 }
 
+/** First-run onboarding and legacy `geminiron` notice state on the wire. */
+export interface CockpitOnboardingWire {
+  needed: boolean;
+  completed_at: number | null;
+  legacy_geminiron_detected: boolean;
+}
+
+export type UpdateInstallSource = "marketplace" | "github" | "dev_repo";
+export type UpdateUrgency = "normal" | "critical";
+
+/** Cached update & Marketplace migration snapshot on the cockpit wire. */
+export interface CockpitUpdateWire {
+  current_version: string;
+  latest_version: string | null;
+  available: boolean;
+  urgency: UpdateUrgency;
+  summary: string | null;
+  release_url: string | null;
+  checked_at: number | null;
+  install_source: UpdateInstallSource;
+  can_self_upgrade: boolean;
+  dismissed: boolean;
+  marketplace_id: string | null;
+  marketplace_url: string | null;
+  upgrade_command: string;
+}
+
 /** Dashboard payload embedded in the cockpit snapshot. */
 export interface CockpitDashboardWire {
   generated_at?: number;
@@ -420,6 +457,8 @@ export interface CockpitDashboardWire {
 export interface CockpitSettingsWire {
   delegation_granularity: "coarse" | "balanced" | "fine";
   default_executor: ExecutorName;
+  /** Explicitly disabled local agents (hard-enforced across dispatch/resume/orchestration). */
+  disabled_executors?: ExecutorName[];
   strict_delegate: boolean;
   poll_guard_enabled: boolean;
   context_warn_pct: number;
@@ -429,6 +468,8 @@ export interface CockpitSettingsWire {
   language: "auto" | "zh" | "en";
   developer_tools_enabled: boolean;
   sidebar_title_status: boolean;
+  /** Prefix style for sidebar status indicators: `emoji` (⚡/🔴/🔔) or `symbols` (◉/✕/◎). */
+  sidebar_title_style?: SidebarTitleStyle;
   /** Plan A: auto-return interjected completions after a quiet grace window. */
   interjected_wake_mode: "auto_after_grace" | "manual";
   /** Quiet grace window in seconds (clamped to 0..300). */
@@ -444,6 +485,8 @@ export interface CockpitSettingsWire {
   auto_open_panel?: boolean;
   /** Session activation policy: `opt_in` (default standby) or `always_on`. */
   session_activation_mode?: "opt_in" | "always_on";
+  /** Automatic GitHub release update checks for manual installs (default true). */
+  update_check_enabled?: boolean;
   env_overrides?: Record<string, any>;
   /** Unknown persisted keys are preserved by the backend. */
   [key: string]: any;
@@ -457,6 +500,10 @@ export interface CockpitStateWire {
   build_info?: CockpitBuildInfoWire;
   /** Compact environment health snapshot for the Settings card. */
   doctor?: CockpitDoctorWire | null;
+  /** First-run onboarding & legacy `geminiron` notice state. */
+  onboarding?: CockpitOnboardingWire;
+  /** Cached GitHub release update & Marketplace migration state. */
+  update?: CockpitUpdateWire | null;
   capabilities: CockpitCapabilitiesWire;
   executors: CockpitExecutorWire[];
   settings: CockpitSettingsWire;
@@ -502,6 +549,8 @@ export type CockpitSessionMainComparison = CockpitSessionMainComparisonWire;
 export type CockpitSessionSubagentComparison = CockpitSessionSubagentComparisonWire;
 export type CockpitSessionComparison = CockpitSessionComparisonWire;
 export type CockpitSessionScorecard = CockpitSessionScorecardWire;
+export type CockpitOnboarding = CockpitOnboardingWire;
+export type CockpitUpdate = CockpitUpdateWire;
 export type CockpitState = CockpitStateWire;
 
 /* ------------------------------------------------------------------ *
@@ -646,7 +695,7 @@ export function formatSanitizedDiagnostics(
   const platform = options.platform ?? doctor?.platform ?? "";
   const clean = (value: unknown): string =>
     sanitizeDiagnosticText(String(value ?? ""), options.homeDir, platform);
-  const lines: string[] = ["## GeminIron Environment Diagnostics", ""];
+  const lines: string[] = ["## Brawn Environment Diagnostics", ""];
   if (buildInfo) {
     lines.push(
       `- **Build:** ${clean(buildInfo.version || "unknown")} · ${clean(buildInfo.git_sha || "unknown")}` +

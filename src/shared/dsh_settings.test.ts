@@ -22,8 +22,8 @@ function cleanup(...dirs: string[]): void {
 }
 
 test("dsh reasoning efforts default to inherit for every role", () => {
-  const state = tmp("geminiron-dsh-settings-");
-  const plugins = tmp("geminiron-dsh-plugins-");
+  const state = tmp("brawn-dsh-settings-");
+  const plugins = tmp("brawn-dsh-plugins-");
   try {
     assert.equal(DEFAULT_UNIFIED_SETTINGS.dsh_reasoning_effort, "inherit");
     assert.equal(
@@ -41,8 +41,8 @@ test("dsh reasoning efforts default to inherit for every role", () => {
 });
 
 test("dsh reasoning efforts validate strictly and persist", () => {
-  const state = tmp("geminiron-dsh-settings-");
-  const plugins = tmp("geminiron-dsh-plugins-");
+  const state = tmp("brawn-dsh-settings-");
+  const plugins = tmp("brawn-dsh-plugins-");
   try {
     const updated = updateUnifiedSettings(
       state,
@@ -79,8 +79,8 @@ test("dsh reasoning efforts validate strictly and persist", () => {
 });
 
 test("env overrides win over persisted dsh effort and surface as locks", () => {
-  const state = tmp("geminiron-dsh-settings-");
-  const plugins = tmp("geminiron-dsh-plugins-");
+  const state = tmp("brawn-dsh-settings-");
+  const plugins = tmp("brawn-dsh-plugins-");
   try {
     updateUnifiedSettings(
       state,
@@ -92,8 +92,8 @@ test("env overrides win over persisted dsh effort and surface as locks", () => {
     );
     const settings = readUnifiedSettings(state, {
       env: {
-        GEMINIRON_DSH_REASONING_EFFORT: "max",
-        GEMINIRON_DSH_EXPLORER_REASONING_EFFORT: "low",
+        BRAWN_DSH_REASONING_EFFORT: "max",
+        BRAWN_DSH_EXPLORER_REASONING_EFFORT: "low",
       },
       pluginRoot: plugins,
     });
@@ -101,18 +101,18 @@ test("env overrides win over persisted dsh effort and surface as locks", () => {
     assert.equal(settings.dsh_explorer_reasoning_effort, "low");
     assert.equal(
       settings.env_overrides.dsh_reasoning_effort,
-      "GEMINIRON_DSH_REASONING_EFFORT",
+      "BRAWN_DSH_REASONING_EFFORT",
     );
     assert.equal(
       settings.env_overrides.dsh_explorer_reasoning_effort,
-      "GEMINIRON_DSH_EXPLORER_REASONING_EFFORT",
+      "BRAWN_DSH_EXPLORER_REASONING_EFFORT",
     );
 
     // A malformed env value is ignored; the persisted value still wins.
     const malformed = readUnifiedSettings(state, {
       env: {
-        GEMINIRON_DSH_REASONING_EFFORT: "ultra",
-        GEMINIRON_DSH_EXPLORER_REASONING_EFFORT: "inherit",
+        BRAWN_DSH_REASONING_EFFORT: "ultra",
+        BRAWN_DSH_EXPLORER_REASONING_EFFORT: "inherit",
       },
       pluginRoot: plugins,
     });

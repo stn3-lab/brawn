@@ -5,7 +5,7 @@
 // them before any test module is evaluated. Suites that need a host variable
 // pass it explicitly through `JobManager({ env })` or set it inside the test.
 
-const AMBIENT_PREFIXES = ["ANTIGRAVITY_", "AGY_", "GEMINIRON_"];
+const AMBIENT_PREFIXES = ["ANTIGRAVITY_", "AGY_", "BRAWN_"];
 
 for (const key of Object.keys(process.env)) {
   if (AMBIENT_PREFIXES.some((prefix) => key.startsWith(prefix))) {

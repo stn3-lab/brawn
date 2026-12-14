@@ -21,7 +21,7 @@ import {
 
 
 
-const PROFILE_ENV = "GEMINIRON_PROFILE_TIMING";
+const PROFILE_ENV = "BRAWN_PROFILE_TIMING";
 
 type Dict = Record<string, any>;
 
@@ -87,7 +87,7 @@ function stageSum(stages: Dict): number {
   return Object.values(stages).reduce((total, value) => total + Number(value), 0);
 }
 
-function tmpDir(prefix = "geminiron-timing-"): string {
+function tmpDir(prefix = "brawn-timing-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

@@ -51,13 +51,13 @@ test("formatBuildTimestamp renders local YYYY-MM-DD HH:mm and rejects invalid in
 test("formatBuildLine omits missing parts and keeps the product prefix", () => {
   assert.equal(
     formatBuildLine(buildInfo()),
-    "GeminIron v0.2.0 · 575cd25 · 2026-12-10 03:26",
+    "Brawn v0.2.0 · 575cd25 · 2026-12-10 03:26",
   );
   assert.equal(
     formatBuildLine(buildInfo({ builtAt: "" })),
-    "GeminIron v0.2.0 · 575cd25",
+    "Brawn v0.2.0 · 575cd25",
   );
-  assert.equal(formatBuildLine(buildInfo({ gitSha: "", builtAt: "" })), "GeminIron v0.2.0");
+  assert.equal(formatBuildLine(buildInfo({ gitSha: "", builtAt: "" })), "Brawn v0.2.0");
   assert.equal(formatBuildLine(null), "");
 });
 
@@ -107,7 +107,7 @@ test("SettingsView footer prefers backend metadata and hides the hint on a match
   try {
     view.show(state);
     assert.match(host.innerHTML, /<footer class="gr-settings-footer" data-settings-build-footer>/);
-    assert.match(host.innerHTML, /GeminIron v0\.2\.0 · 575cd25 · 2026-12-10 03:26/);
+    assert.match(host.innerHTML, /Brawn v0\.2\.0 · 575cd25 · 2026-12-10 03:26/);
     assert.doesNotMatch(host.innerHTML, /data-build-mismatch/);
   } finally {
     view.dispose();
@@ -146,7 +146,7 @@ test("Settings footer falls back to UI metadata and is omitted when both sides a
   setLanguage("en");
   const ui = buildInfo({ version: "9.9.9", gitSha: "ui-sha", buildId: "ui-build" });
   const withUi = renderSettingsMarkup(null, "", ui);
-  assert.match(withUi, /GeminIron v9\.9\.9 · ui-sha · 2026-12-10 03:26/);
+  assert.match(withUi, /Brawn v9\.9\.9 · ui-sha · 2026-12-10 03:26/);
   assert.doesNotMatch(withUi, /data-build-mismatch/);
 
   const withoutBuildInfo = renderSettingsMarkup(null, "", null);

@@ -15,7 +15,7 @@ import {
   validateSettingsPatch,
 } from "./settings";
 
-function tmp(prefix = "geminiron-auto-panel-settings-"): string {
+function tmp(prefix = "brawn-auto-panel-settings-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -65,25 +65,25 @@ test("auto_open_panel env override is read-only and exposed to the UI", () => {
     updateUnifiedSettings(dir, { auto_open_panel: true }, { env: {} });
     for (const value of ["0", "false", "off", "no"]) {
       const settings = readUnifiedSettings(dir, {
-        env: { GEMINIRON_AUTO_OPEN_PANEL: value },
+        env: { BRAWN_AUTO_OPEN_PANEL: value },
       });
       assert.equal(settings.auto_open_panel, false);
       assert.equal(
-        settingsEnvOverrides({ GEMINIRON_AUTO_OPEN_PANEL: value }).auto_open_panel,
-        "GEMINIRON_AUTO_OPEN_PANEL",
+        settingsEnvOverrides({ BRAWN_AUTO_OPEN_PANEL: value }).auto_open_panel,
+        "BRAWN_AUTO_OPEN_PANEL",
       );
     }
     for (const value of ["1", "true", "on", "yes"]) {
       assert.equal(
         readUnifiedSettings(dir, {
-          env: { GEMINIRON_AUTO_OPEN_PANEL: value },
+          env: { BRAWN_AUTO_OPEN_PANEL: value },
         }).auto_open_panel,
         true,
       );
     }
     // Malformed values never lock the control.
     assert.equal(
-      settingsEnvOverrides({ GEMINIRON_AUTO_OPEN_PANEL: "maybe" })
+      settingsEnvOverrides({ BRAWN_AUTO_OPEN_PANEL: "maybe" })
         .auto_open_panel,
       undefined,
     );
@@ -100,7 +100,7 @@ test("auto_open_panel reset restores true but preserves an env-locked choice", (
 
     updateUnifiedSettings(dir, { auto_open_panel: false }, { env: {} });
     const locked = resetUnifiedSettings(dir, {
-      env: { GEMINIRON_AUTO_OPEN_PANEL: "1" },
+      env: { BRAWN_AUTO_OPEN_PANEL: "1" },
     });
     assert.equal(locked.auto_open_panel, true);
     assert.equal(readConfig(dir).auto_open_panel, false);

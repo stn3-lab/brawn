@@ -1,5 +1,5 @@
 /**
- * GeminIron Cockpit contract — thin public facade.
+ * Brawn Cockpit contract — thin public facade.
  *
  * Implementation lives in `./contract/` (one real module per file):
  *
@@ -61,13 +61,18 @@ export type {
   CockpitJobDetails,
   CockpitLedger,
   CockpitLifecycle,
+  CockpitMarketplaceMigrationResult,
+  CockpitNativeOpenMode,
+  CockpitNativeOpenResult,
   CockpitNode,
+  CockpitOnboarding,
   CockpitPendingCompletion,
   CockpitRecentSession,
   CockpitReview,
   CockpitReviewStatus,
   CockpitSegment,
   CockpitSegmentKey,
+  CockpitSelfUpgradeResult,
   CockpitSession,
   CockpitSessionComparison,
   CockpitSessionScorecard,
@@ -78,9 +83,11 @@ export type {
   CockpitTone,
   CockpitTurn,
   CockpitUiSettings,
+  CockpitUpdate,
   CockpitUsage,
   CockpitUsageBucket,
   CockpitUsageWindow,
+  ExecutorName,
 } from "./contract/types";
 
 export {
@@ -104,8 +111,9 @@ export { filterBenignLogLines } from "./contract/jobs";
 export { neutralAttention, readAttention } from "./contract/lifecycle";
 export {
   normalizeBrain,
+  normalizeDisabledExecutors,
   normalizeExecutorStatuses,
   normalizeSettingsPatch,
 } from "./contract/settings";
-export { normalizeCockpitState } from "./contract/state";
+export { normalizeCockpitState, normalizeUpdate } from "./contract/state";
 export { formatSanitizedDiagnostics } from "../../../shared/contracts/cockpit";

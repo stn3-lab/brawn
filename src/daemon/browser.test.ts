@@ -28,7 +28,7 @@ test("browser launch is suppressed under tests, CI, and the explicit kill switch
   assert.equal(browserOpenSuppressed({ VITEST: "true" }), true);
   assert.equal(browserOpenSuppressed({ VITEST: "1" }), true);
   assert.equal(browserOpenSuppressed({ NODE_ENV: "test" }), true);
-  assert.equal(browserOpenSuppressed({ GEMINIRON_NO_BROWSER_OPEN: "1" }), true);
+  assert.equal(browserOpenSuppressed({ BRAWN_NO_BROWSER_OPEN: "1" }), true);
   assert.equal(browserOpenSuppressed({ CI: "true" }), true);
   assert.equal(browserOpenSuppressed({ CI: "1" }), true);
   assert.equal(browserOpenSuppressed({ CI: "false" }), false);

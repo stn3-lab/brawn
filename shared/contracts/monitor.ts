@@ -221,7 +221,9 @@ export interface ExecutorModelUsageRow {
  */
 export interface MonitorSettings {
   delegation_granularity: "coarse" | "balanced" | "fine";
-  default_executor: "dsh" | "claude" | "codex";
+  default_executor: "dsh" | "claude" | "codex" | "agy";
+  /** Explicitly disabled local agents. */
+  disabled_executors?: ("dsh" | "claude" | "codex" | "agy")[];
   strict_delegate: boolean;
   poll_guard_enabled: boolean;
   context_warn_pct: number;
@@ -231,6 +233,8 @@ export interface MonitorSettings {
   language: "auto" | "zh" | "en";
   developer_tools_enabled: boolean;
   sidebar_title_status: boolean;
+  /** Prefix style for sidebar status indicators: `emoji` (⚡/🔴/🔔) or `symbols` (◉/✕/◎). */
+  sidebar_title_style?: "emoji" | "symbols";
   /** Plan A: `auto_after_grace` (default) or strict `manual`. */
   interjected_wake_mode: "auto_after_grace" | "manual";
   /** Quiet grace window, integer seconds 0..300. */
@@ -250,6 +254,8 @@ export interface MonitorSettings {
   auto_open_panel?: boolean;
   /** Session activation policy: `opt_in` (standby default) or `always_on`. */
   session_activation_mode?: "opt_in" | "always_on";
+  /** Automatic GitHub release update checks for manual installs (default true). */
+  update_check_enabled?: boolean;
 }
 
 export interface GeminiUsageWindow {

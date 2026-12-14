@@ -115,10 +115,14 @@ export async function syncConversationTitles(
   options: SyncSidebarTitlesOptions = {},
 ): Promise<Map<string, ConversationTitleCounts>> {
   let enabled = true;
+  let style: "emoji" | "symbols" = "emoji";
   try {
-    enabled = manager.getSettings().sidebar_title_status !== false;
+    const settings = manager.getSettings();
+    enabled = settings.sidebar_title_status !== false;
+    style = settings.sidebar_title_style === "symbols" ? "symbols" : "emoji";
   } catch {
     enabled = true;
+    style = "emoji";
   }
   let metas: Dict[] = [];
   try {
@@ -154,6 +158,7 @@ export async function syncConversationTitles(
         failedCount: bucket.failed,
         pendingCount: bucket.pending,
         needsAttention: bucket.failed > 0,
+        style,
       });
     } catch {
       // Sidebar decoration is cosmetic; never let one failure block the rest.

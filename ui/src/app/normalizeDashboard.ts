@@ -125,6 +125,7 @@ export function normalizeCapabilities(value: unknown): ExecutorCapabilities | nu
     dsh: data.dsh === true,
     claude: data.claude === true,
     codex: data.codex === true,
+    agy: data.agy === true,
     agentapi: data.agentapi === true,
   };
 }
@@ -186,7 +187,7 @@ export function normalizeDashboard(value: unknown): DashboardState {
     projectHealthSummary: normalizeHealthSummary(
       first(joined.project_health_summary, joined.projectHealthSummary),
     ),
-    // GeminIron dashboards only ever render the inline or side-panel surfaces.
+    // Brawn dashboards only ever render the inline or side-panel surfaces.
     surface: (() => {
       const surface = normalizeSurface(first(joined.surface, data.surface));
       return surface === "side_panel" || surface === "inline" ? surface : null;

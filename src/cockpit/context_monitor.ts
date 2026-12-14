@@ -6,7 +6,7 @@
 // `ContextMonitor` orchestration class). Every symbol exported here is stable,
 // so callers and tests need no updates.
 //
-// Optional cold-start diagnostics: set `GEMINIRON_PROFILE_TIMING=1` to emit one
+// Optional cold-start diagnostics: set `BRAWN_PROFILE_TIMING=1` to emit one
 // structured JSON timing line per `snapshot` / `snapshotWithWindows` /
 // `trajectorySnapshot` call on stderr. It is disabled by default and never
 // touches payloads.

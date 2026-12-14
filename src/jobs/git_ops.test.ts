@@ -55,7 +55,7 @@ function jsonl(...events: Dict[]): string {
   return events.map((event) => JSON.stringify(event)).join("\n");
 }
 
-function tmpDir(prefix = "geminiron-util-"): string {
+function tmpDir(prefix = "brawn-util-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -72,10 +72,10 @@ function git(cwd: string, args: string[]): string {
 }
 
 function initRepo(): string {
-  const repo = tmpDir("geminiron-git-");
+  const repo = tmpDir("brawn-git-");
   git(repo, ["init", "-q"]);
-  git(repo, ["config", "user.email", "tests@geminiron.local"]);
-  git(repo, ["config", "user.name", "GeminIron Tests"]);
+  git(repo, ["config", "user.email", "tests@brawn.local"]);
+  git(repo, ["config", "user.name", "Brawn Tests"]);
   fs.writeFileSync(path.join(repo, "a.txt"), "one\n", "utf8");
   fs.mkdirSync(path.join(repo, "sub"), { recursive: true });
   fs.writeFileSync(path.join(repo, "sub", "inner.txt"), "inner\n", "utf8");
@@ -86,9 +86,9 @@ function initRepo(): string {
 
 test("git_ops creates a worktree with subdirectory offset and cleans it up", () => {
   const repo = initRepo();
-  const worktreeParent = tmpDir("geminiron-wt-");
+  const worktreeParent = tmpDir("brawn-wt-");
   const worktreePath = path.join(worktreeParent, "wt");
-  const branch = `geminiron/test-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  const branch = `brawn/test-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
   let repoRoot: string | null = null;
   try {
     const created = createWorktree(path.join(repo, "sub"), worktreePath, branch);
@@ -112,9 +112,9 @@ test("git_ops creates a worktree with subdirectory offset and cleans it up", () 
 
 test("git_ops applies worktree changes (including untracked) back to the repo", () => {
   const repo = initRepo();
-  const worktreeParent = tmpDir("geminiron-wt-");
+  const worktreeParent = tmpDir("brawn-wt-");
   const worktreePath = path.join(worktreeParent, "wt");
-  const branch = `geminiron/test-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  const branch = `brawn/test-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
   let created: ReturnType<typeof createWorktree> | null = null;
   try {
     created = createWorktree(repo, worktreePath, branch);
@@ -142,14 +142,14 @@ test("git_ops applies worktree changes (including untracked) back to the repo", 
 });
 
 test("createWorktree rejects an unborn HEAD with an actionable error", () => {
-  const repo = tmpDir("geminiron-git-unborn-");
-  const worktreeParent = tmpDir("geminiron-wt-");
+  const repo = tmpDir("brawn-git-unborn-");
+  const worktreeParent = tmpDir("brawn-wt-");
   const worktreePath = path.join(worktreeParent, "wt");
   try {
     git(repo, ["init", "-q"]);
     fs.writeFileSync(path.join(repo, "first.txt"), "first\n", "utf8");
     assert.throws(
-      () => createWorktree(repo, worktreePath, "geminiron/unborn"),
+      () => createWorktree(repo, worktreePath, "brawn/unborn"),
       /no commits yet|unborn HEAD/i,
     );
     assert.equal(fs.existsSync(worktreePath), false);
@@ -159,11 +159,11 @@ test("createWorktree rejects an unborn HEAD with an actionable error", () => {
 });
 
 test("getDiffSummary handles an unborn HEAD without reporting no changes", () => {
-  const repo = tmpDir("geminiron-git-unborn-");
+  const repo = tmpDir("brawn-git-unborn-");
   try {
     git(repo, ["init", "-q"]);
-    git(repo, ["config", "user.email", "tests@geminiron.local"]);
-    git(repo, ["config", "user.name", "GeminIron Tests"]);
+    git(repo, ["config", "user.email", "tests@brawn.local"]);
+    git(repo, ["config", "user.name", "Brawn Tests"]);
     fs.writeFileSync(path.join(repo, "hello.txt"), "hello\nworld\n", "utf8");
 
     const untracked = getDiffSummary(repo, true);
@@ -186,15 +186,15 @@ test("getDiffSummary handles an unborn HEAD without reporting no changes", () =>
 
 test("removeWorktree reports branch cleanup failures honestly", () => {
   const repo = initRepo();
-  const worktreeParent = tmpDir("geminiron-wt-");
+  const worktreeParent = tmpDir("brawn-wt-");
   const worktreePath = path.join(worktreeParent, "wt");
-  const branch = `geminiron/honest-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  const branch = `brawn/honest-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
   try {
     const created = createWorktree(repo, worktreePath, branch);
     const removed = removeWorktree(
       created.repo_root,
       created.worktree_root,
-      "geminiron/does-not-exist",
+      "brawn/does-not-exist",
     );
     assert.equal(removed.cleaned, false);
     assert.ok(removed.messages.some((message) => /Branch delete failed/.test(message)));
@@ -207,7 +207,7 @@ test("removeWorktree reports branch cleanup failures honestly", () => {
 
 test("removeWorktree reports a failed git worktree removal", () => {
   const repo = initRepo();
-  const plainDir = tmpDir("geminiron-not-a-worktree-");
+  const plainDir = tmpDir("brawn-not-a-worktree-");
   try {
     const removed = removeWorktree(repo, plainDir, null);
     assert.equal(removed.cleaned, false);
@@ -278,9 +278,9 @@ test("getDiffSummary honours its cache TTL", () => {
 
 test("applyWorktreeToRepo preserves tracked symlinks without dereferencing", () => {
   const repo = initRepo();
-  const worktreeParent = tmpDir("geminiron-symlink-wt-");
+  const worktreeParent = tmpDir("brawn-symlink-wt-");
   const worktreePath = path.join(worktreeParent, "wt");
-  const branch = `geminiron/symlink-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  const branch = `brawn/symlink-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
   try {
     fs.symlinkSync("a.txt", path.join(repo, "link_a.txt"));
     git(repo, ["add", "link_a.txt"]);

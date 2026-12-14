@@ -20,7 +20,7 @@ let server: DaemonServer;
 let base: string;
 
 beforeAll(async () => {
-  root = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-ui-http-"));
+  root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-ui-http-"));
   uiDir = path.join(root, "ui");
   fs.mkdirSync(uiDir, { recursive: true });
   fs.writeFileSync(
@@ -53,7 +53,7 @@ function authHeaders(extra: Record<string, string> = {}): Record<string, string>
 test("built side panel boots from /preload.js with no MCP App transport", () => {
   const html = fs.readFileSync(path.resolve("dist/ui/side-panel.html"), "utf8");
   assert.match(html, /<script src="\/preload\.js"><\/script>/);
-  assert.match(html, /<title>GeminIron<\/title>/);
+  assert.match(html, /<title>Brawn<\/title>/);
   assert.equal(html.includes("Agent Flow"), false);
   for (const forbidden of [
     "@modelcontextprotocol/ext-apps",
@@ -85,7 +85,7 @@ test("Daemon serves the UI, preload shim, session cookie and cockpit state", asy
   });
   assert.equal(session.status, 200);
   const cookie = session.headers.get("set-cookie") ?? "";
-  assert.match(cookie, /geminiron_session=/);
+  assert.match(cookie, /brawn_session=/);
   assert.match(cookie, /HttpOnly/);
 
   const state = await fetch(`${base}/api/state/cockpit`, {

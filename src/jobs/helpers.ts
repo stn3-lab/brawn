@@ -172,9 +172,9 @@ export function ensureStateDir(stateDir: string): string {
 // State directory / granularity resolution
 // ---------------------------------------------------------------------------
 
-/** Resolve the persisted state directory honouring `PLUGIN_DATA > GEMINIRON_STATE_DIR`. */
+/** Resolve the persisted state directory honouring `PLUGIN_DATA > BRAWN_STATE_DIR`. */
 export function resolveStateDir(env: Record<string, string | undefined> = process.env): string {
-  for (const key of ["PLUGIN_DATA", "GEMINIRON_STATE_DIR"]) {
+  for (const key of ["PLUGIN_DATA", "BRAWN_STATE_DIR"]) {
     const value = env[key];
     if (value && !value.includes("${")) {
       return safeRealpath(expandUser(value));
@@ -308,7 +308,7 @@ function gitCommonRepoRoot(cwd: string): string | null {
   return null;
 }
 
-/** Resolve the stable project root/name used to isolate GeminIron project views. */
+/** Resolve the stable project root/name used to isolate Brawn project views. */
 export function resolveProjectIdentity(
   cwdPath: string | null | undefined,
   worktreeInput?: Dict | null,

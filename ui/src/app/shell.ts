@@ -15,7 +15,7 @@ import type { Job, Json } from "../model";
 import type { OrbStage, OrbState } from "../orbs";
 import { HttpDaemonClient } from "../cockpit/httpClient";
 
-declare const __GEMINIRON_APP_VERSION__: string;
+declare const __BRAWN_APP_VERSION__: string;
 
 export type ActionName = "cancel" | "merge_worktree" | "cleanup_worktree";
 export type AppSurface = Surface;
@@ -60,8 +60,8 @@ export const STAGE_LABEL_KEYS: Record<OrbStage, string> = {
 };
 
 export const APP_VERSION =
-  typeof __GEMINIRON_APP_VERSION__ === "string" && __GEMINIRON_APP_VERSION__.trim()
-    ? __GEMINIRON_APP_VERSION__.trim()
+  typeof __BRAWN_APP_VERSION__ === "string" && __BRAWN_APP_VERSION__.trim()
+    ? __BRAWN_APP_VERSION__.trim()
     : "0.0.0";
 
 export const client = new HttpDaemonClient();

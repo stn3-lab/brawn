@@ -89,7 +89,7 @@ const DEFAULT_CACHE: DoctorCache = new Map();
 const INFLIGHT = new Map<string, Promise<CockpitDoctorWire>>();
 let cacheGeneration = 0;
 
-const EXECUTOR_ORDER: ExecutorName[] = ["dsh", "claude", "codex"];
+const EXECUTOR_ORDER: ExecutorName[] = ["dsh", "claude", "codex", "agy"];
 const require = createRequire(import.meta.url);
 let nodeSqliteAvailable: boolean | undefined;
 

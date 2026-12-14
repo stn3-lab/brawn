@@ -18,7 +18,7 @@ import {
 const DAY = 24 * 60 * 60;
 
 function tempDir(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-retention-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-retention-"));
 }
 
 function removeDir(target: string): void {
@@ -50,7 +50,7 @@ function createGitWorktree(
   const existing = path.join(root, "repo");
   const repo = fs.existsSync(path.join(existing, ".git")) ? existing : initRepo(root);
   const wt = path.join(root, "worktrees", name);
-  const branch = `geminiron/${name}`;
+  const branch = `brawn/${name}`;
   git(repo, "worktree", "add", "-b", branch, wt, "HEAD");
   if (mode === "dirty") {
     fs.writeFileSync(path.join(wt, "dirty.txt"), "local edit\n", "utf8");
@@ -114,7 +114,7 @@ test("retention policy defaults to 120 jobs / 14 days and honors env overrides",
 
   const fromEnv = resolveRetentionPolicy(
     { retention_max_jobs: 30, retention_max_days: 3 },
-    { GEMINIRON_RETENTION_MAX_JOBS: "7", GEMINIRON_RETENTION_MAX_DAYS: "2" },
+    { BRAWN_RETENTION_MAX_JOBS: "7", BRAWN_RETENTION_MAX_DAYS: "2" },
   );
   assert.equal(fromEnv.maxJobs, 7);
   assert.equal(fromEnv.maxDays, 2);
@@ -128,8 +128,8 @@ test("old isolated worktrees and their job metadata survive automatic and immedi
     const { repo, wt, branch } = createGitWorktree(root, "isolated-job", "unmerged");
     const manager = new JobManager(stateDir, {
       env: {
-        GEMINIRON_RETENTION_MAX_JOBS: "1",
-        GEMINIRON_RETENTION_MAX_DAYS: "1",
+        BRAWN_RETENTION_MAX_JOBS: "1",
+        BRAWN_RETENTION_MAX_DAYS: "1",
       },
       now: () => now,
     });
@@ -425,8 +425,8 @@ test("JobManager auto retention is throttled and applies env policy", () => {
     const now = 1_000_000_000;
     const manager = new JobManager(stateDir, {
       env: {
-        GEMINIRON_RETENTION_MAX_JOBS: "10",
-        GEMINIRON_RETENTION_MAX_DAYS: "1",
+        BRAWN_RETENTION_MAX_JOBS: "10",
+        BRAWN_RETENTION_MAX_DAYS: "1",
       },
       now: () => now,
     });
@@ -460,8 +460,8 @@ test("cleanup_storage requires confirmation and reports fresh storage", () => {
     const now = 1_000_000_000;
     const manager = new JobManager(stateDir, {
       env: {
-        GEMINIRON_RETENTION_MAX_JOBS: "10",
-        GEMINIRON_RETENTION_MAX_DAYS: "1",
+        BRAWN_RETENTION_MAX_JOBS: "10",
+        BRAWN_RETENTION_MAX_DAYS: "1",
       },
       now: () => now,
     });

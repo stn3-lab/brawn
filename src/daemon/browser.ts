@@ -6,7 +6,7 @@
 
 import { spawn } from "node:child_process";
 
-export const NO_BROWSER_OPEN_ENV = "GEMINIRON_NO_BROWSER_OPEN";
+export const NO_BROWSER_OPEN_ENV = "BRAWN_NO_BROWSER_OPEN";
 
 /** Env truthiness shared by CI/VITEST-style flags. */
 function envFlag(value: string | undefined): boolean {
@@ -25,7 +25,7 @@ function envFlag(value: string | undefined): boolean {
 export function browserOpenSuppressed(
   env: Record<string, string | undefined> = process.env,
 ): boolean {
-  if (env.GEMINIRON_NO_BROWSER_OPEN === "1") return true;
+  if (env.BRAWN_NO_BROWSER_OPEN === "1") return true;
   if (env.NODE_ENV === "test") return true;
   if (envFlag(env.CI)) return true;
   return envFlag(env.VITEST);

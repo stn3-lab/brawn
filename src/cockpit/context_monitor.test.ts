@@ -58,7 +58,7 @@ function iso(date: Date): string {
   return date.toISOString();
 }
 
-function tmpDir(prefix = "geminiron-monitor-"): string {
+function tmpDir(prefix = "brawn-monitor-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -314,7 +314,7 @@ function bucketFixture(base: string): {
   serverDir: string;
 } {
   const { antigravity, plugins, state } = setupDirs(base);
-  const serverDir = path.join(antigravity, "mcp", "geminiron_bridge");
+  const serverDir = path.join(antigravity, "mcp", "brawn_bridge");
   fs.mkdirSync(serverDir, { recursive: true });
   for (let index = 0; index < 4; index += 1) {
     fs.writeFileSync(
@@ -343,7 +343,7 @@ function bucketFixture(base: string): {
     "utf8",
   );
 
-  const ruleDir = path.join(plugins, "geminiron", "rules");
+  const ruleDir = path.join(plugins, "brawn", "rules");
   fs.mkdirSync(ruleDir, { recursive: true });
   fs.writeFileSync(path.join(ruleDir, "AGENTS.md"), "Rule text ".repeat(50), "utf8");
 
@@ -365,7 +365,7 @@ function bucketFixture(base: string): {
       tool_calls: [
         {
           name: "call_mcp_tool",
-          args: { ServerName: '"geminiron_bridge"', ToolName: '"tool_0"' },
+          args: { ServerName: '"brawn_bridge"', ToolName: '"tool_0"' },
         },
         { name: "read_file", args: { Path: JSON.stringify(skillPath) } },
       ],
@@ -1456,7 +1456,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-phase2-"): string {
+function tmp(prefix = "brawn-phase2-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -1645,7 +1645,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-v6-"): string {
+function tmp(prefix = "brawn-v6-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

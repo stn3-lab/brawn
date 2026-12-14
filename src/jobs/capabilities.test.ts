@@ -21,7 +21,7 @@ type Dict = Record<string, any>;
 
 
 
-function tmp(prefix = "geminiron-capabilities-"): string {
+function tmp(prefix = "brawn-capabilities-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -44,8 +44,8 @@ test("findExecutable resolves executables on PATH", () => {
   try {
     const bin = path.join(dir, "bin");
     makeExecutable(path.join(bin, "claude"));
-    assert.equal(findExecutable("claude", { PATH: bin, GEMINIRON_DISABLE_PATH_FALLBACKS: "1" }, "linux"), path.join(bin, "claude"));
-    assert.equal(findExecutable("codex", { PATH: bin, GEMINIRON_DISABLE_PATH_FALLBACKS: "1" }, "linux"), null);
+    assert.equal(findExecutable("claude", { PATH: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, "linux"), path.join(bin, "claude"));
+    assert.equal(findExecutable("codex", { PATH: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, "linux"), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -57,7 +57,7 @@ test("findExecutable ignores non-executable files", () => {
     const candidate = path.join(dir, "codex");
     fs.writeFileSync(candidate, "not executable\n", { mode: 0o644 });
     fs.chmodSync(candidate, 0o644);
-    assert.equal(findExecutable("codex", { PATH: dir, GEMINIRON_DISABLE_PATH_FALLBACKS: "1" }, "linux"), null);
+    assert.equal(findExecutable("codex", { PATH: dir, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, "linux"), null);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -67,15 +67,19 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
   const dir = tmp();
   const home = path.join(dir, "home");
   const bin = path.join(dir, "bin");
+  const stateDir = path.join(dir, "state");
+  const pluginRoot = path.join(dir, "plugin");
   const cache = new Map<string, { at: number; value: { claude: boolean; codex: boolean; dsh: boolean; agentapi: boolean } }>();
   let now = 1_000;
   try {
     makeExecutable(path.join(bin, "claude"));
     makeExecutable(path.join(home, ".gemini", "antigravity", "bin", "agentapi"));
     const first = probeEnvironmentCapabilities({
-      env: { PATH: bin, HOME: home, GEMINIRON_DISABLE_PATH_FALLBACKS: "1" },
+      env: { PATH: bin, HOME: home, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
       platform: "linux",
       homeDir: home,
+      stateDir,
+      pluginRoot,
       cache,
       now: () => now,
       ttlMs: 500,
@@ -84,7 +88,7 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
     assert.equal(first.codex, false);
     assert.equal(first.dsh, false);
     assert.equal(first.agentapi, true);
-    assert.equal(first.executors?.length, 3);
+    assert.equal(first.executors?.length, 4);
     const firstClaude = first.executors?.find((item) => item.name === "claude");
     assert.equal(firstClaude?.available, true);
     assert.equal(firstClaude?.path, path.join(bin, "claude"));
@@ -93,9 +97,11 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
 
     fs.rmSync(path.join(bin, "claude"));
     const cached = probeEnvironmentCapabilities({
-      env: { PATH: bin, HOME: home, GEMINIRON_DISABLE_PATH_FALLBACKS: "1" },
+      env: { PATH: bin, HOME: home, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
       platform: "linux",
       homeDir: home,
+      stateDir,
+      pluginRoot,
       cache,
       now: () => now,
       ttlMs: 500,
@@ -104,9 +110,11 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
 
     now += 501;
     const refreshed = probeEnvironmentCapabilities({
-      env: { PATH: bin, HOME: home, GEMINIRON_DISABLE_PATH_FALLBACKS: "1" },
+      env: { PATH: bin, HOME: home, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
       platform: "linux",
       homeDir: home,
+      stateDir,
+      pluginRoot,
       cache,
       now: () => now,
       ttlMs: 500,
@@ -126,7 +134,7 @@ test("missing executor dispatch fails before creating job state", () => {
   fs.mkdirSync(emptyPath, { recursive: true });
   try {
     const manager = new JobManager(state, {
-      env: { PATH: emptyPath, HOME: dir, GEMINIRON_DISABLE_PATH_FALLBACKS: "1" },
+      env: { PATH: emptyPath, HOME: dir, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
     });
     assert.throws(
       () => manager.dispatchTask({ executor: "codex", prompt: "fix", cwd: project }),
@@ -159,7 +167,7 @@ test("dsh binary resolution honours env overrides, PATH, and bundle fallback", (
     const onPath = path.join(bin, "dsh");
     makeExecutable(onPath);
     assert.equal(
-      resolveDshBin({ env: { PATH: bin, GEMINIRON_DISABLE_PATH_FALLBACKS: "1" }, platform: "linux", homeDir: dir }),
+      resolveDshBin({ env: { PATH: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, platform: "linux", homeDir: dir }),
       onPath,
     );
 
@@ -167,7 +175,7 @@ test("dsh binary resolution honours env overrides, PATH, and bundle fallback", (
     makeExecutable(override);
     assert.equal(
       resolveDshBin({
-        env: { PATH: "", GEMINIRON_DSH_BIN: `  ${override}  ` },
+        env: { PATH: "", BRAWN_DSH_BIN: `  ${override}  ` },
         platform: "linux",
         homeDir: dir,
       }),
@@ -175,7 +183,7 @@ test("dsh binary resolution honours env overrides, PATH, and bundle fallback", (
     );
     assert.equal(
       resolveDshBin({
-        env: { PATH: "", GEMINIRON_DSH_BIN: "  ", DSH_BIN: override },
+        env: { PATH: "", BRAWN_DSH_BIN: "  ", DSH_BIN: override },
         platform: "linux",
         homeDir: dir,
       }),
@@ -186,7 +194,7 @@ test("dsh binary resolution honours env overrides, PATH, and bundle fallback", (
     const bundled = dshBundleCandidates(home)[1];
     makeExecutable(bundled);
     const resolvedBundle = resolveDshBin({
-      env: { PATH: "", HOME: home, GEMINIRON_DISABLE_PATH_FALLBACKS: "1" },
+      env: { PATH: "", HOME: home, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
       platform: "darwin",
       homeDir: home,
     });
@@ -200,7 +208,7 @@ test("dsh binary resolution honours env overrides, PATH, and bundle fallback", (
 
 test("dsh profile defaults to headless and accepts a trimmed override", () => {
   assert.equal(resolveDshProfile({ env: {} }), "headless");
-  assert.equal(resolveDshProfile({ env: { GEMINIRON_DSH_PROFILE: "  tui " } }), "tui");
+  assert.equal(resolveDshProfile({ env: { BRAWN_DSH_PROFILE: "  tui " } }), "tui");
 });
 
 test("capability cache invalidates when the dsh override changes", () => {
@@ -210,9 +218,9 @@ test("capability cache invalidates when the dsh override changes", () => {
     const bin = path.join(dir, "bin");
     makeDshExecutable(path.join(bin, "dsh"));
     const cache = new Map<string, { at: number; value: { claude: boolean; codex: boolean; dsh: boolean; agentapi: boolean } }>();
-    const base = { PATH: bin, HOME: dir, GEMINIRON_DISABLE_PATH_FALLBACKS: "1" };
+    const base = { PATH: bin, HOME: dir, BRAWN_DISABLE_PATH_FALLBACKS: "1" };
     const first = probeEnvironmentCapabilities({
-      env: { ...base, GEMINIRON_DSH_BIN: path.join(bin, "dsh") },
+      env: { ...base, BRAWN_DSH_BIN: path.join(bin, "dsh") },
       platform: "linux",
       homeDir: dir,
       cache,
@@ -222,7 +230,7 @@ test("capability cache invalidates when the dsh override changes", () => {
     assert.equal(first.dsh, true);
 
     const second = probeEnvironmentCapabilities({
-      env: { ...base, GEMINIRON_DSH_BIN: path.join(dir, "missing-dsh") },
+      env: { ...base, BRAWN_DSH_BIN: path.join(dir, "missing-dsh") },
       platform: "linux",
       homeDir: dir,
       cache,
@@ -242,7 +250,7 @@ test("capability probe requires dsh --version to succeed", () => {
     fs.writeFileSync(bin, "#!/bin/sh\nexit 7\n", { mode: 0o755 });
     fs.chmodSync(bin, 0o755);
     const capabilities = probeEnvironmentCapabilities({
-      env: { PATH: "", HOME: dir, GEMINIRON_DSH_BIN: bin, GEMINIRON_DISABLE_PATH_FALLBACKS: "1" },
+      env: { PATH: "", HOME: dir, BRAWN_DSH_BIN: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
       platform: "linux",
       homeDir: dir,
       cache: new Map(),
@@ -266,7 +274,7 @@ test("capability probe marks claude/codex unavailable when --version fails", asy
     const env = {
       PATH: bin,
       HOME: dir,
-      GEMINIRON_DISABLE_PATH_FALLBACKS: "1",
+      BRAWN_DISABLE_PATH_FALLBACKS: "1",
     };
     const sync = probeEnvironmentCapabilities({
       env,
@@ -304,11 +312,11 @@ test("default executor is dsh and invalid config falls back safely", () => {
     fs.writeFileSync(path.join(pluginRoot, "config.json"), JSON.stringify({ default_executor: "codex" }));
     assert.equal(resolveDefaultExecutor(pluginRoot, state, {}), "codex");
     assert.equal(
-      resolveDefaultExecutor(pluginRoot, state, { GEMINIRON_DEFAULT_EXECUTOR: "claude" }),
+      resolveDefaultExecutor(pluginRoot, state, { BRAWN_DEFAULT_EXECUTOR: "claude" }),
       "claude",
     );
     assert.throws(
-      () => resolveDefaultExecutor(pluginRoot, state, { GEMINIRON_DEFAULT_EXECUTOR: "bogus" }),
+      () => resolveDefaultExecutor(pluginRoot, state, { BRAWN_DEFAULT_EXECUTOR: "bogus" }),
       /Invalid default executor/,
     );
 
@@ -323,7 +331,7 @@ test("dsh missing CLI error is actionable and distinct", () => {
   const message = missingExecutorMessage("dsh");
   assert.match(message, /DeepSeek Harness/);
   assert.match(message, /`dsh` CLI was not found/);
-  assert.match(message, /GEMINIRON_DSH_BIN/);
+  assert.match(message, /BRAWN_DSH_BIN/);
 });
 
 test("omitted executor with no installed CLI reports every option", () => {
@@ -337,8 +345,8 @@ test("omitted executor with no installed CLI reports every option", () => {
       env: {
         PATH: emptyPath,
         HOME: dir,
-        GEMINIRON_DISABLE_PATH_FALLBACKS: "1",
-        GEMINIRON_DSH_BIN: path.join(dir, "missing-dsh"),
+        BRAWN_DISABLE_PATH_FALLBACKS: "1",
+        BRAWN_DSH_BIN: path.join(dir, "missing-dsh"),
       },
       pluginRoot: path.join(dir, "plugin"),
     });
@@ -358,7 +366,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-phase2-"): string {
+function tmp(prefix = "brawn-phase2-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -499,8 +507,8 @@ test("executor probe reports all three CLIs with paths, versions and default", a
       env: {
         PATH: bin,
         HOME: home,
-        GEMINIRON_DISABLE_PATH_FALLBACKS: "1",
-        GEMINIRON_DEFAULT_EXECUTOR: "codex",
+        BRAWN_DISABLE_PATH_FALLBACKS: "1",
+        BRAWN_DEFAULT_EXECUTOR: "codex",
       },
       platform: "linux" as NodeJS.Platform,
       homeDir: home,
@@ -510,7 +518,7 @@ test("executor probe reports all three CLIs with paths, versions and default", a
     };
 
     const probe = probeEnvironmentCapabilities(options);
-    assert.equal(probe.executors?.length, 3);
+    assert.equal(probe.executors?.length, 4);
     const byName = Object.fromEntries((probe.executors ?? []).map((item) => [item.name, item]));
     assert.equal(byName.dsh.available, true);
     assert.equal(byName.claude.available, true);
@@ -532,7 +540,7 @@ test("executor probe reports all three CLIs with paths, versions and default", a
       ...options,
       forceRefresh: true,
     });
-    assert.equal(asyncProbe.executors?.length, 3);
+    assert.equal(asyncProbe.executors?.length, 4);
     assert.equal(asyncProbe.codex, true);
   } finally {
     cleanup(base);
@@ -543,7 +551,7 @@ test("executor probe never throws when every CLI is missing", () => {
   const base = tmp();
   try {
     const probe = probeEnvironmentCapabilities({
-      env: { PATH: "", HOME: base, GEMINIRON_DISABLE_PATH_FALLBACKS: "1" },
+      env: { PATH: "", HOME: base, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
       platform: "linux",
       homeDir: base,
       cache: new Map(),
@@ -552,7 +560,8 @@ test("executor probe never throws when every CLI is missing", () => {
     assert.equal(probe.dsh, false);
     assert.equal(probe.claude, false);
     assert.equal(probe.codex, false);
-    assert.equal(probe.executors?.length, 3);
+    assert.equal(probe.agy, false);
+    assert.equal(probe.executors?.length, 4);
     assert.ok(probe.executors?.every((item) => item.available === false));
   } finally {
     cleanup(base);

@@ -120,12 +120,12 @@ export function resolveRetentionPolicy(
   env: Record<string, string | undefined> = {},
 ): RetentionPolicy {
   const maxJobs = positiveInt(
-    env.GEMINIRON_RETENTION_MAX_JOBS,
+    env.BRAWN_RETENTION_MAX_JOBS,
     positiveInt(settings?.retention_max_jobs, DEFAULT_RETENTION_MAX_JOBS, 10_000),
     10_000,
   );
   const maxDays = positiveInt(
-    env.GEMINIRON_RETENTION_MAX_DAYS,
+    env.BRAWN_RETENTION_MAX_DAYS,
     positiveInt(settings?.retention_max_days, DEFAULT_RETENTION_MAX_DAYS, 3_650),
     3_650,
   );

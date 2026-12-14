@@ -1,4 +1,4 @@
-// PreToolUse hard guard for the GeminIron anti-context-bloat policy.
+// PreToolUse hard guard for the Brawn anti-context-bloat policy.
 //
 // Reads an Antigravity hook payload from stdin and emits one JSON decision on
 // stdout, always exiting 0. The guard fails open so a malformed payload never
@@ -10,34 +10,53 @@ import * as path from "node:path";
 
 import { expandHomePath } from "../shared/utils";
 import { normalizeConversationId } from "../shared/conversation_id";
-import { resolveStateDir } from "../shared/constants";
+import { resolveStateDir, SERVER_VERSION } from "../shared/constants";
+import {
+  markCriticalUpdateAnnounced,
+  readPendingCriticalUpdateAnnouncement,
+} from "../shared/updater";
 import {
   recordScopedConversationBinding,
   resolveBindingScope,
 } from "../wake/conversation_binding";
 import { isPidAlive, readDaemonMetadata } from "../daemon/lifecycle";
+import { probeEnvironmentCapabilities } from "../jobs/capabilities";
 import {
   DEFAULT_UNIFIED_SETTINGS,
+  EXECUTOR_NAMES,
   normalizeBooleanSetting,
   readConfig,
+  readUnifiedSettings,
   resolveAutoOpenPanel,
 } from "../shared/settings";
+import {
+  hasAnyHistoricalJobs,
+  markOnboardingPromptIntroduced,
+  readOnboardingState,
+} from "../shared/onboarding";
 import {
   markPanelPillPending,
 } from "../shared/panel_pill";
 import {
   activateSessionOnDispatch,
-  applyGeminironSlashDirective,
+  applyBrawnSlashDirective,
   buildPreInvocationInjection,
+  HIGH_TRUST_ORCHESTRATOR_BRIEF,
   isSessionOrchestrationActive,
-  parseGeminironSlashDirective,
+  parseBrawnSlashDirective,
   readLatestUserInputFromTranscript,
+  type BrawnSlashDirective,
+  type PreInvocationHookInjection,
 } from "../shared/session_orchestration";
 import {
   mergeConversationState,
   readConversationState,
 } from "../shared/conversation_state";
-import { recordBrainIdle, recordBrainRunning } from "../cockpit/brain_state";
+import {
+  readBrainHookState,
+  recordBrainIdle,
+  recordBrainRunning,
+} from "../cockpit/brain_state";
 import {
   clearWakeActivity,
   consumeWakeInflight,
@@ -77,12 +96,12 @@ const RUNNING_STATUS_SET = new Set(["running", "queued", "pending", "starting", 
 // poll timer, which dominated quota usage, so polling-intent prompts are
 // rejected while jobs are running; genuine reminders still pass.
 const POLL_PROMPT_RE =
-  /inspect_task|list_tasks|dashboard_state|\b(?:dsh|claude|codex|gemini|job)-\d{6}-[0-9a-f]{4,}\b|\bpoll(?:ing)?\b|\b(?:check|checking|watch|watch(?:ing)?|monitor|monitoring)\b[^.\n]{0,80}\b(?:job|jobs|batch|batches|worktree|worktrees)\b|\bonce\s+(?:it\s+)?(?:is\s+)?(?:completed|finished|done)\b/i;
+  /inspect_task|list_tasks|dashboard_state|\b(?:dsh|claude|codex|agy|gemini|job)-\d{6}-[0-9a-f]{4,}\b|\bpoll(?:ing)?\b|\b(?:check|checking|watch|watch(?:ing)?|monitor|monitoring)\b[^.\n]{0,80}\b(?:job|jobs|batch|batches|worktree|worktrees)\b|\bonce\s+(?:it\s+)?(?:is\s+)?(?:completed|finished|done)\b/i;
 const SCHEDULE_PROMPT_KEYS = ["Prompt", "prompt", "Message", "message", "Text", "text"];
-const JOB_ID_RE = /\b(?:dsh|claude|codex|gemini|job)-\d{6}-[0-9a-f]{4,}\b/g;
+const JOB_ID_RE = /\b(?:dsh|claude|codex|agy|gemini|job)-\d{6}-[0-9a-f]{4,}\b/g;
 // Stateless variant: a /g regex used with `.test()` leaks `lastIndex` between
 // calls, which would make validation depend on call order.
-const JOB_ID_EXACT_RE = /^(?:dsh|claude|codex|gemini|job)-\d{6}-[0-9a-f]{4,}$/;
+const JOB_ID_EXACT_RE = /^(?:dsh|claude|codex|agy|gemini|job)-\d{6}-[0-9a-f]{4,}$/;
 const RUNNING_STATUSES = new Set(["running", "queued", "pending", "starting", "in_progress"]);
 
 // `inspect_task` is legitimate once per finished task, but a tight loop on a
@@ -149,18 +168,18 @@ function validConversationId(conversationId: string): boolean {
 // Tools whose calls actually need an origin conversation (dispatch is the one
 // that reads the binding); recording on every unrelated tool call let a second
 // open conversation steal the wake-up target.
-const GEMINIRON_TOOL_RE =
+const BRAWN_TOOL_RE =
   /^(?:dispatch_task|resume_task|inspect_task|list_tasks|merge_task|cancel_task)$/;
 
 /**
- * Resolve the GeminIron tool name for an MCP wrapper or a direct tool call.
+ * Resolve the Brawn tool name for an MCP wrapper or a direct tool call.
  *
- * `call_mcp_tool` nests the real name under `ToolName`; a direct GeminIron tool
+ * `call_mcp_tool` nests the real name under `ToolName`; a direct Brawn tool
  * keeps it at the top level. Only these two shapes may record a panel intent.
  */
 function panelToolName(tool: string, args: Dict): string {
   const direct = normalizeTool(tool);
-  if (GEMINIRON_TOOL_RE.test(direct)) return direct;
+  if (BRAWN_TOOL_RE.test(direct)) return direct;
   const nested = firstPyTruthy(
     args.ToolName,
     args.toolName,
@@ -182,17 +201,17 @@ const ORCHESTRATION_TOOL_RE =
 const CONVERSATION_INJECT_TOOL_RE =
   /^(?:dispatch_task|resume_task|list_tasks)$/;
 
-function isGeminironInvocation(tool: string, args: Dict): boolean {
+function isBrawnInvocation(tool: string, args: Dict): boolean {
   if (MCP_CALL_TOOLS.has(tool)) {
     const server = firstPyTruthy(args.ServerName, args.serverName, args.server_name, args.server);
-    if (typeof server === "string" && /geminiron/i.test(plainString(server))) {
+    if (typeof server === "string" && /brawn/i.test(plainString(server))) {
       return true;
     }
     const nested = firstPyTruthy(args.ToolName, args.toolName, args.tool_name, args.name);
-    return typeof nested === "string" && GEMINIRON_TOOL_RE.test(normalizeTool(nested));
+    return typeof nested === "string" && BRAWN_TOOL_RE.test(normalizeTool(nested));
   }
   // Direct MCP tool name (`mcp__<server>__dispatch_task`) or a bare tool name.
-  return GEMINIRON_TOOL_RE.test(tool);
+  return BRAWN_TOOL_RE.test(tool);
 }
 
 /**
@@ -208,15 +227,15 @@ function recordConversation(
   tool: string,
   args: Dict,
 ): void {
-  // Only GeminIron's own MCP calls may claim the wake-up target. Otherwise any
+  // Only Brawn's own MCP calls may claim the wake-up target. Otherwise any
   // tool call in any other open conversation silently re-routes completions.
-  if (!isGeminironInvocation(tool, args)) {
+  if (!isBrawnInvocation(tool, args)) {
     return;
   }
-  const geminironTool = panelToolName(tool, args);
+  const brawnTool = panelToolName(tool, args);
   // Passive status polls (`app_get_dashboard_state`, `app_job_action`, ...) must
   // not refresh the binding. Only actions that own a conversation may do so.
-  if (!ORCHESTRATION_TOOL_RE.test(geminironTool)) {
+  if (!ORCHESTRATION_TOOL_RE.test(brawnTool)) {
     return;
   }
   // The host's stdin `conversationId` is authoritative; model-supplied args are
@@ -286,9 +305,9 @@ function authoritativeConversationDecision(
   tool: string,
   args: Dict,
 ): Dict | null {
-  if (!isGeminironInvocation(tool, args)) return null;
-  const geminironTool = panelToolName(tool, args);
-  if (!CONVERSATION_INJECT_TOOL_RE.test(geminironTool)) return null;
+  if (!isBrawnInvocation(tool, args)) return null;
+  const brawnTool = panelToolName(tool, args);
+  if (!CONVERSATION_INJECT_TOOL_RE.test(brawnTool)) return null;
   const conversationId = hookConversationId(payload);
   if (!validConversationId(conversationId)) return null;
   if (MCP_CALL_TOOLS.has(tool)) {
@@ -461,20 +480,20 @@ function hookProjectRoot(payload: Dict): string | null {
   return null;
 }
 
-/** GeminIron's injected completion message always starts with this header. */
-export const WAKE_HEADER = "[GeminIron]";
+/** Brawn's injected completion message always starts with this header. */
+export const WAKE_HEADER = "[Brawn]";
 
 /**
  * The exact structured wake preamble emitted by `buildNotification()` in
  * `src/notifier.ts`:
- *   - single job: `[GeminIron] <title> <status>（<job_id>…）`
- *   - batch:      `[GeminIron] <n> 个子任务已结束：`
+ *   - single job: `[Brawn] <title> <status>（<job_id>…）`
+ *   - batch:      `[Brawn] <n> 个子任务已结束：`
  *
  * Requiring the header at the START of the trimmed first line (followed by
  * whitespace and content) is what separates an injected wake from ordinary
  * human prose that merely mentions the product name mid-sentence.
  */
-export const WAKE_FIRST_LINE_RE = /^\[GeminIron\]\s+\S/;
+export const WAKE_FIRST_LINE_RE = /^\[Brawn\]\s+\S/;
 
 /**
  * Collect prompt/message-like text carried by a PreInvocation payload.
@@ -520,14 +539,14 @@ function hookPromptTexts(payload: Dict, depth = 0): string[] {
 /**
  * True when this PreInvocation was triggered by a GeminiIron completion wake-up
  * rather than a human typing. Defense-in-depth alongside the wake-in-flight
- * token: the injected message always carries the `[GeminIron]` header.
+ * token: the injected message always carries the `[Brawn]` header.
  */
 export function isWakePromptPayload(payload: Dict): boolean {
   for (const text of hookPromptTexts(payload)) {
     const trimmed = text.trimStart();
     if (!trimmed) continue;
     // ONLY the first line may decide this. A header appearing mid-sentence
-    // (e.g. "为什么 [GeminIron] 的侧栏不显示？") is human prose, not a wake.
+    // (e.g. "为什么 [Brawn] 的侧栏不显示？") is human prose, not a wake.
     const firstLine = trimmed.split(/\r?\n/, 1)[0]?.trim() ?? "";
     if (WAKE_FIRST_LINE_RE.test(firstLine)) return true;
   }
@@ -536,22 +555,22 @@ export function isWakePromptPayload(payload: Dict): boolean {
 
 function logReason(): string {
   return (
-    "Blocked raw executor log read. Do not read GeminIron " +
+    "Blocked raw executor log read. Do not read Brawn " +
     "jobs/<id>/stdout.log or stderr.log directly in AGY: it floods the " +
     "context window. Use inspect_task(task_id=..., log_tail_lines=...) " +
-    "for a bounded tail, or open the GeminIron side panel to watch live progress."
+    "for a bounded tail, or open the Brawn side panel to watch live progress."
   );
 }
 
 function editReason(filePath: string): string {
   return (
-    `Blocked direct AGY code edit of ${filePath} because GeminIron session ` +
+    `Blocked direct AGY code edit of ${filePath} because Brawn session ` +
     "orchestration and strict delegation are active for this conversation. " +
     "Dispatch the edit via dispatch_task (or resume_task for a follow-up), then " +
-    "review the final diff; or pause GeminIron for this session in the side panel. " +
+    "review the final diff; or pause Brawn for this session in the side panel. " +
     "Artifact/scratch writes under ~/.gemini/antigravity/brain/ are always " +
-    "allowed. Explicit opt-out: GEMINIRON_STRICT_DELEGATE=0 (also false/off/no). " +
-    "Emergency bypass: GEMINIRON_DIRECT_EDIT_EMERGENCY=1 (alias " +
+    "allowed. Explicit opt-out: BRAWN_STRICT_DELEGATE=0 (also false/off/no). " +
+    "Emergency bypass: BRAWN_DIRECT_EDIT_EMERGENCY=1 (alias " +
     "AGY_DIRECT_EDIT_EMERGENCY=1)."
   );
 }
@@ -574,8 +593,8 @@ export function readHookGuardConfig(
   try {
     stateDir = resolveStateDir(env);
     if (
-      normalizeBooleanSetting(env.GEMINIRON_STRICT_DELEGATE) === null ||
-      normalizeBooleanSetting(env.GEMINIRON_POLL_GUARD_DISABLE) === null
+      normalizeBooleanSetting(env.BRAWN_STRICT_DELEGATE) === null ||
+      normalizeBooleanSetting(env.BRAWN_POLL_GUARD_DISABLE) === null
     ) {
       config = readConfig(stateDir);
     }
@@ -583,15 +602,15 @@ export function readHookGuardConfig(
     // Unreadable/corrupt config falls back to the documented defaults.
     config = {};
   }
-  const strictEnv = normalizeBooleanSetting(env.GEMINIRON_STRICT_DELEGATE);
+  const strictEnv = normalizeBooleanSetting(env.BRAWN_STRICT_DELEGATE);
   const strict =
     strictEnv !== null
       ? strictEnv
       : typeof config.strict_delegate === "boolean"
         ? config.strict_delegate
         : DEFAULT_UNIFIED_SETTINGS.strict_delegate;
-  // `GEMINIRON_POLL_GUARD_DISABLE` is inverted: truthy disables the guard.
-  const disableEnv = normalizeBooleanSetting(env.GEMINIRON_POLL_GUARD_DISABLE);
+  // `BRAWN_POLL_GUARD_DISABLE` is inverted: truthy disables the guard.
+  const disableEnv = normalizeBooleanSetting(env.BRAWN_POLL_GUARD_DISABLE);
   const pollGuard =
     disableEnv !== null
       ? !disableEnv
@@ -611,7 +630,7 @@ function strictDelegationEnabled(env: Record<string, string | undefined>): boole
 
 function pollGuardEnabled(env: Record<string, string | undefined>): boolean {
   if (
-    env.GEMINIRON_DIRECT_EDIT_EMERGENCY === "1" ||
+    env.BRAWN_DIRECT_EDIT_EMERGENCY === "1" ||
     env.AGY_DIRECT_EDIT_EMERGENCY === "1"
   ) {
     return false;
@@ -621,15 +640,15 @@ function pollGuardEnabled(env: Record<string, string | undefined>): boolean {
 
 /** Explicit falsy values bypass the native Orchestrator conflict prompt. */
 function nativeConflictPromptEnabled(env: Record<string, string | undefined>): boolean {
-  return normalizeBooleanSetting(env.GEMINIRON_NATIVE_CONFLICT_PROMPT) !== false;
+  return normalizeBooleanSetting(env.BRAWN_NATIVE_CONFLICT_PROMPT) !== false;
 }
 
 const NATIVE_CONFLICT_REASON =
-  "GeminIron's global rules, MCP tools, and strict delegation hook conflict with " +
+  "Brawn's global rules, MCP tools, and strict delegation hook conflict with " +
   "Antigravity's native /swarm, run_workflow, and write-capable subagents: they can " +
-  "block writes, cause rule conflicts, or trigger nested GeminIron calls. Reject this " +
-  "call and temporarily disable GeminIron in the left-sidebar Customizations, or click " +
-  "Allow to proceed anyway (disable Strict Delegate in GeminIron Settings if workers " +
+  "block writes, cause rule conflicts, or trigger nested Brawn calls. Reject this " +
+  "call and temporarily disable Brawn in the left-sidebar Customizations, or click " +
+  "Allow to proceed anyway (disable Strict Delegate in Brawn Settings if workers " +
   "need write access).";
 
 function normalizedArg(args: Dict, keys: string[]): string {
@@ -638,11 +657,11 @@ function normalizedArg(args: Dict, keys: string[]): string {
 }
 
 /**
- * Ask before a native Antigravity Orchestrator surface runs beside GeminIron.
+ * Ask before a native Antigravity Orchestrator surface runs beside Brawn.
  *
  * Read-only `/swarm` status/model queries and complementary non-coding subagents
  * cannot write files, so they coexist silently. Everything else can race
- * GeminIron's rules or nested execution, so the user decides.
+ * Brawn's rules or nested execution, so the user decides.
  */
 function nativeConflictDecision(
   tool: string,
@@ -724,7 +743,7 @@ function resolveDaemonMode(
   stateDir: string,
   env: Record<string, string | undefined>,
 ): string | null {
-  const forced = env.GEMINIRON_DAEMON_MODE;
+  const forced = env.BRAWN_DAEMON_MODE;
   if (forced === "sidecar" || forced === "standalone") return forced;
   const metadata = readDaemonMetadata(stateDir);
   if (metadata === null) return null;
@@ -757,6 +776,48 @@ export function recordPanelPillPending(
 }
 
 /**
+ * Build the one-time `/brawn` first-run onboarding note if this is the user's
+ * first activation with no historical jobs on disk.
+ */
+function buildFirstRunOnboardingNote(
+  stateDir: string,
+  env: Record<string, string | undefined>,
+): { note: string; hasUsableAgents: boolean } {
+  const settings = readUnifiedSettings(stateDir, { env });
+  const disabled = new Set<string>(settings.disabled_executors ?? []);
+  const capabilities = probeEnvironmentCapabilities({
+    env,
+    stateDir,
+    defaultExecutor: settings.default_executor,
+  });
+  const usable = EXECUTOR_NAMES.filter(
+    (name) => capabilities[name] === true && !disabled.has(name),
+  );
+  if (usable.length > 0) {
+    const defaultAgent = usable.includes(settings.default_executor)
+      ? settings.default_executor
+      : usable[0];
+    return {
+      hasUsableAgents: true,
+      note: [
+        "[Brawn First-Run Onboarding]",
+        `Detected local agents: ${usable.join(", ")} (default: ${defaultAgent}).`,
+        "- If the user included a task after `/brawn`, proceed directly and mention the Brawn side panel in 1 line.",
+        `- If the user only typed bare \`/brawn\`, greet briefly (3 lines max), confirm \`${defaultAgent}\` is the default local agent, and suggest a quick starter prompt.`,
+      ].join("\n"),
+    };
+  }
+  return {
+    hasUsableAgents: false,
+    note: [
+      "[Brawn First-Run Onboarding — No Local Agents Available]",
+      "No local coding CLI (`dsh`, `claude`, `codex`, `agy`) is currently installed and enabled.",
+      "Do not dispatch a job yet. Briefly tell the user (3 lines max) that no local coding CLI is installed/enabled, and guide them to install one or enable one in Brawn Settings.",
+    ].join("\n"),
+  };
+}
+
+/**
  * Claim the pending sidecar pill for this exact PreInvocation.
  *
  * Returns the strict `PreInvocationHookResult` once per conversation, or null
@@ -770,12 +831,85 @@ export function preInvocationPanelPill(
   const conversationId = hookConversationId(payload);
   if (!validConversationId(conversationId)) return null;
   const stateDir = resolveStateDir(env);
-  return buildPreInvocationInjection({
+  let injection: PreInvocationHookInjection | null = buildPreInvocationInjection({
     conversationId,
     stateDir,
     daemonMode: resolveDaemonMode(stateDir, env),
     env,
   });
+
+  const activeBriefIndex =
+    injection?.injectSteps.findIndex(
+      (step) => step.systemMessage.systemMessage === HIGH_TRUST_ORCHESTRATOR_BRIEF,
+    ) ?? -1;
+  const isSlashActivate =
+    !isWakePromptPayload(payload) &&
+    detectPreInvocationSlashDirective(payload, conversationId, env)?.directive === "activate";
+
+  if (
+    (activeBriefIndex >= 0 || isSlashActivate) &&
+    readOnboardingState(stateDir).prompt_introduced_at === null &&
+    !hasAnyHistoricalJobs(stateDir)
+  ) {
+    markOnboardingPromptIntroduced(stateDir);
+    const { note, hasUsableAgents } = buildFirstRunOnboardingNote(stateDir, env);
+    if (injection === null) {
+      injection = {
+        injectSteps: [{ systemMessage: { systemMessage: note } }],
+      };
+    } else if (activeBriefIndex >= 0) {
+      const existing = injection.injectSteps[activeBriefIndex];
+      const nextMessage = hasUsableAgents
+        ? `${existing.systemMessage.systemMessage}\n\n${note}`
+        : note;
+      injection = {
+        injectSteps: injection.injectSteps.map((step, index) =>
+          index === activeBriefIndex
+            ? {
+                systemMessage: {
+                  ...step.systemMessage,
+                  systemMessage: nextMessage,
+                },
+              }
+            : step,
+        ),
+      };
+    } else {
+      injection = {
+        injectSteps: [
+          { systemMessage: { systemMessage: note } },
+          ...injection.injectSteps,
+        ],
+      };
+    }
+  }
+
+  const criticalUpdate = readPendingCriticalUpdateAnnouncement(stateDir, {
+    currentVersion: env.BRAWN_CURRENT_VERSION || SERVER_VERSION,
+    env,
+    homeDir: env.HOME || env.USERPROFILE || undefined,
+  });
+  if (criticalUpdate !== null) {
+    markCriticalUpdateAnnounced(stateDir, criticalUpdate.version);
+    const summaryText = criticalUpdate.summary ? ` (${criticalUpdate.summary})` : "";
+    const updateNote =
+      `[Brawn Critical Update] A critical Brawn update v${criticalUpdate.version} is available${summaryText}. ` +
+      "Briefly mention this once in your reply and recommend upgrading from the Brawn side panel.";
+    if (injection === null) {
+      injection = {
+        injectSteps: [{ systemMessage: { systemMessage: updateNote } }],
+      };
+    } else {
+      injection = {
+        injectSteps: [
+          ...injection.injectSteps,
+          { systemMessage: { systemMessage: updateNote } },
+        ],
+      };
+    }
+  }
+
+  return injection;
 }
 
 function normPath(value: unknown): string {
@@ -826,7 +960,7 @@ function firstStr(mapping: Dict, keys: string[]): string | null {
  * Unwrap a value AGY double-encoded as a JSON string literal.
  *
  * MCP calls arrive as `ToolName: "\"inspect_task\""` / `ServerName:
- * "\"geminiron_geminiron_bridge\""`, i.e. the inner argument is a quoted JSON
+ * "\"brawn_brawn_bridge\""`, i.e. the inner argument is a quoted JSON
  * string. Comparing the raw text against a tool name therefore never matched,
  * which silently disabled every MCP-level guard.
  */
@@ -903,14 +1037,14 @@ export function normalizeTool(name: string | null | undefined): string {
     }
   }
   // Direct MCP tool calls arrive as `mcp__<server>__<tool>` or
-  // `<geminiron-server>:<tool>`; reason about the bare tool name.
+  // `<brawn-server>:<tool>`; reason about the bare tool name.
   if (tool.startsWith("mcp__")) {
     const marker = tool.indexOf("__", "mcp__".length);
     if (marker > 0 && marker + 2 < tool.length) {
       tool = tool.slice(marker + 2);
     }
   }
-  if (/^geminiron[^:]*:/.test(tool)) {
+  if (/^brawn[^:]*:/.test(tool)) {
     tool = tool.slice(tool.indexOf(":") + 1);
   }
   return tool;
@@ -1018,7 +1152,7 @@ function applyPatchReason(): string {
     "Blocked apply_patch because strict delegation could not determine which files it " +
     "would touch. Include *** Update File:, *** Add File:, or *** Delete File: headers " +
     "with real paths, or dispatch the edit via dispatch_task. Explicit opt-out: " +
-    "GEMINIRON_STRICT_DELEGATE=0. Emergency bypass: GEMINIRON_DIRECT_EDIT_EMERGENCY=1."
+    "BRAWN_STRICT_DELEGATE=0. Emergency bypass: BRAWN_DIRECT_EDIT_EMERGENCY=1."
   );
 }
 
@@ -1031,7 +1165,7 @@ function checkEdit(
   if (!strictDelegationEnabled(env)) {
     return null;
   }
-  if (env.GEMINIRON_DIRECT_EDIT_EMERGENCY === "1" || env.AGY_DIRECT_EDIT_EMERGENCY === "1") {
+  if (env.BRAWN_DIRECT_EDIT_EMERGENCY === "1" || env.AGY_DIRECT_EDIT_EMERGENCY === "1") {
     return null;
   }
   const conversationId = hookConversationId(payload);
@@ -1065,9 +1199,9 @@ function scheduleReason(sample: string): string {
     (snippet ? ` (prompt: "${snippet}")` : "") +
     ". A schedule wake-up replays the whole conversation, so a 90-180s timer " +
     "loop costs far more tokens than the work it watches. Jobs you dispatch " +
-    "through GeminIron now wake this conversation by themselves when they " +
+    "through Brawn now wake this conversation by themselves when they " +
     "reach a terminal state. End the turn now; do not schedule, poll, or wait " +
-    "for progress. For a live view open the GeminIron side panel (it " +
+    "for progress. For a live view open the Brawn side panel (it " +
     "refreshes itself and costs no model tokens)."
   );
 }
@@ -1092,7 +1226,7 @@ function checkSchedule(args: Dict, stateDir: string): Dict | null {
   return null;
 }
 
-/** True when any GeminIron job under this state dir is still running. */
+/** True when any Brawn job under this state dir is still running. */
 function hasRunningJobs(stateDir: string): boolean {
   const jobsDir = path.join(stateDir, "jobs");
   let entries: fs.Dirent[];
@@ -1117,7 +1251,7 @@ function hasRunningJobs(stateDir: string): boolean {
   return false;
 }
 
-/** True when this MCP call is GeminIron's own `inspect_task` tool. */
+/** True when this MCP call is Brawn's own `inspect_task` tool. */
 function isInspectTask(args: Dict): boolean {
   const nested = firstPyTruthy(args.ToolName, args.toolName, args.tool_name, args.name);
   const candidates = [nested, args.Tool, args.tool].filter(
@@ -1127,11 +1261,11 @@ function isInspectTask(args: Dict): boolean {
 }
 
 function pollStatePath(env: Record<string, string | undefined>): string {
-  const override = env.GEMINIRON_POLL_GUARD_STATE;
+  const override = env.BRAWN_POLL_GUARD_STATE;
   if (override && override.trim()) {
     return override;
   }
-  return path.join(os.tmpdir(), "geminiron-agy-guard", "polls.json");
+  return path.join(os.tmpdir(), "brawn-agy-guard", "polls.json");
 }
 
 function loadPollLog(target: string, nowSec: number): Dict {
@@ -1225,7 +1359,7 @@ function checkInspectTask(args: Dict, env: Record<string, string | undefined>): 
       `Blocked a repeated \`inspect_task\` for ${jobId} while it is still running. ` +
         "Its status and tail do not change between model turns, and each call replays " +
         "the whole conversation. End this turn and let the completion notifier wake you; " +
-        "use the GeminIron side panel if you want live progress without spending tokens."
+        "use the Brawn side panel if you want live progress without spending tokens."
     );
   }
   seen[key] = { count: (typeof record.count === "number" ? Number(record.count) : 0) + 1, at: nowSec };
@@ -1245,7 +1379,7 @@ function checkInspectTask(args: Dict, env: Record<string, string | undefined>): 
  *
  * Two independent signals: the notifier's pre-delivery in-flight token (which
  * is consumed here, so it can never mask a later human turn) and the literal
- * `[GeminIron]` wake header in the prompt payload (version drift fallback).
+ * `[Brawn]` wake header in the prompt payload (version drift fallback).
  */
 export function isWakeInvocation(
   payload: Dict,
@@ -1276,7 +1410,7 @@ function transcriptPathForPreInvocation(
   if (artifactDir) {
     return path.join(artifactDir, ".system_generated", "logs", "transcript.jsonl");
   }
-  const brainOverride = (env.GEMINIRON_BRAIN_DIR ?? "").trim();
+  const brainOverride = (env.BRAWN_BRAIN_DIR ?? "").trim();
   if (brainOverride) {
     return path.join(brainOverride, conversationId, ".system_generated", "logs", "transcript.jsonl");
   }
@@ -1292,30 +1426,44 @@ function transcriptPathForPreInvocation(
   );
 }
 
+function detectPreInvocationSlashDirective(
+  payload: Dict,
+  conversationId: string,
+  env: Record<string, string | undefined>,
+): { directive: BrawnSlashDirective; stepIndex: number | null } | null {
+  if (!validConversationId(conversationId)) return null;
+  for (const text of hookPromptTexts(payload)) {
+    const directive = parseBrawnSlashDirective(text);
+    if (directive !== null) {
+      return { directive, stepIndex: null };
+    }
+  }
+  const rawInvNum = payload.invocationNum ?? payload.invocation_num;
+  const invNum = typeof rawInvNum === "number" ? rawInvNum : 0;
+  if (invNum !== 0) return null;
+  const transcriptPath = transcriptPathForPreInvocation(payload, conversationId, env);
+  if (!transcriptPath) return null;
+  const latest = readLatestUserInputFromTranscript(transcriptPath);
+  if (!latest) return null;
+  const directive = parseBrawnSlashDirective(latest.content);
+  if (directive === null) return null;
+  return { directive, stepIndex: latest.stepIndex };
+}
+
 function applyPreInvocationSlashDirective(
   payload: Dict,
   conversationId: string,
   stateDir: string,
   env: Record<string, string | undefined>,
 ): void {
-  if (!validConversationId(conversationId)) return;
-  for (const text of hookPromptTexts(payload)) {
-    const directive = parseGeminironSlashDirective(text);
-    if (directive !== null) {
-      applyGeminironSlashDirective(conversationId, stateDir, directive);
-      return;
-    }
-  }
-  const rawInvNum = payload.invocationNum ?? payload.invocation_num;
-  const invNum = typeof rawInvNum === "number" ? rawInvNum : 0;
-  if (invNum !== 0) return;
-  const transcriptPath = transcriptPathForPreInvocation(payload, conversationId, env);
-  if (!transcriptPath) return;
-  const latest = readLatestUserInputFromTranscript(transcriptPath);
-  if (!latest) return;
-  const directive = parseGeminironSlashDirective(latest.content);
-  if (directive !== null) {
-    applyGeminironSlashDirective(conversationId, stateDir, directive, latest.stepIndex);
+  const detected = detectPreInvocationSlashDirective(payload, conversationId, env);
+  if (detected !== null) {
+    applyBrawnSlashDirective(
+      conversationId,
+      stateDir,
+      detected.directive,
+      detected.stepIndex,
+    );
   }
 }
 
@@ -1346,6 +1494,11 @@ export function processPreInvocation(
 
 /** Return a deny decision for this payload, or null to allow it. */
 export function decide(payload: Dict, env: Record<string, string | undefined> = process.env): Dict | null {
+  // Never intercept hooks inside a Brawn-spawned worker (e.g. `agy` CLI child),
+  // otherwise strict delegation or lifecycle tracking would collide with the host.
+  if (env.BRAWN_IN_WORKER === "1") {
+    return null;
+  }
   if (isStopHook(payload)) {
     recordStopState(payload, env);
     recordBrainLifecycle(payload, "idle", env);
@@ -1364,6 +1517,7 @@ export function decide(payload: Dict, env: Record<string, string | undefined> = 
   if (!tool) {
     return null;
   }
+  syncPreToolUseBrain(payload, env);
   recordConversation(payload, env, tool, args);
   if (panelToolName(tool, args) === "dispatch_task") {
     const dispatchConv = hookConversationId(payload);
@@ -1389,7 +1543,7 @@ export function decide(payload: Dict, env: Record<string, string | undefined> = 
   }
   if (SCHEDULE_TOOLS.has(tool)) {
     // Daemon schedules (`swarm_monitor`, user cron) are not model polling and
-    // are always legitimate, regardless of any running GeminIron job.
+    // are always legitimate, regardless of any running Brawn job.
     if (isDaemonSchedule(args)) {
       return null;
     }
@@ -1513,6 +1667,68 @@ export function evaluateHook(
   }
 }
 
+/** Throttle thresholds for `PreToolUse` brain-running heartbeats. */
+export const PRE_TOOL_USE_BRAIN_WRITE_THROTTLE_SEC = 2;
+export const PRE_TOOL_USE_PUSH_THROTTLE_SEC = 5;
+
+export interface PreToolUseBrainSyncResult {
+  wrote: boolean;
+  shouldPush: boolean;
+}
+
+/** True when this payload is a `PreToolUse` hook invocation. */
+export function isPreToolUseHook(payload: Dict): boolean {
+  if (isStopHook(payload) || isPreInvocationHook(payload) || isSessionStartHook(payload)) {
+    return false;
+  }
+  const name = firstPyTruthy(payload.hookEventName, payload.hook_event_name, payload.hookEvent);
+  if (typeof name === "string" && /^pre[_-]?tool[_-]?use$/i.test(name.trim())) {
+    return true;
+  }
+  return Boolean(toolParts(payload)[0]);
+}
+
+/**
+ * Throttle-record brain `running` on `PreToolUse` and decide whether to push
+ * a `tool_use` event to the Daemon.
+ *
+ * Skips disk writes when `brain_state.json` already reports `running` within
+ * the last 2s. Requests a Daemon push whenever the brain transitions into
+ * `running` or more than 5s have elapsed since the previous `running` stamp.
+ */
+export function syncPreToolUseBrain(
+  payload: Dict,
+  env: Record<string, string | undefined> = process.env,
+  nowSec: number = Date.now() / 1000,
+): PreToolUseBrainSyncResult {
+  if (!isPreToolUseHook(payload)) {
+    return { wrote: false, shouldPush: false };
+  }
+  const conversationId = hookConversationId(payload);
+  if (!validConversationId(conversationId)) {
+    return { wrote: false, shouldPush: false };
+  }
+  const stateDir = resolveStateDir(env);
+  const existing = readBrainHookState(stateDir, conversationId);
+  const wasRunning = existing !== null && existing.status === "running";
+  const elapsedSec =
+    existing !== null && Number.isFinite(existing.updated_at)
+      ? nowSec - existing.updated_at
+      : Number.POSITIVE_INFINITY;
+  const shouldWrite =
+    !wasRunning ||
+    elapsedSec < 0 ||
+    elapsedSec >= PRE_TOOL_USE_BRAIN_WRITE_THROTTLE_SEC;
+  const shouldPush =
+    !wasRunning ||
+    elapsedSec < 0 ||
+    elapsedSec >= PRE_TOOL_USE_PUSH_THROTTLE_SEC;
+  const wrote = shouldWrite
+    ? recordBrainRunning(stateDir, conversationId, nowSec)
+    : false;
+  return { wrote, shouldPush };
+}
+
 /** Lifecycle event names accepted by the Daemon's hook-event endpoint. */
 export type HostHookEventName = "stop" | "pre_invocation" | "session_start" | "tool_use";
 
@@ -1526,6 +1742,7 @@ function hostHookEventName(payload: Dict): HostHookEventName | null {
   if (isStopHook(payload)) return "stop";
   if (isPreInvocationHook(payload)) return "pre_invocation";
   if (isSessionStartHook(payload)) return "session_start";
+  if (isPreToolUseHook(payload)) return "tool_use";
   return null;
 }
 
@@ -1605,6 +1822,12 @@ export async function main(): Promise<number> {
       output = {};
       lifecyclePayload = payload;
     } else {
+      if (isDict(payload)) {
+        const sync = syncPreToolUseBrain(payload, process.env);
+        if (sync.shouldPush) {
+          lifecyclePayload = payload;
+        }
+      }
       output = evaluateHook(payload);
     }
   } catch {
@@ -1612,10 +1835,12 @@ export async function main(): Promise<number> {
     // PreToolUse requires a "decision"; an empty {} is treated as a deny.
     output = { decision: "allow" };
   }
-  process.stdout.write(`${JSON.stringify(output)}\n`);
   if (lifecyclePayload !== null) {
+    // Await the bounded loopback push (400ms ceiling) BEFORE writing stdout so
+    // the host cannot reap the hook process as soon as it reads the JSON line.
     await pushHookEvent(lifecyclePayload);
   }
+  process.stdout.write(`${JSON.stringify(output)}\n`);
   return 0;
 }
 

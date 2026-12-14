@@ -8,11 +8,11 @@ import { TOOL_DEFINITIONS } from "../mcp/tools";
 import { markPanelPillPending, PANEL_PILL_MARKDOWN } from "./panel_pill";
 import {
   activateSessionOnDispatch,
-  applyGeminironSlashDirective,
+  applyBrawnSlashDirective,
   buildPreInvocationInjection,
   HIGH_TRUST_ORCHESTRATOR_BRIEF,
   isSessionOrchestrationActive,
-  parseGeminironSlashDirective,
+  parseBrawnSlashDirective,
   PAUSED_ORCHESTRATOR_NOTICE,
   readLatestUserInputFromTranscript,
   readSessionOrchestrationState,
@@ -22,7 +22,7 @@ import { processPreInvocation } from "../guard/hook_guard";
 import { updateUnifiedSettings } from "./settings";
 
 function tempStateDir(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-session-orch-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-session-orch-"));
 }
 
 test("defaults to standby (opt_in) until explicitly enabled per session or always_on", () => {
@@ -72,7 +72,7 @@ test("defaults to standby (opt_in) until explicitly enabled per session or alway
     const otherCid = "22222222-3333-4444-8555-666666666666";
     assert.equal(
       isSessionOrchestrationActive(otherCid, stateDir, {
-        GEMINIRON_SESSION_ACTIVATION_MODE: "opt_in",
+        BRAWN_SESSION_ACTIVATION_MODE: "opt_in",
       }),
       false,
     );
@@ -214,25 +214,25 @@ test("dispatch_task MCP schema leaves executor optional so configured default_ex
   );
 });
 
-test("parseGeminironSlashDirective recognises /geminiron activate and pause forms", () => {
-  assert.equal(parseGeminironSlashDirective("/geminiron"), "activate");
-  assert.equal(parseGeminironSlashDirective("/geminiron implement feature"), "activate");
-  assert.equal(parseGeminironSlashDirective("/geminiron:geminiron fix bug"), "activate");
+test("parseBrawnSlashDirective recognises /brawn activate and pause forms", () => {
+  assert.equal(parseBrawnSlashDirective("/brawn"), "activate");
+  assert.equal(parseBrawnSlashDirective("/brawn implement feature"), "activate");
+  assert.equal(parseBrawnSlashDirective("/brawn:brawn fix bug"), "activate");
   assert.equal(
-    parseGeminironSlashDirective(
-      "<USER_REQUEST>\n/geminiron build the dashboard\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>",
+    parseBrawnSlashDirective(
+      "<USER_REQUEST>\n/brawn build the dashboard\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>",
     ),
     "activate",
   );
-  assert.equal(parseGeminironSlashDirective("/geminiron off"), "pause");
-  assert.equal(parseGeminironSlashDirective("/geminiron pause"), "pause");
-  assert.equal(parseGeminironSlashDirective("/geminiron standby please"), "pause");
-  assert.equal(parseGeminironSlashDirective("please use /geminiron later"), null);
-  assert.equal(parseGeminironSlashDirective("/swarm build"), null);
-  assert.equal(parseGeminironSlashDirective(""), null);
+  assert.equal(parseBrawnSlashDirective("/brawn off"), "pause");
+  assert.equal(parseBrawnSlashDirective("/brawn pause"), "pause");
+  assert.equal(parseBrawnSlashDirective("/brawn standby please"), "pause");
+  assert.equal(parseBrawnSlashDirective("please use /brawn later"), null);
+  assert.equal(parseBrawnSlashDirective("/swarm build"), null);
+  assert.equal(parseBrawnSlashDirective(""), null);
 });
 
-test("/geminiron PreInvocation activates session persistently and deduplicates by transcript step_index", () => {
+test("/brawn PreInvocation activates session persistently and deduplicates by transcript step_index", () => {
   const stateDir = tempStateDir();
   const brainDir = tempStateDir();
   const cid = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
@@ -241,14 +241,14 @@ test("/geminiron PreInvocation activates session persistently and deduplicates b
   fs.mkdirSync(logDir, { recursive: true });
   const transcriptPath = path.join(logDir, "transcript.jsonl");
   try {
-    // Turn 1: user sends `/geminiron fix caching` (transcript fallback when payload omits prompt).
+    // Turn 1: user sends `/brawn fix caching` (transcript fallback when payload omits prompt).
     fs.writeFileSync(
       transcriptPath,
       JSON.stringify({
         step_index: 1,
         source: "USER_EXPLICIT",
         type: "USER_INPUT",
-        content: "<USER_REQUEST>\n/geminiron fix caching\n</USER_REQUEST>",
+        content: "<USER_REQUEST>\n/brawn fix caching\n</USER_REQUEST>",
       }) + "\n",
       "utf8",
     );
@@ -262,7 +262,7 @@ test("/geminiron PreInvocation activates session persistently and deduplicates b
         invocationNum: 0,
         artifactDirectoryPath: artifactDir,
       },
-      { GEMINIRON_STATE_DIR: stateDir },
+      { BRAWN_STATE_DIR: stateDir },
     );
     assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), true);
     const brief = buildPreInvocationInjection({
@@ -280,17 +280,17 @@ test("/geminiron PreInvocation activates session persistently and deduplicates b
     // User later manually pauses in side panel; re-seeing step_index 1 must NOT re-activate.
     setSessionOrchestrationMode(cid, stateDir, false);
     assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), false);
-    assert.equal(applyGeminironSlashDirective(cid, stateDir, "activate", 1), false);
+    assert.equal(applyBrawnSlashDirective(cid, stateDir, "activate", 1), false);
     assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), false);
 
-    // A later turn with `/geminiron` (step_index 5) re-activates cleanly, then `/geminiron off` (step_index 9) pauses.
+    // A later turn with `/brawn` (step_index 5) re-activates cleanly, then `/brawn off` (step_index 9) pauses.
     fs.appendFileSync(
       transcriptPath,
       JSON.stringify({
         step_index: 5,
         source: "USER_EXPLICIT",
         type: "USER_INPUT",
-        content: "<USER_REQUEST>\n/geminiron continue\n</USER_REQUEST>",
+        content: "<USER_REQUEST>\n/brawn continue\n</USER_REQUEST>",
       }) + "\n",
       "utf8",
     );
@@ -301,7 +301,7 @@ test("/geminiron PreInvocation activates session persistently and deduplicates b
         invocationNum: 0,
         artifactDirectoryPath: artifactDir,
       },
-      { GEMINIRON_STATE_DIR: stateDir },
+      { BRAWN_STATE_DIR: stateDir },
     );
     assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), true);
 
@@ -311,7 +311,7 @@ test("/geminiron PreInvocation activates session persistently and deduplicates b
         step_index: 9,
         source: "USER_EXPLICIT",
         type: "USER_INPUT",
-        content: "<USER_REQUEST>\n/geminiron off\n</USER_REQUEST>",
+        content: "<USER_REQUEST>\n/brawn off\n</USER_REQUEST>",
       }) + "\n",
       "utf8",
     );
@@ -322,7 +322,7 @@ test("/geminiron PreInvocation activates session persistently and deduplicates b
         invocationNum: 0,
         artifactDirectoryPath: artifactDir,
       },
-      { GEMINIRON_STATE_DIR: stateDir },
+      { BRAWN_STATE_DIR: stateDir },
     );
     assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), false);
     const paused = buildPreInvocationInjection({
@@ -339,5 +339,48 @@ test("/geminiron PreInvocation activates session persistently and deduplicates b
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(brainDir, { recursive: true, force: true });
+  }
+});
+
+test("disabling all 4 executors forces readSessionOrchestrationState().active to false even in always_on mode", () => {
+  const stateDir = tempStateDir();
+  const cid = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+  try {
+    updateUnifiedSettings(
+      stateDir,
+      { session_activation_mode: "always_on" },
+      { env: {} },
+    );
+    setSessionOrchestrationMode(cid, stateDir, true);
+    assert.equal(readSessionOrchestrationState(cid, stateDir, {}).active, true);
+
+    updateUnifiedSettings(
+      stateDir,
+      { disabled_executors: ["dsh", "claude", "codex", "agy"] },
+      { env: {} },
+    );
+    assert.equal(readSessionOrchestrationState(cid, stateDir, {}).active, false);
+    assert.equal(readSessionOrchestrationState("", stateDir, {}).active, false);
+    assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), false);
+    // Must not inject the active brief while all executors are disabled.
+    assert.equal(
+      buildPreInvocationInjection({
+        conversationId: cid,
+        stateDir,
+        daemonMode: "sidecar",
+        env: {},
+      }),
+      null,
+    );
+
+    // Re-enabling one executor restores normal evaluation.
+    updateUnifiedSettings(
+      stateDir,
+      { disabled_executors: ["claude", "codex", "agy"] },
+      { env: {} },
+    );
+    assert.equal(readSessionOrchestrationState(cid, stateDir, {}).active, true);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });

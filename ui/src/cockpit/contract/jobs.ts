@@ -53,6 +53,7 @@ export interface JobView {
   cacheHit: number | null;
   effectiveCwd: string;
   projectRoot: string;
+  sessionId: string;
   failureCode: CockpitFailureCode;
   failureDurationSec: number | null;
   failureTouchedFiles: boolean;
@@ -289,6 +290,7 @@ export function readJob(value: unknown): JobView | null {
     cacheHit: pct(pick(telemetry, "cache_hit_rate", "cacheHitRate")),
     effectiveCwd: firstText(pick(job, "effective_cwd", "effectiveCwd", "cwd")),
     projectRoot: firstText(pick(job, "project_root", "projectRoot")),
+    sessionId: firstText(pick(job, "session_id", "sessionId")),
     failureCode: normalizeFailureCode(pick(job, "failure_code", "failureCode")),
     failureDurationSec:
       num(pick(job, "failure_duration_sec", "failureDurationSec")) ??

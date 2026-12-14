@@ -19,7 +19,7 @@ import {
 const NOW_MS = Date.UTC(2026, 0, 15, 12, 0, 0);
 
 function tempDir(): string {
-  return fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-doctor-"));
+  return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-doctor-"));
 }
 
 test("doctor snapshot exposes the compact environment contract", async () => {
@@ -84,7 +84,7 @@ test("doctor snapshot exposes the compact environment contract", async () => {
     assert.equal(snapshot.default_executor, "claude");
     assert.deepEqual(
       snapshot.executors.map((executor) => executor.name),
-      ["dsh", "claude", "codex"],
+      ["dsh", "claude", "codex", "agy"],
     );
     assert.equal(snapshot.executors[0].path_redacted, "~/bin/dsh");
     assert.equal(snapshot.executors[1].path_redacted, "~/bin/claude");
@@ -257,7 +257,7 @@ test("sanitized diagnostics redact bearer tokens, JSON secrets and tainted versi
       { homeDir: "/Users/alice", platform: "darwin" },
     );
 
-    assert.match(report, /## GeminIron Environment Diagnostics/);
+    assert.match(report, /## Brawn Environment Diagnostics/);
     assert.match(report, /0\.2\.0/);
     assert.match(report, /deadbeef/);
     assert.match(report, /2\.0 MiB/);

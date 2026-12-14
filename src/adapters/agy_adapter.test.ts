@@ -22,7 +22,7 @@ interface RecordedExec {
   options: AgentApiExecOptions;
 }
 
-function tmp(prefix = "geminiron-adapter-"): string {
+function tmp(prefix = "brawn-adapter-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -77,7 +77,7 @@ test("AgentAPI invocation prefers ANTIGRAVITY_AGENTAPI_EXE and prefixes the subc
 });
 
 test("AgentAPI falls back to PATH and the bundled executable", async () => {
-  const home = tmp("geminiron-home-");
+  const home = tmp("brawn-home-");
   const calls: string[] = [];
   const execFileImpl: ExecFileImpl = (file, _args, _options, callback) => {
     calls.push(file);
@@ -677,5 +677,115 @@ test("clearSidebarTitles cancels a queued update so it cannot re-add a prefix", 
     assert.deepEqual(titles, [], "the canceled timer must not write a stale prefix");
   } finally {
     adapter.dispose();
+  }
+});
+
+test("symbols prefix style renders pure symbols and switches cleanly with emoji style", async () => {
+  const titles: string[] = [];
+  let currentTitle = "◉ Base title";
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (url.endsWith("GetConversation")) {
+      return response({ conversation: { annotations: { title: currentTitle } } });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      annotations?: { title?: string };
+    };
+    currentTitle = String(body.annotations?.title ?? "");
+    titles.push(currentTitle);
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9015",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    fetchImpl,
+    titleDebounceMs: 0,
+  });
+  try {
+    // Hydrates from existing ◉ prefix and transitions to failed (✕) in symbols style.
+    await adapter.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 1,
+      style: "symbols",
+    });
+    await adapter.flushSidebarTitles();
+    // Pending in symbols style (◎).
+    await adapter.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 0,
+      pendingCount: 1,
+      style: "symbols",
+    });
+    await adapter.flushSidebarTitles();
+    // Switching to emoji style with identical counts updates immediately without stacking.
+    await adapter.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 0,
+      pendingCount: 1,
+      style: "emoji",
+    });
+    await adapter.flushSidebarTitles();
+    // Switching back to symbols running (◉) then settling restores bare base title.
+    await adapter.updateSidebarTitle("c-1", {
+      runningCount: 1,
+      failedCount: 0,
+      style: "symbols",
+    });
+    await adapter.flushSidebarTitles();
+    await adapter.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 0,
+      pendingCount: 0,
+      style: "symbols",
+    });
+    await adapter.flushSidebarTitles();
+
+    assert.deepEqual(titles, [
+      "✕ Base title",
+      "◎ Base title",
+      "🔔 Base title",
+      "◉ Base title",
+      "Base title",
+    ]);
+  } finally {
+    adapter.dispose();
+  }
+});
+
+test("in-memory hook idle expires after 2s and falls back to LS RPC without spoofing source", async () => {
+  let currentNow = 1_700_000_000_000;
+  let rpcCalls = 0;
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9015",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    now: () => currentNow,
+    brainCacheTtlMs: 2_000,
+    fetchImpl: async () => {
+      rpcCalls += 1;
+      return response({ state: { runState: "RUN_STATE_RUNNING" } });
+    },
+  });
+  try {
+    await adapter.handleHookEvent({
+      event: "stop",
+      conversationId: "c-idle-expire",
+      timestamp: currentNow,
+    });
+    const immediate = await adapter.getBrainState("c-idle-expire");
+    assert.equal(immediate?.brain_active, false);
+    assert.equal(immediate?.source, "hook");
+    assert.equal(rpcCalls, 0);
+
+    // After 2.5s the short-lived hook:idle window expires and LS RPC is queried.
+    currentNow += 2_500;
+    const afterExpiry = await adapter.getBrainState("c-idle-expire");
+    assert.equal(rpcCalls, 1);
+    assert.equal(afterExpiry?.brain_active, true);
+    assert.equal(afterExpiry?.source, "ls_rpc");
+  } finally {
+    await adapter.dispose();
   }
 });

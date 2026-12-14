@@ -1,8 +1,8 @@
-# GeminIron — Developer & Agent Specification
+# Brawn — Developer & Agent Specification
 
 This is the technical companion to the product-facing [README.md](README.md). It covers the
 architecture, configuration, guard rails, telemetry contract, and build/release pipeline for
-GeminIron (`com.stn3.geminiron`), an Antigravity plugin that delegates workspace execution to local
+Brawn (`com.stn3.brawn`), an Antigravity plugin that delegates workspace execution to local
 coding agents.
 
 The plugin is a TypeScript/Node.js **^20.19.0 || >=22.12.0** runtime bundled into self-contained
@@ -32,14 +32,14 @@ policy and pushes bounded lifecycle events to the Daemon when it is reachable.
    [Hook Guard](#hook-guard).
 
 `dispatch_task` defaults `executor` to `dsh`, so it may be omitted entirely. Set
-`GEMINIRON_DEFAULT_EXECUTOR=claude|codex|dsh` or `config.json` `{"default_executor": "codex"}` to
+`BRAWN_DEFAULT_EXECUTOR=claude|codex|dsh` or `config.json` `{"default_executor": "codex"}` to
 change the default. Explicit `executor: "claude"` / `"codex"` requests still work, and independent
 review is strongest when the reviewer runs on a different engine (for example a `dsh` implementer
 reviewed by `codex`).
 
 Every dispatch carries `conversation_id` (AGY's own id from `<user_information>`), a human-readable
 `task_title` in the user's language plus `batch_id`, `phase`, `depends_on`, and `assignment_reason`.
-Open the **GeminIron** side panel from Antigravity so the user can follow live progress, scoped to the
+Open the **Brawn** side panel from Antigravity so the user can follow live progress, scoped to the
 current workspace root. The panel is a Daemon surface, not an MCP tool, and the cross-project view is
 opt-in only.
 
@@ -66,7 +66,7 @@ opt-in only.
   - Async background job execution (`dispatch_task`) plus a zero-token completion notifier
     (`src/wake/notifier.ts`): AGY dispatches and goes idle, and the conversation is woken once per batch
     when the work finishes.
-  - `hooks.json` + `dist/hook-guard.mjs`: a PreToolUse guard (`geminiron-agy-guard`) against raw-log
+  - `hooks.json` + `dist/hook-guard.mjs`: a PreToolUse guard (`brawn-agy-guard`) against raw-log
     reads, poll loops, and direct edits, plus a `Stop` hook that records AGY's own `fullyIdle` verdict
     so completion wake-ups never land mid-turn.
   - Streaming step tracking for DeepSeek Harness NDJSON, Claude `stream-json`, and Codex `--json`
@@ -78,7 +78,7 @@ opt-in only.
   - Project isolation: each job persists `project_root`/`project_name`; dashboard tools strictly
     filter jobs, batches, and summary to the active project (or `__all__`).
   - Native session continuation (`resume_task`) and isolated Git worktrees (`use_worktree`, branches
-    under `geminiron/<task_id>`, `merge_task`).
+    under `brawn/<task_id>`, `merge_task`).
   - On-demand bounded diff/log inspection (`inspect_task`).
   - `src/cockpit/context_monitor.ts`: cached, bounded Context & Usage aggregation across Antigravity
     transcripts and dispatched jobs.
@@ -96,7 +96,7 @@ opt-in only.
 
 Split work by **natural problem boundaries** such as architecture, file domain, or the explore →
 implement → review handoffs — not mechanically by expected duration or turn count. The mode resolves
-from `GEMINIRON_GRANULARITY`, then `<state_dir>/config.json`, then the plugin-root `config.json`, and
+from `BRAWN_GRANULARITY`, then `<state_dir>/config.json`, then the plugin-root `config.json`, and
 defaults to `balanced`:
 
 - `coarse`: Use one strong executor end-to-end for tightly coupled work.
@@ -108,9 +108,9 @@ the dashboard payload.
 
 ## State and Data
 
-- Default state dir: `~/.gemini/antigravity/plugin_data/geminiron` (respects `PLUGIN_DATA`, then
-  `GEMINIRON_STATE_DIR`).
-- The state dir carries a `.package-id` file containing `com.stn3.geminiron`; the MCP server stamps
+- Default state dir: `~/.gemini/antigravity/plugin_data/brawn` (respects `PLUGIN_DATA`, then
+  `BRAWN_STATE_DIR`).
+- The state dir carries a `.package-id` file containing `com.stn3.brawn`; the MCP server stamps
   it on startup (`ensureStateDir`) and `scripts/publish.mjs` stamps it during publish.
 - `scripts/publish.mjs` creates the canonical state directory and stamps `.package-id`; it never
   copies or mutates history from older state roots.
@@ -122,25 +122,26 @@ the dashboard payload.
 | Variable | Purpose | Default |
 | --- | --- | --- |
 | `PLUGIN_DATA` | State directory override (highest precedence) | unset |
-| `GEMINIRON_STATE_DIR` | State directory override (after `PLUGIN_DATA`) | unset |
-| `GEMINIRON_DEFAULT_EXECUTOR` | Default executor when `dispatch_task` omits `executor` | `dsh` |
-| `GEMINIRON_GRANULARITY` | Task-splitting mode (`coarse` / `balanced` / `fine`) | `balanced` |
-| `GEMINIRON_DSH_BIN` / `DSH_BIN` | Override the `dsh` binary path | PATH discovery, then the macOS app bundle |
-| `GEMINIRON_DSH_PROFILE` | Harness profile passed as `--profile` | `headless` |
-| `GEMINIRON_DSH_PATCH` | Extra `.yml` overlay appended to the generated model patch | none |
-| `GEMINIRON_STRICT_DELEGATE` | Hook guard: allow direct AGY code/config edits when `0` / `false` / `off` / `no` | strict (deny) |
-| `GEMINIRON_NATIVE_CONFLICT_PROMPT` | Hook guard: skip the native `/swarm` / `run_workflow` / `invoke_subagent` conflict prompt when `0` / `false` / `off` / `no` | prompt enabled |
-| `GEMINIRON_DIRECT_EDIT_EMERGENCY` / `AGY_DIRECT_EDIT_EMERGENCY` | Emergency bypass of the edit rule for MCP bridge recovery | unset |
-| `GEMINIRON_POLL_GUARD_DISABLE` | Turn off the poll rules only | unset |
-| `GEMINIRON_POLL_GUARD_STATE` | Inspect/poll dedup state file | `$TMPDIR/geminiron-agy-guard/polls.json` |
-| `GEMINIRON_NOTIFIER_DISABLE` | Disable the completion notifier | unset |
-| `GEMINIRON_SIDEBAR_TITLE_STATUS` | Override the sidebar status-prefix setting | setting value |
-| `GEMINIRON_AUTO_OPEN_PANEL` | Override the automatic cockpit-panel toggle (`0` / `false` / `off` / `no` disables it) | setting value (`true`) |
-| `GEMINIRON_NO_BROWSER_OPEN` | Never launch a real browser from the standalone Daemon | unset |
+| `BRAWN_STATE_DIR` | State directory override (after `PLUGIN_DATA`) | unset |
+| `BRAWN_DEFAULT_EXECUTOR` | Default executor when `dispatch_task` omits `executor` | `dsh` |
+| `BRAWN_GRANULARITY` | Task-splitting mode (`coarse` / `balanced` / `fine`) | `balanced` |
+| `BRAWN_DSH_BIN` / `DSH_BIN` | Override the `dsh` binary path | PATH discovery, then the macOS app bundle |
+| `BRAWN_DSH_PROFILE` | Harness profile passed as `--profile` | `headless` |
+| `BRAWN_DSH_PATCH` | Extra `.yml` overlay appended to the generated model patch | none |
+| `BRAWN_STRICT_DELEGATE` | Hook guard: allow direct AGY code/config edits when `0` / `false` / `off` / `no` | strict (deny) |
+| `BRAWN_NATIVE_CONFLICT_PROMPT` | Hook guard: skip the native `/swarm` / `run_workflow` / `invoke_subagent` conflict prompt when `0` / `false` / `off` / `no` | prompt enabled |
+| `BRAWN_DIRECT_EDIT_EMERGENCY` / `AGY_DIRECT_EDIT_EMERGENCY` | Emergency bypass of the edit rule for MCP bridge recovery | unset |
+| `BRAWN_POLL_GUARD_DISABLE` | Turn off the poll rules only | unset |
+| `BRAWN_POLL_GUARD_STATE` | Inspect/poll dedup state file | `$TMPDIR/brawn-agy-guard/polls.json` |
+| `BRAWN_NOTIFIER_DISABLE` | Disable the completion notifier | unset |
+| `BRAWN_SIDEBAR_TITLE_STATUS` | Override the sidebar status-prefix setting | setting value |
+| `BRAWN_SIDEBAR_TITLE_STYLE` | Override the sidebar prefix style (`emoji` or `symbols`) | setting value |
+| `BRAWN_AUTO_OPEN_PANEL` | Override the automatic cockpit-panel toggle (`0` / `false` / `off` / `no` disables it) | setting value (`true`) |
+| `BRAWN_NO_BROWSER_OPEN` | Never launch a real browser from the standalone Daemon | unset |
 
 ## Side Panel
 
-The side panel has exactly one entrypoint, the **GeminIron** cockpit served by the Daemon at `/`.
+The side panel has exactly one entrypoint, the **Brawn** cockpit served by the Daemon at `/`.
 It is a plain HTTP + WebSocket browser app: REST calls go to `/api/*`, live invalidations arrive on
 `ws://127.0.0.1:<port>/api/events`, and the page bootstraps `/api/auth/session` before opening
 the socket.
@@ -152,7 +153,7 @@ Two hosting modes share that bundle:
   follows `onWorkspaceChange`, and host actions use `agent.sendMessage` / `ui.toggleAuxPane` /
   `ui.setTabTitle`.
 - **Standalone browser** — open `http://127.0.0.1:<port>/?token=<token>` once; the redirect sets
-  the HttpOnly `geminiron_session` cookie and later visits work without a URL token. Host-only
+  the HttpOnly `brawn_session` cookie and later visits work without a URL token. Host-only
   actions fall back to clipboard copy plus a toast.
 
 The development workbench (`npm run dev:ui`) serves the same `/preload.js` contract with fixture
@@ -162,7 +163,7 @@ switching, message/system/MCP/skills/memory breakdown, alert cards, the full per
 historical cost/usage for `5h`, `since_reset`, `today`, `7d`, and `all`. The panel talks to the Daemon's
 HTTP/WebSocket API; the MCP bridge exposes no app-only tools and no HTML resources for it.
 
-Open **GeminIron** from Antigravity to switch it to the current workspace and isolate it. A panel
+Open **Brawn** from Antigravity to switch it to the current workspace and isolate it. A panel
 without an owner is an honest **unbound** panel that waits for the user to pick a session instead of
 borrowing another conversation's jobs. Use the cross-project view only on explicit request:
 
@@ -176,7 +177,7 @@ dashboard payload also includes top-level `active_project`, `capabilities` (`dsh
 `agentapi`), `default_executor`, and `projects` (`project_root`, `project_name`, `running`, `total`,
 `updated_at`), and each job carries `project_root`/`project_name`. Older `meta.json` files without
 `project_root` are backfilled from `worktree.repo_root`/`original_cwd`. The Daemon serves the single
-**GeminIron** panel at `/` from the `dist/ui/side-panel.html` bundle. If that bundle is absent, it
+**Brawn** panel at `/` from the `dist/ui/side-panel.html` bundle. If that bundle is absent, it
 returns a build hint instead of a blank page.
 
 ### Activity Payload
@@ -199,7 +200,7 @@ is to wake it **as rarely as possible**, and only when there is something new to
 1. `dispatch_task` / `resume_task` returns immediately with a `job_id`.
 2. AGY tells the user what it dispatched and **ends its turn**. No waiter, no `schedule`, no polling,
    and no repeated `inspect_task` loop.
-3. The GeminIron MCP server runs a zero-token notifier (`src/wake/notifier.ts`, every 2s, filesystem reads
+3. The Brawn MCP server runs a zero-token notifier (`src/wake/notifier.ts`, every 2s, filesystem reads
    only). When every job from a batch reaches a terminal state it injects **one** short message into
    the originating conversation via `agentapi send-message`, which resumes the conversation exactly
    like the user typing.
@@ -215,9 +216,9 @@ a user's message.
 Normal completions wait for the whole batch to settle (`batch_id`) and then produce one consolidated
 wake. A terminal failure in the batch breaks that barrier and wakes promptly so the Brain can intervene.
 Intentional `canceled` tasks never wake. If the user chatted while the job ran, the wake is not parked in
-an inbox forever: once the Brain is `IDLE`, a short quiet window (`GEMINIRON_WAKE_IDLE_DEBOUNCE_MS`,
+an inbox forever: once the Brain is `IDLE`, a short quiet window (`BRAWN_WAKE_IDLE_DEBOUNCE_MS`,
 default `5000`) with no new user turn delivers the completion with a short continuity note. A new user
-turn during that window restarts it. `GEMINIRON_BATCH_SETTLE_MAX_SEC` (default `900`) bounds how
+turn during that window restarts it. `BRAWN_BATCH_SETTLE_MAX_SEC` (default `900`) bounds how
 long a stale non-terminal sibling may hold a completed batch wake.
 
 "Busy" is Antigravity's own verdict, not a guess: the `Stop` hook payload carries `fullyIdle` (true
@@ -229,14 +230,14 @@ time.
 `schedule` is Antigravity's own built-in timer, not part of this plugin. When the notifier is working
 it is unnecessary for task tracking; the guard still blocks it as a poller (task id / "check the tasks"
 wording) while tasks are running, but leaves genuine reminders and cron reports alone. Override the
-poll rules with `GEMINIRON_POLL_GUARD_DISABLE=1`; dedup state lives in
-`$TMPDIR/geminiron-agy-guard/polls.json` (override with `GEMINIRON_POLL_GUARD_STATE`).
+poll rules with `BRAWN_POLL_GUARD_DISABLE=1`; dedup state lives in
+`$TMPDIR/brawn-agy-guard/polls.json` (override with `BRAWN_POLL_GUARD_STATE`).
 
 `inspect_task` is throttled only in the wasteful case: a repeat for the *same* task while that task is
 still `running` is denied for 3 minutes. Reading details after completion — which is what the wake-up
 message asks for — is always allowed.
 
-A wake-up is only considered already delivered when the transcript contains a `[GeminIron]` line
+A wake-up is only considered already delivered when the transcript contains a `[Brawn]` line
 naming that job. A bare job id is not enough: `dispatch_task` echoes the id back in its own result, so
 id-only matching silently swallowed the real completion for every task the orchestrator had just
 dispatched.
@@ -244,11 +245,11 @@ dispatched.
 **Dispatch response.** A dispatch response carries one instruction only — `end_your_turn: true` —
 because offering a wait command next to "end your turn" teaches the model to keep waiting. The side
 panel polls the dashboard on its own without any model calls. The notifier is disabled with
-`GEMINIRON_NOTIFIER_DISABLE=1`.
+`BRAWN_NOTIFIER_DISABLE=1`.
 
 `dispatch_task` and `resume_task` default to a 4-hour wall-clock budget (`timeout_sec=14400`) and
 accept up to 24 hours (`86400`). A two-tier silent heartbeat watches output: 3–5 minutes without new
-output raises an amber warning on the GeminIron canvas, and 15–20 minutes without output triggers a
+output raises an amber warning on the Brawn canvas, and 15–20 minutes without output triggers a
 stall wakeup/termination (`idle_timeout_sec=1080` by default). Idle termination records
 `status="timed_out"` and `timeout_reason="idle"`; wall-clock expiry records
 `timeout_reason="wall_clock"`.
@@ -294,14 +295,14 @@ honestly as `verification.diff_scope.outside_allowed_paths`.
 
 ## Hook Guard
 
-`hooks.json` registers a `PreToolUse` hook (`node ./dist/hook-guard.mjs`, id `geminiron-agy-guard`)
+`hooks.json` registers a `PreToolUse` hook (`node ./dist/hook-guard.mjs`, id `brawn-agy-guard`)
 for the read, edit, run, `schedule`, `call_mcp_tool`, `dispatch_task`, `resume_task`, `inspect_task`,
 `list_tasks`, `merge_task`, `cancel_task`, `swarm`, `run_workflow`, `invoke_subagent`, `read_board`,
 `swarm_wait`, and `post_board` tool sets. It returns `{"decision":"deny"}` when AGY tries to:
 
 - read `jobs/<id>/stdout.log` or `stderr.log` directly;
 - edit or write code/config files outside `~/.gemini/antigravity/brain/` — **denied by default** under
-  strict delegation; opt out with `GEMINIRON_STRICT_DELEGATE=0` (or `false` / `off` / `no`) to allow
+  strict delegation; opt out with `BRAWN_STRICT_DELEGATE=0` (or `false` / `off` / `no`) to allow
   direct edits;
 - use the built-in `schedule` timer as a task poller while tasks are running (prompts naming a task id,
   `inspect_task`, `list_tasks`, or "check/watch/monitor the tasks"). Timed reminders and cron reports
@@ -311,9 +312,9 @@ for the read, edit, run, `schedule`, `call_mcp_tool`, `dispatch_task`, `resume_t
 
 For Antigravity's native Orchestrator, `/swarm` write/control actions, `run_workflow`, and any
 `invoke_subagent` type outside the non-coding allowlist return `{"decision":"ask"}`: their global rules
-and worker writes can conflict with GeminIron's MCP tools and strict delegation, or nest GeminIron calls.
+and worker writes can conflict with Brawn's MCP tools and strict delegation, or nest Brawn calls.
 Read-only `/swarm` `status`/`models` and the complementary `browser`, `research`, and `image-generator`
-subagents pass silently. `GEMINIRON_NATIVE_CONFLICT_PROMPT=0` (`false` / `off` / `no`) bypasses the prompt.
+subagents pass silently. `BRAWN_NATIVE_CONFLICT_PROMPT=0` (`false` / `off` / `no`) bypasses the prompt.
 
 Board tools persist deterministic focus per exact conversation: `read_board`, `swarm_wait`, and
 `post_board` allow the call and write `native_board: true` into
@@ -325,13 +326,13 @@ can be recorded as `project_root`, so native enum values such as `workspace: "sh
 "inherit"` can never become a path.
 
 The same hook records `conversationId` into `<state>/active_conversation.json`, which is how a
-dispatch learns where to deliver its completion wake-up. Only GeminIron MCP calls (`ServerName`
+dispatch learns where to deliver its completion wake-up. Only Brawn MCP calls (`ServerName`
 matching the bridge, or one of this plugin's tool names) may update that binding — otherwise a tool
 call in any other open conversation would silently re-route completions to the wrong chat.
 
 Artifact and scratch writes under `~/.gemini/antigravity/brain/` are always allowed. The guard fails
 open (prints `{}`, exits 0) on malformed payloads. Strict delegation is on by default; opt out with
-`GEMINIRON_STRICT_DELEGATE=0` (`false` / `off` / `no`), and `GEMINIRON_DIRECT_EDIT_EMERGENCY=1` (alias
+`BRAWN_STRICT_DELEGATE=0` (`false` / `off` / `no`), and `BRAWN_DIRECT_EDIT_EMERGENCY=1` (alias
 `AGY_DIRECT_EDIT_EMERGENCY=1`) bypasses the edit rule for MCP bridge emergency recovery. Use
 `inspect_task(task_id=..., log_tail_lines=...)` for a bounded log tail instead.
 
@@ -355,12 +356,12 @@ slow, the hook silently keeps its local file state and never blocks or fails the
 (`daemon.json` carries `mode: "sidecar"`) a `PreToolUse` for `dispatch_task` sets
 `panel_pill_pending: true` in `conversation_state/<id>.json`; the very next `PreInvocation` for that
 exact conversation atomically flips `panel_pill_shown: true` and returns the protojson-shaped
-`{"injectSteps":[{"systemMessage":{"systemMessage":"","metadata":{"user_markdown":"[GeminIron](sidecar://geminiron/cockpit/)"}}}]}`.
+`{"injectSteps":[{"systemMessage":{"systemMessage":"","metadata":{"user_markdown":"[Brawn](sidecar://brawn/cockpit/)"}}}]}`.
 The empty message text costs zero model tokens and the pill is emitted at most once per conversation;
 both writes preserve `native_board` and `fully_idle`. In **standalone** mode the Daemon's first
 `POST /api/tasks` dispatch per conversation launches `open` / `xdg-open` / `cmd /c start` on
 `http://127.0.0.1:<port>/?token=<token>` via a detached `spawn` (no shell interpolation). Tests and
-CI never launch a browser (`VITEST`, `NODE_ENV=test`, `GEMINIRON_NO_BROWSER_OPEN=1`), and
+CI never launch a browser (`VITEST`, `NODE_ENV=test`, `BRAWN_NO_BROWSER_OPEN=1`), and
 `createDaemonServer({ openBrowser })` injects a deterministic opener.
 
 MCP arguments reach the hook double-encoded: `ToolName` and `ServerName` arrive as JSON string
@@ -368,18 +369,18 @@ literals (`"\"inspect_task\""`), so the guard unwraps them before matching.
 
 ## DeepSeek Harness (`dsh`) Configuration
 
-`dsh` is discovered in a fixed order: `GEMINIRON_DSH_BIN`, `DSH_BIN`, `PATH`, then the macOS DeepSeek
+`dsh` is discovered in a fixed order: `BRAWN_DSH_BIN`, `DSH_BIN`, `PATH`, then the macOS DeepSeek
 Harness app bundle. A resolved binary must answer `dsh --version` for the `dsh` capability to report
 healthy, so a stale override is never mistaken for a working executor.
 
-When a task carries a `model` override, GeminIron writes a per-job `dsh-model-patch.yml` beside the
-last-message file and passes it to the harness. A user-supplied `GEMINIRON_DSH_PATCH` is layered on
+When a task carries a `model` override, Brawn writes a per-job `dsh-model-patch.yml` beside the
+last-message file and passes it to the harness. A user-supplied `BRAWN_DSH_PATCH` is layered on
 top, so global harness configuration is preserved.
 
 ## Standalone Mode
 
-The MCP server, GeminIron dashboard, and Context & Usage monitor run without DeepSeek Harness, Claude
-Code, Codex CLI, or AgentAPI. When none of `dsh`, `claude`, and `codex` is on `PATH`, the idle GeminIron
+The MCP server, Brawn dashboard, and Context & Usage monitor run without DeepSeek Harness, Claude
+Code, Codex CLI, or AgentAPI. When none of `dsh`, `claude`, and `codex` is on `PATH`, the idle Brawn
 standby strip shows a calm hint (`仅上下文监控 · 未检测到 dsh / claude / codex CLI`) while the 1:1
 Context card, history, and telemetry remain fully functional. Dispatching to a missing executor fails
 before any job state is created and returns an installation hint; it never silently falls back to
@@ -388,7 +389,7 @@ dashboard still work without it.
 
 ## Cockpit Mode
 
-The upgraded **GeminIron** surface defaults to Cockpit mode: an Orb topology (AGY brain → workers →
+The upgraded **Brawn** surface defaults to Cockpit mode: an Orb topology (AGY brain → workers →
 cross-engine review), a priority pulse with hotspot drill-down, objective diff/review evidence and
 changed-file cards, plus a **Context / Token Savings** tab with the live context meter, cache TTL
 countdown, and a brain-vs-local savings ledger. The unified side panel embeds the same component
@@ -413,7 +414,7 @@ The cockpit is delivered exclusively through `dist/ui/side-panel.html`.
   "cwd": "/path/to/repo",
   "role": "implementer",
   "task_title": "实现流式任务解析",
-  "batch_id": "geminiron-streaming",
+  "batch_id": "brawn-streaming",
   "phase": "execute",
   "depends_on": ["dsh-101000-abc123"],
   "assignment_reason": "Default DSH executor; the exploration already ran here",
@@ -454,7 +455,7 @@ npm --prefix ui run analyze                # build, then print side-panel.html b
 npm test                                   # build dist/*.mjs, then run the complete Vitest suite
 npm run test:unit                          # run Vitest without rebuilding dist/
 npm run test:watch                         # Vitest watch mode
-npm run publish:local                      # typecheck, build, test, and sync to ~/.gemini/config/plugins/geminiron
+npm run publish:local                      # typecheck, build, test, and sync to ~/.gemini/config/plugins/brawn
 npm run publish:local -- --build-ui        # accepted for compatibility; the UI bundle is always rebuilt
 npm run publish:local -- --skip-tests      # rebuild and sync without the typecheck/test gate
 npm run publish:local -- <target_dir>      # publish into an explicit directory
@@ -475,8 +476,8 @@ Use it before changing the size budget.
   bundle; exceeding it fails the build.
 
 `scripts/publish.mjs` uses only Node.js built-ins, so it runs identically on macOS, Linux, and Windows
-with no `rsync` or shell dependency. It honours `GEMINIRON_PLUGIN_DIR` (or a positional target) to
-publish elsewhere and then prepares `~/.gemini/antigravity/plugin_data/geminiron` with a clean
+with no `rsync` or shell dependency. It honours `BRAWN_PLUGIN_DIR` (or a positional target) to
+publish elsewhere and then prepares `~/.gemini/antigravity/plugin_data/brawn` with a clean
 `.package-id`. It copies a closed whitelist of runtime files (`plugin.json`, `mcp_config.json`,
 `hooks.json`, `README.md`, `README.zh-CN.md`, `CHANGELOG.md`, `DEVELOPMENT.md`, `LICENSE`, `assets/`,
 `rules/`, `skills/`, `dist/`) and never the source, tests, scripts, `shared/` contracts, or
@@ -487,9 +488,9 @@ by removing stale `.agents/`, `release/`, `server/`, `ui/`, `scripts/`, `tests/`
 `*.test.*` file that reaches the payload is scrubbed, and the publish fails if one survives.
 
 Before deleting anything, the publisher verifies that the target is safe to clean: it must not exist,
-must be empty, or must already contain a `plugin.json` whose `name` is `geminiron` (or a
-`.geminiron-managed` marker). A non-empty unrelated directory is refused with an actionable error, so
-an accidental `GEMINIRON_PLUGIN_DIR=~/Documents` cannot erase user files.
+must be empty, or must already contain a `plugin.json` whose `name` is `brawn` (or a
+`.brawn-managed` marker). A non-empty unrelated directory is refused with an actionable error, so
+an accidental `BRAWN_PLUGIN_DIR=~/Documents` cannot erase user files.
 
 `scripts/publish.sh` is a thin compatibility wrapper that execs the Node script, so existing
 `./scripts/publish.sh` invocations keep working on macOS and Linux.
@@ -542,7 +543,7 @@ runs `npm run build:all`; it never packs a stale build. The packager validates `
 equal `v<version>` before anything is written. Under `GITHUB_ACTIONS=true`, the tag is mandatory;
 tagless packaging is intentionally allowed only for local dry runs. It stages only the runtime
 whitelist, writes
-`release/geminiron-v<version>.tar.gz` and `release/geminiron-v<version>.zip` with pure Node.js
+`release/brawn-v<version>.tar.gz` and `release/brawn-v<version>.zip` with pure Node.js
 (`node:zlib` plus built-in tar/ZIP writers), and records both SHA-256 hashes in
 `release/SHA256SUMS.txt`. ZIP DOS timestamps use UTC, so `SOURCE_DATE_EPOCH` produces identical ZIP
 bytes regardless of the build timezone. Both archives are re-read and verified against the staged
@@ -577,6 +578,6 @@ Runtime, development, and build commands (including Knip) require **^20.19.0 || 
 native addon, and `dist/ui/side-panel.html` is one statically inlined HTML file whose few frontend
 dependencies were baked in by esbuild at build time.
 
-After publishing changes to `dist/*`, `hooks.json`, or `mcp_config.json`, toggle **GeminIron**
-(`geminiron`) off/on in the left sidebar **`Customizations`** (or restart Antigravity with Cmd+Q) so
+After publishing changes to `dist/*`, `hooks.json`, or `mcp_config.json`, toggle **Brawn**
+(`brawn`) off/on in the left sidebar **`Customizations`** (or restart Antigravity with Cmd+Q) so
 the Language Server reloads the MCP process.

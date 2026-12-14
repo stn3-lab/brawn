@@ -3,11 +3,11 @@
 // The telemetry profile shows most wall time is fixed per-round model latency,
 // so the cheapest win is fewer, fatter rounds. The prefix is stable per role so
 // provider prompt caching stays effective, and it can be disabled with
-// `GEMINIRON_EXECUTION_HINTS=0` (also `false` / `off` / `no`).
+// `BRAWN_EXECUTION_HINTS=0` (also `false` / `off` / `no`).
 
 const DISABLED_VALUES = new Set(["0", "false", "off", "no"]);
 
-export const EXECUTION_HINTS_ENV = "GEMINIRON_EXECUTION_HINTS";
+export const EXECUTION_HINTS_ENV = "BRAWN_EXECUTION_HINTS";
 
 /** Execution hints are enabled unless the value explicitly disables them. */
 export function executionHintsEnabled(

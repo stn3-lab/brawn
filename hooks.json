@@ -1,9 +1,9 @@
 {
-  "geminiron-agy-guard": {
+  "brawn-agy-guard": {
     "enabled": true,
     "PreToolUse": [
       {
-        "matcher": "read_file|view_file|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|apply_patch|run_command|schedule|call_mcp_tool|mcp__geminiron.*|geminiron[^:]*:.*|dispatch_task|resume_task|inspect_task|list_tasks|merge_task|cancel_task|swarm|run_workflow|invoke_subagent|read_board|swarm_wait|post_board",
+        "matcher": "read_file|view_file|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|apply_patch|run_command|schedule|call_mcp_tool|mcp__brawn.*|brawn[^:]*:.*|dispatch_task|resume_task|inspect_task|list_tasks|merge_task|cancel_task|swarm|run_workflow|invoke_subagent|read_board|swarm_wait|post_board",
         "hooks": [
           {
             "type": "command",

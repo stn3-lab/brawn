@@ -7,7 +7,7 @@
  *   `window.sidecar`. REST calls go through `window.sidecar.fetch` (the SDK
  *   attaches `X-Sidecar-Token`) and host-only actions use the sidecar API.
  * - `standalone`: a normal browser tab authenticates with the HttpOnly
- *   `geminiron_session` cookie, so plain same-origin `fetch` is enough.
+ *   `brawn_session` cookie, so plain same-origin `fetch` is enough.
  *
  * The session bootstrap is posted before the socket opens. Standalone tabs
  * authenticate the socket with that cookie; a sidecar frame also appends its
@@ -55,10 +55,17 @@ export interface DaemonEvent {
   data: unknown;
 }
 
+export type EventStreamStatus =
+  | "connected"
+  | "reconnecting"
+  | "disconnected"
+  | "polling";
+
 export interface EventStreamHandlers {
   onEvent: (event: DaemonEvent) => void;
   onOpen?: () => void;
   onError?: () => void;
+  onStatusChange?: (status: EventStreamStatus) => void;
 }
 
 export interface EventStream {
@@ -292,7 +299,7 @@ export class HttpDaemonClient implements TelemetrySource {
   private readonly sidecar: SidecarApi | null;
   private readonly fetchImpl: typeof fetch;
   private readonly webSocketFactory: WebSocketFactory | null;
-  private readonly daemonBaseUrl: string;
+  private daemonBaseUrl: string;
   private readonly reconnectBaseMs: number;
   private readonly requestTimeoutMs: number;
   private readonly workspaceProbeTimeoutMs: number;
@@ -379,6 +386,18 @@ export class HttpDaemonClient implements TelemetrySource {
     });
     if (!response.ok) {
       throw new Error(`session bootstrap failed (${response.status})`);
+    }
+    if (!this.daemonBaseUrl) {
+      try {
+        const payload = await response.json();
+        const origin =
+          payload && typeof payload === "object" && !Array.isArray(payload)
+            ? originFrom((payload as Record<string, unknown>).daemon_origin as string)
+            : null;
+        if (origin) this.daemonBaseUrl = origin;
+      } catch {
+        // Older daemons have no origin field; same-origin WS still works.
+      }
     }
     this.ready = true;
   }
@@ -573,8 +592,57 @@ export class HttpDaemonClient implements TelemetrySource {
     );
   }
 
+  openTaskNative(
+    jobId: string,
+    mode: "open" | "command" = "open",
+  ): Promise<Json> {
+    return this.post<Json>(
+      `/api/tasks/${encodeURIComponent(jobId)}/open-native`,
+      { mode },
+    );
+  }
+
   async taskActionList(action: string, body: Json = {}): Promise<Json> {
     return this.post<Json>(`/api/actions/${action}`, body);
+  }
+
+  /**
+   * Toggle per-session orchestration. The daemon echoes optional
+   * `active_jobs_count` / `active_same_cwd_count` when pausing so the panel can
+   * warn that running subagents stay alive in standby.
+   */
+  setSessionOrchestrationMode(
+    conversationId: string,
+    enabled: boolean,
+  ): Promise<Json> {
+    return this.post<Json>("/api/actions/session-mode", {
+      conversation_id: conversationId,
+      enabled,
+    });
+  }
+
+  dismissOnboarding(
+    kind: "onboarding" | "legacy_geminiron" = "onboarding",
+  ): Promise<Json> {
+    return this.post<Json>("/api/actions/onboarding-dismiss", { kind });
+  }
+
+  checkUpdate(force = true): Promise<Json> {
+    return this.post<Json>("/api/actions/check-update", { force });
+  }
+
+  selfUpgrade(): Promise<Json> {
+    return this.post<Json>("/api/actions/self-upgrade", {});
+  }
+
+  dismissUpdate(version: string): Promise<Json> {
+    return this.post<Json>("/api/actions/dismiss-update", { version });
+  }
+
+  prepareMarketplaceMigration(marketplaceId?: string | null): Promise<Json> {
+    return this.post<Json>("/api/actions/prepare-marketplace-migration", {
+      ...(marketplaceId ? { marketplace_id: marketplaceId } : {}),
+    });
   }
 
   settings(patch: Json): Promise<Json> {
@@ -600,6 +668,17 @@ export class HttpDaemonClient implements TelemetrySource {
     let attempt = 0;
     let lastEventId = 0;
     let openSeq = 0;
+    let lastStatus: EventStreamStatus | null = null;
+
+    const emitStatus = (status: EventStreamStatus): void => {
+      if (lastStatus === status) return;
+      lastStatus = status;
+      try {
+        handlers.onStatusChange?.(status);
+      } catch {
+        // A throwing status listener must not break socket lifecycle.
+      }
+    };
 
     const clearReconnect = (): void => {
       if (reconnectTimer !== undefined) clearTimeout(reconnectTimer);
@@ -619,6 +698,7 @@ export class HttpDaemonClient implements TelemetrySource {
 
     const scheduleReconnect = (): void => {
       if (closed || pageSuspended || unloading || reconnectTimer !== undefined) return;
+      emitStatus("reconnecting");
       const delay = Math.min(30_000, this.reconnectBaseMs * 2 ** attempt);
       attempt += 1;
       reconnectTimer = setTimeout(() => {
@@ -628,7 +708,12 @@ export class HttpDaemonClient implements TelemetrySource {
     };
 
     const openSocket = async (): Promise<void> => {
-      if (closed || pageSuspended || unloading || !factory) return;
+      if (closed || pageSuspended || unloading) return;
+      if (!factory) {
+        emitStatus("polling");
+        handlers.onError?.();
+        return;
+      }
       const seq = ++openSeq;
       if (attempt > 0) {
         // The session cookie may have expired while the tab was hidden.
@@ -650,8 +735,9 @@ export class HttpDaemonClient implements TelemetrySource {
       })}`;
       const target = webSocketUrl(path, this.daemonBaseUrl);
       if (!target) {
-        // An opaque document with no discoverable Daemon origin must surface
-        // the failure instead of reconnecting against port 80 forever.
+        // Opaque sidecar documents cannot open a WebSocket, but the REST
+        // bridge still works. Poll instead of showing a scary offline alarm.
+        emitStatus("polling");
         handlers.onError?.();
         return;
       }
@@ -661,7 +747,10 @@ export class HttpDaemonClient implements TelemetrySource {
       try {
         next = factory(target);
       } catch {
-        if (seq === openSeq) scheduleReconnect();
+        // A sandboxed WebView can reject the WebSocket constructor before it
+        // ever opens. The session remains usable through HTTP polling.
+        if (seq === openSeq && this.mode === "sidecar") emitStatus("polling");
+        else if (seq === openSeq) scheduleReconnect();
         return;
       }
       socket = next;
@@ -670,6 +759,7 @@ export class HttpDaemonClient implements TelemetrySource {
       next.onopen = () => {
         if (closed || next !== socket) return;
         attempt = 0;
+        emitStatus("connected");
         handlers.onOpen?.();
       };
       next.onmessage = (event: MessageEvent) => {
@@ -732,6 +822,7 @@ export class HttpDaemonClient implements TelemetrySource {
       openSeq += 1;
       clearReconnect();
       closeSocket(1000, reason);
+      emitStatus("disconnected");
     };
     const resumeAfterPage = (): void => {
       if (closed || unloading || !pageSuspended) return;
@@ -762,6 +853,7 @@ export class HttpDaemonClient implements TelemetrySource {
         removePageListener("pageshow", onPageShow);
         removePageListener("visibilitychange", onVisibility);
         closeSocket(1000, "client closed");
+        emitStatus("disconnected");
         this.activeStreams.delete(stream);
       },
     };
@@ -832,13 +924,33 @@ export class HttpDaemonClient implements TelemetrySource {
   }
 
   async stats(request: TelemetryRequest): Promise<unknown> {
-    const stats = await this.json<Json>(
+    const raw = await this.json<Json>(
       `/api/stats${queryString({
         conversation_id: request.conversation_id,
         project_root: request.project_root,
       })}`,
     );
-    return { stats };
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const surface =
+        typeof raw.surface === "string" && raw.surface.trim()
+          ? raw.surface
+          : "trajectory";
+      if (raw.stats && typeof raw.stats === "object" && !Array.isArray(raw.stats)) {
+        return {
+          ...raw,
+          surface,
+          ...(raw.conversation_id === undefined && request.conversation_id
+            ? { conversation_id: request.conversation_id }
+            : {}),
+        };
+      }
+      return {
+        surface,
+        ...(request.conversation_id ? { conversation_id: request.conversation_id } : {}),
+        stats: raw,
+      };
+    }
+    return { surface: "trajectory", stats: raw };
   }
 }
 

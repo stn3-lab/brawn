@@ -175,7 +175,7 @@ export function fallbackBinaryDirs(
 }
 
 function pathFallbacksEnabled(env: Record<string, string | undefined>): boolean {
-  const value = executableEnvValue(env, "GEMINIRON_DISABLE_PATH_FALLBACKS");
+  const value = executableEnvValue(env, "BRAWN_DISABLE_PATH_FALLBACKS");
   return !/^(?:1|true|yes|on)$/i.test(value.trim());
 }
 

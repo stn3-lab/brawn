@@ -106,7 +106,7 @@ test("reads and caches native timing from a conversation database", (ctx) => {
     ctx.skip(); // node:sqlite is unavailable on this runtime
     return;
   }
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-agy-timing-"));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-agy-timing-"));
   const file = path.join(base, "conversation.db");
   const db = new sqlite.DatabaseSync(file);
   try {

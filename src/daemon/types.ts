@@ -1,4 +1,4 @@
-// Wire contracts for the local GeminIron Daemon.
+// Wire contracts for the local Brawn Daemon.
 
 export type DaemonMode = "sidecar" | "standalone";
 

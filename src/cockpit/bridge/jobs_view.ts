@@ -201,7 +201,7 @@ export function pulseFor(
   } else if (priority === "done") {
     label = `本轮 ${completedCount} 项已完成`;
   } else {
-    label = "GeminIron 就绪";
+    label = "Brawn 就绪";
   }
   return {
     tone: priority,

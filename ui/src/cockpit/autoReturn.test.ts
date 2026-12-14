@@ -195,7 +195,7 @@ test("state payload normalization carries auto-return metadata and defaults lega
   assert.equal(state.pendingCompletions[1].autoReturnAt, null);
 });
 
-test("settings view renders the Interjected Auto-Return section with presets and a bounded input", () => {
+test("settings view renders the compact Interjected Auto-Return switch with preset pills", () => {
   setLanguage("zh");
   const state = {
     ...emptyState(),
@@ -208,11 +208,11 @@ test("settings view renders the Interjected Auto-Return section with presets and
   const zh = renderSettingsMarkup(state);
   assert.match(zh, /插话后自动回流/);
   assert.match(zh, /空闲静默后自动汇报（推荐）/);
-  assert.match(zh, /始终等待手动确认/);
-  assert.match(zh, /data-interjected-mode="auto_after_grace"/);
-  assert.match(zh, /data-interjected-mode="manual"/);
-  assert.match(zh, /data-grace-input/);
-  assert.match(zh, /min="0" max="300" step="1" value="30"/);
+  assert.match(zh, /data-setting="interjected-auto"/);
+  assert.match(zh, /aria-checked="true" data-setting="interjected-auto"/);
+  // The verbose mode buttons and free-form numeric input were removed.
+  assert.doesNotMatch(zh, /data-interjected-mode=/);
+  assert.doesNotMatch(zh, /data-grace-input/);
   for (const preset of INTERJECTED_GRACE_PRESETS) {
     assert.match(zh, new RegExp(`data-grace-preset="${preset}"`));
   }
@@ -224,12 +224,13 @@ test("settings view renders the Interjected Auto-Return section with presets and
   assert.match(en, /Interjected Auto-Return/);
   assert.match(en, /Auto-report after quiet idle \(recommended\)/);
   assert.match(en, /Quiet buffer \(seconds\)/);
-  assert.match(en, /0–300 seconds/);
 
   const manual = renderSettingsMarkup({
     ...state,
     settings: { ...state.settings, interjectedWakeMode: "manual" },
   });
+  assert.match(manual, /Always wait for manual confirmation/);
+  assert.match(manual, /aria-checked="false" data-setting="interjected-auto"/);
   assert.match(manual, /data-grace-group hidden/);
 });
 
@@ -332,7 +333,7 @@ test("settings build footer uses the requested mismatch copy in zh and en", () =
 
   setLanguage("zh");
   const zh = renderSettingsMarkup(state, "", ui);
-  assert.match(zh, /GeminIron v0\.2\.0 · abc1234 · 2026-12-10 03:26/);
+  assert.match(zh, /Brawn v0\.2\.0 · abc1234 · 2026-12-10 03:26/);
   assert.match(zh, /data-build-mismatch/);
   assert.match(zh, /界面与后台构建版本不一致，关闭并重开侧边栏可同步刷新/);
 

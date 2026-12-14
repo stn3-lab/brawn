@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { PLUGIN_ROOT } from "../../tests/helpers/pluginRoot";
 
 const GUARD = path.join(PLUGIN_ROOT, "dist", "hook-guard.mjs");
-const PILL = "[GeminIron](sidecar://geminiron/cockpit/)";
+const PILL = "[Brawn](sidecar://brawn/cockpit/)";
 const CONVERSATION = "aaaaaaaa-1111-4111-8111-111111111111";
 const OTHER = "bbbbbbbb-2222-4222-8222-222222222222";
 
@@ -23,7 +23,7 @@ beforeAll(() => {
   }
 });
 
-function tmp(prefix = "geminiron-panel-pill-"): string {
+function tmp(prefix = "brawn-panel-pill-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -36,7 +36,7 @@ function run(
   envOverrides: Record<string, string> = {},
 ): Record<string, any> {
   const env: NodeJS.ProcessEnv = { ...process.env };
-  delete env.GEMINIRON_DAEMON_MODE;
+  delete env.BRAWN_DAEMON_MODE;
   Object.assign(env, envOverrides);
   const proc = spawnSync(process.execPath, [GUARD], {
     input: JSON.stringify(value),
@@ -58,7 +58,7 @@ function runAsync(
   envOverrides: Record<string, string> = {},
 ): Promise<Record<string, any>> {
   const env: NodeJS.ProcessEnv = { ...process.env };
-  delete env.GEMINIRON_DAEMON_MODE;
+  delete env.BRAWN_DAEMON_MODE;
   Object.assign(env, envOverrides);
   return new Promise((resolve, reject) => {
     const child = execFile(
@@ -282,13 +282,13 @@ test("auto_open_panel=false never arms or injects the pill", () => {
   }
 });
 
-test("GEMINIRON_AUTO_OPEN_PANEL=0 overrides a persisted true setting", () => {
+test("BRAWN_AUTO_OPEN_PANEL=0 overrides a persisted true setting", () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
     const env = {
       PLUGIN_DATA: stateDir,
-      GEMINIRON_AUTO_OPEN_PANEL: "0",
+      BRAWN_AUTO_OPEN_PANEL: "0",
     };
     run(dispatch(CONVERSATION), env);
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, undefined);
@@ -372,13 +372,13 @@ test("a stale daemon.json from a dead PID never arms or injects", () => {
   }
 });
 
-test("an explicit GEMINIRON_DAEMON_MODE override skips the liveness check", () => {
+test("an explicit BRAWN_DAEMON_MODE override skips the liveness check", () => {
   const stateDir = tmp();
   try {
     writeDeadDaemon(stateDir, "sidecar");
     const env = {
       PLUGIN_DATA: stateDir,
-      GEMINIRON_DAEMON_MODE: "sidecar",
+      BRAWN_DAEMON_MODE: "sidecar",
     };
     run(dispatch(CONVERSATION), env);
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, true);

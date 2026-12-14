@@ -126,7 +126,7 @@ export const codexAdapter: ExecutorAdapter = {
     return (
       "Cannot start Codex jobs because the `codex` CLI was not found on PATH. " +
       "Install it (npm install -g @openai/codex), then restart Antigravity. " +
-      "GeminIron's Context & Usage monitor and dashboard still work standalone without external CLIs."
+      "Brawn's Context & Usage monitor and dashboard still work standalone without external CLIs."
     );
   },
 };

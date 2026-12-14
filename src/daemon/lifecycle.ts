@@ -11,10 +11,10 @@ import type { DaemonMetadata, DaemonMode } from "./types";
 
 export const DAEMON_META_FILE = "daemon.json";
 export const DAEMON_LOCK_FILE = "daemon.lock";
-export const DAEMON_ENTRY_ENV = "GEMINIRON_DAEMON_ENTRY";
-export const DAEMON_DATA_DIR_ENV = "GEMINIRON_DAEMON_DATA_DIR";
-export const DAEMON_TOKEN_ENV = "GEMINIRON_DAEMON_TOKEN";
-export const DAEMON_MODE_ENV = "GEMINIRON_DAEMON_MODE";
+export const DAEMON_ENTRY_ENV = "BRAWN_DAEMON_ENTRY";
+export const DAEMON_DATA_DIR_ENV = "BRAWN_DAEMON_DATA_DIR";
+export const DAEMON_TOKEN_ENV = "BRAWN_DAEMON_TOKEN";
+export const DAEMON_MODE_ENV = "BRAWN_DAEMON_MODE";
 
 export type LifecycleFetch = (
   input: string,

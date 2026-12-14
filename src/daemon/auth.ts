@@ -5,9 +5,9 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { DaemonMode } from "./types";
 
-export const SESSION_COOKIE_NAME = "geminiron_session";
+export const SESSION_COOKIE_NAME = "brawn_session";
 export const SESSION_COOKIE_HEADER = `${SESSION_COOKIE_NAME}=`;
-export const DAEMON_TOKEN_HEADER = "x-geminiron-token";
+export const DAEMON_TOKEN_HEADER = "x-brawn-token";
 export const SIDECAR_TOKEN_HEADER = "x-sidecar-token";
 
 export interface DaemonAuthOptions {

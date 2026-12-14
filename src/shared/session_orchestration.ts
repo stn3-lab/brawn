@@ -1,4 +1,4 @@
-// Per-session GeminIron orchestration activation & single-shot PreInvocation brief.
+// Per-session Brawn orchestration activation & single-shot PreInvocation brief.
 //
 // Each conversation owns an optional `orchestration_enabled` flag in
 // `conversation_state/<id>.json`. When unset, the global `session_activation_mode`
@@ -10,6 +10,7 @@
 // prompt cache warm.
 
 import * as fs from "node:fs";
+import * as path from "node:path";
 
 import { normalizeConversationId } from "./conversation_id";
 import {
@@ -21,6 +22,7 @@ import {
   claimPanelPillShown,
 } from "./panel_pill";
 import {
+  areAllExecutorsDisabled,
   resolveAutoOpenPanel,
   resolveSessionActivationMode,
 } from "./settings";
@@ -49,19 +51,19 @@ export interface PreInvocationHookInjection {
 
 /**
  * Compact (~220-token) High-Trust Contract brief injected once when a session
- * activates GeminIron orchestration.
+ * activates Brawn orchestration.
  */
 export const HIGH_TRUST_ORCHESTRATOR_BRIEF = [
-  "[GeminIron Session Orchestrator — Active]",
+  "[Brawn Session Orchestrator — Active]",
   "High-Trust Contract Mode is active for this entire session:",
-  "Tools (call via `call_mcp_tool` with ServerName=\"geminiron_geminiron_bridge\" — no need to read schema JSON files or SKILL.md first): `dispatch_task({prompt, cwd, conversation_id, task_title, batch_id, phase?(\"explore\"|\"plan\"|\"execute\"|\"review\"|\"verify\"|\"other\"), role?(\"implementer\"|\"explorer\"|\"reviewer\"|\"tester\"), executor?(\"dsh\"|\"codex\"|\"claude\"), reasoning_effort?(\"inherit\"|\"low\"|\"medium\"|\"high\"), allowed_paths?, use_worktree?})` | `inspect_task({task_id, include_diff?})` | `resume_task({task_id, prompt, conversation_id?})` | `merge_task({task_id, cleanup?})` | `cancel_task({task_id, cleanup_worktree?, reason?})`.",
+  "Tools (call via `call_mcp_tool` with ServerName=\"brawn_brawn_bridge\" — no need to read schema JSON files or SKILL.md first): `dispatch_task({prompt, cwd, conversation_id, task_title, batch_id, phase?(\"explore\"|\"plan\"|\"execute\"|\"review\"|\"verify\"|\"other\"), role?(\"implementer\"|\"explorer\"|\"reviewer\"|\"tester\"), executor?(\"dsh\"|\"codex\"|\"claude\"|\"agy\"), model?, reasoning_effort?(\"inherit\"|\"low\"|\"medium\"|\"high\"), allowed_paths?, use_worktree?})` | `inspect_task({task_id, include_diff?})` | `resume_task({task_id, prompt, conversation_id?})` | `merge_task({task_id, cleanup?})` | `cancel_task({task_id, cleanup_worktree?, reason?})`.",
   "1. Trust the IC (No Micromanagement): Do NOT run serial read-only `explore` jobs to copy source lines back into AGY. Dispatch ONE worker (`role: \"implementer\"`) to explore, implement, and test end-to-end inside one warm-cache session (aim for 3-5 min turnaround so cloud prompt cache stays warm). Only split into 2-3 parallel worktrees for genuinely disjoint modules.",
   "2. Delta Contract (~500-1000 chars, never parrot): Structure the prompt into 3 short parts — (a) Goal & Non-goals (2-3 lines + `allowed_paths` if scoped), (b) Key Invariants & Pitfalls (2-4 high-signal bullets that prevent subtle edge-case bugs), and (c) Exact Targeted Verification Command (1 command — do NOT paste huge verbatim specs or add unrelated repo-wide test sweeps). Omit `executor` to use the user's configured default; optionally set `reasoning_effort` (`medium` for routine single-point fixes, `high` for complex debugging/reviews, omit to inherit). Pass `conversation_id`, `task_title`, `batch_id`, `phase`, and `use_worktree: true` when writes may overlap. End the turn immediately after `dispatch_task` / `resume_task` (never poll).",
   "3. Manager PR-Diff Gate: When the worker finishes, inspect the inline diff and objective command results via `inspect_task(task_id=..., include_diff=true)` (`details.git.diff` + `details.commands`) directly. Do NOT re-read full modified source files or re-run the worker's test suite locally unless the diff or command exit codes expose a concrete bug/omission. If anything needs refinement, `resume_task` on the SAME warm worker session with 2-3 crisp lines. Dispatch an independent cross-engine `reviewer` ONLY for high-risk/security/concurrency changes, scoped to a fast (<2 min) diff review. Merge with `merge_task(task_id=..., cleanup=true)` and reply in concise product language.",
 ].join("\n");
 
 export const PAUSED_ORCHESTRATOR_NOTICE =
-  "[GeminIron] Orchestration paused for this session. Work directly as native Antigravity until re-enabled.";
+  "[Brawn] Orchestration paused for this session. Work directly as native Antigravity until re-enabled.";
 
 /** Read per-session orchestration state without acquiring a lock. */
 export function readSessionOrchestrationState(
@@ -69,12 +71,13 @@ export function readSessionOrchestrationState(
   stateDir: string,
   env: Record<string, string | undefined> = process.env,
 ): SessionOrchestrationState {
+  const allDisabled = areAllExecutorsDisabled(stateDir);
   const mode = resolveSessionActivationMode(stateDir, { env });
   const id = normalizeConversationId(conversationId);
   if (id === null) {
     return {
       explicit: null,
-      active: mode === "always_on",
+      active: !allDisabled && mode === "always_on",
       brief_state: null,
       brief_pending: null,
     };
@@ -96,13 +99,13 @@ export function readSessionOrchestrationState(
       : null;
   return {
     explicit,
-    active: explicit !== null ? explicit : mode === "always_on",
+    active: !allDisabled && (explicit !== null ? explicit : mode === "always_on"),
     brief_state: briefState,
     brief_pending: briefPending,
   };
 }
 
-/** True when GeminIron orchestration is currently active for this conversation. */
+/** True when Brawn orchestration is currently active for this conversation. */
 export function isSessionOrchestrationActive(
   conversationId: string,
   stateDir: string,
@@ -111,25 +114,25 @@ export function isSessionOrchestrationActive(
   return readSessionOrchestrationState(conversationId, stateDir, env).active;
 }
 
-export type GeminironSlashDirective = "activate" | "pause";
+export type BrawnSlashDirective = "activate" | "pause";
 
 const USER_REQUEST_TAG_RE = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i;
-const GEMINIRON_SLASH_RE = /^\/geminiron(?::geminiron)?(?:\s+([\s\S]*))?$/i;
-const GEMINIRON_PAUSE_ARG_RE = /^(?:off|pause|stop|standby)(?:\s|$)/i;
+const BRAWN_SLASH_RE = /^\/brawn(?::brawn)?(?:\s+([\s\S]*))?$/i;
+const BRAWN_PAUSE_ARG_RE = /^(?:off|pause|stop|standby)(?:\s|$)/i;
 const TRANSCRIPT_TAIL_BYTES = 24 * 1024;
 
 /**
- * Parse a leading `/geminiron` or `/geminiron off` slash directive from a user
+ * Parse a leading `/brawn` or `/brawn off` slash directive from a user
  * message (including Antigravity's `<USER_REQUEST>` wrapper).
  */
-export function parseGeminironSlashDirective(rawText: string): GeminironSlashDirective | null {
+export function parseBrawnSlashDirective(rawText: string): BrawnSlashDirective | null {
   if (typeof rawText !== "string" || !rawText.trim()) return null;
   const wrapped = USER_REQUEST_TAG_RE.exec(rawText);
   const text = (wrapped ? wrapped[1] : rawText).trim();
-  const match = GEMINIRON_SLASH_RE.exec(text);
+  const match = BRAWN_SLASH_RE.exec(text);
   if (!match) return null;
   const rest = (match[1] ?? "").trim();
-  if (rest && GEMINIRON_PAUSE_ARG_RE.test(rest)) {
+  if (rest && BRAWN_PAUSE_ARG_RE.test(rest)) {
     return "pause";
   }
   return "activate";
@@ -192,14 +195,14 @@ export function readLatestUserInputFromTranscript(
 }
 
 /**
- * Persist a `/geminiron` or `/geminiron off` session switch idempotently.
+ * Persist a `/brawn` or `/brawn off` session switch idempotently.
  * When `stepIndex` is provided, the same transcript step is never re-applied
  * after a later manual pause/toggle.
  */
-export function applyGeminironSlashDirective(
+export function applyBrawnSlashDirective(
   conversationId: string,
   stateDir: string,
-  directive: GeminironSlashDirective,
+  directive: BrawnSlashDirective,
   stepIndex: number | null = null,
 ): boolean {
   const id = normalizeConversationId(conversationId);
@@ -234,7 +237,40 @@ export function applyGeminironSlashDirective(
   });
 }
 
-/** Persist an explicit per-session activation choice (or `null` to inherit default). */
+/**
+ * Pause every conversation currently marked active (`orchestration_enabled: true`,
+ * or inheriting `always_on` with a persisted state file). Called when settings
+ * updates leave 0 usable local agents so no session remains locked on.
+ */
+export function pauseAllActiveOrchestrationSessions(
+  stateDir: string,
+  env: Record<string, string | undefined> = process.env,
+): string[] {
+  const dir = path.join(stateDir, "conversation_state");
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  const mode = resolveSessionActivationMode(stateDir, { env });
+  const paused: string[] = [];
+  for (const entry of entries) {
+    if (!entry.endsWith(".json")) continue;
+    const rawId = entry.slice(0, -5);
+    const id = normalizeConversationId(rawId);
+    if (id === null) continue;
+    const state = readConversationState(id, stateDir);
+    const isExplicitlyOn = state.orchestration_enabled === true;
+    const inheritsAlwaysOn =
+      typeof state.orchestration_enabled !== "boolean" && mode === "always_on";
+    if (!isExplicitlyOn && !inheritsAlwaysOn) continue;
+    if (setSessionOrchestrationMode(id, stateDir, false)) {
+      paused.push(id);
+    }
+  }
+  return paused;
+}
 export function setSessionOrchestrationMode(
   conversationId: string,
   stateDir: string,
@@ -262,7 +298,7 @@ export function setSessionOrchestrationMode(
 
 /**
  * Activate orchestration for a session when the brain explicitly dispatches a
- * GeminIron task while the session had no explicit preference yet.
+ * Brawn task while the session had no explicit preference yet.
  */
 export function activateSessionOnDispatch(
   conversationId: string,
@@ -306,6 +342,8 @@ export function claimSessionOrchestrationBrief(
     preflight.explicit === null &&
     preflight.brief_state !== "active";
   if (preflight.brief_pending === null && !autoAlwaysOnBrief) return null;
+  // Never inject an active brief while all executors are disabled.
+  if (preflight.brief_pending === "active" && !preflight.active) return null;
 
   let claimed: "active" | "paused" | null = null;
   const persisted = updateConversationState(id, stateDir, (state) => {

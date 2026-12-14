@@ -150,14 +150,14 @@ export class ContextMonitorState {
         )!,
       ),
     );
-    const defaultStateDir = path.join(this.antigravityDir, "plugin_data", "geminiron");
+    const defaultStateDir = path.join(this.antigravityDir, "plugin_data", "brawn");
     this.stateDir = path.resolve(
       expandUser(
         firstNonEmpty(
           options.stateDir,
           managerState,
           process.env.PLUGIN_DATA,
-          process.env.GEMINIRON_STATE_DIR,
+          process.env.BRAWN_STATE_DIR,
           defaultStateDir,
         )!,
       ),

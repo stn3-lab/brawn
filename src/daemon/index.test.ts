@@ -11,7 +11,7 @@ import { JobManager } from "../jobs/jobs";
 import { readDaemonMetadata } from "./lifecycle";
 import type { HubTargetResolution } from "../wake/ls_hub";
 
-function tmp(prefix = "geminiron-daemon-index-"): string {
+function tmp(prefix = "brawn-daemon-index-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -308,7 +308,7 @@ test("disabling sidebar titles clears applied prefixes and flushes on shutdown",
   }
 });
 
-test("GEMINIRON_NOTIFIER_DISABLE suppresses the terminal-job notifier", async () => {
+test("BRAWN_NOTIFIER_DISABLE suppresses the terminal-job notifier", async () => {
   const dir = tmp();
   const delivered: string[] = [];
   const hub = {
@@ -336,7 +336,7 @@ test("GEMINIRON_NOTIFIER_DISABLE suppresses the terminal-job notifier", async ()
     mode: "standalone",
     port: 0,
     token: "notifier-disabled-token",
-    env: { GEMINIRON_NOTIFIER_DISABLE: "1" },
+    env: { BRAWN_NOTIFIER_DISABLE: "1" },
     adapter: new GenericHostAdapter(),
     notifier: {
       intervalMs: 10,
@@ -414,7 +414,7 @@ test("startup reconciliation clears stale red lights and updates resolved conver
     mode: "standalone",
     port: 0,
     token: "startup-title-token",
-    env: { GEMINIRON_NOTIFIER_DISABLE: "true" },
+    env: { BRAWN_NOTIFIER_DISABLE: "true" },
     adapter,
     manager,
   });
@@ -485,7 +485,7 @@ test("startup clears stale prefixes when sidebar titles are already disabled", a
     mode: "standalone",
     port: 0,
     token: "startup-disabled-title-token",
-    env: { GEMINIRON_NOTIFIER_DISABLE: "true" },
+    env: { BRAWN_NOTIFIER_DISABLE: "true" },
     adapter,
     manager,
   });
@@ -501,6 +501,80 @@ test("startup clears stale prefixes when sidebar titles are already disabled", a
     const cleared = new Set(clears.flat());
     assert.equal(cleared.has("conv-stale"), true);
     assert.equal(cleared.has("decorated-stale"), true);
+  } finally {
+    await daemon.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("event bridge watches brain_state.json and publishes brain events on status or timestamp change", async () => {
+  const dir = tmp();
+  const started = await startDaemon({
+    dataDir: dir,
+    mode: "standalone",
+    port: 0,
+    token: "brain-watch-token",
+    env: { BRAWN_NOTIFIER_DISABLE: "true" },
+    adapter: new GenericHostAdapter(),
+  });
+  assert.equal(started.status, "started");
+  if (started.status !== "started") return;
+  const daemon = started.daemon;
+  try {
+    const convId = "dddddddd-4444-4444-8444-dddddddddddd";
+    const brainPath = path.join(dir, "brain_state.json");
+    const ts1 = Math.floor(Date.now() / 1000);
+    fs.writeFileSync(
+      brainPath,
+      JSON.stringify({
+        version: 1,
+        conversation_id: convId,
+        status: "running",
+        updated_at: ts1,
+        conversations: {
+          [convId]: { conversation_id: convId, status: "running", updated_at: ts1 },
+        },
+      }),
+    );
+
+    const deadline = Date.now() + 3_500;
+    const findRunning = () =>
+      daemon.server.eventBus.events.find(
+        (ev) =>
+          ev.type === "brain" &&
+          ev.conversation_id === convId &&
+          (ev.data as Record<string, unknown>)?.brain_active === true,
+      );
+    while (!findRunning() && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(findRunning(), "brain_state.json transition to running must publish a brain event");
+
+    const ts2 = ts1 + 2;
+    fs.writeFileSync(
+      brainPath,
+      JSON.stringify({
+        version: 1,
+        conversation_id: convId,
+        status: "idle",
+        updated_at: ts2,
+        conversations: {
+          [convId]: { conversation_id: convId, status: "idle", updated_at: ts2 },
+        },
+      }),
+    );
+    const idleDeadline = Date.now() + 3_500;
+    const findIdle = () =>
+      daemon.server.eventBus.events.find(
+        (ev) =>
+          ev.type === "brain" &&
+          ev.conversation_id === convId &&
+          (ev.data as Record<string, unknown>)?.brain_active === false,
+      );
+    while (!findIdle() && Date.now() < idleDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(findIdle(), "brain_state.json transition to idle must publish a brain event");
   } finally {
     await daemon.close();
     fs.rmSync(dir, { recursive: true, force: true });

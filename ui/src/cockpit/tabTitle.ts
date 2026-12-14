@@ -6,7 +6,7 @@
  * brand leads every title; the session title is secondary context.
  */
 
-export const DEFAULT_TAB_TITLE = "GeminIron";
+export const DEFAULT_TAB_TITLE = "Brawn";
 
 function base(title: string | null | undefined): string {
   const trimmed = typeof title === "string" ? title.trim() : "";

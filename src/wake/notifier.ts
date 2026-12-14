@@ -1,4 +1,4 @@
-// Zero-token completion notifier for GeminIron executor jobs.
+// Zero-token completion notifier for Brawn executor jobs.
 //
 // The orchestrating conversation should not poll: it dispatches, says what it
 // is waiting on, and ends its turn. This daemon watches `jobs/*/meta.json`
@@ -44,6 +44,7 @@ import { normalizeLoopbackUrl } from "./platform_discovery";
 import { ORPHAN_LOG_SETTLE_SEC } from "../jobs/jobs";
 import { inferOutcomeFromLog, logQuietSec, readLogTail } from "../telemetry/outcome";
 import {
+  addPendingCompletion,
   confirmPendingCompletions,
   conversationTopicSwitched,
   latestConversationFinishedMs,
@@ -64,6 +65,7 @@ import {
   claimWakeInflight,
 } from "../shared/panel_session";
 import { readUnifiedSettings, type InterjectedWakeMode } from "../shared/settings";
+import { readSessionOrchestrationState } from "../shared/session_orchestration";
 import {
   ABNORMAL_FAILURE_STATUSES,
   ACTIVE_TASK_STATUSES,
@@ -156,13 +158,13 @@ function expandUser(value: string): string {
 }
 
 export function resolveStateDir(env: Record<string, string | undefined> = process.env): string {
-  for (const key of ["PLUGIN_DATA", "GEMINIRON_STATE_DIR"]) {
+  for (const key of ["PLUGIN_DATA", "BRAWN_STATE_DIR"]) {
     const value = env[key];
     if (value && !value.includes("${")) {
       return path.resolve(expandUser(value));
     }
   }
-  return path.join(os.homedir(), ".gemini", "antigravity", "plugin_data", "geminiron");
+  return path.join(os.homedir(), ".gemini", "antigravity", "plugin_data", "brawn");
 }
 
 function clip(text: string, max: number): string {
@@ -205,6 +207,7 @@ export interface JobSnapshot {
   wake_deferred_reason?: string | null;
   loop_health?: string | null;
   timeout_reason?: string | null;
+  review_status?: string | null;
   origin_ls?: OriginLs | null;
   wake_delivery?: WakeDeliveryAudit | null;
 }
@@ -223,6 +226,19 @@ export function readJobSnapshot(jobDir: string): JobSnapshot | null {
   }
   const jobId = typeof meta.job_id === "string" && meta.job_id ? meta.job_id : path.basename(jobDir);
   const worktree = isDict(meta.worktree) ? meta.worktree : {};
+  const verification = isDict(meta.verification) ? meta.verification : null;
+  const review = isDict(verification?.review)
+    ? verification.review
+    : isDict(meta.review)
+      ? meta.review
+      : null;
+  const reviewStatusRaw =
+    typeof review?.status === "string"
+      ? review.status
+      : typeof meta.review_status === "string"
+        ? meta.review_status
+        : "";
+  const reviewStatus = reviewStatusRaw.trim().toLowerCase().replace(/-/g, "_") || null;
   const notified = typeof meta.notified_at === "number" ? meta.notified_at : null;
   return {
     job_id: jobId,
@@ -275,6 +291,7 @@ export function readJobSnapshot(jobDir: string): JobSnapshot | null {
       typeof meta.timeout_reason === "string"
         ? meta.timeout_reason.toLowerCase()
         : null,
+    review_status: reviewStatus,
     origin_ls: isDict(meta.origin_ls)
       ? {
           pid: Number.isInteger(meta.origin_ls.pid) ? Number(meta.origin_ls.pid) : null,
@@ -420,6 +437,14 @@ function statusWord(status: string): string {
   }
 }
 
+function needsFailureClosure(job: JobSnapshot): boolean {
+  if (isAbnormalTerminalJob(job)) return true;
+  const status = String(job.status ?? "").trim().toLowerCase();
+  if (status === "changes_requested") return true;
+  const review = String(job.review_status ?? "").trim().toLowerCase().replace(/-/g, "_");
+  return review === "changes_requested" || review === "rejected";
+}
+
 /**
  * Build the wake-up message.
  *
@@ -443,9 +468,9 @@ export function buildNotification(
     const job = jobs[0];
     const title = job.task_title ? `「${job.task_title}」` : job.job_id;
     const exit = job.exit_code === null ? "" : `，exit ${job.exit_code}`;
-    lines.push(`[GeminIron] ${title} ${statusWord(job.status)}（${job.job_id}${exit}）${token ? ` [wake:${token}]` : ""}`);
+    lines.push(`[Brawn] ${title} ${statusWord(job.status)}（${job.job_id}${exit}）${token ? ` [wake:${token}]` : ""}`);
   } else {
-    lines.push(`[GeminIron] ${jobs.length} 个子任务已结束${token ? ` [wake:${token}]` : ""}：`);
+    lines.push(`[Brawn] ${jobs.length} 个子任务已结束${token ? ` [wake:${token}]` : ""}：`);
     for (const job of jobs) {
       const title = job.task_title ? `「${job.task_title}」` : job.job_id;
       const exit = job.exit_code === null ? "" : ` exit ${job.exit_code}`;
@@ -466,6 +491,11 @@ export function buildNotification(
   if (options.continuity === true) {
     lines.push(
       "说明：你在任务运行期间聊过别的话题；请先简洁汇报上面的结果，再自然接续当前对话，不要忽略用户刚说的事。",
+    );
+  }
+  if (jobs.some(needsFailureClosure)) {
+    lines.push(
+      "失败闭环：请对异常或需修改任务明确闭环（resume_task / 修复重试，或调用 cancel_task 归档放弃的任务），避免未处理告警残留。",
     );
   }
   lines.push(
@@ -681,6 +711,47 @@ export function markNotified(jobDir: string, nowSec: number): boolean {
   } catch {
     try {
       fs.unlinkSync(tmp);
+    } catch {
+      // best-effort cleanup
+    }
+    return false;
+  }
+}
+
+/**
+ * Record why a job's wake was deferred without changing its terminal outcome.
+ *
+ * Used by the soft-drain path when session orchestration is paused: the
+ * completion is parked in the pending inbox and the job carries the reason so
+ * the cockpit can explain why nothing was injected.
+ */
+export function markWakeDeferred(
+  jobDir: string,
+  nowSec: number,
+  reason: string,
+): boolean {
+  const metaPath = path.join(jobDir, "meta.json");
+  let meta: Dict;
+  try {
+    const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    if (!isDict(raw)) return false;
+    meta = raw;
+  } catch {
+    return false;
+  }
+  const next = {
+    ...meta,
+    wake_deferred_at: nowSec,
+    wake_deferred_reason: reason,
+  };
+  const tmp = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
+    fs.renameSync(tmp, metaPath);
+    return true;
+  } catch {
+    try {
+      fs.rmSync(tmp, { force: true });
     } catch {
       // best-effort cleanup
     }
@@ -910,7 +981,7 @@ function alreadyAcknowledged(transcriptPath: string | null, jobId: string): bool
       return buffer
         .toString("utf8")
         .split("\n")
-        .some((line) => line.includes("[GeminIron]") && line.includes(jobId));
+        .some((line) => line.includes("[Brawn]") && line.includes(jobId));
     } finally {
       fs.closeSync(fd);
     }
@@ -1391,7 +1462,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
   const coalesceSec = options.wakeCoalesceSec ?? DEFAULT_WAKE_COALESCE_SEC;
   const nowSec = options.now ? options.now() : Date.now() / 1000;
   const envDebounceMs = Number(
-    (options.env ?? process.env).GEMINIRON_WAKE_IDLE_DEBOUNCE_MS,
+    (options.env ?? process.env).BRAWN_WAKE_IDLE_DEBOUNCE_MS,
   );
   const explicitDebounceMs =
     typeof options.idleDebounceMs === "number" &&
@@ -1407,7 +1478,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
           ? envDebounceMs / 1000
           : DEFAULT_WAKE_IDLE_DEBOUNCE_SEC);
   const envBatchSettleSec = Number(
-    (options.env ?? process.env).GEMINIRON_BATCH_SETTLE_MAX_SEC,
+    (options.env ?? process.env).BRAWN_BATCH_SETTLE_MAX_SEC,
   );
   const batchSettleMaxSec =
     options.batchSettleMaxSec ??
@@ -1490,6 +1561,52 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     if (alreadyAcknowledged(transcript, job.job_id)) {
       markNotified(jobDir, nowSec);
       result.skipped.push({ job_id: job.job_id, reason: "already seen in transcript" });
+      continue;
+    }
+    // Soft drain: while orchestration is explicitly paused for this session,
+    // never inject a wake-up. Park the completion in the pending inbox so the
+    // cockpit can surface it and a later re-enable resumes auto-return.
+    // `.explicit === false` (not `!active`) keeps sessions that merely inherit
+    // the global mode on their existing delivery path.
+    if (
+      readSessionOrchestrationState(
+        job.origin_conversation_id,
+        stateDir,
+        options.env,
+      ).explicit === false
+    ) {
+      const summary = readSummary(jobDir);
+      const message = buildNotification(
+        [{ ...job, summary }],
+        { maxChars: options.maxMessageChars },
+      );
+      addPendingCompletion(stateDir, {
+        id: job.job_id,
+        job_id: job.job_id,
+        conversation_id: job.origin_conversation_id,
+        batch_id: job.batch_id,
+        task_title: job.task_title,
+        status: job.status,
+        summary,
+        message,
+        created_at:
+          Number.isFinite(job.created_at) && (job.created_at ?? 0) > 0
+            ? (job.created_at as number)
+            : nowSec,
+        wake_deferred_at: nowSec,
+        wake_deferred_reason: "orchestration_paused",
+        confirmed_at: null,
+        confirmed_by: null,
+        hold_manual: true,
+        hold_reason: "orchestration_paused",
+        auto_return_at: null,
+      });
+      markWakeDeferred(jobDir, nowSec, "orchestration_paused");
+      markNotified(jobDir, nowSec);
+      result.skipped.push({
+        job_id: job.job_id,
+        reason: "orchestration paused; queued pending",
+      });
       continue;
     }
     const batchKey =
@@ -1825,7 +1942,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
         job_id: claimed.map((item) => item.job.job_id).join(","),
         reason: `delivery failed: ${detail}`,
       });
-      options.log?.(`[geminiron] wake-up failed for ${conversationId}: ${detail}`);
+      options.log?.(`[brawn] wake-up failed for ${conversationId}: ${detail}`);
       return { sent, skipped };
     }
 
@@ -1856,7 +1973,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
         reason: `delivery unverified: ${verification.reason}`,
       });
       options.log?.(
-        `[geminiron] wake-up unverified for ${conversationId}: ${verification.reason}`,
+        `[brawn] wake-up unverified for ${conversationId}: ${verification.reason}`,
       );
       return { sent, skipped };
     }
@@ -1914,7 +2031,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
             ? outcome.reason.message
             : String(outcome.reason),
         );
-        options.log?.(`[geminiron] notifier group failed for ${conversationId}: ${detail}`);
+        options.log?.(`[brawn] notifier group failed for ${conversationId}: ${detail}`);
         result.skipped.push({
           job_id: chunk[offset]?.[1].map((item) => item.job.job_id).join(",") ?? "",
           reason: `notifier group error: ${detail}`,
@@ -1937,7 +2054,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     });
   } catch (error) {
     options.log?.(
-      `[geminiron] auto-return pass failed: ${
+      `[brawn] auto-return pass failed: ${
         error instanceof Error ? error.message : String(error)
       }`,
     );
@@ -2147,6 +2264,37 @@ export async function runAutoReturnTick(
       );
       return updated ?? { ...item, ...patch };
     };
+
+    // Soft drain: an explicitly paused session must not auto-return anything.
+    // Clear any live countdown and keep the item as a manual card so re-enable
+    // can hand it back to the normal auto-return flow.
+    if (
+      readSessionOrchestrationState(conversationId, stateDir, options.env)
+        .explicit === false
+    ) {
+      for (const item of items) {
+        if (
+          item.hold_manual === true &&
+          item.auto_return_at == null &&
+          item.auto_return_retry_after == null
+        ) {
+          continue;
+        }
+        const updated = patchItem(item, {
+          hold_manual: true,
+          hold_reason: item.hold_reason ?? "orchestration_paused",
+          auto_return_at: null,
+          auto_return_retry_after: null,
+        });
+        items = items.map((entry) => (entry.id === updated.id ? updated : entry));
+      }
+      result.skipped.push({
+        conversation_id: conversationId,
+        ids: items.map((item) => item.id),
+        reason: "orchestration paused",
+      });
+      return;
+    }
 
     if (mode === "manual") {
       const converted: string[] = [];
@@ -2732,7 +2880,7 @@ export function startNotifier(options: NotifierOptions & { intervalMs?: number }
     try {
       await runNotifierTick(options);
     } catch (error) {
-      options.log?.(`[geminiron] notifier error: ${error instanceof Error ? error.message : String(error)}`);
+      options.log?.(`[brawn] notifier error: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       running = false;
     }

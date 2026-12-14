@@ -1,15 +1,27 @@
-// Executable entry for `dist/daemon.mjs`: the single-instance GeminIron Daemon.
+// Executable entry for `dist/daemon.mjs`: the single-instance Brawn Daemon.
 
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createHostAdapter } from "../adapters";
 import type { HostAdapter } from "../adapters/types";
+import {
+  brainStatePath,
+  readAllBrainHookStates,
+} from "../cockpit/brain_state";
 import { buildCockpitState } from "../cockpit/cockpit_bridge";
 import { ContextMonitor } from "../cockpit/context_monitor";
 import { ensureStateDir, JobManager } from "../jobs/jobs";
 import { resolveStateDir, SERVER_VERSION } from "../shared/constants";
+import { migrateLegacyGeminironPreferencesIfNeeded } from "../shared/onboarding";
 import { normalizeBooleanSetting } from "../shared/settings";
+import {
+  CRITICAL_CHECK_INTERVAL_SEC,
+  checkForUpdate,
+  isTestEnvironment,
+} from "../shared/updater";
+import type { DaemonUpdaterHooks } from "./routes";
 import {
   DAEMON_DATA_DIR_ENV,
   DAEMON_MODE_ENV,
@@ -50,6 +62,8 @@ export interface StartDaemonOptions {
   openBrowser?: (url: string) => void;
   /** Test/embedding seam for the terminal-job wake watcher. */
   notifier?: NotifierOptions & { intervalMs?: number };
+  /** Test/embedding seam for background update checks and upgrade actions. */
+  updater?: DaemonUpdaterHooks & { initialDelayMs?: number; intervalMs?: number };
 }
 
 export interface RunningDaemon {
@@ -78,7 +92,7 @@ function resolvePort(env: Record<string, string | undefined>, mode: DaemonMode):
   const raw =
     mode === "sidecar"
       ? String(env.ANTIGRAVITY_SIDECAR_WEB_PORT ?? "").trim()
-      : String(env.GEMINIRON_DAEMON_PORT ?? "").trim();
+      : String(env.BRAWN_DAEMON_PORT ?? "").trim();
   if (!raw) return 0;
   const parsed = Number(raw);
   if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
@@ -93,6 +107,9 @@ function startEventBridge(
   server: DaemonServer,
 ): () => void {
   const statuses = new Map<string, string>();
+  const brainPath = brainStatePath(manager.stateDir);
+  let lastBrainStatKey = "";
+  const brainEntries = new Map<string, { status: string; updated_at: number }>();
   let seeded = false;
   let syncInFlight = false;
   let disabledClearDone = false;
@@ -103,7 +120,51 @@ function startEventBridge(
       return true;
     }
   };
+  const scanBrainState = (): void => {
+    let stat: fs.BigIntStats;
+    try {
+      stat = fs.statSync(brainPath, { bigint: true });
+    } catch {
+      lastBrainStatKey = "";
+      return;
+    }
+    const statKey = `${stat.mtimeNs}:${stat.size}`;
+    if (statKey === lastBrainStatKey) return;
+    lastBrainStatKey = statKey;
+    const current = readAllBrainHookStates(manager.stateDir);
+    for (const [conversationId, entry] of current) {
+      const previous = brainEntries.get(conversationId);
+      const changed =
+        previous === undefined ||
+        previous.status !== entry.status ||
+        previous.updated_at !== entry.updated_at;
+      brainEntries.set(conversationId, {
+        status: entry.status,
+        updated_at: entry.updated_at,
+      });
+      if (seeded && changed) {
+        const active = entry.status === "running";
+        const updatedAtIso =
+          Number.isFinite(entry.updated_at) && entry.updated_at > 0
+            ? new Date(entry.updated_at * 1000).toISOString()
+            : new Date().toISOString();
+        server.eventBus.publish({
+          type: "brain",
+          conversation_id: conversationId,
+          data: {
+            conversation_id: conversationId,
+            brain_active: active,
+            status: entry.status,
+            source: "hook",
+            reason: active ? "brain_active" : "brain_idle",
+            updated_at: updatedAtIso,
+          },
+        });
+      }
+    }
+  };
   const scan = (): void => {
+    scanBrainState();
     let metas;
     try {
       metas = manager.loadAllMetas();
@@ -207,8 +268,16 @@ export async function startDaemon(
   const configuredToken = String(env[DAEMON_TOKEN_ENV] ?? "").trim();
   const token = options.token ?? (configuredToken || createDaemonToken());
   const adapter = options.adapter ?? createHostAdapter({ env });
+  const ensuredStateDir = ensureStateDir(dataDir);
+  try {
+    migrateLegacyGeminironPreferencesIfNeeded(ensuredStateDir, {
+      homeDir: env.HOME || env.USERPROFILE || undefined,
+    });
+  } catch {
+    // Best-effort one-time preference migration must never block startup.
+  }
   const manager =
-    options.manager ?? new JobManager(ensureStateDir(dataDir), { env });
+    options.manager ?? new JobManager(ensuredStateDir, { env });
   const monitor =
     options.monitor ?? new ContextMonitor({ stateDir: manager.stateDir, jobManager: manager });
   manager.setCockpitStateBuilder((cockpitOptions) =>
@@ -228,10 +297,12 @@ export async function startDaemon(
     handoff: deferred ? existingMeta : null,
     startedAt: options.startedAt,
     openBrowser: options.openBrowser,
+    updater: options.updater,
   });
 
   manager.startRetentionSweeper();
   let stopBridge: (() => void) | null = null;
+  let stopUpdater: (() => void) | null = null;
   let notifier: NotifierHandle | null = null;
   let closed = false;
   let meta: DaemonMetadata | null = null;
@@ -239,6 +310,8 @@ export async function startDaemon(
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    stopUpdater?.();
+    stopUpdater = null;
     notifier?.stop();
     notifier = null;
     stopBridge?.();
@@ -249,13 +322,19 @@ export async function startDaemon(
       const states = conversationTitleStates(manager.loadAllMetas(), {
         stateDir: manager.stateDir,
       });
-      if (manager.getSettings().sidebar_title_status !== false) {
+      const currentSettings = manager.getSettings();
+      if (currentSettings.sidebar_title_status !== false) {
+        const style =
+          currentSettings.sidebar_title_style === "symbols"
+            ? "symbols"
+            : "emoji";
         for (const [conversationId, bucket] of states) {
           await adapter.updateSidebarTitle(conversationId, {
             runningCount: bucket.running,
             failedCount: bucket.failed,
             pendingCount: bucket.pending,
             needsAttention: bucket.failed > 0,
+            style,
           });
         }
         await adapter.flushSidebarTitles?.();
@@ -276,7 +355,7 @@ export async function startDaemon(
     const bound = await server.start(port);
     stopBridge = startEventBridge(manager, adapter, server);
     const notifierDisabled =
-      normalizeBooleanSetting(env.GEMINIRON_NOTIFIER_DISABLE) === true;
+      normalizeBooleanSetting(env.BRAWN_NOTIFIER_DISABLE) === true;
     if (!deferred && !notifierDisabled) {
       notifier = startNotifier({
         stateDir: dataDir,
@@ -288,6 +367,51 @@ export async function startDaemon(
         log: (line) => process.stderr.write(`${line}\n`),
         ...options.notifier,
       });
+    }
+    const shouldRunBackgroundUpdater =
+      !deferred && (!isTestEnvironment(env) || Boolean(options.updater?.fetchImpl));
+    if (shouldRunBackgroundUpdater) {
+      let updateInFlight = false;
+      const runUpdateCheck = (): void => {
+        if (closed || updateInFlight) return;
+        updateInFlight = true;
+        void checkForUpdate({
+          stateDir: manager.stateDir,
+          pluginRoot: options.updater?.pluginRoot ?? manager.pluginRoot,
+          currentVersion: options.updater?.currentVersion ?? SERVER_VERSION,
+          platform: options.updater?.platform,
+          homeDir: options.updater?.homeDir ?? env.HOME ?? env.USERPROFILE ?? undefined,
+          configPath: options.updater?.configPath,
+          now: options.updater?.now,
+          fetchImpl: options.updater?.fetchImpl,
+          releaseApiUrl: options.updater?.releaseApiUrl,
+          env,
+          force: false,
+        })
+          .then((update) => {
+            if (!closed && update.available) {
+              server.eventBus.publish({ type: "settings", data: { update } });
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            updateInFlight = false;
+          });
+      };
+      const initialTimer = setTimeout(
+        runUpdateCheck,
+        Math.max(0, options.updater?.initialDelayMs ?? 5_000),
+      );
+      initialTimer.unref?.();
+      const periodicTimer = setInterval(
+        runUpdateCheck,
+        Math.max(1_000, options.updater?.intervalMs ?? CRITICAL_CHECK_INTERVAL_SEC * 1_000),
+      );
+      periodicTimer.unref?.();
+      stopUpdater = () => {
+        clearTimeout(initialTimer);
+        clearInterval(periodicTimer);
+      };
     }
     if (!deferred) {
       meta = {
@@ -330,7 +454,7 @@ export async function main(): Promise<void> {
   const result = await startDaemon();
   if (result.status === "already-running") {
     process.stderr.write(
-      `[geminiron] daemon already running on port ${result.meta.port}\n`,
+      `[brawn] daemon already running on port ${result.meta.port}\n`,
     );
     return;
   }
@@ -349,7 +473,7 @@ export async function main(): Promise<void> {
   });
   const bound = daemon.server.address();
   process.stderr.write(
-    `[geminiron] daemon ${daemon.mode} listening on ${bound?.url ?? "127.0.0.1"} ` +
+    `[brawn] daemon ${daemon.mode} listening on ${bound?.url ?? "127.0.0.1"} ` +
       `(version ${daemonVersion()}, adapter ${daemon.adapter.name})\n`,
   );
 }
@@ -357,7 +481,7 @@ export async function main(): Promise<void> {
 if (isEntrypoint()) {
   main().catch((error: unknown) => {
     process.stderr.write(
-      `[geminiron] daemon failed to start: ${
+      `[brawn] daemon failed to start: ${
         error instanceof Error ? error.stack ?? error.message : String(error)
       }\n`,
     );

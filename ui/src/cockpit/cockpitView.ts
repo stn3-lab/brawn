@@ -54,6 +54,8 @@ export interface CockpitControllerOptions {
   onSettingsChanged?: (patch: Record<string, unknown>) => void;
   /** Let the shell keep the cockpit slot mounted while Settings overlays it. */
   onSettingsVisibilityChange?: (open: boolean) => void;
+  /** Open Settings from inner widgets (such as the Star Map onboarding card). */
+  onOpenSettings?: () => void;
   /** Focus a recent session (or null to return to the unbound picker). */
   onSelectConversation?: (
     conversationId: string | null,
@@ -152,6 +154,7 @@ export class SessionSwitcher {
   private unbound = false;
   private sessions: readonly CockpitRecentSession[] = [];
   private currentProjectRoot: string | null = null;
+  private onlyCurrentProject = false;
   private open = false;
   private popoverSignature = "";
   private readonly onSelect: (
@@ -197,6 +200,14 @@ export class SessionSwitcher {
     root.addEventListener("click", (event) => {
       const target = event.target;
       if (!(target instanceof HTMLElement)) return;
+      if (target.closest("[data-session-project-filter]")) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.onlyCurrentProject = !this.onlyCurrentProject;
+        this.popoverSignature = "";
+        this.renderPopover();
+        return;
+      }
       if (target.closest("[data-session-auto]")) {
         event.preventDefault();
         this.setOpen(false);
@@ -246,13 +257,42 @@ export class SessionSwitcher {
 
   private renderPopover(): void {
     const auto = this.activeConversationId === "" && !this.unbound;
-    const rows = this.sessions
+    const currentRoot = normalizedProjectRoot(this.currentProjectRoot);
+    const distinctProjects = new Set(
+      this.sessions
+        .map((session) => normalizedProjectRoot(session.projectRoot))
+        .filter(Boolean),
+    );
+    const hasMultipleProjects = distinctProjects.size > 1 && Boolean(currentRoot);
+    if (!hasMultipleProjects && this.onlyCurrentProject) {
+      this.onlyCurrentProject = false;
+    }
+    const visibleSessions =
+      hasMultipleProjects && this.onlyCurrentProject
+        ? this.sessions.filter((session) => {
+            const active =
+              session.active || this.activeConversationId === session.conversationId;
+            return (
+              active || normalizedProjectRoot(session.projectRoot) === currentRoot
+            );
+          })
+        : this.sessions;
+    const rows = visibleSessions
       .map((session) => {
         const active = session.active || this.activeConversationId === session.conversationId;
         const tag = recentProjectTag(session, this.currentProjectRoot);
+        const alertCount = session.attentionCount ?? 0;
+        const runningCount = session.runningCount ?? 0;
+        const statusDot =
+          alertCount > 0
+            ? `<span class="gi-session-dot is-alert" data-session-status="alert" title="${escapeHtml(t("session.status.alert"))}" aria-label="${escapeHtml(t("session.status.alert"))}"></span>`
+            : runningCount > 0
+              ? `<span class="gi-session-dot is-running" data-session-status="running" title="${escapeHtml(t("session.status.running"))}" aria-label="${escapeHtml(t("session.status.running"))}"></span>`
+              : "";
         return `<button class="gi-session-option${active ? " is-active" : ""}" type="button"
           role="menuitemradio" aria-checked="${active}" data-session-id="${escapeHtml(session.conversationId)}"
           data-session-project="${escapeHtml(session.projectRoot)}">
+          ${statusDot}
           <span class="gi-session-option-title" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</span>
           ${tag ? `<span class="gi-session-project" title="${escapeHtml(session.projectRoot)}">${escapeHtml(tag)}</span>` : ""}
           ${session.jobCount > 0 ? `<span class="gi-session-badge mono" title="${escapeHtml(t("session.jobCount", { n: session.jobCount }))}">${session.jobCount}</span>` : ""}
@@ -260,6 +300,9 @@ export class SessionSwitcher {
         </button>`;
       })
       .join("");
+    const filterButton = hasMultipleProjects
+      ? `<button class="gi-session-filter${this.onlyCurrentProject ? " is-active" : ""}" type="button" data-session-project-filter aria-pressed="${this.onlyCurrentProject}">${escapeHtml(this.onlyCurrentProject ? t("session.filterCurrentProject") : t("session.filterAllProjects"))}</button>`
+      : "";
     const html = `
       <button class="gi-session-option${auto ? " is-active" : ""}" type="button"
         role="menuitemradio" aria-checked="${auto}" data-session-auto>
@@ -267,7 +310,7 @@ export class SessionSwitcher {
         <span class="gi-session-check" aria-hidden="true">${auto ? "✓" : ""}</span>
       </button>
       <div class="gi-session-divider" role="separator"></div>
-      <div class="gi-session-heading">${escapeHtml(t("session.recent"))}</div>
+      <div class="gi-session-heading-row"><span class="gi-session-heading">${escapeHtml(t("session.recent"))}</span>${filterButton}</div>
       ${rows || `<div class="gi-session-empty">${escapeHtml(t("session.none"))}</div>`}`;
     // Re-rendering an open popover on every 2.5s poll would steal focus.
     if (html === this.popoverSignature) return;
@@ -353,7 +396,7 @@ function emptyState(): CockpitState {
     granularity: "balanced",
     projectName: "",
     progress: "",
-    capabilities: { dsh: true, claude: true, codex: true, agentapi: true },
+    capabilities: { dsh: true, claude: true, codex: true, agy: false, agentapi: true },
     nodes: [],
     edges: [],
     hotspot: null,
@@ -399,6 +442,7 @@ function emptyState(): CockpitState {
     settings: {
       delegationGranularity: "balanced",
       defaultExecutor: "dsh",
+      disabledExecutors: [],
       strictDelegate: true,
       pollGuardEnabled: true,
       contextWarnPct: 60,
@@ -409,9 +453,11 @@ function emptyState(): CockpitState {
       theme: "auto",
       developerToolsEnabled: false,
       sidebarTitleStatus: true,
+      sidebarTitleStyle: "emoji",
       dshReasoningEffort: "inherit",
       dshExplorerReasoningEffort: "inherit",
       autoOpenPanel: true,
+      updateCheckEnabled: true,
       envOverrides: {},
     },
     executors: [],
@@ -419,6 +465,12 @@ function emptyState(): CockpitState {
     projectRoot: "",
     buildInfo: null,
     doctor: null,
+    onboarding: {
+      needed: false,
+      completedAt: null,
+      legacyGeminironDetected: false,
+    },
+    update: null,
   };
 }
 
@@ -487,7 +539,6 @@ export class CockpitController {
   private graphToggle!: HTMLButtonElement;
   private graphMeta!: HTMLElement;
   private graphTitle!: HTMLElement;
-  private graphChevron!: HTMLElement;
   private settingsHost!: HTMLElement;
   private toast!: HTMLElement;
   private star: MiniTopology | null = null;
@@ -534,7 +585,7 @@ export class CockpitController {
             <button class="gi-inline-graph-head" type="button" data-graph-accordion-toggle aria-expanded="true">
               <span class="gi-inline-graph-title" data-graph-accordion-title>⎇ ${t("graph.title")}</span>
               <span class="gi-inline-graph-meta mono" data-graph-accordion-meta></span>
-              <span class="gi-inline-graph-chevron" data-graph-accordion-chevron aria-hidden="true">▴</span>
+              <span class="gi-inline-graph-chevron" data-graph-accordion-chevron aria-hidden="true">▾</span>
             </button>
             <div class="gi-page-graph" data-page-graph hidden></div>
           </section>
@@ -551,7 +602,6 @@ export class CockpitController {
     this.graphToggle = q<HTMLButtonElement>("[data-graph-accordion-toggle]");
     this.graphMeta = q<HTMLElement>("[data-graph-accordion-meta]");
     this.graphTitle = q<HTMLElement>("[data-graph-accordion-title]");
-    this.graphChevron = q<HTMLElement>("[data-graph-accordion-chevron]");
     this.settingsHost = q<HTMLElement>("[data-settings-host]");
     this.toast = q<HTMLElement>("[data-toast]");
 
@@ -565,6 +615,10 @@ export class CockpitController {
       onReportPending: (ids) => this.applyPendingAction("report", ids),
       onDismissPending: (ids) => this.applyPendingAction("dismiss", ids),
       onHoldPending: (ids) => this.applyPendingAction("hold", ids),
+      onOpenSettings: () =>
+        this.options.onOpenSettings
+          ? this.options.onOpenSettings()
+          : this.toggleSettings(true),
     });
     this.graph = new GitGraphView(this.graphHost, {
       adapter: this.adapter,
@@ -586,6 +640,12 @@ export class CockpitController {
         : undefined,
       cleanupStorage: this.adapter.cleanupStorage
         ? () => this.adapter.cleanupStorage!()
+        : undefined,
+      checkUpdate: this.adapter.checkUpdate
+        ? (force) => this.adapter.checkUpdate!(force)
+        : undefined,
+      selfUpgrade: this.adapter.selfUpgrade
+        ? () => this.adapter.selfUpgrade!()
         : undefined,
       notify: (message) => this.showToast(message),
       onBack: () => this.closeSettings(),
@@ -625,11 +685,36 @@ export class CockpitController {
         settings: { ...this.state.settings, sidebarTitleStatus: enabled },
       };
     }
+    if ("sidebar_title_style" in patch) {
+      const style =
+        patch.sidebar_title_style === "symbols" ? "symbols" : "emoji";
+      this.state = {
+        ...this.state,
+        settings: { ...this.state.settings, sidebarTitleStyle: style },
+      };
+    }
     if ("auto_open_panel" in patch) {
       const enabled = patch.auto_open_panel === true;
       this.state = {
         ...this.state,
         settings: { ...this.state.settings, autoOpenPanel: enabled },
+      };
+    }
+    if ("update_check_enabled" in patch) {
+      const enabled = patch.update_check_enabled === true;
+      this.state = {
+        ...this.state,
+        settings: { ...this.state.settings, updateCheckEnabled: enabled },
+      };
+    }
+    if ("disabled_executors" in patch && Array.isArray(patch.disabled_executors)) {
+      const disabled = patch.disabled_executors.filter(
+        (name): name is "dsh" | "claude" | "codex" | "agy" =>
+          name === "dsh" || name === "claude" || name === "codex" || name === "agy",
+      );
+      this.state = {
+        ...this.state,
+        settings: { ...this.state.settings, disabledExecutors: disabled },
       };
     }
     this.options.onSettingsChanged?.(patch);
@@ -762,7 +847,6 @@ export class CockpitController {
     this.graphHost.hidden = !this.graphOpen;
     this.graphSection.classList.toggle("is-open", this.graphOpen);
     this.graphToggle.setAttribute("aria-expanded", String(this.graphOpen));
-    this.graphChevron.textContent = this.graphOpen ? "▴" : "▾";
     this.root.dataset.view = this.graphOpen ? "graph" : "star";
   }
 
@@ -863,6 +947,10 @@ export class CockpitController {
 
   showToast(message: string): void {
     if (!message) return;
+    if (this.options.notify) {
+      this.options.notify(message);
+      return;
+    }
     this.toast.textContent = message;
     this.toast.hidden = false;
     if (this.toastTimer !== undefined) window.clearTimeout(this.toastTimer);

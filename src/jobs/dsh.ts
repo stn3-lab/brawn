@@ -71,7 +71,7 @@ export function dshBundleCandidates(homeDir = os.homedir()): string[] {
  * Resolve the `dsh` binary.
  *
  * Order is part of the public contract:
- * GEMINIRON_DSH_BIN, DSH_BIN, PATH, then the macOS app bundle.
+ * BRAWN_DSH_BIN, DSH_BIN, PATH, then the macOS app bundle.
  */
 export function resolveDshBin(options: DshResolveOptions = {}): string | null {
   const env = options.env ?? (process.env as Record<string, string | undefined>);
@@ -79,7 +79,7 @@ export function resolveDshBin(options: DshResolveOptions = {}): string | null {
   const homeDir =
     options.homeDir || executableEnvValue(env, "HOME", "USERPROFILE") || os.homedir();
 
-  for (const key of ["GEMINIRON_DSH_BIN", "DSH_BIN"]) {
+  for (const key of ["BRAWN_DSH_BIN", "DSH_BIN"]) {
     const override = trimmedEnv(env, key);
     if (override) {
       return isExecutableFile(override, platform) ? override : null;
@@ -107,7 +107,7 @@ export function resolveDshProfile(
   options: { env?: Record<string, string | undefined> } = {},
 ): string {
   const env = options.env ?? (process.env as Record<string, string | undefined>);
-  return trimmedEnv(env, "GEMINIRON_DSH_PROFILE") ?? "headless";
+  return trimmedEnv(env, "BRAWN_DSH_PROFILE") ?? "headless";
 }
 
 /** Optional user patch layered after the profile's own config. */
@@ -115,7 +115,7 @@ export function resolveDshPatch(
   options: { env?: Record<string, string | undefined> } = {},
 ): string | null {
   const env = options.env ?? (process.env as Record<string, string | undefined>);
-  return trimmedEnv(env, "GEMINIRON_DSH_PATCH");
+  return trimmedEnv(env, "BRAWN_DSH_PATCH");
 }
 
 export interface DshModelOverride {

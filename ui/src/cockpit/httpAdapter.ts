@@ -13,14 +13,20 @@ import type {
   CockpitExecutorStatus,
   CockpitGranularity,
   CockpitJobDetails,
+  CockpitMarketplaceMigrationResult,
+  CockpitNativeOpenMode,
+  CockpitNativeOpenResult,
+  CockpitSelfUpgradeResult,
   CockpitSettingsSaveResult,
   CockpitState,
   CockpitStorageCleanupResult,
+  CockpitUpdate,
 } from "./cockpitContract";
 import {
   normalizeCockpitState,
   normalizeExecutorStatuses,
   normalizeSettingsPatch,
+  normalizeUpdate,
 } from "./cockpitContract";
 import type { HttpDaemonClient } from "./httpClient";
 import { copyText } from "./httpClient";
@@ -323,16 +329,184 @@ export class HttpCockpitAdapter implements CockpitAdapter {
     conversationId: string,
     enabled: boolean,
   ): Promise<void> {
-    const payload = await this.host.client.taskActionList("session-mode", {
-      conversation_id: conversationId,
-      enabled,
-    });
-    if (payload.ok === false) throw new Error(describeError(payload));
+    const client = this.host.client;
+    let payload: Json;
+    try {
+      payload =
+        typeof client.setSessionOrchestrationMode === "function"
+          ? await client.setSessionOrchestrationMode(conversationId, enabled)
+          : await client.taskActionList("session-mode", {
+              conversation_id: conversationId,
+              enabled,
+            });
+    } catch (error) {
+      const detail = describeError(error);
+      if (detail.includes("no_enabled_agents")) {
+        this.host.notify(t("session.mode.noEnabledAgentsToast"), "info");
+        const err = new Error("no_enabled_agents") as Error & {
+          code?: string;
+          notified?: boolean;
+        };
+        err.code = "no_enabled_agents";
+        err.notified = true;
+        throw err;
+      }
+      throw error;
+    }
+    if (payload.ok === false) {
+      if (payload.error === "no_enabled_agents") {
+        this.host.notify(t("session.mode.noEnabledAgentsToast"), "info");
+        const err = new Error("no_enabled_agents") as Error & {
+          code?: string;
+          notified?: boolean;
+        };
+        err.code = "no_enabled_agents";
+        err.notified = true;
+        throw err;
+      }
+      throw new Error(describeError(payload));
+    }
+    const activeJobs = Math.max(0, Number(payload.active_jobs_count) || 0);
+    const activeSameCwd = Math.max(
+      0,
+      Number(payload.active_same_cwd_count) || 0,
+    );
+    const message = enabled
+      ? t("session.mode.enabledToast")
+      : activeSameCwd > 0
+        ? t("session.mode.pausedWithActiveSameCwdToast", { n: activeJobs })
+        : activeJobs > 0
+          ? t("session.mode.pausedWithActiveToast", { n: activeJobs })
+          : t("session.mode.pausedToast");
+    this.host.notify(message, "success");
+    await this.host.refresh();
+  }
+
+  async dismissOnboarding(
+    kind: "onboarding" | "legacy_geminiron" = "onboarding",
+  ): Promise<void> {
+    const client = this.host.client;
+    const payload =
+      typeof client.dismissOnboarding === "function"
+        ? await client.dismissOnboarding(kind)
+        : await client.taskActionList("onboarding-dismiss", { kind });
+    if (payload.ok === false) {
+      throw new Error(describeError(payload));
+    }
+    const cached = this.host.cockpitState?.();
+    if (cached) {
+      const current = cached.onboarding ?? {
+        needed: false,
+        completedAt: null,
+        legacyGeminironDetected: false,
+      };
+      const nextOnboarding =
+        kind === "legacy_geminiron"
+          ? { ...current, legacyGeminironDetected: false }
+          : { ...current, needed: false, completedAt: Math.floor(Date.now() / 1000) };
+      this.host.applyCockpitState?.(
+        { ...cached, onboarding: nextOnboarding },
+        this.host.sessionRequestToken?.(),
+      );
+    }
+    await this.host.refresh();
+  }
+
+  async checkUpdate(force = true): Promise<CockpitUpdate | null> {
+    const client = this.host.client;
+    const payload =
+      typeof client.checkUpdate === "function"
+        ? await client.checkUpdate(force)
+        : await client.taskActionList("check-update", { force });
+    const update = normalizeUpdate(payload.update);
+    const cached = this.host.cockpitState?.();
+    if (cached && update) {
+      this.host.applyCockpitState?.(
+        { ...cached, update },
+        this.host.sessionRequestToken?.(),
+      );
+    }
+    void Promise.resolve(this.host.refresh()).catch(() => undefined);
+    return update;
+  }
+
+  async selfUpgrade(): Promise<CockpitSelfUpgradeResult> {
+    const client = this.host.client;
+    let payload: Json;
+    try {
+      payload =
+        typeof client.selfUpgrade === "function"
+          ? await client.selfUpgrade()
+          : await client.taskActionList("self-upgrade", {});
+    } catch (error) {
+      const detail = describeError(error);
+      this.host.notify(t("update.upgradeFailed", { error: detail }), "danger");
+      return { ok: false, error: detail };
+    }
+    if (payload.ok === false) {
+      const detail = describeError(payload);
+      this.host.notify(t("update.upgradeFailed", { error: detail }), "danger");
+      return { ok: false, error: detail };
+    }
+    const version = typeof payload.version === "string" ? payload.version : "";
+    const requiresReload = payload.requires_reload !== false;
     this.host.notify(
-      enabled ? t("session.mode.enabledToast") : t("session.mode.pausedToast"),
+      t("update.upgradeSuccessToast", { version: version || "" }),
       "success",
     );
+    void Promise.resolve(this.host.refresh()).catch(() => undefined);
+    return { ok: true, version, requiresReload };
+  }
+
+  async dismissUpdate(version: string): Promise<void> {
+    const client = this.host.client;
+    const payload =
+      typeof client.dismissUpdate === "function"
+        ? await client.dismissUpdate(version)
+        : await client.taskActionList("dismiss-update", { version });
+    if (payload.ok === false) {
+      throw new Error(describeError(payload));
+    }
+    const update = normalizeUpdate(payload.update);
+    const cached = this.host.cockpitState?.();
+    if (cached) {
+      const nextUpdate =
+        update ??
+        (cached.update ? { ...cached.update, dismissed: true } : null);
+      this.host.applyCockpitState?.(
+        { ...cached, update: nextUpdate },
+        this.host.sessionRequestToken?.(),
+      );
+    }
     await this.host.refresh();
+  }
+
+  async prepareMarketplaceMigration(
+    marketplaceId?: string | null,
+  ): Promise<CockpitMarketplaceMigrationResult> {
+    const client = this.host.client;
+    let payload: Json;
+    try {
+      payload =
+        typeof client.prepareMarketplaceMigration === "function"
+          ? await client.prepareMarketplaceMigration(marketplaceId)
+          : await client.taskActionList("prepare-marketplace-migration", {
+              ...(marketplaceId ? { marketplace_id: marketplaceId } : {}),
+            });
+    } catch (error) {
+      const detail = describeError(error);
+      this.host.notify(t("update.migrationFailed", { error: detail }), "danger");
+      return { ok: false, error: detail };
+    }
+    if (payload.ok === false) {
+      const detail = describeError(payload);
+      this.host.notify(t("update.migrationFailed", { error: detail }), "danger");
+      return { ok: false, error: detail };
+    }
+    const deepLink = typeof payload.deep_link === "string" ? payload.deep_link : "";
+    const cliCommand = typeof payload.cli_command === "string" ? payload.cli_command : "";
+    this.host.notify(t("update.migrationReadyToast"), "success");
+    return { ok: true, deepLink, cliCommand };
   }
 
   private foldedNodeId(jobId: string): string {
@@ -367,6 +541,67 @@ export class HttpCockpitAdapter implements CockpitAdapter {
       return;
     }
     this.host.notify(t("toast.openFileFailed"), "info");
+  }
+
+  async openTaskNative(
+    jobId: string,
+    mode: CockpitNativeOpenMode = "open",
+  ): Promise<CockpitNativeOpenResult> {
+    const payload = asRecord(await this.host.client.openTaskNative(jobId, mode));
+    const resolvedMode: CockpitNativeOpenMode =
+      payload.mode === "command" || mode === "command" ? "command" : "open";
+    const executor = typeof payload.executor === "string" ? payload.executor : "";
+    const command = typeof payload.command === "string" ? payload.command : "";
+    const launchTarget =
+      typeof payload.launch_target === "string" ? payload.launch_target : "";
+    const launched = payload.launched === true;
+    const result: CockpitNativeOpenResult = {
+      ok: payload.ok !== false,
+      launched,
+      mode: resolvedMode,
+      executor,
+      session_id: typeof payload.session_id === "string" ? payload.session_id : "",
+      cwd: typeof payload.cwd === "string" ? payload.cwd : "",
+      worktree_fallback: payload.worktree_fallback === true,
+      command,
+      launch_target: launchTarget,
+    };
+    const targetLower = launchTarget.toLowerCase();
+    const isDshDesktop =
+      executor.toLowerCase() === "dsh" &&
+      (targetLower.includes("desktop") || targetLower.includes("app") || !launched);
+    const shouldCopy =
+      Boolean(command) && (resolvedMode === "command" || !launched || isDshDesktop);
+
+    if (shouldCopy) {
+      const copied = await copyText(command);
+      if (resolvedMode === "command") {
+        this.host.notify(
+          copied ? t("toast.nativeCommandCopied") : t("toast.copyInstruction", { text: command }),
+          copied ? "success" : "info",
+        );
+      } else if (launched && isDshDesktop) {
+        this.host.notify(
+          copied
+            ? t("toast.nativeOpenedAndCopied", { target: launchTarget || executor || "DSH" })
+            : t("toast.nativeOpened", { target: launchTarget || executor || "DSH" }),
+          "success",
+        );
+      } else {
+        this.host.notify(
+          copied ? t("toast.nativeFallbackCopied") : t("toast.copyInstruction", { text: command }),
+          "info",
+        );
+      }
+    } else if (launched) {
+      this.host.notify(
+        t("toast.nativeOpened", { target: launchTarget || executor || "terminal" }),
+        "success",
+      );
+    } else if (!result.ok) {
+      this.host.notify(describeError(payload) || t("toast.nativeOpenFailed"), "danger");
+    }
+    return result;
   }
 
   async prefillOrSendPrompt(text: string): Promise<void> {

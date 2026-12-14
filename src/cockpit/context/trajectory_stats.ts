@@ -55,6 +55,7 @@ export function trajectoryStepDetail(
     label: step.label,
     detail: step.preview,
     status: step.status,
+    model: step.model,
     started_at: step.created_at,
     context_tokens: usage?.total_prompt_tokens ?? 0,
     output_tokens: output,

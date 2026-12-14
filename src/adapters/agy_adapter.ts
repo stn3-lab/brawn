@@ -9,9 +9,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
-  SIDEBAR_ATTENTION_PREFIX,
-  SIDEBAR_BELL_PREFIX,
-  SIDEBAR_RUNNING_PREFIX,
+  extractManagedPrefix,
+  sidebarPrefixes,
   stripManagedPrefix,
 } from "./sidebar_prefix";
 import { resolveLsConnection, type LsConnection } from "../wake/ls_hub";
@@ -30,6 +29,7 @@ export const SIDEBAR_TITLE_DEFAULT_DEBOUNCE_MS = 400;
 export const SIDEBAR_TITLE_DEFAULT_TIMEOUT_MS = 2_000;
 export const BRAIN_STATE_DEFAULT_TTL_MS = 2_000;
 export const BRAIN_HOOK_FRESH_MS = 10 * 60_000;
+export const BRAIN_HOOK_IDLE_FRESH_MS = 2_000;
 
 export type EnvRecord = Record<string, string | undefined>;
 
@@ -157,6 +157,7 @@ function normalizeTitleState(state: SidebarTitleState): SidebarTitleState {
     failedCount: Math.max(0, Math.trunc(Number(state.failedCount) || 0)),
     pendingCount: Math.max(0, Math.trunc(Number(state.pendingCount) || 0)),
     needsAttention: state.needsAttention === true,
+    style: state.style === "symbols" ? "symbols" : "emoji",
   };
 }
 
@@ -168,17 +169,19 @@ function sameTitleState(
     left.runningCount === right.runningCount &&
     left.failedCount === right.failedCount &&
     (left.pendingCount ?? 0) === (right.pendingCount ?? 0) &&
-    (left.needsAttention === true) === (right.needsAttention === true)
+    (left.needsAttention === true) === (right.needsAttention === true) &&
+    (left.style ?? "emoji") === (right.style ?? "emoji")
   );
 }
 
 function desiredTitlePrefix(state: SidebarTitleState): string {
-  if (state.runningCount > 0) return SIDEBAR_RUNNING_PREFIX;
+  const prefixes = sidebarPrefixes(state.style);
+  if (state.runningCount > 0) return prefixes.running;
   if (state.failedCount > 0 || state.needsAttention === true) {
-    return SIDEBAR_ATTENTION_PREFIX;
+    return prefixes.attention;
   }
   if ((state.pendingCount ?? 0) > 0) {
-    return SIDEBAR_BELL_PREFIX;
+    return prefixes.bell;
   }
   return "";
 }
@@ -446,8 +449,14 @@ export class AgyHostAdapter implements HostAdapter {
     const id = asString(conversationId);
     if (!id || this.disposed) return null;
     const hook = this.hookBrain.get(id);
-    if (hook && this.now() - hook.at <= BRAIN_HOOK_FRESH_MS) {
-      return this.snapshot(id, hook.active, "hook", hook.active ? "brain_active" : "brain_idle");
+    if (hook) {
+      // Only trust an in-memory `hook: idle` entry briefly (~2s) so a missed
+      // PreInvocation push cannot pin the brain to idle for 10 minutes instead
+      // of checking LS RPC / fresher local state.
+      const freshMs = hook.active ? BRAIN_HOOK_FRESH_MS : BRAIN_HOOK_IDLE_FRESH_MS;
+      if (this.now() - hook.at <= freshMs) {
+        return this.snapshot(id, hook.active, "hook", hook.active ? "brain_active" : "brain_idle");
+      }
     }
     const cached = this.brainCache.get(id);
     if (cached && cached.expiresAt > this.now()) {
@@ -608,13 +617,7 @@ export class AgyHostAdapter implements HostAdapter {
     entry.annotations = annotations;
     entry.baseTitle = baseTitle;
     const managedTitle = rawTitle || summary;
-    entry.lastAppliedPrefix = managedTitle.startsWith(SIDEBAR_RUNNING_PREFIX)
-      ? SIDEBAR_RUNNING_PREFIX
-      : managedTitle.startsWith(SIDEBAR_ATTENTION_PREFIX)
-        ? SIDEBAR_ATTENTION_PREFIX
-        : managedTitle.startsWith(SIDEBAR_BELL_PREFIX)
-          ? SIDEBAR_BELL_PREFIX
-          : "";
+    entry.lastAppliedPrefix = extractManagedPrefix(managedTitle);
     return true;
   }
 

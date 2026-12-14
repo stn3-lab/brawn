@@ -18,7 +18,7 @@ import {
 } from "../../src/wake/ls_hub";
 import type { ProbeCommandResult } from "../../src/wake/platform_discovery";
 
-function tmp(prefix = "geminiron-hub-"): string {
+function tmp(prefix = "brawn-hub-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

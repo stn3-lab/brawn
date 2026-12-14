@@ -31,7 +31,7 @@ import {
 (() => {
 type Dict = Record<string, any>;
 
-function tmp(prefix = "geminiron-incr-"): string {
+function tmp(prefix = "brawn-incr-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -276,7 +276,7 @@ const NOW_SEC = NOW_MS / 1000;
 const CONV = "cccccccc-3333-4333-8333-cccccccccccc";
 const BATCH = "batch-progress";
 
-function tmp(prefix = "geminiron-batch-"): string {
+function tmp(prefix = "brawn-batch-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -765,7 +765,7 @@ test("no user-facing Dismiss button is introduced for attention", () => {
 (() => {
 type Dict = Record<string, any>;
 
-function tmp(prefix = "geminiron-review-"): string {
+function tmp(prefix = "brawn-review-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -831,7 +831,7 @@ function pendingItem(id: string, conversationId: string, createdAt = 1000): pend
     task_title: id,
     status: "completed",
     summary: id,
-    message: `[GeminIron] ${id} completed`,
+    message: `[Brawn] ${id} completed`,
     created_at: createdAt,
     wake_deferred_at: createdAt,
     wake_deferred_reason: "user_moved_on",
@@ -968,7 +968,7 @@ test("M10 terminal includeDiff uses the frozen baseline..end_tree range", async 
 
 test("getTaskDetails caps oversized inline git diffs by character budget", async () => {
   const stateDir = tmp();
-  const root = tmp("geminiron-diff-cap-");
+  const root = tmp("brawn-diff-cap-");
   try {
     const repo = initRepo(root);
     const manager = new jobs.JobManager(stateDir, {
@@ -1006,7 +1006,7 @@ test("getTaskDetails caps oversized inline git diffs by character budget", async
 
 test("getTaskDetails surfaces deterministic executed commands from stdout JSONL", async () => {
   const stateDir = tmp();
-  const root = tmp("geminiron-cmds-");
+  const root = tmp("brawn-cmds-");
   try {
     const repo = initRepo(root);
     const manager = new jobs.JobManager(stateDir, {

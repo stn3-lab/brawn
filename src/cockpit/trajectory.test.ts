@@ -8,7 +8,7 @@ type Dict = Record<string, any>;
 
 const NOW = new Date(2026, 11, 1, 12, 0, 0);
 
-function tmpDir(prefix = "geminiron-trajectory-"): string {
+function tmpDir(prefix = "brawn-trajectory-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -257,7 +257,7 @@ test("an explicit conversation id never falls through to another conversation", 
 test("renamed workspace resolves through the conversation's job metadata", () => {
   withTemp((base) => {
     const ants = setup(base);
-    const currentRoot = path.join(base, "geminiron");
+    const currentRoot = path.join(base, "brawn");
     const staleRoot = path.join(base, "local-executors");
     fs.mkdirSync(currentRoot, { recursive: true });
 
@@ -283,7 +283,7 @@ test("renamed workspace resolves through the conversation's job metadata", () =>
         executor: "codex",
         status: "completed",
         project_root: currentRoot,
-        project_name: "geminiron",
+        project_name: "brawn",
         origin_conversation_id: "conv-renamed",
         created_at: Math.trunc(NOW.getTime() / 1000),
       }),
@@ -301,7 +301,7 @@ test("renamed workspace resolves through the conversation's job metadata", () =>
 test("stale project paths do not override a current candidate in the transcript", () => {
   withTemp((base) => {
     const ants = setup(base);
-    const currentRoot = path.join(base, "geminiron");
+    const currentRoot = path.join(base, "brawn");
     const staleRoot = path.join(base, "local-executors");
     fs.mkdirSync(currentRoot, { recursive: true });
 

@@ -52,7 +52,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-v5-"): string {
+function tmp(prefix = "brawn-v5-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -559,7 +559,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-v6-"): string {
+function tmp(prefix = "brawn-v6-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

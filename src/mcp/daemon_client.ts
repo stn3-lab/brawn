@@ -1,4 +1,4 @@
-// Loopback HTTP client for the single-instance GeminIron Daemon.
+// Loopback HTTP client for the single-instance Brawn Daemon.
 
 import { ensureDaemonRunning, type EnsureDaemonOptions } from "../daemon/lifecycle";
 import type { DaemonMetadata } from "../daemon/types";
@@ -116,7 +116,7 @@ export class DaemonClient {
       });
       return this.metadata;
     } catch (error) {
-      throw new DaemonUnavailableError(`GeminIron Daemon is unavailable: ${errorText(error)}`);
+      throw new DaemonUnavailableError(`Brawn Daemon is unavailable: ${errorText(error)}`);
     }
   }
 
@@ -149,7 +149,7 @@ export class DaemonClient {
           this.metadata = null;
           continue;
         }
-        throw new DaemonUnavailableError(`GeminIron Daemon request failed: ${errorText(error)}`);
+        throw new DaemonUnavailableError(`Brawn Daemon request failed: ${errorText(error)}`);
       }
       let text: string;
       try {
@@ -161,17 +161,17 @@ export class DaemonClient {
           continue;
         }
         throw new DaemonUnavailableError(
-          `GeminIron Daemon response was interrupted: ${errorText(error)}`,
+          `Brawn Daemon response was interrupted: ${errorText(error)}`,
         );
       }
       if (!response.ok) throw new DaemonHttpError(response.status, text.trim() || "no response body");
       try {
         return (text.trim() ? JSON.parse(text) : {}) as T;
       } catch {
-        throw new DaemonUnavailableError("GeminIron Daemon returned a non-JSON response");
+        throw new DaemonUnavailableError("Brawn Daemon returned a non-JSON response");
       }
     }
-    throw new DaemonUnavailableError(`GeminIron Daemon became unreachable: ${errorText(lastFailure)}`);
+    throw new DaemonUnavailableError(`Brawn Daemon became unreachable: ${errorText(lastFailure)}`);
   }
 
   get(path: string, query: Record<string, unknown> = {}): Promise<Record<string, unknown>> {

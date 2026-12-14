@@ -3,6 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { TrajectoryConversationRef, TrajectoryExecutorDetail, TrajectoryPayload, TrajectoryStep, TrajectoryStepDetail, TrajectoryToolCallDetail, TrajectoryTurn } from "../../../shared/contracts/trajectory";
+import * as stream_parser from "../../telemetry/stream_parser";
 import { Dict, MAX_CONVERSATIONS, TRAJECTORY_DEFAULT_LIMIT, TRAJECTORY_DETAIL_CHARS, TRAJECTORY_DETAIL_FIELD_CHARS, TRAJECTORY_MAX_LIMIT, TrajectoryExecutorRef } from "./types";
 import { asInt, epoch, isDir, isFile, isRecord, iso, projectMatches, pyJsonDumps, rate, snippet, sortedEntries, text } from "./helpers";
 import { trajectoryCallId, trajectoryCallParts, trajectoryResultText } from "./trajectory_rows";
@@ -177,11 +178,24 @@ export class TrajectoryMonitor {
         .split(/\r?\n/)
         .filter((line) => line.trim().startsWith("{"))
         .length;
+      const executor = text(meta.executor) || name.split("-")[0];
+      const resolvedModel =
+        text(meta.resolved_model) ||
+        text(meta.model) ||
+        stream_parser.extractModel(stdoutPath, executor) ||
+        (executor === "agy"
+          ? stream_parser.extractAgyTranscriptModel(text(meta.session_id) || null, {
+              antigravityDirs: this.state.antigravityDir
+                ? [this.state.antigravityDir]
+                : undefined,
+            })
+          : null) ||
+        "";
       out.push({
         job_id: text(meta.job_id) || name,
         title: text(meta.task_title) || text(meta.title) || name,
-        executor: text(meta.executor) || name.split("-")[0],
-        model: text(meta.resolved_model) || text(meta.model) || "",
+        executor,
+        model: resolvedModel,
         status: text(meta.status),
         project_name: text(meta.project_name) || (jobRoot ? path.basename(jobRoot) : ""),
         project_root: jobRoot,

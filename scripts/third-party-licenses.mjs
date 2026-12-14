@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Collect the licenses of every production dependency bundled into GeminIron.
+// Collect the licenses of every production dependency bundled into Brawn.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -113,7 +113,7 @@ export function renderThirdPartyLicenses(rootDir = DEFAULT_ROOT) {
   const lines = [
     "THIRD-PARTY SOFTWARE LICENSES",
     "",
-    "GeminIron bundles or links the following third-party packages in its",
+    "Brawn bundles or links the following third-party packages in its",
     "distributed artifacts. The full license text for each package is reproduced below.",
     "",
     "Generated from package.json, ui/package.json, and installed node_modules.",
@@ -137,6 +137,26 @@ export function renderThirdPartyLicenses(rootDir = DEFAULT_ROOT) {
     }
     lines.push("");
   }
+
+  lines.push("=".repeat(78));
+  lines.push("THIRD-PARTY TRADEMARKS");
+  lines.push("-".repeat(78));
+  lines.push(
+    "Third-party product names, logos, and trademarks displayed in the Brawn UI",
+  );
+  lines.push(
+    "(including Google / Gemini / Antigravity, Anthropic / Claude, OpenAI / Codex,",
+  );
+  lines.push(
+    "and DeepSeek) are the property of their respective owners and are used strictly",
+  );
+  lines.push(
+    "for nominative identification. Brawn is an independent project and is not",
+  );
+  lines.push(
+    "affiliated with, endorsed by, or sponsored by any of those companies.",
+  );
+  lines.push("");
 
   return { text: `${lines.join("\n").replace(/\s+$/, "")}\n`, packages };
 }

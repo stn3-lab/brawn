@@ -16,7 +16,7 @@ const CONV_B = "bbbbbbbb-2222-4222-8222-222222222222";
 const SCOPE_A = "ls:111:4100";
 const SCOPE_B = "ls:222:4101";
 
-function tmp(prefix = "geminiron-binding-"): string {
+function tmp(prefix = "brawn-binding-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 

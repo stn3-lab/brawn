@@ -14,7 +14,7 @@ import {
   windowsExecutableNames,
 } from "./executable";
 
-function tmp(prefix = "geminiron-exec-"): string {
+function tmp(prefix = "brawn-exec-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -107,7 +107,7 @@ test("path fallbacks include an active nvm node bin directory", () => {
 });
 
 test("path fallbacks can be disabled for isolated hosts", () => {
-  const env = { PATH: "C:\\Tools", GEMINIRON_DISABLE_PATH_FALLBACKS: "1" };
+  const env = { PATH: "C:\\Tools", BRAWN_DISABLE_PATH_FALLBACKS: "1" };
   assert.deepEqual(pathSearchDirs(env, "win32", "C:\\Users\\alice"), ["C:\\Tools"]);
 });
 
@@ -149,10 +149,10 @@ test("findExecutableInPath discovers executables in a GUI fallback directory", (
   try {
     const bin = path.join(home, ".local", "bin");
     fs.mkdirSync(bin, { recursive: true });
-    const executable = path.join(bin, "geminiron-fallback-probe");
+    const executable = path.join(bin, "brawn-fallback-probe");
     fs.writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     fs.chmodSync(executable, 0o755);
-    const found = findExecutableInPath("geminiron-fallback-probe", { PATH: "", HOME: home }, {
+    const found = findExecutableInPath("brawn-fallback-probe", { PATH: "", HOME: home }, {
       platform: "linux",
       homeDir: home,
     });

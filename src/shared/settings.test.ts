@@ -58,7 +58,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-phase2-"): string {
+function tmp(prefix = "brawn-phase2-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -238,10 +238,10 @@ test("unified settings persist atomically, preserve unknown keys, and reject inv
     // Environment wins for a process, but the persisted user choice stays put.
     const effective = readUnifiedSettings(state, {
       env: {
-        GEMINIRON_GRANULARITY: "coarse",
-        GEMINIRON_DEFAULT_EXECUTOR: "codex",
-        GEMINIRON_STRICT_DELEGATE: "1",
-        GEMINIRON_POLL_GUARD_DISABLE: "false",
+        BRAWN_GRANULARITY: "coarse",
+        BRAWN_DEFAULT_EXECUTOR: "codex",
+        BRAWN_STRICT_DELEGATE: "1",
+        BRAWN_POLL_GUARD_DISABLE: "false",
       },
       pluginRoot: plugins,
     });
@@ -250,10 +250,10 @@ test("unified settings persist atomically, preserve unknown keys, and reject inv
     assert.equal(effective.strict_delegate, true);
     assert.equal(effective.poll_guard_enabled, true);
     assert.deepEqual(effective.env_overrides, {
-      delegation_granularity: "GEMINIRON_GRANULARITY",
-      default_executor: "GEMINIRON_DEFAULT_EXECUTOR",
-      strict_delegate: "GEMINIRON_STRICT_DELEGATE",
-      poll_guard_enabled: "GEMINIRON_POLL_GUARD_DISABLE",
+      delegation_granularity: "BRAWN_GRANULARITY",
+      default_executor: "BRAWN_DEFAULT_EXECUTOR",
+      strict_delegate: "BRAWN_STRICT_DELEGATE",
+      poll_guard_enabled: "BRAWN_POLL_GUARD_DISABLE",
     });
     assert.equal(readConfig(state).delegation_granularity, "fine");
     assert.equal(readConfig(state).default_executor, "claude");
@@ -288,7 +288,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-v5-"): string {
+function tmp(prefix = "brawn-v5-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -504,7 +504,7 @@ type Dict = Record<string, any>;
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
 const NOW_SEC = NOW_MS / 1000;
 
-function tmp(prefix = "geminiron-v6-"): string {
+function tmp(prefix = "brawn-v6-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
@@ -697,16 +697,16 @@ test("state config beats plugin config for granularity and executor, and cockpit
     // Explicit env still wins for the process.
     const overridden = readUnifiedSettings(fixture.state, {
       env: {
-        GEMINIRON_GRANULARITY: "coarse",
-        GEMINIRON_DEFAULT_EXECUTOR: "codex",
+        BRAWN_GRANULARITY: "coarse",
+        BRAWN_DEFAULT_EXECUTOR: "codex",
       },
       pluginRoot: fixture.plugins,
     });
     assert.equal(overridden.delegation_granularity, "coarse");
     assert.equal(overridden.default_executor, "codex");
     assert.deepEqual(overridden.env_overrides, {
-      delegation_granularity: "GEMINIRON_GRANULARITY",
-      default_executor: "GEMINIRON_DEFAULT_EXECUTOR",
+      delegation_granularity: "BRAWN_GRANULARITY",
+      default_executor: "BRAWN_DEFAULT_EXECUTOR",
     });
     assert.equal(readConfig(fixture.state).delegation_granularity, "fine");
     assert.equal(readConfig(fixture.state).default_executor, "claude");
@@ -761,6 +761,88 @@ test("backend settings enforce critical >= warn + 5 within the valid range", () 
     assert.equal(lowCritical.context_warn_pct, 60);
     assert.equal(lowCritical.context_critical_pct, 65);
     assert.equal(readConfig(fixture.state).context_critical_pct, 65);
+  } finally {
+    cleanup(fixture.base);
+  }
+});
+
+test("disabled_executors normalizes canonically, validates strictly, and auto-failovers default_executor", () => {
+  const fixture = setup();
+  try {
+    // Deduplicates and preserves canonical EXECUTOR_NAMES order.
+    const saved = updateUnifiedSettings(
+      fixture.state,
+      { disabled_executors: ["agy", "claude", "agy"] },
+      { env: {}, pluginRoot: fixture.plugins },
+    );
+    assert.deepEqual(saved.disabled_executors, ["claude", "agy"]);
+    assert.equal(saved.default_executor, "dsh");
+
+    // Disabling current default auto-switches to first remaining enabled & available executor.
+    const switched = updateUnifiedSettings(
+      fixture.state,
+      { disabled_executors: ["dsh", "agy"] },
+      {
+        env: {},
+        pluginRoot: fixture.plugins,
+        availableExecutors: ["codex"],
+      },
+    );
+    assert.deepEqual(switched.disabled_executors, ["dsh", "agy"]);
+    assert.equal(switched.default_executor, "codex");
+
+    // Without capability hints, disabling current default switches to first remaining enabled executor.
+    const fallbackEnabled = updateUnifiedSettings(
+      fixture.state,
+      { disabled_executors: ["dsh", "codex"] },
+      { env: {}, pluginRoot: fixture.plugins },
+    );
+    assert.equal(fallbackEnabled.default_executor, "claude");
+
+    // Respects BRAWN_DEFAULT_EXECUTOR env override (does not rewrite persisted default_executor).
+    updateUnifiedSettings(
+      fixture.state,
+      { disabled_executors: [], default_executor: "dsh" },
+      { env: {}, pluginRoot: fixture.plugins },
+    );
+    const withEnv = updateUnifiedSettings(
+      fixture.state,
+      { disabled_executors: ["dsh"] },
+      { env: { BRAWN_DEFAULT_EXECUTOR: "dsh" }, pluginRoot: fixture.plugins },
+    );
+    assert.equal(withEnv.default_executor, "dsh");
+    assert.equal(readConfig(fixture.state).default_executor, "dsh");
+
+    // Rejects setting a disabled executor as default_executor directly.
+    assert.throws(
+      () =>
+        updateUnifiedSettings(
+          fixture.state,
+          { default_executor: "dsh" },
+          { env: {}, pluginRoot: fixture.plugins },
+        ),
+      /Cannot set disabled executor/,
+    );
+
+    // Rejects malformed disabled_executors patches.
+    assert.throws(
+      () =>
+        updateUnifiedSettings(
+          fixture.state,
+          { disabled_executors: "dsh" },
+          { env: {}, pluginRoot: fixture.plugins },
+        ),
+      /must be an array/,
+    );
+    assert.throws(
+      () =>
+        updateUnifiedSettings(
+          fixture.state,
+          { disabled_executors: ["dsh", "bogus"] },
+          { env: {}, pluginRoot: fixture.plugins },
+        ),
+      /Invalid disabled_executors/,
+    );
   } finally {
     cleanup(fixture.base);
   }

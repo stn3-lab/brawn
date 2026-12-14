@@ -433,7 +433,7 @@ export function captureWorkspaceTree(cwd: string): string | null {
   }
   let tempDir: string;
   try {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "geminiron-index-"));
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-index-"));
   } catch {
     return null;
   }

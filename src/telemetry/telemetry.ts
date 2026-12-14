@@ -142,6 +142,8 @@ export function analyzeStdout(path: string, executor: string | null | undefined)
     analysis = parseDsh(text);
   } else if (executor === "codex") {
     analysis = parseCodex(text);
+  } else if (executor === "agy") {
+    analysis = parseAgy(text);
   } else {
     analysis = parseGeneric();
   }
@@ -532,6 +534,79 @@ function parseDsh(text: string): { telemetry: Dict } {
   tele.turns = turnEnded > 0 ? turnEnded : turnStarted;
   tele.cost_usd = null;
   return { telemetry: finalizeTelemetry(tele) };
+}
+
+function parseAgy(text: string): { telemetry: Dict } {
+  const acc = new Accumulator();
+  const seenToolDone = new Set<number>();
+
+  for (const event of iterEvents(text)) {
+    const kind = event.event;
+    if (kind === "step_update" && isDict(event.step_update)) {
+      const update = event.step_update;
+      const stepType = String(firstTruthy(update.step_type, "")).trim().toLowerCase();
+      const state = String(firstTruthy(update.state, "")).trim().toUpperCase();
+      const stepIndex =
+        typeof update.step_index === "number" && Number.isInteger(update.step_index)
+          ? update.step_index
+          : -1;
+
+      if (stepType === "tool" && (state === "DONE" || state === "COMPLETED" || state === "FAILED" || state === "ERROR")) {
+        if (stepIndex < 0 || !seenToolDone.has(stepIndex)) {
+          if (stepIndex >= 0) seenToolDone.add(stepIndex);
+          acc.markData();
+          acc.telemetry.tool_calls += 1;
+          const toolInfo = isDict(update.tool_info) ? update.tool_info : {};
+          const failed = state === "FAILED" || state === "ERROR" || Boolean(update.error) || Boolean(toolInfo.error);
+          if (failed) {
+            acc.telemetry.total_errors += 1;
+            acc.telemetry.consecutive_errors += 1;
+          } else {
+            acc.telemetry.consecutive_errors = 0;
+          }
+        }
+        continue;
+      }
+
+      if (stepType === "agent_response" && (state === "DONE" || state === "COMPLETED")) {
+        acc.liveTurns += 1;
+        acc.markData();
+        const usage = update.usage;
+        if (isDict(usage)) {
+          // `agy` reports uncached `input_tokens` separately from `cache_read_tokens`,
+          // while `output_tokens` already includes `thinking_tokens`.
+          acc.liveUncached += toInt(usage.input_tokens);
+          acc.liveCached += toInt(firstTruthy(usage.cache_read_tokens, usage.cached_input_tokens, 0));
+          acc.liveOutput += toInt(usage.output_tokens);
+        }
+        continue;
+      }
+      continue;
+    }
+
+    if (kind === "result" && isDict(event.result)) {
+      const result = event.result;
+      acc.markData();
+      const usage = result.usage;
+      if (isDict(usage)) {
+        const uncached = toInt(usage.input_tokens);
+        const cached = toInt(firstTruthy(usage.cache_read_tokens, usage.cached_input_tokens, 0));
+        const output = toInt(usage.output_tokens);
+        acc.finalUsage = { uncached, cached, creation: 0, output };
+      }
+      const numTurns = result.num_turns;
+      if (typeof numTurns === "number" && Number.isInteger(numTurns) && numTurns >= 0) {
+        acc.finalTurns = numTurns;
+      }
+      const status = String(firstTruthy(result.status, "")).trim().toUpperCase();
+      if (Boolean(result.error) || (status && status !== "SUCCESS")) {
+        acc.telemetry.total_errors += 1;
+        acc.telemetry.consecutive_errors += 1;
+      }
+    }
+  }
+
+  return { telemetry: acc.finalizeClaude() };
 }
 
 function parseGeneric(): { telemetry: Dict } {
