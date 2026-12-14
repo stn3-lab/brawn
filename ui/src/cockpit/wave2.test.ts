@@ -651,29 +651,58 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
       tone: "run",
       orbState: "executing",
     });
-    topo.update(makeBaseState());
+    const standbyContext = {
+      ...emptyState().context,
+      usedPct: 42,
+      tokens: 84_000,
+      totalUsedTokens: 84_000,
+      windowLimit: 200_000,
+    };
+    topo.update(makeBaseState({ context: standbyContext }));
     const canvas = root.querySelector("[data-star-canvas]")!;
     const brainCanvas = root.querySelector("[data-brain-orb]")!;
+    const brainBtn = root.querySelector('[data-star-node="brain"]')!;
+    const contextBadge = root.querySelector("[data-context-badge]")!;
     assert.equal(canvas.classList.contains("is-idle"), true);
     assert.equal(root.querySelector("[data-star-empty]"), null);
     assert.equal(brainCanvas.dataset.orbOrchestration, "standby");
-    const standbyBadge = root.querySelector(".gi-star-brain-standby-badge");
-    assert.ok(standbyBadge, "standby Brain Orb carries the paused micro-badge");
-    assert.match(standbyBadge.innerHTML, /<svg/);
+    assert.equal(root.querySelector(".gi-star-brain-standby-badge"), null);
+    const standbyOverlay = root.querySelector("[data-brain-standby-overlay]");
+    assert.ok(standbyOverlay, "standby Brain Orb renders the centered power-socket overlay");
+    assert.match(standbyOverlay.innerHTML, /<svg[^>]*viewBox="0 0 24 24"/i);
+    assert.match(standbyOverlay.innerHTML, /M12 3v9M6\.34 6\.64a8 8 0 1 0 11\.32 0/);
+    const armOverlay = root.querySelector(".gi-star-brain-arm-overlay")!;
+    assert.match(armOverlay.innerHTML, /<svg[^>]*viewBox="0 0 24 24"/i);
+    assert.ok(root.querySelector(".gi-brain-preheat-ring"), "pre-heat SVG ring exists inside the orb arc");
+    assert.equal(contextBadge.textContent, "点击开启");
+    assert.equal(contextBadge.classList.contains("is-standby"), true);
+    // Repeated Standby polling ticks must never overwrite the Standby prompt back to XX% · XXk.
+    topo.update(makeBaseState({ context: { ...standbyContext, usedPct: 43, totalUsedTokens: 86_000 } }));
+    assert.equal(contextBadge.textContent, "点击开启");
+    assert.equal(contextBadge.classList.contains("is-standby"), true);
+
+    // Standby hover popover still preserves context telemetry breakdown.
+    brainBtn.dispatchEvent(dom.document.createEvent("mouseover", brainBtn));
+    await new Promise((resolve) => setTimeout(resolve, HOVER_INTENT_MS + 40));
+    const standbyPop = root.querySelector("[data-star-popover]")!;
+    assert.equal(standbyPop.hidden, false);
+    assert.match(standbyPop.innerHTML, /43%/);
+    assert.match(standbyPop.innerHTML, /86\.0k/);
 
     // Clicking Brain Orb in Standby immediately enables orchestration.
-    const brainBtn = root.querySelector('[data-star-node="brain"]')!;
     brainBtn.click();
     await flush();
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
     assert.deepEqual(openedGraph, []);
 
-    // Switch to Active state with a running worker: brain canvas updates in place.
+    // Switch to Active state with a running worker: brain canvas updates in place
+    // and the live context badge is restored.
     const activeState = makeBaseState({
       session: {
         ...makeBaseState().session,
         orchestrationEnabled: true,
       },
+      context: standbyContext,
       nodes: [makeBrainNode(), worker],
     });
     topo.update(activeState);
@@ -681,17 +710,34 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     assert.equal(root.querySelector("[data-brain-orb]"), brainCanvas);
     assert.equal(brainCanvas.dataset.orbOrchestration, "active");
     assert.equal(brainBtn.getAttribute("data-orchestration"), "active");
-    // CSS hides the paused badge outside standby and keeps the read-only Brain
-    // popover pointer-transparent so it can never steal the orb's hit target.
+    assert.equal(contextBadge.classList.contains("is-standby"), false);
+    assert.equal(contextBadge.textContent, "42% · 84.0k");
+    // CSS styles the dormant power-socket overlay, dark & light hover pre-heat
+    // ring, and pointer-transparent Brain popover.
     const brainCss = read("ui/src/cockpit/cockpit.css");
     assert.match(
       brainCss,
-      /\.gi-star-brain-standby-badge\s*\{[\s\S]*?width: 16px;[\s\S]*?height: 16px;/,
+      /\.gi-star-brain-standby-overlay\s*\{[\s\S]*?width: 58px;[\s\S]*?height: 58px;[\s\S]*?pointer-events: none;/,
     );
-    assert.match(brainCss, /\.gi-star-brain-standby-badge\s*\{[\s\S]*?display: none;/);
     assert.match(
       brainCss,
-      /\.gi-star-brain\[data-orchestration="standby"\] \.gi-star-brain-standby-badge\s*\{\s*display: inline-flex;/,
+      /\.gi-star-brain\[data-orchestration="standby"\] \.gi-star-brain-standby-overlay\s*\{[\s\S]*?opacity: 1;/,
+    );
+    assert.match(
+      brainCss,
+      /\.gi-brain-preheat-ring\s*\{[\s\S]*?stroke: var\(--gi-accent-solid, #3b82f6\);[\s\S]*?opacity: 0;/,
+    );
+    assert.match(
+      brainCss,
+      /\.gi-star-brain\[data-orchestration="standby"\]:hover \.gi-brain-preheat-ring,[\s\S]*?opacity: 1;/,
+    );
+    assert.match(
+      brainCss,
+      /\.gi-cockpit\[data-theme="light"\] \.gi-star-brain-standby-overlay[\s\S]*?color: #3f3f46;/,
+    );
+    assert.match(
+      brainCss,
+      /\.gi-cockpit\[data-theme="light"\] \.gi-star-brain\[data-orchestration="standby"\]:hover \.gi-star-brain-standby-overlay[\s\S]*?color: #1a73e8;/,
     );
     assert.match(
       brainCss,
@@ -701,7 +747,6 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     // 1st click in Active arms on-orb pause confirmation (no adapter call yet).
     brainBtn.click();
     assert.equal(brainBtn.getAttribute("data-pause-armed"), "true");
-    const contextBadge = root.querySelector("[data-context-badge]")!;
     const armRing = root.querySelector("[data-brain-arm-ring]")!;
     const armRingStyle = (armRing as unknown as {
       style: { getPropertyValue(name: string): string };
@@ -759,6 +804,8 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     await flush();
     assert.equal(brainBtn.getAttribute("data-pause-armed"), null);
     assert.equal(brainBtn.getAttribute("data-pause-rewinding"), null);
+    assert.equal(contextBadge.classList.contains("is-standby"), true);
+    assert.equal(contextBadge.textContent, "点击开启");
     assert.deepEqual(modeCalls, [
       ["conv-wave2", true],
       ["conv-wave2", false],

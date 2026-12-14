@@ -43,6 +43,8 @@ export const COMPLETION_HALO_MS = 2000;
 export const TTL_WARNING_RATIO = 0.35;
 export const TTL_WARNING_MAX_SEC = 90;
 const TTL_HEAVY_CONTEXT_TOKENS = 100_000;
+const BRAIN_POWER_ICON_SVG =
+  '<svg viewBox="0 0 24 24" focusable="false"><path d="M12 3v9M6.34 6.64a8 8 0 1 0 11.32 0"/></svg>';
 
 export interface MiniTopoOptions {
   adapter?: CockpitAdapter;
@@ -726,13 +728,12 @@ export class MiniTopology {
         <svg viewBox="0 0 68 68" class="gi-context-arc-svg">
           <circle class="gi-context-arc-track" cx="34" cy="34" r="31"></circle>
           <circle class="gi-context-arc" data-brain-arc cx="34" cy="34" r="31"></circle>
+          <circle class="gi-brain-preheat-ring" cx="34" cy="34" r="31"></circle>
           <circle class="gi-brain-arm-ring" data-brain-arm-ring cx="34" cy="34" r="31"></circle>
         </svg>
-        <span class="gi-star-brain-arm-overlay" aria-hidden="true">⏻</span>
+        <span class="gi-star-brain-standby-overlay" data-brain-standby-overlay aria-hidden="true">${BRAIN_POWER_ICON_SVG}</span>
+        <span class="gi-star-brain-arm-overlay" aria-hidden="true">${BRAIN_POWER_ICON_SVG}</span>
         <canvas class="gi-star-brain-canvas" width="58" height="58" data-orb data-brain-orb data-orb-state="queued" data-orb-vendor="agy" data-orb-brain-state="idle" data-orb-size="58"></canvas>
-      </span>
-      <span class="gi-star-brain-standby-badge" aria-hidden="true">
-        <svg viewBox="0 0 12 12" focusable="false"><path d="M6 1.4v4.2M3.05 2.65a4.35 4.35 0 1 0 5.9 0"/></svg>
       </span>
       <span class="gi-context-badge mono" data-context-badge>0% · 0</span>
       <span class="gi-context-ttl" data-context-ttl hidden></span>`;
@@ -954,12 +955,29 @@ export class MiniTopology {
     this.brainButton.title = `${t("context.arc")} · ${Math.round(pct)}% · ${brainHint}`;
     this.brainButton.setAttribute("aria-label", `${t("context.arc")} · ${brainHint}`);
     this.brainButton.dataset.starNode = "brain";
-    if (!orchestrationActive) this.disarmBrainPause();
+    if (!orchestrationActive) {
+      this.disarmBrainPause();
+      this.brainBadge.classList.add("is-standby");
+    } else {
+      this.brainBadge.classList.remove("is-standby");
+    }
   }
 
-  private updateContextBadge(context: CockpitContext): void {
+  private updateContextBadge(
+    context: CockpitContext,
+    orchestrationOverride?: boolean,
+  ): void {
     // Keep the armed pause prompt pinned while polling ticks roll in.
     if (this.brainPauseArmed) return;
+    const orchestrationActive =
+      orchestrationOverride ?? this.state?.session.orchestrationEnabled !== false;
+    if (!orchestrationActive) {
+      this.brainBadge.textContent = t("session.mode.standbyBadge");
+      this.brainBadge.classList.add("is-standby");
+      this.brainTtl.hidden = true;
+      return;
+    }
+    this.brainBadge.classList.remove("is-standby");
     const pct = Math.max(0, Math.min(100, Math.round(context.usedPct)));
     this.brainBadge.textContent = t("context.badge", {
       pct,
@@ -1883,6 +1901,7 @@ export class MiniTopology {
       runningCount > 0
         ? t("session.mode.pauseArmedBadgeRunning", { n: runningCount })
         : t("session.mode.pauseArmedBadge");
+    this.brainBadge.classList.remove("is-standby");
     this.brainBadge.classList.add("is-pause-armed");
     this.brainButton.title = `${t("context.arc")} · ${t("session.mode.pauseArmedHint")}`;
     this.brainButton.setAttribute("aria-label", `${t("context.arc")} · ${t("session.mode.pauseArmedHint")}`);
@@ -1972,7 +1991,9 @@ export class MiniTopology {
     }
     this.orchestrationBusy = true;
     this.brainButton.dataset.orchestration = nextEnabled ? "active" : "standby";
+    this.canvasEl.dataset.brainOrchestration = nextEnabled ? "active" : "standby";
     updateOrb(this.brainCanvas, { orchestrationActive: nextEnabled });
+    if (this.state) this.updateContextBadge(this.state.context, nextEnabled);
     try {
       await this.adapter.setSessionOrchestrationMode(conversationId, nextEnabled);
       if (this.state) {
@@ -1980,11 +2001,14 @@ export class MiniTopology {
           ...this.state,
           session: { ...this.state.session, orchestrationEnabled: nextEnabled },
         };
+        this.restoreBrainBadgeAndLabel();
       }
     } catch (error) {
       const rollback = !nextEnabled;
       this.brainButton.dataset.orchestration = rollback ? "active" : "standby";
+      this.canvasEl.dataset.brainOrchestration = rollback ? "active" : "standby";
       updateOrb(this.brainCanvas, { orchestrationActive: rollback });
+      if (this.state) this.updateContextBadge(this.state.context, rollback);
       const errObj = error as { notified?: boolean; code?: string; message?: string } | null;
       if (
         nextEnabled &&
