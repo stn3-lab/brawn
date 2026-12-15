@@ -554,10 +554,34 @@ test("M4 scorecard fallback never mixes subagent cache into the brain row", () =
 function read(relative: string): string {
   const full = path.join(process.cwd(), relative);
   const content = fs.readFileSync(full, "utf8");
-  if (!relative.endsWith(".css")) return content;
-  return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
-    fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
-  );
+  if (relative.endsWith(".css")) {
+    return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
+      fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
+    );
+  }
+  if (relative === "ui/src/cockpit/scorecard.ts") {
+    return [
+      content,
+      fs.readFileSync(
+        path.join(process.cwd(), "ui/src/components/DualBarScorecard.tsx"),
+        "utf8",
+      ),
+    ].join("\n");
+  }
+  const subDir =
+    relative === "ui/src/cockpit/miniTopo.ts"
+      ? "ui/src/cockpit/starmap"
+      : relative === "ui/src/cockpit/settingsView.ts"
+        ? "ui/src/cockpit/settings"
+        : null;
+  if (!subDir) return content;
+  const dirPath = path.join(process.cwd(), subDir);
+  const parts = fs
+    .readdirSync(dirPath)
+    .filter((entry) => entry.endsWith(".ts"))
+    .sort()
+    .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
+  return [content, ...parts].join("\n");
 }
 
 test("run badges and attempt pills are localized (2 runs / 2 轮)", () => {
@@ -930,6 +954,34 @@ test("#6 AGY brain stays calm/queued while workers are running", () => {
   assert.equal(providedBrain?.pill, "等待汇报 · 0 Token");
 });
 
+function readSource(relative: string): string {
+  const full = path.join(process.cwd(), relative);
+  const content = fs.readFileSync(full, "utf8");
+  if (relative === "ui/src/cockpit/scorecard.ts") {
+    return [
+      content,
+      fs.readFileSync(
+        path.join(process.cwd(), "ui/src/components/DualBarScorecard.tsx"),
+        "utf8",
+      ),
+    ].join("\n");
+  }
+  const subDir =
+    relative === "ui/src/cockpit/miniTopo.ts"
+      ? "ui/src/cockpit/starmap"
+      : relative === "ui/src/cockpit/settingsView.ts"
+        ? "ui/src/cockpit/settings"
+        : null;
+  if (!subDir) return content;
+  const dirPath = path.join(process.cwd(), subDir);
+  const parts = fs
+    .readdirSync(dirPath)
+    .filter((entry) => entry.endsWith(".ts"))
+    .sort()
+    .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
+  return [content, ...parts].join("\n");
+}
+
 test("#6 elapsed timer formatting and live detection", () => {
   assert.equal(formatElapsed(0), "00:00");
   assert.equal(formatElapsed(65), "01:05");
@@ -938,7 +990,7 @@ test("#6 elapsed timer formatting and live detection", () => {
   assert.equal(isLiveNode({ status: "completed", tone: "pass" }), false);
 
   // The per-agent timer is rendered on every worker and ticks client-side.
-  const topo = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/miniTopo.ts"), "utf8");
+  const topo = readSource("ui/src/cockpit/miniTopo.ts");
   assert.match(topo, /data-star-timer/);
   assert.match(topo, /setInterval\(\(\) => this\.tickTimers\(\), 1000\)/);
   assert.match(topo, /clearInterval\(this\.timerInterval\)/);
@@ -952,7 +1004,7 @@ test("#6 elapsed timer formatting and live detection", () => {
 test("#4 takeover copy exists for the graph while the hover popover stays read-only", () => {
   assert.equal(TAKEOVER_LABEL, "交由大脑修复");
   assert.match(TAKEOVER_TITLE, /AGY 主大脑/);
-  const topo = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/miniTopo.ts"), "utf8");
+  const topo = readSource("ui/src/cockpit/miniTopo.ts");
   assert.doesNotMatch(topo, /data-pop-takeover|data-pop-dismiss|data-pop-pin/);
   assert.match(topo, /failureBannerMarkup\(node, "popover"\)/);
 });
@@ -974,7 +1026,7 @@ test("#7 the standalone Context card is gone; telemetry lives on the Brain Orb",
   const view = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/cockpitView.ts"), "utf8");
   assert.doesNotMatch(view, /data-page-monitor/);
   assert.doesNotMatch(view, /data-ctx-chip/);
-  const topo = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/miniTopo.ts"), "utf8");
+  const topo = readSource("ui/src/cockpit/miniTopo.ts");
   assert.match(topo, /gi-context-arc/);
   assert.match(topo, /data-context-badge/);
   assert.match(topo, /data-context-ttl/);
@@ -1077,14 +1129,14 @@ test("#9 orb labels shorten CJK/ASCII titles and keep the full title in tooltips
   assert.equal(shortNodeTitle("Claude · 实现幂等退款入账与冲正"), "实现幂等退款…");
   assert.equal(shortNodeTitle("Implement idempotent refund ledger", 7, 12), "Implement i…");
   assert.equal(shortNodeTitle("短标题"), "短标题");
-  const topo = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/miniTopo.ts"), "utf8");
+  const topo = readSource("ui/src/cockpit/miniTopo.ts");
   assert.match(topo, /gi-star-title/);
   assert.match(topo, /refs\.title\.title = node\.title/);
   assert.match(topo, /nodePopoverHtml/);
 });
 
 test("#9 floating popover is a read-only conclusion-first preview", () => {
-  const topo = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/miniTopo.ts"), "utf8");
+  const topo = readSource("ui/src/cockpit/miniTopo.ts");
   const summary = topo.indexOf("gi-pop-summary");
   const files = topo.indexOf("gi-pop-files-summary");
   assert.ok(summary >= 0 && files > summary, "read-only file summary must follow the conclusion");
@@ -1094,7 +1146,7 @@ test("#9 floating popover is a read-only conclusion-first preview", () => {
 });
 
 test("#9 Star Map renders the full settled gem grid with no collapse pill", () => {
-  const topo = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/miniTopo.ts"), "utf8");
+  const topo = readSource("ui/src/cockpit/miniTopo.ts");
   assert.doesNotMatch(topo, /data-topo-list/);
   assert.doesNotMatch(topo, /syncTaskList/);
   assert.match(topo, /data-star-gems/);
@@ -1108,7 +1160,7 @@ test("#9 cockpit renders the dual-bar scorecard and Star Map pending capsule", (
   const view = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/cockpitView.ts"), "utf8");
   assert.match(view, /data-page-scorecard/);
   assert.match(view, /renderDualBarScorecard/);
-  const scorecard = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/scorecard.ts"), "utf8");
+  const scorecard = readSource("ui/src/cockpit/scorecard.ts");
   assert.match(scorecard, /scaleMax/);
   assert.match(scorecard, /gi-dual-cached/);
   assert.match(scorecard, /gi-dual-net/);
@@ -1116,7 +1168,7 @@ test("#9 cockpit renders the dual-bar scorecard and Star Map pending capsule", (
   assert.doesNotMatch(view, /data-page-pending/);
   assert.match(view, /onReportPending/);
   assert.match(view, /onDismissPending/);
-  const topo = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/miniTopo.ts"), "utf8");
+  const topo = readSource("ui/src/cockpit/miniTopo.ts");
   assert.match(topo, /data-star-pending/);
   assert.match(topo, /pendingCapsuleMarkup/);
   assert.match(topo, /data-pending-act="report"/);
@@ -1130,7 +1182,7 @@ test("#9 cockpit renders the dual-bar scorecard and Star Map pending capsule", (
 });
 
 test("#9 settings groups replace granularity control and only one gear exists in the panel", () => {
-  const settings = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/settingsView.ts"), "utf8");
+  const settings = readSource("ui/src/cockpit/settingsView.ts");
   assert.doesNotMatch(settings, /data-gran-opt/);
   assert.match(settings, /data-settings-group/);
   const side = fs.readFileSync(path.join(process.cwd(), "ui/src/sidePanel.ts"), "utf8");
@@ -1156,13 +1208,13 @@ test("#9 context health color follows usage only and reuses one icon", () => {
   assert.match(view, /function contextTone\(usedPct: number\)/);
   assert.match(view, /if \(usedPct > 80\) return "bad"/);
   assert.match(view, /if \(usedPct >= 60\) return "warn"/);
-  const topo = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/miniTopo.ts"), "utf8");
+  const topo = readSource("ui/src/cockpit/miniTopo.ts");
   assert.match(topo, /dataset\.contextTone/);
   assert.doesNotMatch(topo, /cacheHit !== null && context\.cacheHit < 60/);
 });
 
 test("#9 review copy only says 跨审 when cross_reviewed is true", () => {
-  const topo = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/miniTopo.ts"), "utf8");
+  const topo = readSource("ui/src/cockpit/miniTopo.ts");
   assert.match(topo, /node\.review\.crossReviewed \?/);
   const i18n =
     fs.readFileSync(path.join(process.cwd(), "ui/src/i18n/zh.ts"), "utf8") +

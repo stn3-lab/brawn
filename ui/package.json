@@ -11,6 +11,7 @@
     "analyze": "node build.mjs --analyze"
   },
   "dependencies": {
+    "preact": "^11.3.0",
     "thinking-orbs": "^0.3.2"
   },
   "devDependencies": {

@@ -28,7 +28,21 @@ afterEach(() => {
 });
 
 function read(file: string): string {
-  return fs.readFileSync(path.join(process.cwd(), file), "utf8");
+  const content = fs.readFileSync(path.join(process.cwd(), file), "utf8");
+  const subDir =
+    file === "ui/src/cockpit/miniTopo.ts"
+      ? "ui/src/cockpit/starmap"
+      : file === "ui/src/cockpit/settingsView.ts"
+        ? "ui/src/cockpit/settings"
+        : null;
+  if (!subDir) return content;
+  const dirPath = path.join(process.cwd(), subDir);
+  const parts = fs
+    .readdirSync(dirPath)
+    .filter((entry) => entry.endsWith(".ts"))
+    .sort()
+    .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
+  return [content, ...parts].join("\n");
 }
 
 function pending(

@@ -38,6 +38,7 @@
       "project": [
         "dev/**/*.mjs",
         "src/**/*.ts!",
+        "src/**/*.tsx!",
         "!src/**/*.test.ts!"
       ]
     }

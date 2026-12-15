@@ -8,6 +8,8 @@
  */
 
 import { formatCount, t } from "../i18n";
+import { DualBarScorecard } from "../components/DualBarScorecard";
+import { h, renderVNodeToHtml } from "../components/vnodeHtml";
 import type {
   CockpitComparisonMain,
   CockpitComparisonSubagents,
@@ -118,81 +120,22 @@ export function formatBrainMeta(
   return t("scorecard.brainMeta", { turns, delegated });
 }
 
-/** Full-width track, equal for both rows; the colored fill uses the shared scale. */
-function barMarkup(geometry: StackedBarGeometry): string {
-  const width = geometry.visible ? geometry.totalPct : 0;
-  const fill = geometry.visible
-    ? `<span class="gi-dual-cached" style="width:${geometry.cachedSharePct.toFixed(3)}%"></span><span class="gi-dual-net" style="width:${geometry.netSharePct.toFixed(3)}%"></span>`
-    : "";
-  return `<span class="gi-dual-track" aria-hidden="true"><span class="gi-dual-bar${geometry.visible ? "" : " is-empty"}" role="img" style="width:${width.toFixed(3)}%">${fill}</span></span>`;
-}
-
-function rowMarkup(
-  kind: "brain" | "subagents",
-  total: number,
-  cacheRate: number | null | undefined,
-  geometry: StackedBarGeometry,
-  meta: string,
-): string {
-  const breakdownTitle = `${t("scorecard.tip")} · ${t("scorecard.legend.cached")}: ${formatCompactTokens(geometry.cachedTokens)} · ${t("scorecard.legend.netNew")}: ${formatCompactTokens(geometry.netTokens)}`;
-  return `<div class="gi-dual-row is-${kind}" data-score-row="${kind}" title="${breakdownTitle}">
-    <div class="gi-dual-head">
-      <span class="gi-dual-identity">
-        <span class="gi-dual-label">${t(kind === "brain" ? "scorecard.brain" : "scorecard.subagents")}</span>
-        <span class="gi-dual-value mono">${formatCompactTokens(total)}</span>
-      </span>
-      <span class="gi-dual-cache mono">${formatCacheHit(cacheRate)}</span>
-    </div>
-    ${barMarkup(geometry)}
-    ${meta ? `<div class="gi-dual-meta mono">${meta}</div>` : ""}
-  </div>`;
-}
-
-function legendTooltipMarkup(
-  main: StackedBarGeometry,
-  sub: StackedBarGeometry,
-): string {
-  return `<div class="gi-dual-legend-tip" role="tooltip" data-scorecard-legend>
-    <div class="gi-dual-legend-item"><i class="gi-dual-swatch is-net" aria-hidden="true"></i><span>${t("scorecard.legend.netNewBar")}</span></div>
-    <div class="gi-dual-legend-item"><i class="gi-dual-swatch is-cached" aria-hidden="true"></i><span>${t("scorecard.legend.cachedBar")}</span></div>
-    <div class="gi-dual-legend-detail mono">
-      <span>${t("scorecard.brain")}: ${formatCompactTokens(main.netTokens)} + ${formatCompactTokens(main.cachedTokens)}</span>
-      <span>${t("scorecard.subagents")}: ${formatCompactTokens(sub.netTokens)} + ${formatCompactTokens(sub.cachedTokens)}</span>
-    </div>
-  </div>`;
-}
-
 export function renderDualBarScorecard(comparison: CockpitSessionComparison): string {
   const scaleMax = comparisonScaleMax(comparison);
   const mainGeometry = stackedBarGeometry(comparison.main, scaleMax);
   const subGeometry = stackedBarGeometry(comparison.subagents, scaleMax);
-  const hasAny =
-    comparison.main.hasData ||
-    comparison.subagents.hasData ||
-    comparison.main.totalTokens > 0 ||
-    comparison.subagents.totalTokens > 0;
-  if (!hasAny) {
-    return `<section class="gi-dual-scorecard is-empty" data-page-scorecard aria-label="${t("scorecard.label")}">
-      <span class="gi-dual-empty">${t("scorecard.empty")}</span>
-    </section>`;
-  }
-  return `<section class="gi-dual-scorecard" data-page-scorecard aria-label="${t("scorecard.label")}" data-scale-max="${scaleMax}">
-    ${rowMarkup(
-      "brain",
-      comparison.main.totalTokens,
-      comparison.main.cacheHitRate,
+  return renderVNodeToHtml(
+    h(DualBarScorecard, {
+      comparison,
+      scaleMax,
       mainGeometry,
-      formatBrainMeta(comparison.main, comparison.subagents),
-    )}
-    ${rowMarkup(
-      "subagents",
-      comparison.subagents.totalTokens,
-      comparison.subagents.cacheHitRate,
       subGeometry,
-      formatSubagentMeta(comparison.subagents),
-    )}
-    ${legendTooltipMarkup(mainGeometry, subGeometry)}
-  </section>`;
+      brainMeta: formatBrainMeta(comparison.main, comparison.subagents),
+      subagentMeta: formatSubagentMeta(comparison.subagents),
+      formatCompactTokens,
+      formatCacheHit,
+    }),
+  );
 }
 
 /** Zeroed scorecard for the first paint before the host responds. */

@@ -4,8 +4,10 @@
     "noUnusedLocals": false,
     "noUnusedParameters": false,
     "verbatimModuleSyntax": false,
+    "jsx": "react-jsx",
+    "jsxImportSource": "preact",
     "types": ["node"]
   },
-  "include": ["src/**/*.test.ts", "../shared/**/*.test.ts"],
+  "include": ["src/**/*.test.ts", "src/**/*.test.tsx", "../shared/**/*.test.ts"],
   "exclude": []
 }

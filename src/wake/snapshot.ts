@@ -58,7 +58,7 @@ export function resolveStateDir(env: Record<string, string | undefined> = proces
   return path.join(os.homedir(), ".gemini", "antigravity", "plugin_data", "brawn");
 }
 
-function clip(text: string, max: number): string {
+export function clip(text: string, max: number): string {
   const flat = text.replace(/\r/g, "").trim();
   if (flat.length <= max) {
     return flat;
@@ -285,115 +285,6 @@ export function isAbnormalTerminalJob(
     return true;
   }
   return String(job.timeout_reason ?? "").trim().toLowerCase() === "loop_guard";
-}
-
-/**
- * Jobs that are finished, not yet announced, and traceable to a conversation.
- *
- * Jobs without an origin (dispatched before this feature existed, or from a
- * tool call whose hook never ran) are skipped rather than broadcast blindly.
- */
-export function pendingNotifications(
-  jobs: JobSnapshot[],
-  options: { conversationId?: string | null; batchId?: string | null } = {},
-): JobSnapshot[] {
-  const conversationId = options.conversationId ?? null;
-  const batchId = options.batchId ?? null;
-  return jobs.filter((job) => {
-    if (!TERMINAL_STATUSES.has(job.status)) return false;
-    if (job.notified_at !== null) return false;
-    if (!job.origin_conversation_id) return false;
-    if (conversationId && job.origin_conversation_id !== conversationId) return false;
-    if (batchId && job.batch_id !== batchId) return false;
-    return true;
-  });
-}
-
-function statusWord(status: string): string {
-  switch (status) {
-    case "completed":
-      return "完成";
-    case "failed":
-      return "失败";
-    case "timed_out":
-      return "超时";
-    case "canceled":
-      return "已取消";
-    case "cancelled":
-      return "已取消";
-    case "interrupted":
-      return "已中断";
-    default:
-      return status;
-  }
-}
-
-function needsFailureClosure(job: JobSnapshot): boolean {
-  if (isAbnormalTerminalJob(job)) return true;
-  const status = String(job.status ?? "").trim().toLowerCase();
-  if (status === "changes_requested") return true;
-  const review = String(job.review_status ?? "").trim().toLowerCase().replace(/-/g, "_");
-  return review === "changes_requested" || review === "rejected";
-}
-
-/**
- * Build the wake-up message.
- *
- * Batch jobs that finished in the same window collapse into one message: the
- * cost of a wake-up is dominated by replaying the conversation, not by the
- * length of this text, so fewer messages beats shorter messages.
- */
-export function buildNotification(
-  jobs: JobSnapshot[],
-  options: {
-    maxChars?: number;
-    wakeToken?: string | null;
-    /** The user chatted about another topic while these jobs ran. */
-    continuity?: boolean;
-  } = {},
-): string {
-  const maxChars = options.maxChars ?? DEFAULT_MAX_MESSAGE_CHARS;
-  const token = typeof options.wakeToken === "string" ? options.wakeToken.trim() : "";
-  const lines: string[] = [];
-  if (jobs.length === 1) {
-    const job = jobs[0];
-    const title = job.task_title ? `「${job.task_title}」` : job.job_id;
-    const exit = job.exit_code === null ? "" : `，exit ${job.exit_code}`;
-    lines.push(`[Brawn] ${title} ${statusWord(job.status)}（${job.job_id}${exit}）${token ? ` [wake:${token}]` : ""}`);
-  } else {
-    lines.push(`[Brawn] ${jobs.length} 个子任务已结束${token ? ` [wake:${token}]` : ""}：`);
-    for (const job of jobs) {
-      const title = job.task_title ? `「${job.task_title}」` : job.job_id;
-      const exit = job.exit_code === null ? "" : ` exit ${job.exit_code}`;
-      lines.push(`- ${title}：${statusWord(job.status)}（${job.job_id}${exit}）`);
-    }
-  }
-  for (const job of jobs) {
-    if (job.summary) {
-      lines.push(`${job.job_id}: ${clip(job.summary, SUMMARY_MAX_CHARS)}`);
-    }
-  }
-  const branches = jobs
-    .filter((job) => job.worktree_branch)
-    .map((job) => `${job.job_id}=${job.worktree_branch}`);
-  if (branches.length > 0) {
-    lines.push(`worktree: ${branches.join(", ")}`);
-  }
-  if (options.continuity === true) {
-    lines.push(
-      "说明：你在任务运行期间聊过别的话题；请先简洁汇报上面的结果，再自然接续当前对话，不要忽略用户刚说的事。",
-    );
-  }
-  if (jobs.some(needsFailureClosure)) {
-    lines.push(
-      "失败闭环：请对异常或需修改任务明确闭环（resume_task / 修复重试，或调用 cancel_task 归档放弃的任务），避免未处理告警残留。",
-    );
-  }
-  lines.push(
-    "下一步：上面的 summary 通常够用，直接继续下一阶段；只有缺关键细节时才调用一次 inspect_task。" +
-      "不要再 schedule 轮询。",
-  );
-  return clip(lines.join("\n"), maxChars);
 }
 
 /** Read the bounded summary the executor wrote for this job. */

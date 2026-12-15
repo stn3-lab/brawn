@@ -749,6 +749,11 @@ test("no user-facing Dismiss button is introduced for attention", () => {
     "ui/src/cockpit/cockpitView.ts",
     "ui/src/cockpit/gitGraphView.ts",
     "ui/src/cockpit/miniTopo.ts",
+    ...fs
+      .readdirSync(path.join(root, "ui/src/cockpit/starmap"))
+      .filter((entry) => entry.endsWith(".ts"))
+      .sort()
+      .map((entry) => path.join("ui/src/cockpit/starmap", entry)),
     "ui/src/cockpit/failureDiagnostics.ts",
     "ui/src/sidePanel.ts",
   ]) {

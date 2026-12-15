@@ -98,10 +98,25 @@ import {
 function read(relative: string): string {
   const full = path.join(process.cwd(), relative);
   const content = fs.readFileSync(full, "utf8");
-  if (!relative.endsWith(".css")) return content;
-  return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
-    fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
-  );
+  if (relative.endsWith(".css")) {
+    return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
+      fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
+    );
+  }
+  const subDir =
+    relative === "ui/src/cockpit/miniTopo.ts"
+      ? "ui/src/cockpit/starmap"
+      : relative === "ui/src/cockpit/settingsView.ts"
+        ? "ui/src/cockpit/settings"
+        : null;
+  if (!subDir) return content;
+  const dirPath = path.join(process.cwd(), subDir);
+  const parts = fs
+    .readdirSync(dirPath)
+    .filter((entry) => entry.endsWith(".ts"))
+    .sort()
+    .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
+  return [content, ...parts].join("\n");
 }
 
 async function fixtureState(scenario = "complex_swarm") {
@@ -740,10 +755,25 @@ test("M1 dismiss_attention forwards the polled conversation and folded root node
 function read(relative: string): string {
   const full = path.join(process.cwd(), relative);
   const content = fs.readFileSync(full, "utf8");
-  if (!relative.endsWith(".css")) return content;
-  return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
-    fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
-  );
+  if (relative.endsWith(".css")) {
+    return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
+      fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
+    );
+  }
+  const subDir =
+    relative === "ui/src/cockpit/miniTopo.ts"
+      ? "ui/src/cockpit/starmap"
+      : relative === "ui/src/cockpit/settingsView.ts"
+        ? "ui/src/cockpit/settings"
+        : null;
+  if (!subDir) return content;
+  const dirPath = path.join(process.cwd(), subDir);
+  const parts = fs
+    .readdirSync(dirPath)
+    .filter((entry) => entry.endsWith(".ts"))
+    .sort()
+    .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
+  return [content, ...parts].join("\n");
 }
 
 async function fixtureState(scenario = "v5_showcase") {
@@ -1200,10 +1230,25 @@ test("Star Map keeps depends_on edges between primary and settled nodes", () => 
 function read(relative: string): string {
   const full = path.join(process.cwd(), relative);
   const content = fs.readFileSync(full, "utf8");
-  if (!relative.endsWith(".css")) return content;
-  return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
-    fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
-  );
+  if (relative.endsWith(".css")) {
+    return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
+      fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
+    );
+  }
+  const subDir =
+    relative === "ui/src/cockpit/miniTopo.ts"
+      ? "ui/src/cockpit/starmap"
+      : relative === "ui/src/cockpit/settingsView.ts"
+        ? "ui/src/cockpit/settings"
+        : null;
+  if (!subDir) return content;
+  const dirPath = path.join(process.cwd(), subDir);
+  const parts = fs
+    .readdirSync(dirPath)
+    .filter((entry) => entry.endsWith(".ts"))
+    .sort()
+    .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
+  return [content, ...parts].join("\n");
 }
 
 function failureNode(
