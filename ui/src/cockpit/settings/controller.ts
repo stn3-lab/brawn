@@ -18,9 +18,10 @@ import {
   type ExecutorName,
 } from "../cockpitContract";
 import { getUiBuildInfo } from "../buildInfo";
+import { SettingsPanel } from "../../components/settings/SettingsPanel";
+import { h, mountComponent, renderVNodeToHtml } from "../../components/vnodeHtml";
 import {
   guardSettingsSnapshot,
-  renderSettingsMarkup,
   SETTINGS_OPTIMISTIC_HOLD_MS,
   SETTINGS_PATCH_TO_FIELD,
   settingsLanguage,
@@ -86,6 +87,7 @@ export class SettingsView {
   private upgradeBusy = false;
   private upgradedVersion = "";
   private advancedOpen = false;
+  private unmountPanel: (() => void) | null = null;
 
   constructor(host: HTMLElement, options: SettingsViewOptions) {
     this.host = host;
@@ -105,6 +107,8 @@ export class SettingsView {
   dispose(): void {
     this.unsubscribeLanguage();
     this.disarmResetConfirmation();
+    this.unmountPanel?.();
+    this.unmountPanel = null;
     if (this.copyTimer !== undefined) {
       clearTimeout(this.copyTimer);
       this.copyTimer = undefined;
@@ -164,6 +168,7 @@ export class SettingsView {
     this.criticalPct = this.state?.settings.contextCriticalPct ?? this.criticalPct;
     const signature = JSON.stringify({
       settings: this.state?.settings ?? null,
+      hostCapabilities: this.state?.hostCapabilities ?? null,
       executors: this.state?.executors ?? null,
       buildInfo: this.state?.buildInfo ?? null,
       doctor: this.state?.doctor ?? null,
@@ -179,11 +184,11 @@ export class SettingsView {
     });
     if (signature === this.signature) return;
     this.signature = signature;
-    this.host.innerHTML = renderSettingsMarkup(
-      this.state,
-      this.errorMessage,
-      this.uiBuildInfo,
-      {
+    const vnode = h(SettingsPanel, {
+      state: this.state,
+      errorMessage: this.errorMessage,
+      uiBuildInfo: this.uiBuildInfo,
+      environment: {
         copyState: this.copyState,
         cleanupBusy: this.cleanupBusy,
         cleanupMessage: this.cleanupMessage,
@@ -191,8 +196,20 @@ export class SettingsView {
         upgradeBusy: this.upgradeBusy,
         upgradedVersion: this.upgradedVersion,
       },
-      this.advancedOpen,
-    );
+      advancedOpen: this.advancedOpen,
+      onAdvancedToggle: (open) => {
+        this.advancedOpen = open;
+      },
+    });
+    if (
+      typeof this.host.appendChild === "function" &&
+      typeof document !== "undefined" &&
+      typeof document.createTextNode === "function"
+    ) {
+      this.unmountPanel = mountComponent(vnode, this.host);
+      return;
+    }
+    this.host.innerHTML = renderVNodeToHtml(vnode);
     const advanced = this.host.querySelector<HTMLDetailsElement>("[data-settings-advanced]");
     if (advanced) {
       advanced.addEventListener("toggle", () => {

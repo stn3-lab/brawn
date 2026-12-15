@@ -10,6 +10,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import * as git_ops from "./git_ops";
+import * as git_ops_async from "./git_ops_async";
 import * as telemetry from "../telemetry/telemetry";
 import {
   PRIVATE_DIR_MODE,
@@ -498,6 +499,83 @@ export function diffSummaryForMeta(
     }
   }
   return safeDiffSummary(cwd, includeDiff, maxLines, cacheTtlMs);
+}
+
+async function safeDiffSummaryAsync(
+  cwd: string,
+  includeDiff = false,
+  maxLines = 250,
+): Promise<Dict> {
+  if (!fs.existsSync(cwd)) {
+    return {
+      is_git_repo: false,
+      changed_files: [],
+      changed_files_total: 0,
+      diff_stat: "",
+      message: "Working directory no longer exists",
+    };
+  }
+  return (await git_ops_async.getDiffSummaryAsync(cwd, includeDiff, maxLines)) as Dict;
+}
+
+/** Non-blocking variant of `diffSummaryForMeta` backed by `git_ops_async`. */
+export async function diffSummaryForMetaAsync(
+  meta: Dict,
+  status: string,
+  includeDiff = false,
+  maxLines = 250,
+): Promise<Dict> {
+  const terminal = status !== "" && status !== "running";
+  if (terminal) {
+    const frozen = normalizeFinalDiffSummary(meta.final_diff_summary);
+    if (frozen !== null) {
+      if (includeDiff) {
+        const cwd = String(meta.effective_cwd ?? "");
+        const baseline =
+          (typeof frozen.baseline_tree === "string" && frozen.baseline_tree) ||
+          workspaceBaselineTree(meta);
+        const frozenEndTree =
+          typeof frozen.end_tree === "string" && frozen.end_tree ? frozen.end_tree : null;
+        let incremental: Dict | null = null;
+        if (baseline && frozenEndTree && fs.existsSync(cwd)) {
+          incremental = (await git_ops_async.getTreeRangeDiffSummaryAsync(
+            cwd,
+            baseline,
+            frozenEndTree,
+            true,
+            maxLines,
+          )) as Dict | null;
+        } else if (baseline && fs.existsSync(cwd)) {
+          incremental = (await git_ops_async.getIncrementalDiffSummaryAsync(
+            cwd,
+            baseline,
+            true,
+            maxLines,
+          )) as Dict | null;
+        }
+        if (incremental !== null) {
+          frozen.diff = incremental.diff;
+          frozen.diff_truncated = incremental.diff_truncated;
+          frozen.end_tree = incremental.end_tree;
+        }
+      }
+      return frozen;
+    }
+  }
+  const cwd = String(meta.effective_cwd ?? "");
+  const baseline = workspaceBaselineTree(meta);
+  if (baseline !== null && fs.existsSync(cwd)) {
+    const incremental = await git_ops_async.getIncrementalDiffSummaryAsync(
+      cwd,
+      baseline,
+      includeDiff,
+      maxLines,
+    );
+    if (incremental !== null) {
+      return incremental as Dict;
+    }
+  }
+  return safeDiffSummaryAsync(cwd, includeDiff, maxLines);
 }
 
 // ---------------------------------------------------------------------------

@@ -222,21 +222,31 @@ export async function captureWorkspaceTreeAsync(cwd: string): Promise<string | n
   }
 }
 
-export async function getIncrementalDiffSummaryAsync(
-  cwd: string,
-  baselineTree: string,
-  includeDiff = false,
-  maxLines = 250,
-): Promise<IncrementalDiffSummary | null> {
-  const repoRoot = await getRepoRootAsync(cwd);
-  if (repoRoot === null) return null;
-  const endTree = await captureWorkspaceTreeAsync(repoRoot);
-  if (endTree === null) return null;
+async function treeExistsAsync(repoRoot: string, tree: string): Promise<boolean> {
+  if (!/^[0-9a-f]{40,64}$/i.test(tree)) {
+    return false;
+  }
+  const res = await runGitAsync(repoRoot, ["cat-file", "-e", `${tree}^{tree}`]);
+  return res.returncode === 0;
+}
 
-  const [numstatRes, statRes] = await Promise.all([
-    runGitAsync(repoRoot, ["diff", "--numstat", baselineTree, endTree]),
-    runGitAsync(repoRoot, ["diff", "--stat", baselineTree, endTree]),
+async function diffTreesAsync(
+  repoRoot: string,
+  baselineTree: string,
+  endTree: string,
+  includeDiff: boolean,
+  maxLines: number,
+): Promise<IncrementalDiffSummary | null> {
+  const [numstatRes, statRes, diffRes] = await Promise.all([
+    runGitAsync(repoRoot, ["diff", "--numstat", "-M", "--no-ext-diff", baselineTree, endTree]),
+    runGitAsync(repoRoot, ["diff", "--stat", "-M", "--no-ext-diff", baselineTree, endTree]),
+    includeDiff
+      ? runGitAsync(repoRoot, ["diff", "-M", "--no-ext-diff", baselineTree, endTree])
+      : Promise.resolve(null),
   ]);
+  if (numstatRes.returncode !== 0) {
+    return null;
+  }
   const parsed = parseNumstat(numstatRes.stdout);
   const changedFiles = parsed.stats.map((item) => item.path);
 
@@ -244,23 +254,62 @@ export async function getIncrementalDiffSummaryAsync(
     is_git_repo: true,
     baseline_tree: baselineTree,
     end_tree: endTree,
-    changed_files: changedFiles.slice(0, 100),
+    changed_files: changedFiles.slice(0, 200),
     changed_files_total: changedFiles.length,
-    changed_file_stats: parsed.stats.slice(0, 100),
+    changed_file_stats: parsed.stats.slice(0, 200),
     insertions: parsed.insertions,
     deletions: parsed.deletions,
     diff_stat: statRes.stdout.trim(),
   };
 
-  if (includeDiff) {
-    const diffRes = await runGitAsync(repoRoot, ["diff", baselineTree, endTree]);
-    const lines = splitLines(diffRes.stdout);
-    const truncated = lines.length > maxLines;
-    summary.diff = lines.slice(0, maxLines).join("\n");
-    summary.diff_truncated = truncated;
+  if (includeDiff && diffRes !== null) {
+    const patchText = diffRes.stdout;
+    const lines = splitLines(patchText);
+    if (lines.length > maxLines) {
+      summary.diff = `${lines.slice(0, maxLines).join("\n")}\n... [truncated ${
+        lines.length - maxLines
+      } lines]`;
+      summary.diff_truncated = true;
+    } else {
+      summary.diff = patchText;
+      summary.diff_truncated = false;
+    }
   }
 
   return summary;
+}
+
+export async function getIncrementalDiffSummaryAsync(
+  cwd: string,
+  baselineTree: string,
+  includeDiff = false,
+  maxLines = 250,
+): Promise<IncrementalDiffSummary | null> {
+  if (!baselineTree) return null;
+  const repoRoot = await getRepoRootAsync(cwd);
+  if (repoRoot === null || !(await treeExistsAsync(repoRoot, baselineTree))) return null;
+  const endTree = await captureWorkspaceTreeAsync(repoRoot);
+  if (endTree === null) return null;
+  return diffTreesAsync(repoRoot, baselineTree, endTree, includeDiff, maxLines);
+}
+
+export async function getTreeRangeDiffSummaryAsync(
+  cwd: string,
+  baselineTree: string,
+  endTree: string,
+  includeDiff = false,
+  maxLines = 250,
+): Promise<IncrementalDiffSummary | null> {
+  if (!baselineTree || !endTree) return null;
+  const repoRoot = await getRepoRootAsync(cwd);
+  if (
+    repoRoot === null ||
+    !(await treeExistsAsync(repoRoot, baselineTree)) ||
+    !(await treeExistsAsync(repoRoot, endTree))
+  ) {
+    return null;
+  }
+  return diffTreesAsync(repoRoot, baselineTree, endTree, includeDiff, maxLines);
 }
 
 export async function getDiffSummaryAsync(

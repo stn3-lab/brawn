@@ -136,6 +136,16 @@ describe("Refactor UI Boundary: Built Bundle & Rendered DOM Contracts", () => {
       /from\s+["'][^"']*components/,
       "scorecardMath.ts must remain a leaf module with zero component imports",
     );
+
+    const settingsComponentsDir = path.resolve("ui/src/components/settings");
+    for (const entry of fs.readdirSync(settingsComponentsDir).filter((f) => f.endsWith(".tsx"))) {
+      const source = fs.readFileSync(path.join(settingsComponentsDir, entry), "utf8");
+      assert.doesNotMatch(
+        source,
+        /from\s+["'][^"']*cockpit\/(?:settings(?:\/|$)|settingsView)/,
+        `${entry} must not import ui/src/cockpit/settings/* or settingsView`,
+      );
+    }
   });
 
   test("Debug views (TrajectoryView and StatsView) mount cleanly", () => {

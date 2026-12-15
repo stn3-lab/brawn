@@ -306,7 +306,11 @@ export const cockpitFetcher = createFetchCoordinator<CockpitState>({
       const normalized = normalizeCockpitState(
         state.dashboard ? { ...raw, dashboard: state.dashboard } : raw,
       );
-      applyCockpitSession(normalized, token);
+      const withHostCaps =
+        !normalized.hostCapabilities && client.hostCapabilities
+          ? { ...normalized, hostCapabilities: client.hostCapabilities }
+          : normalized;
+      applyCockpitSession(withHostCaps, token);
       return state.cockpitState;
     } catch (error) {
       // Surface a retryable error instead of leaving the panel spinning.

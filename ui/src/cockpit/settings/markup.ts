@@ -4,7 +4,6 @@
  */
 
 import { t, type UiLanguage } from "../../i18n";
-import { escapeHtml } from "../../format";
 import type {
   CockpitBuildInfo,
   CockpitSelfUpgradeResult,
@@ -14,49 +13,16 @@ import type {
   CockpitUiSettings,
   CockpitUpdate,
 } from "../cockpitContract";
-import { formatBuildLine, getUiBuildInfo, isBuildMismatch } from "../buildInfo";
-import {
-  renderAgentsSection,
-  renderGuardsSection,
-  renderSessionActivationSection,
-} from "./sections_orchestration";
-import {
-  renderAutoOpenPanelSection,
-  renderInterjectedSection,
-  renderSidebarTitleSection,
-} from "./sections_automation";
-import { renderContextSection, renderTtlSection } from "./sections_context";
-import {
-  renderDeveloperSection,
-  renderEnvironmentSection,
-  renderLanguageSection,
-  renderUpdateSection,
-  type EnvironmentCardState,
-} from "./sections_interface";
+import { getUiBuildInfo } from "../buildInfo";
+import { h, renderVNodeToHtml } from "../../components/vnodeHtml";
+import { SettingsPanel } from "../../components/settings/SettingsPanel";
+import type { EnvironmentCardState } from "../../components/settings/shared";
 
-export const SETTINGS_GROUP_KEYS = [
-  "orchestration",
-  "automation",
-  "context",
-  "interface",
-] as const;
-
-export type SettingsGroupKey = (typeof SETTINGS_GROUP_KEYS)[number];
-
-export const SETTINGS_SECTION_KEYS = [
-  "activation",
-  "agents",
-  "guards",
-  "panel",
-  "interjected",
-  "sidebar",
-  "context",
-  "ttl",
-  "language",
-  "developer",
-  "update",
-  "environment",
-] as const;
+export {
+  SETTINGS_GROUP_KEYS,
+  SETTINGS_SECTION_KEYS,
+  type SettingsGroupKey,
+} from "../../components/settings/shared";
 
 export interface SettingsViewHost {
   updateSettings?(patch: Record<string, unknown>): Promise<CockpitSettingsSaveResult | void>;
@@ -81,20 +47,6 @@ export interface SettingsViewOptions extends SettingsViewHost {
   uiBuildInfo?: CockpitBuildInfo | null;
 }
 
-function renderBuildFooter(
-  backendBuildInfo: CockpitBuildInfo | null,
-  uiBuildInfo: CockpitBuildInfo | null,
-): string {
-  const display = backendBuildInfo ?? uiBuildInfo;
-  if (!display) return "";
-  const line = formatBuildLine(display);
-  if (!line) return "";
-  const mismatch = isBuildMismatch(backendBuildInfo, uiBuildInfo)
-    ? `<span class="gr-settings-build-mismatch" data-build-mismatch>${escapeHtml(t("settings.buildMismatch"))}</span>`
-    : "";
-  return `<footer class="gr-settings-footer" data-settings-build-footer><span class="gr-settings-build-line">${escapeHtml(line)}</span>${mismatch}</footer>`;
-}
-
 export function settingsLanguage(state: CockpitState | null): UiLanguage {
   const raw = state?.settings?.language;
   return raw === "zh" || raw === "en" ? raw : "auto";
@@ -114,20 +66,6 @@ export function themeLabel(): string {
   return prefersLight ? t("settings.appearance.light") : t("settings.appearance.dark");
 }
 
-function renderSettingsGroup(
-  groupKey: SettingsGroupKey,
-  title: string,
-  items: string[],
-): string {
-  const inner = items
-    .filter(Boolean)
-    .join('<hr class="gi-settings-divider" aria-hidden="true" />');
-  return `<section class="gi-settings-group" data-settings-group="${groupKey}" aria-label="${escapeHtml(title)}">
-    <h2 class="gi-settings-group-head">${escapeHtml(title)}</h2>
-    <div class="gi-settings-group-card">${inner}</div>
-  </section>`;
-}
-
 export function renderSettingsMarkup(
   state: CockpitState | null,
   errorMessage = "",
@@ -135,72 +73,15 @@ export function renderSettingsMarkup(
   environment: EnvironmentCardState = {},
   advancedOpen = false,
 ): string {
-  const fallbackSettings: CockpitUiSettings = {
-    delegationGranularity: "balanced",
-    defaultExecutor: "dsh",
-    disabledExecutors: [],
-    strictDelegate: true,
-    pollGuardEnabled: true,
-    contextWarnPct: 60,
-    contextCriticalPct: 80,
-    ttlWarningEnabled: true,
-    ttlWarningMinutes: 5,
-    language: "auto",
-    theme: "auto",
-    developerToolsEnabled: false,
-    sidebarTitleStatus: true,
-    sidebarTitleStyle: "emoji",
-    interjectedWakeMode: "auto_after_grace",
-    interjectedWakeGraceSec: 15,
-    dshReasoningEffort: "inherit",
-    dshExplorerReasoningEffort: "inherit",
-    autoOpenPanel: true,
-    updateCheckEnabled: true,
-    envOverrides: {},
-  };
-  const settings = state?.settings ?? fallbackSettings;
-  const safeState: CockpitState = state ?? ({
-    settings,
-    executors: [],
-  } as unknown as CockpitState);
-  return `<div class="gi-settings-panel" data-settings-view role="dialog" aria-modal="true" aria-label="${escapeHtml(t("settings.title"))}">
-    <header class="gi-settings-top">
-      <button class="gi-settings-back" type="button" data-settings-back>${escapeHtml(t("view.back"))}</button>
-      <div class="gi-settings-title">
-        <strong>${escapeHtml(t("settings.title"))}</strong>
-        <span>${escapeHtml(t("settings.subtitle"))}</span>
-      </div>
-    </header>
-    ${errorMessage ? `<div class="gi-settings-error" role="alert" data-settings-error>${escapeHtml(errorMessage)}</div>` : ""}
-    <div class="gi-settings-body">
-      ${renderSettingsGroup("orchestration", t("settings.group.orchestration"), [
-        renderSessionActivationSection(settings),
-        renderAgentsSection(safeState),
-        renderGuardsSection(settings),
-      ])}
-      ${renderSettingsGroup("automation", t("settings.group.automation"), [
-        renderAutoOpenPanelSection(settings),
-        renderInterjectedSection(settings),
-        renderSidebarTitleSection(settings),
-      ])}
-      <details class="gi-settings-advanced" data-settings-advanced${advancedOpen ? " open" : ""}>
-        <summary class="gi-settings-advanced-summary">${escapeHtml(t("settings.advanced.title"))}</summary>
-        <div class="gi-settings-advanced-body">
-          ${renderSettingsGroup("context", t("settings.group.context"), [
-            renderContextSection(settings),
-            renderTtlSection(settings),
-          ])}
-          ${renderSettingsGroup("interface", t("settings.group.interface"), [
-            renderLanguageSection(settings),
-            renderDeveloperSection(settings),
-            renderUpdateSection(safeState, environment),
-            renderEnvironmentSection(safeState, environment),
-          ])}
-        </div>
-      </details>
-    </div>
-    ${renderBuildFooter(state?.buildInfo ?? null, uiBuildInfo)}
-  </div>`;
+  return renderVNodeToHtml(
+    h(SettingsPanel, {
+      state,
+      errorMessage,
+      uiBuildInfo,
+      environment,
+      advancedOpen,
+    }),
+  );
 }
 
 export const SETTINGS_OPTIMISTIC_HOLD_MS = 4000;

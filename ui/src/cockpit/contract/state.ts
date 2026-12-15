@@ -15,7 +15,7 @@ import { hotspotFromPayload, progressFor, pulseFor } from "./pulse";
 import { arr, bool, firstText, normalizeGranularity, normalizeLifecycle, num, pick, rec, str } from "./schemas";
 import type { Json } from "./schemas";
 import { normalizePendingCompletions, normalizeScorecard, normalizeSession } from "./session";
-import { normalizeBrain, normalizeExecutorStatuses, normalizeSettings } from "./settings";
+import { normalizeBrain, normalizeExecutorStatuses, normalizeHostCapabilities, normalizeSettings } from "./settings";
 import { buildNodes, edgesForNodes, foldTopologyNodes, readTopologyNodes } from "./topology";
 import type { CockpitBuildInfo, CockpitCapabilities, CockpitDoctorWire, CockpitEdge, CockpitOnboarding, CockpitSegmentKey, CockpitState, CockpitTone, CockpitUpdate } from "./types";
 import { hasDispatchExecutor } from "../../executorRegistry";
@@ -270,6 +270,10 @@ export function normalizeCockpitState(raw: unknown): CockpitState {
     }
   }
 
+  const hostCapabilities = normalizeHostCapabilities(
+    pick(source, "host_capabilities", "hostCapabilities"),
+  );
+
   return {
     lifecycle,
     pulseText,
@@ -295,6 +299,7 @@ export function normalizeCockpitState(raw: unknown): CockpitState {
     doctor: normalizeDoctor(pick(source, "doctor")),
     onboarding: normalizeOnboarding(pick(source, "onboarding")),
     update: normalizeUpdate(pick(source, "update")),
+    ...(hostCapabilities ? { hostCapabilities } : {}),
     executors,
     attentionOpenCount: Math.max(0, attentionOpenCount),
     projectRoot: firstText(pick(source, "project_root", "projectRoot"), context.activeProjectRoot),

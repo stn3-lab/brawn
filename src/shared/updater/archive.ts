@@ -46,11 +46,46 @@ function safeExtractPath(destRoot: string, rawEntryName: string): string | null 
   return target;
 }
 
+function parsePaxPath(content: Buffer): string | null {
+  let pos = 0;
+  let pathOverride: string | null = null;
+  while (pos < content.length) {
+    const spaceIdx = content.indexOf(0x20, pos);
+    if (spaceIdx === -1) break;
+    const lenStr = content.toString("ascii", pos, spaceIdx).trim();
+    const recordLen = Number.parseInt(lenStr, 10);
+    if (
+      !Number.isFinite(recordLen) ||
+      recordLen <= spaceIdx - pos + 1 ||
+      pos + recordLen > content.length
+    ) {
+      break;
+    }
+    const recordEnd = pos + recordLen;
+    const payloadEnd = content[recordEnd - 1] === 0x0a ? recordEnd - 1 : recordEnd;
+    const record = content.toString("utf8", spaceIdx + 1, payloadEnd);
+    const eqIdx = record.indexOf("=");
+    if (eqIdx !== -1 && record.slice(0, eqIdx) === "path") {
+      pathOverride = record.slice(eqIdx + 1);
+    }
+    pos = recordEnd;
+  }
+  return pathOverride;
+}
+
+function isZeroBlock(buf: Buffer, offset: number): boolean {
+  for (let i = 0; i < 512; i += 1) {
+    if (buf[offset + i] !== 0) return false;
+  }
+  return true;
+}
+
 export function extractTarGzToDir(archiveBuffer: Buffer, destDir: string): void {
   const tar = Buffer.from(gunzipSync(archiveBuffer));
   let offset = 0;
+  let nextEntryPath: string | null = null;
   while (offset + 512 <= tar.length) {
-    if (tar[offset] === 0) break;
+    if (isZeroBlock(tar, offset)) break;
     const name = tar.toString("utf8", offset, offset + 100).replace(/\0.*$/, "");
     const prefix = tar.toString("utf8", offset + 345, offset + 500).replace(/\0.*$/, "");
     const fullName = prefix ? `${prefix}/${name}` : name;
@@ -64,15 +99,37 @@ export function extractTarGzToDir(archiveBuffer: Buffer, destDir: string): void 
     }
     const typeFlag = String.fromCharCode(tar[offset + 156] || 0x30);
     offset += 512;
+    if (offset + size > tar.length) {
+      throw new Error(`Truncated tar entry for ${fullName}`);
+    }
     const content = tar.subarray(offset, offset + size);
     offset += Math.ceil(size / 512) * 512;
+    if (typeFlag === "g") {
+      continue;
+    }
+    if (typeFlag === "x") {
+      const paxPath = parsePaxPath(content);
+      if (paxPath !== null) {
+        nextEntryPath = paxPath;
+      }
+      continue;
+    }
+    if (typeFlag === "L") {
+      const longName = content.toString("utf8").replace(/\0.*$/, "");
+      if (longName) {
+        nextEntryPath = longName;
+      }
+      continue;
+    }
+    const entryPath = nextEntryPath ?? fullName;
+    nextEntryPath = null;
     if (typeFlag === "5") {
       continue;
     }
     if (typeFlag !== "0" && typeFlag !== "\0") {
-      throw new Error(`Unsupported tar entry type '${typeFlag}' for ${fullName}`);
+      throw new Error(`Unsupported tar entry type '${typeFlag}' for ${entryPath}`);
     }
-    const target = safeExtractPath(destDir, fullName);
+    const target = safeExtractPath(destDir, entryPath);
     if (!target) continue;
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, content);

@@ -11,8 +11,10 @@ import {
   createWorktreeAsync,
   getDiffSummaryAsync,
   getIncrementalDiffSummaryAsync,
+  getTreeRangeDiffSummaryAsync,
   removeWorktreeAsync,
 } from "./git_ops_async";
+import { JobManager } from "./jobs";
 
 describe("git_ops_async", () => {
   test("async worktree create -> incremental diff -> merge -> remove works non-blockingly", async () => {
@@ -45,6 +47,17 @@ describe("git_ops_async", () => {
       assert.equal(inc.changed_files_total, 2);
       assert.match(inc.diff ?? "", /export const v = 2/);
 
+      const range = await getTreeRangeDiffSummaryAsync(
+        created.worktree_root,
+        baseline,
+        inc.end_tree,
+        true,
+        50,
+      );
+      assert.ok(range);
+      assert.equal(range.changed_files_total, 2);
+      assert.match(range.diff ?? "", /export const v = 2/);
+
       const diff = await getDiffSummaryAsync(created.worktree_root, true, 50);
       assert.equal(diff.is_git_repo, true);
       assert.ok(diff.changed_files.includes("app.ts"));
@@ -57,6 +70,67 @@ describe("git_ops_async", () => {
       const removed = await removeWorktreeAsync(repo, created.worktree_root, created.branch);
       assert.equal(removed.cleaned, true);
       assert.equal(fs.existsSync(created.worktree_root), false);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("JobManager async hot paths: dispatchTaskAsync -> getTaskDetailsAsync -> resumeTaskAsync -> manageJobAsync", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-jm-async-"));
+    try {
+      const repo = path.join(root, "repo");
+      const stateDir = path.join(root, "state");
+      fs.mkdirSync(repo, { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "Test User"], { cwd: repo });
+      fs.writeFileSync(path.join(repo, "file.ts"), "export const n = 1;\n");
+      execFileSync("git", ["add", "file.ts"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+
+      const manager = new JobManager(stateDir, {
+        env: { PATH: process.env.PATH },
+        buildCliCommand: (_exec, _prompt, effectiveCwd) => [
+          [
+            process.execPath,
+            "-e",
+            `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(
+              path.join(effectiveCwd, "file.ts"),
+            )}, "export const n = 2;\\n"); console.log(JSON.stringify({ type: "thread.started", thread_id: "sess-async-1" }));`,
+          ],
+          null,
+        ],
+      });
+
+      const job = await manager.dispatchTaskAsync({
+        executor: "codex",
+        prompt: "edit file",
+        cwd: repo,
+        useWorktree: true,
+      });
+      await manager.waitOrPoll([String(job.job_id)], 10);
+
+      const details = await manager.getTaskDetailsAsync(String(job.job_id), { includeDiff: true });
+      assert.equal(details.status, "completed");
+      assert.equal(details.git?.is_git_repo, true);
+      assert.match(String(details.git?.diff ?? ""), /export const n = 2/);
+
+      // Ensure session_id is recorded so resumeTaskAsync exercises dispatchTaskAsync.
+      const meta = manager.loadMeta(String(job.job_id));
+      if (!meta.session_id) {
+        meta.session_id = "sess-async-1";
+        manager.saveMeta(meta);
+      }
+
+      const resumed = await manager.resumeTaskAsync(String(job.job_id), "follow-up check");
+      await manager.waitOrPoll([String(resumed.job_id)], 10);
+      const resumedMeta = manager.loadMeta(String(resumed.job_id));
+      assert.equal(resumedMeta.parent_job_id, job.job_id);
+      assert.equal(resumedMeta.status, "completed");
+
+      const cleaned = await manager.manageJobAsync("cleanup_worktree", String(job.job_id));
+      assert.equal(cleaned.cleaned, true);
+      assert.equal(manager.loadMeta(String(job.job_id)).worktree_status, "cleaned");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

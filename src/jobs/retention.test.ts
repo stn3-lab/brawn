@@ -13,6 +13,7 @@ import {
   inspectStorage,
   resolveRetentionPolicy,
   runRetention,
+  runRetentionAsync,
 } from "./retention";
 
 const DAY = 24 * 60 * 60;
@@ -538,3 +539,52 @@ test.skipIf(process.platform === "win32")(
     }
   },
 );
+
+test("runRetentionAsync and JobManager.runRetentionSweepAsync remove safe worktrees non-blockingly while preserving dirty/unmerged ones", async () => {
+  const root = tempDir();
+  try {
+    const stateDir = path.join(root, "state");
+    const now = 1_000_000_000;
+    const manager = new JobManager(stateDir, {
+      env: {
+        BRAWN_RETENTION_MAX_JOBS: "10",
+        BRAWN_RETENTION_MAX_DAYS: "1",
+      },
+      now: () => now,
+    });
+    const cleanMissing = createGitWorktree(stateDir, "clean-async", "clean");
+    const dirtyMissing = createGitWorktree(stateDir, "dirty-async", "dirty");
+    for (const entry of [cleanMissing, dirtyMissing]) {
+      const stamp = now - 3 * DAY;
+      fs.utimesSync(entry.wt, stamp, stamp);
+    }
+    writeJob(manager.jobsDir, {
+      job_id: "old-async-job",
+      status: "completed",
+      created_at: now - 3 * DAY,
+      finished_at: now - 3 * DAY,
+    });
+
+    const report = await manager.runRetentionSweepAsync({ immediate: false });
+    assert.equal(report.removedWorktrees, 1);
+    assert.deepEqual(report.removedWorktreeIds, ["clean-async"]);
+    assert.deepEqual(report.skippedWorktrees, ["dirty-async"]);
+    assert.equal(report.removedJobs, 1);
+    assert.deepEqual(report.removedJobIds, ["old-async-job"]);
+    assert.equal(fs.existsSync(cleanMissing.wt), false);
+    assert.equal(fs.existsSync(dirtyMissing.wt), true);
+
+    // Direct runRetentionAsync call also preserves dirty worktrees cleanly.
+    const second = await runRetentionAsync({
+      jobsDir: manager.jobsDir,
+      worktreesDir: manager.worktreesDir,
+      nowSec: now,
+      policy: { maxJobs: 10, maxDays: 1, orphanGraceSec: 1 },
+      immediate: true,
+    });
+    assert.equal(second.removedWorktrees, 0);
+    assert.deepEqual(second.skippedWorktrees, ["dirty-async"]);
+  } finally {
+    removeDir(root);
+  }
+});

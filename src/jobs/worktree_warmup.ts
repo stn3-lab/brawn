@@ -39,14 +39,199 @@ export const DEFAULT_WARMUP_ENV_FILES = [
 
 export const DEFAULT_WARMUP_DEP_DIRS = [
   "node_modules",
-  "ui/node_modules",
   ".venv",
   "venv",
 ] as const;
 
+const WORKSPACE_MANIFEST_FILES = ["package.json", "pyproject.toml"] as const;
+const MAX_AUTO_DISCOVERED_DEP_DIRS = 12;
+
 function isWarmupDisabled(env: Record<string, string | undefined>): boolean {
   const raw = (env.BRAWN_WORKTREE_WARMUP ?? "").trim().toLowerCase();
   return raw === "0" || raw === "false" || raw === "off" || raw === "no";
+}
+
+function parseWarmupDirsEnv(env: Record<string, string | undefined>): string[] | null {
+  const raw = (env.BRAWN_WORKTREE_WARMUP_DIRS ?? "").trim();
+  if (!raw) return null;
+  const seen = new Set<string>();
+  const dirs: string[] = [];
+  for (const part of raw.split(",")) {
+    const normalized = part
+      .trim()
+      .replace(/\\/g, "/")
+      .replace(/^\.\//, "")
+      .replace(/\/+$/, "");
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    dirs.push(normalized);
+  }
+  return dirs.length > 0 ? dirs : null;
+}
+
+function tryRealpathSync(target: string): string | null {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return null;
+  }
+}
+
+async function tryRealpathAsync(target: string): Promise<string | null> {
+  try {
+    return await fs.promises.realpath(target);
+  } catch {
+    return null;
+  }
+}
+
+function hasWorkspaceManifestSync(dir: string): boolean {
+  for (const manifest of WORKSPACE_MANIFEST_FILES) {
+    try {
+      if (fs.lstatSync(path.join(dir, manifest)).isFile()) return true;
+    } catch {
+      // ignore missing/unreadable manifest
+    }
+  }
+  return false;
+}
+
+async function hasWorkspaceManifestAsync(dir: string): Promise<boolean> {
+  for (const manifest of WORKSPACE_MANIFEST_FILES) {
+    try {
+      if ((await fs.promises.lstat(path.join(dir, manifest))).isFile()) return true;
+    } catch {
+      // ignore missing/unreadable manifest
+    }
+  }
+  return false;
+}
+
+function discoverDepDirsSync(repoRoot: string, realRepoRoot: string | null): string[] {
+  const discovered: string[] = [];
+  const seen = new Set<string>();
+
+  for (const rel of DEFAULT_WARMUP_DEP_DIRS) {
+    if (discovered.length >= MAX_AUTO_DISCOVERED_DEP_DIRS) break;
+    const src = path.resolve(repoRoot, rel);
+    if (!safeWithin(repoRoot, src)) continue;
+    try {
+      if (!fs.lstatSync(src).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    const realSrc = tryRealpathSync(src);
+    if (!realRepoRoot || !realSrc || !safeWithin(realRepoRoot, realSrc)) continue;
+    if (!isGitIgnored(repoRoot, rel)) continue;
+    seen.add(rel);
+    discovered.push(rel);
+  }
+
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(repoRoot, { withFileTypes: true });
+  } catch {
+    return discovered;
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+
+  for (const entry of entries) {
+    if (discovered.length >= MAX_AUTO_DISCOVERED_DEP_DIRS) break;
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "venv") {
+      continue;
+    }
+    const childDir = path.resolve(repoRoot, entry.name);
+    if (!safeWithin(repoRoot, childDir)) continue;
+    const realChild = tryRealpathSync(childDir);
+    if (!realRepoRoot || !realChild || !safeWithin(realRepoRoot, realChild)) continue;
+    if (!hasWorkspaceManifestSync(childDir)) continue;
+
+    for (const depName of DEFAULT_WARMUP_DEP_DIRS) {
+      if (discovered.length >= MAX_AUTO_DISCOVERED_DEP_DIRS) break;
+      const rel = `${entry.name}/${depName}`;
+      if (seen.has(rel)) continue;
+      const depPath = path.resolve(childDir, depName);
+      if (!safeWithin(repoRoot, depPath)) continue;
+      try {
+        if (!fs.lstatSync(depPath).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      const realDep = tryRealpathSync(depPath);
+      if (!realDep || !safeWithin(realRepoRoot, realDep)) continue;
+      if (!isGitIgnored(repoRoot, rel)) continue;
+      seen.add(rel);
+      discovered.push(rel);
+    }
+  }
+
+  return discovered;
+}
+
+async function discoverDepDirsAsync(
+  repoRoot: string,
+  realRepoRoot: string | null,
+): Promise<string[]> {
+  const discovered: string[] = [];
+  const seen = new Set<string>();
+
+  for (const rel of DEFAULT_WARMUP_DEP_DIRS) {
+    if (discovered.length >= MAX_AUTO_DISCOVERED_DEP_DIRS) break;
+    const src = path.resolve(repoRoot, rel);
+    if (!safeWithin(repoRoot, src)) continue;
+    try {
+      if (!(await fs.promises.lstat(src)).isDirectory()) continue;
+    } catch {
+      continue;
+    }
+    const realSrc = await tryRealpathAsync(src);
+    if (!realRepoRoot || !realSrc || !safeWithin(realRepoRoot, realSrc)) continue;
+    if (!(await isGitIgnoredAsync(repoRoot, rel))) continue;
+    seen.add(rel);
+    discovered.push(rel);
+  }
+
+  let entries: fs.Dirent[];
+  try {
+    entries = await fs.promises.readdir(repoRoot, { withFileTypes: true });
+  } catch {
+    return discovered;
+  }
+  entries.sort((a, b) => a.name.localeCompare(b.name));
+
+  for (const entry of entries) {
+    if (discovered.length >= MAX_AUTO_DISCOVERED_DEP_DIRS) break;
+    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+    if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "venv") {
+      continue;
+    }
+    const childDir = path.resolve(repoRoot, entry.name);
+    if (!safeWithin(repoRoot, childDir)) continue;
+    const realChild = await tryRealpathAsync(childDir);
+    if (!realRepoRoot || !realChild || !safeWithin(realRepoRoot, realChild)) continue;
+    if (!(await hasWorkspaceManifestAsync(childDir))) continue;
+
+    for (const depName of DEFAULT_WARMUP_DEP_DIRS) {
+      if (discovered.length >= MAX_AUTO_DISCOVERED_DEP_DIRS) break;
+      const rel = `${entry.name}/${depName}`;
+      if (seen.has(rel)) continue;
+      const depPath = path.resolve(childDir, depName);
+      if (!safeWithin(repoRoot, depPath)) continue;
+      try {
+        if (!(await fs.promises.lstat(depPath)).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+      const realDep = await tryRealpathAsync(depPath);
+      if (!realDep || !safeWithin(realRepoRoot, realDep)) continue;
+      if (!(await isGitIgnoredAsync(repoRoot, rel))) continue;
+      seen.add(rel);
+      discovered.push(rel);
+    }
+  }
+
+  return discovered;
 }
 
 function isGitIgnored(repoRoot: string, relPath: string): boolean {
@@ -158,15 +343,31 @@ export function warmupWorktree(
     }
   }
 
-  const depDirs = options.depDirs ?? DEFAULT_WARMUP_DEP_DIRS;
+  const realRepoRoot = tryRealpathSync(repoRoot);
+  let depDirs: readonly string[];
+  let preVerifiedIgnored: Set<string> | null = null;
+  if (options.depDirs !== undefined) {
+    depDirs = options.depDirs;
+  } else {
+    const envDirs = parseWarmupDirsEnv(env);
+    if (envDirs !== null) {
+      depDirs = envDirs;
+    } else {
+      const discovered = discoverDepDirsSync(repoRoot, realRepoRoot);
+      depDirs = discovered;
+      preVerifiedIgnored = new Set(discovered);
+    }
+  }
   for (const rel of depDirs) {
     const src = path.resolve(repoRoot, rel);
     const dest = path.resolve(worktreeRoot, rel);
     if (!safeWithin(repoRoot, src) || !safeWithin(worktreeRoot, dest)) continue;
     try {
       if (!fs.existsSync(src) || !fs.lstatSync(src).isDirectory()) continue;
+      const realSrc = tryRealpathSync(src);
+      if (!realRepoRoot || !realSrc || !safeWithin(realRepoRoot, realSrc)) continue;
       if (fs.existsSync(dest)) continue;
-      if (!isGitIgnored(repoRoot, rel)) continue;
+      if (!preVerifiedIgnored?.has(rel) && !isGitIgnored(repoRoot, rel)) continue;
       const used = cloneOrLinkDirectory(src, dest, platform);
       if (report.strategy === "none") {
         report.strategy = used;
@@ -311,7 +512,21 @@ export async function warmupWorktreeAsync(
     }
   }
 
-  const depDirs = options.depDirs ?? DEFAULT_WARMUP_DEP_DIRS;
+  const realRepoRoot = await tryRealpathAsync(repoRoot);
+  let depDirs: readonly string[];
+  let preVerifiedIgnored: Set<string> | null = null;
+  if (options.depDirs !== undefined) {
+    depDirs = options.depDirs;
+  } else {
+    const envDirs = parseWarmupDirsEnv(env);
+    if (envDirs !== null) {
+      depDirs = envDirs;
+    } else {
+      const discovered = await discoverDepDirsAsync(repoRoot, realRepoRoot);
+      depDirs = discovered;
+      preVerifiedIgnored = new Set(discovered);
+    }
+  }
   for (const rel of depDirs) {
     const src = path.resolve(repoRoot, rel);
     const dest = path.resolve(worktreeRoot, rel);
@@ -324,8 +539,10 @@ export async function warmupWorktreeAsync(
         continue;
       }
       if (!srcStat.isDirectory()) continue;
+      const realSrc = await tryRealpathAsync(src);
+      if (!realRepoRoot || !realSrc || !safeWithin(realRepoRoot, realSrc)) continue;
       if (await pathExistsAsync(dest)) continue;
-      if (!(await isGitIgnoredAsync(repoRoot, rel))) continue;
+      if (!preVerifiedIgnored?.has(rel) && !(await isGitIgnoredAsync(repoRoot, rel))) continue;
       const used = await cloneOrLinkDirectoryAsync(src, dest, platform);
       if (report.strategy === "none") {
         report.strategy = used;

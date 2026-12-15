@@ -14,6 +14,9 @@
  * in-memory UI token so cookie partitioning cannot break real-time updates.
  */
 
+import { normalizeHostCapabilities } from "./contract/settings";
+import type { CockpitHostCapabilities } from "./contract/types";
+
 export type UiMode = "sidecar" | "standalone";
 
 export interface UiCapabilities {
@@ -313,6 +316,7 @@ export class HttpDaemonClient implements TelemetrySource {
   private conversation = "";
   private workspaceRoot = "";
   private ready = false;
+  private serverHostCapabilities: CockpitHostCapabilities | undefined = undefined;
 
   constructor(options: HttpDaemonClientOptions = {}) {
     this.sidecar = options.sidecar === undefined ? asSidecar() : options.sidecar;
@@ -361,6 +365,11 @@ export class HttpDaemonClient implements TelemetrySource {
     return this.workspaceRoot;
   }
 
+  /** Declarative host adapter capabilities returned by `/api/auth/session`, if present. */
+  get hostCapabilities(): CockpitHostCapabilities | undefined {
+    return this.serverHostCapabilities;
+  }
+
   /**
    * Explicit host-contract diagnostic: Antigravity globals without
    * `window.sidecar` mean preload.js failed to install the bridge.
@@ -387,17 +396,21 @@ export class HttpDaemonClient implements TelemetrySource {
     if (!response.ok) {
       throw new Error(`session bootstrap failed (${response.status})`);
     }
-    if (!this.daemonBaseUrl) {
-      try {
-        const payload = await response.json();
-        const origin =
-          payload && typeof payload === "object" && !Array.isArray(payload)
-            ? originFrom((payload as Record<string, unknown>).daemon_origin as string)
-            : null;
-        if (origin) this.daemonBaseUrl = origin;
-      } catch {
-        // Older daemons have no origin field; same-origin WS still works.
+    try {
+      const payload = await response.json();
+      if (payload && typeof payload === "object" && !Array.isArray(payload)) {
+        const record = payload as Record<string, unknown>;
+        if (!this.daemonBaseUrl) {
+          const origin = originFrom(record.daemon_origin as string);
+          if (origin) this.daemonBaseUrl = origin;
+        }
+        const caps = normalizeHostCapabilities(
+          record.host_capabilities ?? record.hostCapabilities,
+        );
+        if (caps) this.serverHostCapabilities = caps;
       }
+    } catch {
+      // Older daemons may omit origin or host_capabilities; defaults remain intact.
     }
     this.ready = true;
   }

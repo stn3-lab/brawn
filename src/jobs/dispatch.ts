@@ -841,7 +841,24 @@ export function resumeTaskWithArgs(
   return resumeTask(host, opts);
 }
 
-export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict {
+/** Async variant normalizing both supported `resumeTaskAsync` call shapes. */
+export function resumeTaskAsyncWithArgs(
+  host: JobManagerHost,
+  arg: ResumeTaskOptions | string,
+  promptArg?: string,
+  optionsArg?: Partial<Omit<ResumeTaskOptions, "jobId" | "prompt">>,
+): Promise<Dict> {
+  const opts: ResumeTaskOptions =
+    typeof arg === "string"
+      ? { ...(optionsArg ?? {}), jobId: arg, prompt: promptArg ?? "" }
+      : arg;
+  return resumeTaskAsync(host, opts);
+}
+
+function prepareResume(
+  host: JobManagerHost,
+  opts: ResumeTaskOptions,
+): { jobId: string; dispatchOpts: DispatchTaskOptions } {
   const jobId = opts.jobId ?? opts.job_id ?? "";
   const prev = host.loadMeta(jobId);
   const prevExecutor =
@@ -921,7 +938,7 @@ export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict 
 
   const isAcpResume =
     prevExecutor === "acp" && typeof prev.profile === "string" && prev.profile.trim().length > 0;
-  const result = dispatchTask(host, {
+  const dispatchOpts: DispatchTaskOptions = {
     ...(isAcpResume ? { profile: String(prev.profile) } : { executor: prev.executor }),
     prompt: opts.prompt,
     cwd: effCwd,
@@ -958,7 +975,11 @@ export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict 
       (prev.origin_ls as OriginLs | null) ??
       null,
     workspaceBaseline: inheritedBaseline,
-  });
+  };
+  return { jobId, dispatchOpts };
+}
+
+function finalizeResumeParent(host: JobManagerHost, jobId: string, result: Dict): Dict {
   // A follow-up child makes the parent's failure history: resolve it so its
   // red sidebar/badge state clears immediately instead of waiting for a later
   // batch-progress rule.
@@ -981,6 +1002,22 @@ export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict 
     // Resolution is bookkeeping; the resumed child must still run.
   }
   return result;
+}
+
+export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict {
+  const { jobId, dispatchOpts } = prepareResume(host, opts);
+  const result = dispatchTask(host, dispatchOpts);
+  return finalizeResumeParent(host, jobId, result);
+}
+
+/** Non-blocking resume calling `dispatchTaskAsync`. */
+export async function resumeTaskAsync(
+  host: JobManagerHost,
+  opts: ResumeTaskOptions,
+): Promise<Dict> {
+  const { jobId, dispatchOpts } = prepareResume(host, opts);
+  const result = await dispatchTaskAsync(host, dispatchOpts);
+  return finalizeResumeParent(host, jobId, result);
 }
 
 /** Walk `parent_job_id` to the chain root and return its workspace baseline. */

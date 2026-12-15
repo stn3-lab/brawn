@@ -116,19 +116,21 @@ function read(relative: string): string {
       ),
     ].join("\n");
   }
-  const subDir =
+  const subDirs =
     relative === "ui/src/cockpit/miniTopo.ts"
-      ? "ui/src/cockpit/starmap"
+      ? ["ui/src/cockpit/starmap"]
       : relative === "ui/src/cockpit/settingsView.ts"
-        ? "ui/src/cockpit/settings"
-        : null;
-  if (!subDir) return content;
-  const dirPath = path.join(process.cwd(), subDir);
-  const parts = fs
-    .readdirSync(dirPath)
-    .filter((entry) => entry.endsWith(".ts"))
-    .sort()
-    .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
+        ? ["ui/src/cockpit/settings", "ui/src/components/settings"]
+        : [];
+  if (subDirs.length === 0) return content;
+  const parts = subDirs.flatMap((subDir) => {
+    const dirPath = path.join(process.cwd(), subDir);
+    return fs
+      .readdirSync(dirPath)
+      .filter((entry) => entry.endsWith(".ts") || entry.endsWith(".tsx"))
+      .sort()
+      .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
+  });
   return [content, ...parts].join("\n");
 }
 
@@ -786,19 +788,21 @@ function read(relative: string): string {
       ),
     ].join("\n");
   }
-  const subDir =
+  const subDirs =
     relative === "ui/src/cockpit/miniTopo.ts"
-      ? "ui/src/cockpit/starmap"
+      ? ["ui/src/cockpit/starmap"]
       : relative === "ui/src/cockpit/settingsView.ts"
-        ? "ui/src/cockpit/settings"
-        : null;
-  if (!subDir) return content;
-  const dirPath = path.join(process.cwd(), subDir);
-  const parts = fs
-    .readdirSync(dirPath)
-    .filter((entry) => entry.endsWith(".ts"))
-    .sort()
-    .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
+        ? ["ui/src/cockpit/settings", "ui/src/components/settings"]
+        : [];
+  if (subDirs.length === 0) return content;
+  const parts = subDirs.flatMap((subDir) => {
+    const dirPath = path.join(process.cwd(), subDir);
+    return fs
+      .readdirSync(dirPath)
+      .filter((entry) => entry.endsWith(".ts") || entry.endsWith(".tsx"))
+      .sort()
+      .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
+  });
   return [content, ...parts].join("\n");
 }
 
@@ -1274,19 +1278,21 @@ function read(relative: string): string {
       ),
     ].join("\n");
   }
-  const subDir =
+  const subDirs =
     relative === "ui/src/cockpit/miniTopo.ts"
-      ? "ui/src/cockpit/starmap"
+      ? ["ui/src/cockpit/starmap"]
       : relative === "ui/src/cockpit/settingsView.ts"
-        ? "ui/src/cockpit/settings"
-        : null;
-  if (!subDir) return content;
-  const dirPath = path.join(process.cwd(), subDir);
-  const parts = fs
-    .readdirSync(dirPath)
-    .filter((entry) => entry.endsWith(".ts"))
-    .sort()
-    .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
+        ? ["ui/src/cockpit/settings", "ui/src/components/settings"]
+        : [];
+  if (subDirs.length === 0) return content;
+  const parts = subDirs.flatMap((subDir) => {
+    const dirPath = path.join(process.cwd(), subDir);
+    return fs
+      .readdirSync(dirPath)
+      .filter((entry) => entry.endsWith(".ts") || entry.endsWith(".tsx"))
+      .sort()
+      .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
+  });
   return [content, ...parts].join("\n");
 }
 

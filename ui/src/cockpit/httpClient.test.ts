@@ -728,3 +728,39 @@ test("sidecar client adopts daemon_origin and reports polling when the sandbox b
   assert.ok(!statuses.includes("disconnected"), "a blocked WS must not look offline");
   stream.close();
 });
+
+test("connect captures optional host_capabilities from /api/auth/session", async () => {
+  const genericClient = new HttpDaemonClient({
+    sidecar: null,
+    daemonBaseUrl: "http://127.0.0.1:4567",
+    fetchImpl: fakeFetch([], [
+      {
+        ok: true,
+        host_adapter: "generic",
+        host_capabilities: {
+          supportsSidecar: false,
+          supportsNativeWake: false,
+          supportsContextTelemetry: false,
+          supportsSidebarTitle: false,
+          supportsHookInjection: false,
+        },
+      },
+    ]),
+  });
+  assert.equal(genericClient.hostCapabilities, undefined);
+  await genericClient.connect();
+  assert.deepEqual(genericClient.hostCapabilities, {
+    supportsSidecar: false,
+    supportsNativeWake: false,
+    supportsContextTelemetry: false,
+    supportsSidebarTitle: false,
+    supportsHookInjection: false,
+  });
+
+  const legacyClient = new HttpDaemonClient({
+    sidecar: null,
+    fetchImpl: fakeFetch([], [{ ok: true }]),
+  });
+  await legacyClient.connect();
+  assert.equal(legacyClient.hostCapabilities, undefined);
+});

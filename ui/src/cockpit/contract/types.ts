@@ -502,6 +502,15 @@ export interface CockpitCapabilities {
   dshTuiAvailable?: boolean;
 }
 
+/** Declarative capabilities reported by the backend host adapter. */
+export interface CockpitHostCapabilities {
+  supportsSidecar: boolean;
+  supportsNativeWake: boolean;
+  supportsContextTelemetry: boolean;
+  supportsSidebarTitle: boolean;
+  supportsHookInjection: boolean;
+}
+
 /** Baked-in build identity for the backend and the panel bundle. */
 export interface CockpitBuildInfo {
   version: string;
@@ -579,6 +588,8 @@ export interface CockpitState {
   onboarding?: CockpitOnboarding;
   /** Cached GitHub update & Marketplace migration state (null when omitted). */
   update?: CockpitUpdate | null;
+  /** Declarative host adapter capabilities (defaults to full AGY support when omitted). */
+  hostCapabilities?: CockpitHostCapabilities;
   executors: CockpitExecutorStatus[];
   attentionOpenCount: number;
   projectRoot: string;

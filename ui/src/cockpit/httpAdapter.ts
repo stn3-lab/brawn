@@ -82,7 +82,10 @@ function describeError(error: unknown): string {
   return typeof message === "string" ? message : t("main.requestFailed");
 }
 
-function snapshotFrom(payload: unknown): CockpitState | null {
+function snapshotFrom(
+  payload: unknown,
+  hostCapabilities?: CockpitState["hostCapabilities"],
+): CockpitState | null {
   const structured = asRecord(payload);
   const nested = asRecord(
     structured.cockpit_state ?? structured.cockpit ?? structured.state,
@@ -92,7 +95,11 @@ function snapshotFrom(payload: unknown): CockpitState | null {
     "priority_state" in source ||
     "scorecard" in source ||
     ("nodes" in source && "context" in source);
-  return looksLikeSnapshot ? normalizeCockpitState(source) : null;
+  if (!looksLikeSnapshot) return null;
+  const normalized = normalizeCockpitState(source);
+  return !normalized.hostCapabilities && hostCapabilities
+    ? { ...normalized, hostCapabilities }
+    : normalized;
 }
 
 export class HttpCockpitAdapter implements CockpitAdapter {
@@ -125,7 +132,7 @@ export class HttpCockpitAdapter implements CockpitAdapter {
     const token = this.host.sessionRequestToken?.();
     try {
       const payload = await this.readState();
-      const normalized = snapshotFrom(payload);
+      const normalized = snapshotFrom(payload, this.host.client.hostCapabilities);
       if (!normalized) return this.host.cockpitState?.() ?? null;
       const accepted = this.host.applyCockpitState?.(normalized, token);
       return accepted === false
@@ -233,7 +240,7 @@ export class HttpCockpitAdapter implements CockpitAdapter {
     patch: Record<string, unknown>,
   ): Promise<CockpitSettingsSaveResult> {
     const summary = asRecord(await this.host.client.settings(patch));
-    const normalized = snapshotFrom(summary);
+    const normalized = snapshotFrom(summary, this.host.client.hostCapabilities);
     if (normalized) {
       this.host.applyCockpitState?.(normalized, this.host.sessionRequestToken?.());
     }
@@ -246,7 +253,7 @@ export class HttpCockpitAdapter implements CockpitAdapter {
 
   async resetSettings(): Promise<CockpitSettingsSaveResult> {
     const summary = asRecord(await this.host.client.resetSettings());
-    const normalized = snapshotFrom(summary);
+    const normalized = snapshotFrom(summary, this.host.client.hostCapabilities);
     if (normalized) {
       this.host.applyCockpitState?.(normalized, this.host.sessionRequestToken?.());
     }
@@ -283,7 +290,7 @@ export class HttpCockpitAdapter implements CockpitAdapter {
     if (summary.ok === false && summary.partial !== true) {
       throw new Error(describeError(summary));
     }
-    const normalized = snapshotFrom(summary);
+    const normalized = snapshotFrom(summary, this.host.client.hostCapabilities);
     if (normalized) {
       this.host.applyCockpitState?.(normalized, this.host.sessionRequestToken?.());
     }

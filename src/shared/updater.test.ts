@@ -27,6 +27,7 @@ import {
   readUpdateCache,
   writeUpdateCache,
 } from "./updater";
+import { extractTarGzToDir } from "./updater/archive";
 import { updateUnifiedSettings } from "./settings";
 import { preInvocationPanelPill } from "../guard/hook_guard";
 
@@ -1085,6 +1086,110 @@ test("performSelfUpgrade succeeds while a live child process holds sidecars/cock
         }
       });
     }
+    cleanup(base);
+  }
+});
+
+function buildTarEntry(name: string, typeFlag: string, payload: Buffer): Buffer {
+  const header = Buffer.alloc(512, 0);
+  header.write(name.slice(0, 100), 0, 100, "utf8");
+  header.write(oct(0o644, 8), 100, 8, "ascii");
+  header.write(oct(0, 8), 108, 8, "ascii");
+  header.write(oct(0, 8), 116, 8, "ascii");
+  header.write(oct(payload.length, 12), 124, 12, "ascii");
+  header.write(oct(1_700_000_000, 12), 136, 12, "ascii");
+  header.fill(0x20, 148, 156);
+  header.write(typeFlag, 156, 1, "ascii");
+  header.write("ustar\0", 257, 6, "ascii");
+  header.write("00", 263, 2, "ascii");
+  let checksum = 0;
+  for (const byte of header) checksum += byte;
+  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
+  const rem = payload.length % 512;
+  const pad = rem === 0 ? Buffer.alloc(0) : Buffer.alloc(512 - rem, 0);
+  return Buffer.concat([header, payload, pad]);
+}
+
+function buildPaxRecord(key: string, value: string): Buffer {
+  const body = Buffer.from(` ${key}=${value}\n`, "utf8");
+  let len = body.length + 1;
+  while (true) {
+    const candidate = `${len}`;
+    const total = Buffer.byteLength(candidate, "ascii") + body.length;
+    if (total === len) {
+      return Buffer.concat([Buffer.from(candidate, "ascii"), body]);
+    }
+    len = total;
+  }
+}
+
+test("extractTarGzToDir handles global PAX (g), PAX path overrides (x), GNU LongLink (L), and blocks traversal", () => {
+  const base = tmp("brawn-tar-pax-");
+  try {
+    const longPaxPath =
+      "deeply/nested/release/assets/components/subdir-with-a-very-long-name-exceeding-one-hundred-bytes-easily/pax-file.txt";
+    const longGnuPath =
+      "deeply/nested/release/assets/components/another-very-long-directory-name-exceeding-one-hundred-bytes/gnu-file.txt";
+
+    const archive = gzipSync(
+      Buffer.concat([
+        // Global PAX header ('g') must be skipped cleanly.
+        buildTarEntry("pax_global_header", "g", buildPaxRecord("comment", "global-metadata")),
+        // PAX extended header ('x') on a directory ('5') must NOT bleed into the next file.
+        buildTarEntry("PaxHeader/dir", "x", buildPaxRecord("path", "ignored-dir-name/")),
+        buildTarEntry("ignored-dir-name/", "5", Buffer.alloc(0)),
+        // PAX extended header with metadata only (no path=) preserves regular ustar name.
+        buildTarEntry(
+          "PaxHeader/short.txt",
+          "x",
+          buildPaxRecord("LIBARCHIVE.xattr.user.test", "1"),
+        ),
+        buildTarEntry("short.txt", "0", Buffer.from("short-content", "utf8")),
+        // PAX extended header ('x') overriding path (>100 chars).
+        buildTarEntry(
+          "PaxHeader/pax-file",
+          "x",
+          Buffer.concat([
+            buildPaxRecord("mtime", "1700000000.123"),
+            buildPaxRecord("path", longPaxPath),
+          ]),
+        ),
+        buildTarEntry("truncated-pax-name", "0", Buffer.from("pax-body", "utf8")),
+        // GNU LongLink ('L') overriding path (>100 chars, NUL-terminated).
+        buildTarEntry("././@LongLink", "L", Buffer.from(`${longGnuPath}\0`, "utf8")),
+        buildTarEntry("truncated-gnu-name", "0", Buffer.from("gnu-body", "utf8")),
+        Buffer.alloc(1024, 0),
+      ]),
+    );
+
+    const outDir = path.join(base, "out");
+    fs.mkdirSync(outDir, { recursive: true });
+    extractTarGzToDir(archive, outDir);
+
+    assert.equal(fs.readFileSync(path.join(outDir, "short.txt"), "utf8"), "short-content");
+    assert.equal(fs.readFileSync(path.join(outDir, longPaxPath), "utf8"), "pax-body");
+    assert.equal(fs.readFileSync(path.join(outDir, longGnuPath), "utf8"), "gnu-body");
+
+    // Path traversal via PAX ('x') must be rejected by safeExtractPath.
+    const evilPax = gzipSync(
+      Buffer.concat([
+        buildTarEntry("PaxHeader/evil", "x", buildPaxRecord("path", "../escaped.txt")),
+        buildTarEntry("safe-looking.txt", "0", Buffer.from("pwn", "utf8")),
+        Buffer.alloc(1024, 0),
+      ]),
+    );
+    assert.throws(() => extractTarGzToDir(evilPax, outDir), /Path traversal/);
+
+    // Path traversal via GNU LongLink ('L') must be rejected by safeExtractPath.
+    const evilGnu = gzipSync(
+      Buffer.concat([
+        buildTarEntry("././@LongLink", "L", Buffer.from("../../escaped-gnu.txt\0", "utf8")),
+        buildTarEntry("safe-looking.txt", "0", Buffer.from("pwn", "utf8")),
+        Buffer.alloc(1024, 0),
+      ]),
+    );
+    assert.throws(() => extractTarGzToDir(evilGnu, outDir), /Path traversal/);
+  } finally {
     cleanup(base);
   }
 });

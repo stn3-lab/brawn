@@ -6,7 +6,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { createWorktree, removeWorktree } from "./git_ops";
-import { warmupWorktree } from "./worktree_warmup";
+import {
+  DEFAULT_WARMUP_DEP_DIRS,
+  warmupWorktree,
+  warmupWorktreeAsync,
+} from "./worktree_warmup";
 
 function initTestRepo(dir: string): void {
   fs.mkdirSync(dir, { recursive: true });
@@ -91,6 +95,146 @@ describe("worktree_warmup", () => {
       assert.equal(fs.existsSync(path.join(created.worktree_root, ".env.unignored")), false);
 
       removeWorktree(repo, created.worktree_root, created.branch);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("auto-discovers depth-1 workspace dep dirs (capped at 12) without hardcoded ui/node_modules or symlink escapes", async () => {
+    assert.deepEqual([...DEFAULT_WARMUP_DEP_DIRS], ["node_modules", ".venv", "venv"]);
+
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-warmup-mono-"));
+    try {
+      const repo = path.join(root, "repo");
+      const outside = path.join(root, "outside");
+      const wt1 = path.join(root, "wt", "job-mono-sync");
+      const wt2 = path.join(root, "wt", "job-mono-async");
+      initTestRepo(repo);
+      fs.writeFileSync(
+        path.join(repo, ".gitignore"),
+        ".env\nnode_modules/\n**/node_modules/\n**/.venv/\n!tracked-pkg/node_modules/\n",
+      );
+      execFileSync("git", ["add", ".gitignore"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "ignore workspace deps"], { cwd: repo });
+
+      // Depth-1 JS & Python subprojects with manifests + gitignored dep dirs.
+      fs.mkdirSync(path.join(repo, "frontend", "node_modules", "react"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "frontend", "package.json"), '{"name":"frontend"}\n');
+      fs.writeFileSync(
+        path.join(repo, "frontend", "node_modules", "react", "index.js"),
+        "module.exports = 'react';\n",
+      );
+
+      fs.mkdirSync(path.join(repo, "backend", ".venv", "bin"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "backend", "pyproject.toml"), '[project]\nname = "backend"\n');
+      fs.writeFileSync(path.join(repo, "backend", ".venv", "bin", "python"), "#!/bin/sh\n");
+
+      // Folder without package.json or pyproject.toml must NOT be auto-discovered.
+      fs.mkdirSync(path.join(repo, "docs", "node_modules", "unused"), { recursive: true });
+
+      // Non-gitignored dep dir must NOT be warmed.
+      fs.mkdirSync(path.join(repo, "tracked-pkg", "node_modules", "x"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "tracked-pkg", "package.json"), '{"name":"tracked"}\n');
+
+      // Symlink escaping repoRoot must NEVER be followed.
+      fs.mkdirSync(path.join(outside, "node_modules", "secret"), { recursive: true });
+      fs.writeFileSync(path.join(outside, "package.json"), '{"name":"outside"}\n');
+      fs.symlinkSync(outside, path.join(repo, "escaped"), "dir");
+      fs.symlinkSync(
+        path.join(outside, "node_modules"),
+        path.join(repo, "frontend", ".venv"),
+        "dir",
+      );
+
+      execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/mono-1", wt1, "HEAD"], {
+        cwd: repo,
+      });
+      const syncReport = warmupWorktree(repo, wt1, { env: {} });
+      assert.deepEqual(syncReport.warmed_dirs, ["backend/.venv", "frontend/node_modules"]);
+      assert.equal(
+        fs.readFileSync(path.join(wt1, "frontend", "node_modules", "react", "index.js"), "utf8"),
+        "module.exports = 'react';\n",
+      );
+      assert.equal(fs.existsSync(path.join(wt1, "docs", "node_modules")), false);
+      assert.equal(fs.existsSync(path.join(wt1, "tracked-pkg", "node_modules")), false);
+      assert.equal(fs.existsSync(path.join(wt1, "escaped", "node_modules")), false);
+      assert.equal(fs.existsSync(path.join(wt1, "frontend", ".venv")), false);
+
+      execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/mono-2", wt2, "HEAD"], {
+        cwd: repo,
+      });
+      const asyncReport = await warmupWorktreeAsync(repo, wt2, { env: {} });
+      assert.deepEqual(asyncReport.warmed_dirs, ["backend/.venv", "frontend/node_modules"]);
+
+      // Cap at 12 auto-discovered dirs when many child packages exist.
+      for (let i = 1; i <= 15; i += 1) {
+        const pkg = path.join(repo, `pkg-${String(i).padStart(2, "0")}`);
+        fs.mkdirSync(path.join(pkg, "node_modules", "m"), { recursive: true });
+        fs.writeFileSync(path.join(pkg, "package.json"), `{"name":"pkg-${i}"}\n`);
+      }
+      const wtCap = path.join(root, "wt", "job-cap");
+      execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/mono-cap", wtCap, "HEAD"], {
+        cwd: repo,
+      });
+      const capReport = warmupWorktree(repo, wtCap, { env: {} });
+      assert.equal(capReport.warmed_dirs.length, 12);
+
+      removeWorktree(repo, wt1, "brawn/mono-1");
+      removeWorktree(repo, wt2, "brawn/mono-2");
+      removeWorktree(repo, wtCap, "brawn/mono-cap");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("honors BRAWN_WORKTREE_WARMUP_DIRS override for nested monorepo layouts while enforcing gitignore and bounds", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-warmup-env-"));
+    try {
+      const repo = path.join(root, "repo");
+      const wt1 = path.join(root, "wt", "job-env-1");
+      const wt2 = path.join(root, "wt", "job-env-2");
+      initTestRepo(repo);
+      fs.writeFileSync(
+        path.join(repo, ".gitignore"),
+        ".env\napps/web/node_modules/\nservices/api/.venv/\n",
+      );
+      execFileSync("git", ["add", ".gitignore"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "ignore nested monorepo deps"], { cwd: repo });
+
+      fs.mkdirSync(path.join(repo, "apps", "web", "node_modules", "next"), { recursive: true });
+      fs.writeFileSync(
+        path.join(repo, "apps", "web", "node_modules", "next", "index.js"),
+        "module.exports = 'next';\n",
+      );
+      fs.mkdirSync(path.join(repo, "services", "api", ".venv", "lib"), { recursive: true });
+      // Exists at depth-1, but env override replaces auto-discovery.
+      fs.mkdirSync(path.join(repo, "frontend", "node_modules"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "frontend", "package.json"), '{"name":"frontend"}\n');
+
+      const env = {
+        BRAWN_WORKTREE_WARMUP_DIRS:
+          "apps/web/node_modules, ./services/api/.venv/, ../outside/node_modules",
+      };
+
+      execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/env-1", wt1, "HEAD"], {
+        cwd: repo,
+      });
+      const syncReport = warmupWorktree(repo, wt1, { env });
+      assert.deepEqual(syncReport.warmed_dirs, ["apps/web/node_modules", "services/api/.venv"]);
+      assert.equal(
+        fs.readFileSync(path.join(wt1, "apps", "web", "node_modules", "next", "index.js"), "utf8"),
+        "module.exports = 'next';\n",
+      );
+      assert.equal(fs.existsSync(path.join(wt1, "frontend", "node_modules")), false);
+
+      execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/env-2", wt2, "HEAD"], {
+        cwd: repo,
+      });
+      const asyncReport = await warmupWorktreeAsync(repo, wt2, { env });
+      assert.deepEqual(asyncReport.warmed_dirs, ["apps/web/node_modules", "services/api/.venv"]);
+
+      removeWorktree(repo, wt1, "brawn/env-1");
+      removeWorktree(repo, wt2, "brawn/env-2");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

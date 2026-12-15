@@ -57,6 +57,7 @@ export type {
   CockpitFailureDiagnostics,
   CockpitFile,
   CockpitGranularity,
+  CockpitHostCapabilities,
   CockpitHotspot,
   CockpitJobDetails,
   CockpitLedger,
@@ -115,7 +116,9 @@ export {
   normalizeBrain,
   normalizeDisabledExecutors,
   normalizeExecutorStatuses,
+  normalizeHostCapabilities,
   normalizeSettingsPatch,
+  resolveHostCapabilities,
 } from "./contract/settings";
 export { normalizeCockpitState, normalizeUpdate } from "./contract/state";
 export { formatSanitizedDiagnostics } from "../../../shared/contracts/cockpit";

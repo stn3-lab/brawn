@@ -325,3 +325,44 @@ test("new i18n keys exist in ZH and EN, stay CJK-free in EN, and omit copy /comp
     }
   }
 });
+
+test("SettingsPanel hides sidebar controls and adjusts sidecar hints based on hostCapabilities", () => {
+  setLanguage("en");
+  try {
+    const genericState = normalizeCockpitState({
+      priority_state: "idle",
+      host_capabilities: {
+        supportsSidecar: false,
+        supportsNativeWake: false,
+        supportsContextTelemetry: false,
+        supportsSidebarTitle: false,
+        supportsHookInjection: false,
+      },
+      build_info: {
+        version: "0.2.3",
+        git_sha: "backend1",
+        built_at: "2026-12-10T03:26:00.000Z",
+        build_id: "b-1",
+      },
+    });
+    const html = renderSettingsMarkup(
+      genericState,
+      "",
+      {
+        version: "0.2.3",
+        gitSha: "frontend2",
+        builtAt: "2026-12-10T03:26:00.000Z",
+        buildId: "f-2",
+      },
+      { upgradedVersion: "0.2.4" },
+    );
+    assert.doesNotMatch(html, /Sidebar Conversation Titles/);
+    assert.doesNotMatch(html, /data-sidebar-mode=/);
+    assert.match(html, /data-sidecar-hint="standalone"/);
+    assert.match(html, /refresh the browser tab to sync/);
+    assert.doesNotMatch(html, /reopen the side panel/);
+    assert.match(html, /Restart the daemon and refresh to apply/);
+  } finally {
+    setLanguage("auto");
+  }
+});

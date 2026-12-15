@@ -7,13 +7,46 @@
 
 import { arr, bool, clamp, clampContextThresholds, firstText, normalizeGranularity, num, pick, rec, str } from "./schemas";
 import type { Json } from "./schemas";
-import type { CockpitBrain, CockpitBrainHealthSummary, CockpitBrainState, CockpitContext, CockpitEnvOverrides, CockpitExecutorStatus, CockpitLifecycle, CockpitUiSettings, ExecutorName, ExecutorReadiness, ExecutorReadinessReason } from "./types";
+import type { CockpitBrain, CockpitBrainHealthSummary, CockpitBrainState, CockpitContext, CockpitEnvOverrides, CockpitExecutorStatus, CockpitHostCapabilities, CockpitLifecycle, CockpitUiSettings, ExecutorName, ExecutorReadiness, ExecutorReadinessReason } from "./types";
 
 type DshEffort = "inherit" | "low" | "high" | "max";
 type SidebarTitleStyle = "emoji" | "symbols";
 
 const CANONICAL_EXECUTORS: readonly ExecutorName[] = ["dsh", "claude", "codex", "agy"];
 const CANONICAL_EXECUTOR_SET = new Set<string>(CANONICAL_EXECUTORS);
+
+export function normalizeHostCapabilities(value: unknown): CockpitHostCapabilities | undefined {
+  const raw = rec(value);
+  if (Object.keys(raw).length === 0) return undefined;
+  return {
+    supportsSidecar: bool(pick(raw, "supportsSidecar", "supports_sidecar"), true),
+    supportsNativeWake: bool(pick(raw, "supportsNativeWake", "supports_native_wake"), true),
+    supportsContextTelemetry: bool(
+      pick(raw, "supportsContextTelemetry", "supports_context_telemetry"),
+      true,
+    ),
+    supportsSidebarTitle: bool(
+      pick(raw, "supportsSidebarTitle", "supports_sidebar_title"),
+      true,
+    ),
+    supportsHookInjection: bool(
+      pick(raw, "supportsHookInjection", "supports_hook_injection"),
+      true,
+    ),
+  };
+}
+
+export function resolveHostCapabilities(
+  caps?: Partial<CockpitHostCapabilities> | null,
+): CockpitHostCapabilities {
+  return {
+    supportsSidecar: caps?.supportsSidecar ?? true,
+    supportsNativeWake: caps?.supportsNativeWake ?? true,
+    supportsContextTelemetry: caps?.supportsContextTelemetry ?? true,
+    supportsSidebarTitle: caps?.supportsSidebarTitle ?? true,
+    supportsHookInjection: caps?.supportsHookInjection ?? true,
+  };
+}
 
 export function normalizeDisabledExecutors(value: unknown): ExecutorName[] | null {
   if (!Array.isArray(value)) return null;

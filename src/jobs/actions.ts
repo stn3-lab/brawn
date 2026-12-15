@@ -40,6 +40,7 @@ import {
 } from "./text";
 import {
   diffSummaryForMeta,
+  diffSummaryForMetaAsync,
   resolvedTelemetry,
   withPersistedDiffEvidence,
   withPersistedReview,
@@ -400,11 +401,14 @@ export function appJobAction(host: JobManagerHost, options: AppJobActionOptions)
 // Details / merge / manage
 // ---------------------------------------------------------------------------
 
-export function getTaskDetails(
-  host: JobManagerHost,
-  jobId: string,
-  options: TaskDetailsOptions = {},
-): Dict {
+interface ParsedTaskDetailsOptions {
+  includeDiff: boolean;
+  diffMaxLines: number;
+  withLogs: boolean;
+  logTailLines: number;
+}
+
+function parseTaskDetailsOptions(options: TaskDetailsOptions = {}): ParsedTaskDetailsOptions {
   const includeDiff = options.includeDiff ?? options.include_diff ?? false;
   const requestedDiff = Number(options.diffMaxLines ?? options.diff_max_lines ?? 250);
   const diffMaxLines = Math.max(1, Math.min(2000, Math.trunc(requestedDiff) || 250));
@@ -415,8 +419,25 @@ export function getTaskDetails(
   const withLogs = includeLogs || (explicitTail !== undefined && Number(explicitTail) > 0);
   const requestedTail = Number(explicitTail ?? (includeLogs ? 60 : 0));
   const logTailLines = Math.max(1, Math.min(500, Math.trunc(requestedTail) || 60));
+  return { includeDiff, diffMaxLines, withLogs, logTailLines };
+}
 
-  const meta = host.loadMeta(jobId);
+function needsDiffScope(meta: Dict): boolean {
+  return (
+    meta.mode === "workspace_write" ||
+    (isDict(meta.worktree) && Object.keys(meta.worktree).length > 0)
+  );
+}
+
+function assembleTaskDetails(
+  host: JobManagerHost,
+  jobId: string,
+  meta: Dict,
+  parsed: ParsedTaskDetailsOptions,
+  diffInfo: Dict | null,
+  gitInfo: Dict | null,
+): Dict {
+  const { includeDiff, diffMaxLines, withLogs, logTailLines } = parsed;
   const lastMsgPath = String(meta.last_msg_path);
   const stdoutPath = String(meta.stdout_path);
   const stderrPath = String(meta.stderr_path);
@@ -438,16 +459,13 @@ export function getTaskDetails(
   }
 
   let diffScope = telemetry.buildDiffScope([], 0, "", meta.allowed_paths ?? null);
-  if (meta.mode === "workspace_write" || (isDict(meta.worktree) && Object.keys(meta.worktree).length > 0)) {
-    const diffInfo = diffSummaryForMeta(meta, String(meta.status ?? ""));
-    if (diffInfo.is_git_repo) {
-      diffScope = telemetry.buildDiffScope(
-        diffInfo.changed_files ?? [],
-        diffInfo.changed_files_total ?? 0,
-        diffInfo.diff_stat ?? "",
-        meta.allowed_paths ?? null,
-      );
-    }
+  if (diffInfo !== null && diffInfo.is_git_repo) {
+    diffScope = telemetry.buildDiffScope(
+      diffInfo.changed_files ?? [],
+      diffInfo.changed_files_total ?? 0,
+      diffInfo.diff_stat ?? "",
+      meta.allowed_paths ?? null,
+    );
   }
   const verification = telemetry.buildVerification({
     diffScope: withPersistedDiffEvidence(diffScope, meta),
@@ -476,7 +494,9 @@ export function getTaskDetails(
     details.commands = executedCommands;
   }
   const normalizedStatus = String(meta.status ?? "").toLowerCase();
-  const succeeded = normalizedStatus === "completed" && (meta.exit_code === 0 || meta.exit_code === null || meta.exit_code === undefined);
+  const succeeded =
+    normalizedStatus === "completed" &&
+    (meta.exit_code === 0 || meta.exit_code === null || meta.exit_code === undefined);
   const failed = /fail|timed_out|timeout|interrupt|cancel|error|tripped/.test(normalizedStatus);
   if (withLogs) {
     const stdoutTail = readBoundedTail(stdoutPath, logTailLines, STDOUT_TOTAL_BYTE_CAP);
@@ -488,27 +508,17 @@ export function getTaskDetails(
   } else {
     // Compact default: no raw NDJSON stdout; only a tiny stderr hint on failure.
     details.stdout_tail = "";
-    const stderrHint = failed
-      ? readBoundedTail(stderrPath, 5, 1024).text
-      : "";
+    const stderrHint = failed ? readBoundedTail(stderrPath, 5, 1024).text : "";
     details.stderr_tail = filterBenignStderr(stderrHint, succeeded);
   }
-  if (includeDiff) {
-    const gitInfo = diffSummaryForMeta(
-      meta,
-      String(meta.status ?? ""),
-      true,
-      diffMaxLines,
-    );
+  if (includeDiff && gitInfo !== null) {
     // Keep default inline diffs comfortably under Antigravity's ~10 KB MCP tool
     // spill threshold so the brain reviews the PR diff + command results directly
     // without extra read_file(output.txt) turns.
     const inlineDefault = diffMaxLines <= 250;
     const { diff: _rawDiff, ...gitBase } = gitInfo;
     void _rawDiff;
-    const baseLen = inlineDefault
-      ? JSON.stringify({ ...details, git: gitBase }).length
-      : 0;
+    const baseLen = inlineDefault ? JSON.stringify({ ...details, git: gitBase }).length : 0;
     const diffCharCap = inlineDefault
       ? Math.min(6_500, Math.max(2_000, 8_800 - baseLen))
       : Math.min(Math.max(diffMaxLines * 48, 12_000), 32_000);
@@ -542,6 +552,39 @@ export function getTaskDetails(
     details.git = gitInfo;
   }
   return details;
+}
+
+export function getTaskDetails(
+  host: JobManagerHost,
+  jobId: string,
+  options: TaskDetailsOptions = {},
+): Dict {
+  const parsed = parseTaskDetailsOptions(options);
+  const meta = host.loadMeta(jobId);
+  const status = String(meta.status ?? "");
+  const diffInfo = needsDiffScope(meta) ? diffSummaryForMeta(meta, status) : null;
+  const gitInfo = parsed.includeDiff
+    ? diffSummaryForMeta(meta, status, true, parsed.diffMaxLines)
+    : null;
+  return assembleTaskDetails(host, jobId, meta, parsed, diffInfo, gitInfo);
+}
+
+/** Non-blocking variant of `getTaskDetails` backed by `git_ops_async`. */
+export async function getTaskDetailsAsync(
+  host: JobManagerHost,
+  jobId: string,
+  options: TaskDetailsOptions = {},
+): Promise<Dict> {
+  const parsed = parseTaskDetailsOptions(options);
+  const meta = host.loadMeta(jobId);
+  const status = String(meta.status ?? "");
+  const [diffInfo, gitInfo] = await Promise.all([
+    needsDiffScope(meta) ? diffSummaryForMetaAsync(meta, status) : Promise.resolve(null),
+    parsed.includeDiff
+      ? diffSummaryForMetaAsync(meta, status, true, parsed.diffMaxLines)
+      : Promise.resolve(null),
+  ]);
+  return assembleTaskDetails(host, jobId, meta, parsed, diffInfo, gitInfo);
 }
 
 export function mergeWorktree(host: JobManagerHost, jobId: string, cleanup = false): Dict {
@@ -766,6 +809,41 @@ export function manageJob(
   throw new Error(
     `Invalid action '${action}'. Expected 'list', 'cancel', 'cleanup_worktree', or 'resolve'.`,
   );
+}
+
+/** Non-blocking variant of `manageJob` using `removeWorktreeAsync` for worktree cleanup. */
+export async function manageJobAsync(
+  host: JobManagerHost,
+  action: string,
+  jobId?: string | null,
+  limit = 20,
+  options: { reason?: string | null } = {},
+): Promise<Dict> {
+  if (action !== "cleanup_worktree") {
+    return manageJob(host, action, jobId, limit, options);
+  }
+  if (!jobId) {
+    throw new Error(`job_id is required for action '${action}'.`);
+  }
+  const meta = host.loadMeta(jobId);
+  const wt = meta.worktree;
+  if (!isDict(wt) || Object.keys(wt).length === 0) {
+    return { job_id: jobId, cleaned: false, message: "Job has no worktree." };
+  }
+  if (meta.status === "running") {
+    throw new Error("Cannot cleanup worktree while job is running; cancel it first.");
+  }
+  const result = (await removeWorktreeAsync(
+    String(wt.repo_root),
+    String(wt.worktree_root),
+    wt.branch ?? null,
+  )) as Dict;
+  if (result.cleaned) {
+    const latest = host.loadMeta(jobId);
+    latest.worktree_status = "cleaned";
+    host._save_meta(latest);
+  }
+  return result;
 }
 
 // ---------------------------------------------------------------------------

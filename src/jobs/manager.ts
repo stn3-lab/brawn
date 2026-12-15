@@ -90,6 +90,7 @@ import {
 import {
   dispatchTaskAsyncWithArgs,
   dispatchTaskWithArgs,
+  resumeTaskAsyncWithArgs,
   resumeTaskWithArgs,
 } from "./dispatch";
 import {
@@ -97,6 +98,7 @@ import {
   inspectStorage,
   resolveRetentionPolicy,
   runRetention,
+  runRetentionAsync,
   type DiskUsageSummary,
   type RetentionReport,
 } from "./retention";
@@ -111,7 +113,9 @@ import { dashboardJob } from "./projection";
 import {
   appJobAction as runAppJobAction,
   getTaskDetails as readTaskDetails,
+  getTaskDetailsAsync as readTaskDetailsAsync,
   manageJob as runManageJob,
+  manageJobAsync as runManageJobAsync,
   mergeWorktree as applyWorktreeMerge,
   mergeWorktreeAsync as applyWorktreeMergeAsync,
   waitOrPoll,
@@ -875,6 +879,20 @@ export class JobManager implements JobManagerHost {
     return resumeTaskWithArgs(this, arg, promptArg, optionsArg);
   }
 
+  resumeTaskAsync(options: ResumeTaskOptions): Promise<Dict>;
+  resumeTaskAsync(
+    jobId: string,
+    prompt: string,
+    options?: Partial<Omit<ResumeTaskOptions, "jobId" | "prompt">>,
+  ): Promise<Dict>;
+  resumeTaskAsync(
+    arg: ResumeTaskOptions | string,
+    promptArg?: string,
+    optionsArg?: Partial<Omit<ResumeTaskOptions, "jobId" | "prompt">>,
+  ): Promise<Dict> {
+    return resumeTaskAsyncWithArgs(this, arg, promptArg, optionsArg);
+  }
+
   resume_task(
     jobId: string,
     prompt: string,
@@ -959,6 +977,10 @@ export class JobManager implements JobManagerHost {
     return readTaskDetails(this, jobId, options);
   }
 
+  getTaskDetailsAsync(jobId: string, options: TaskDetailsOptions = {}): Promise<Dict> {
+    return readTaskDetailsAsync(this, jobId, options);
+  }
+
   get_task_details(jobId: string, options: TaskDetailsOptions = {}): Dict {
     // Reading task details is an acknowledgement: drop any deferred completion
     // entry for this job so it can never become a zombie pending item.
@@ -989,6 +1011,15 @@ export class JobManager implements JobManagerHost {
     options: { reason?: string | null } = {},
   ): Dict {
     return runManageJob(this, action, jobId, limit, options);
+  }
+
+  manageJobAsync(
+    action: string,
+    jobId?: string | null,
+    limit = 20,
+    options: { reason?: string | null } = {},
+  ): Promise<Dict> {
+    return runManageJobAsync(this, action, jobId, limit, options);
   }
 
   manage_job(
@@ -1034,6 +1065,32 @@ export class JobManager implements JobManagerHost {
     });
   }
 
+  /** Non-blocking variant of `runRetentionSweep` using `removeWorktreeAsync`. */
+  async runRetentionSweepAsync(options: { immediate?: boolean } = {}): Promise<RetentionReport> {
+    if (this.readOnly) {
+      return {
+        removedJobs: 0,
+        removedWorktrees: 0,
+        reclaimedBytes: 0,
+        removedJobIds: [],
+        removedWorktreeIds: [],
+        skippedWorktrees: [],
+        errors: ["JobManager is in read-only mode."],
+      };
+    }
+    const metas = this.loadAllMetas();
+    const policy = resolveRetentionPolicy(this.getSettings(), this.env);
+    this.lastRetentionSweepAt = this.now();
+    return runRetentionAsync({
+      jobsDir: this.jobsDir,
+      worktreesDir: this.worktreesDir,
+      metas,
+      nowSec: this.now(),
+      policy,
+      immediate: options.immediate === true,
+    });
+  }
+
   /** Throttled, never-throwing automatic sweep (at most once per hour). */
   maybeAutoRetentionSweep(): RetentionReport | null {
     if (this.readOnly) {
@@ -1053,6 +1110,25 @@ export class JobManager implements JobManagerHost {
     }
   }
 
+  /** Async throttled, never-throwing automatic sweep for background timers. */
+  async maybeAutoRetentionSweepAsync(): Promise<RetentionReport | null> {
+    if (this.readOnly) {
+      return null;
+    }
+    const now = this.now();
+    if (
+      this.lastRetentionSweepAt !== 0 &&
+      now - this.lastRetentionSweepAt < RETENTION_SWEEP_INTERVAL_SEC
+    ) {
+      return null;
+    }
+    try {
+      return await this.runRetentionSweepAsync({ immediate: false });
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Schedule the startup sweep and an hourly safety net. The timer is
    * unref'd so a dormant manager never keeps the host process alive.
@@ -1063,7 +1139,9 @@ export class JobManager implements JobManagerHost {
     }
     const tick = (): void => {
       try {
-        this.maybeAutoRetentionSweep();
+        void this.maybeAutoRetentionSweepAsync().catch(() => {
+          // Retention must never take down the host.
+        });
       } catch {
         // Retention must never take down the host.
       }

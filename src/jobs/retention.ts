@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 
 import * as git_ops from "./git_ops";
+import { removeWorktreeAsync, runGitAsync } from "./git_ops_async";
 import { isPidAlive } from "../shared/utils";
 import type { Dict, DiskUsageSummary, RetentionReport } from "./types";
 
@@ -669,6 +670,220 @@ export function runRetention(input: RetentionInput): RetentionReport {
       report.errors.push(`Could not remove job directory ${entry.dirName}`);
     }
   });
+
+  return report;
+}
+
+async function directoryAgeSecAsync(dir: string, nowSec: number): Promise<number | null> {
+  try {
+    const stat = await fs.promises.stat(dir);
+    return Math.max(0, nowSec - stat.mtimeMs / 1000);
+  } catch {
+    return null;
+  }
+}
+
+async function auditOrphanWorktreeAsync(dir: string): Promise<{ safe: boolean; reason: string }> {
+  const repoRoot = repoRootForWorktree(dir, null);
+  if (repoRoot === null) {
+    return { safe: false, reason: "repo root unknown" };
+  }
+  if (!fs.existsSync(path.join(repoRoot, ".git"))) {
+    return { safe: false, reason: "repository missing" };
+  }
+  const status = await runGitAsync(dir, ["status", "--porcelain"], 10_000);
+  if (status.returncode !== 0) {
+    return { safe: false, reason: "git status failed" };
+  }
+  if (status.stdout.trim()) {
+    return { safe: false, reason: "uncommitted changes" };
+  }
+  const head = await runGitAsync(dir, ["rev-parse", "HEAD"], 10_000);
+  if (head.returncode !== 0 || !head.stdout.trim()) {
+    return { safe: false, reason: "worktree HEAD unreadable" };
+  }
+  const branch = await runGitAsync(repoRoot, ["symbolic-ref", "--quiet", "--short", "HEAD"], 10_000);
+  const mainRef = branch.returncode === 0 ? branch.stdout.trim() : "";
+  const mainCommit = mainRef
+    ? await runGitAsync(repoRoot, ["rev-parse", mainRef], 10_000)
+    : await runGitAsync(repoRoot, ["rev-parse", "HEAD"], 10_000);
+  if (mainCommit.returncode !== 0 || !mainCommit.stdout.trim()) {
+    return { safe: false, reason: "repository HEAD unreadable" };
+  }
+  const ancestor = await runGitAsync(
+    repoRoot,
+    ["merge-base", "--is-ancestor", head.stdout.trim(), mainCommit.stdout.trim()],
+    10_000,
+  );
+  if (ancestor.returncode !== 0) {
+    return { safe: false, reason: "unmerged commits" };
+  }
+  return { safe: true, reason: "" };
+}
+
+async function removeDirectoryAsync(dir: string): Promise<boolean> {
+  try {
+    await fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 });
+  } catch {
+    // The fallback check below reports the truth.
+  }
+  try {
+    return !fs.existsSync(dir);
+  } catch {
+    return false;
+  }
+}
+
+async function removeOrphanWorktreeAsync(dir: string, meta: Dict | null): Promise<boolean> {
+  const repoRoot = repoRootForWorktree(dir, meta);
+  if (repoRoot !== null) {
+    try {
+      if (fs.existsSync(path.join(repoRoot, ".git"))) {
+        // Never delete a branch during retention cleanup: even an "orphan"
+        // checkout can still hold the only reference to unmerged work.
+        await removeWorktreeAsync(repoRoot, dir, null);
+      }
+    } catch {
+      // The recursive fallback below is authoritative after the safety audit.
+    }
+  }
+  return fs.existsSync(dir) ? removeDirectoryAsync(dir) : true;
+}
+
+async function inspectOrphanWorktreesAsync(
+  input: OrphanInspectionInput,
+): Promise<OrphanInspection> {
+  let names: string[];
+  try {
+    names = (await fs.promises.readdir(input.worktreesDir, { withFileTypes: true }))
+      .filter((entry) => entry.isDirectory() && isSafeChildName(entry.name))
+      .map((entry) => entry.name);
+  } catch {
+    return { candidates: [], skipped: [] };
+  }
+  const byDir = new Map(input.entries.map((entry) => [entry.dirName, entry.meta]));
+  const grace = Math.max(0, Number(input.orphanGraceSec ?? DEFAULT_ORPHAN_GRACE_SEC) || 0);
+  const immediate = input.immediate === true;
+  const candidates: OrphanWorktree[] = [];
+  const skipped: Array<{ jobId: string; reason: string }> = [];
+
+  for (const name of names) {
+    const dir = path.join(input.worktreesDir, name);
+    const meta = byDir.get(name) ?? null;
+    if (meta !== null && isJobProcessAlive(meta)) {
+      skipped.push({ jobId: name, reason: "job process still alive" });
+      continue;
+    }
+    if (meta !== null && !isTerminalJobStatus(meta.status)) {
+      continue;
+    }
+    if (meta !== null) {
+      if (!isRemovableWorktreeStatus(meta)) {
+        skipped.push({ jobId: name, reason: "unmerged isolated worktree" });
+        continue;
+      }
+    } else {
+      const audit = await auditOrphanWorktreeAsync(dir);
+      if (!audit.safe) {
+        skipped.push({ jobId: name, reason: audit.reason });
+        continue;
+      }
+    }
+    const stamp = meta === null ? null : jobTimestamp(meta);
+    const ageSec =
+      stamp === null
+        ? await directoryAgeSecAsync(dir, input.nowSec)
+        : Math.max(0, input.nowSec - stamp);
+    if (!immediate && ageSec !== null && ageSec < grace) {
+      continue;
+    }
+    candidates.push({ jobId: name, dir, meta, ageSec });
+  }
+  return { candidates, skipped };
+}
+
+/** Non-blocking variant of `runRetention` using `removeWorktreeAsync` and async Git audits. */
+export async function runRetentionAsync(input: RetentionInput): Promise<RetentionReport> {
+  const policy: RetentionPolicy = {
+    ...DEFAULT_RETENTION_POLICY,
+    ...(input.policy ?? {}),
+  };
+  const entries = await readRetentionEntriesAsync(input.jobsDir);
+  const report: RetentionReport = {
+    removedJobs: 0,
+    removedWorktrees: 0,
+    reclaimedBytes: 0,
+    removedJobIds: [],
+    removedWorktreeIds: [],
+    skippedWorktrees: [],
+    errors: [],
+  };
+  const inspection = await inspectOrphanWorktreesAsync({
+    worktreesDir: input.worktreesDir,
+    entries,
+    nowSec: input.nowSec,
+    orphanGraceSec: policy.orphanGraceSec,
+    immediate: input.immediate === true,
+  });
+  for (const skipped of inspection.skipped) {
+    if (!report.skippedWorktrees.includes(skipped.jobId)) {
+      report.skippedWorktrees.push(skipped.jobId);
+    }
+  }
+  for (const orphan of inspection.candidates) {
+    const bytes = await directoryBytesAsync(orphan.dir);
+    if (!pathInside(input.worktreesDir, orphan.dir)) {
+      continue;
+    }
+    if (await removeOrphanWorktreeAsync(orphan.dir, orphan.meta)) {
+      report.removedWorktrees += 1;
+      report.reclaimedBytes += bytes;
+      report.removedWorktreeIds.push(orphan.jobId);
+    } else {
+      report.errors.push(`Could not remove orphan worktree ${orphan.jobId}`);
+    }
+  }
+
+  const terminal = entries
+    .filter((entry) => {
+      if (entry.meta === null) return false;
+      if (!isTerminalJobStatus(entry.meta.status)) return false;
+      if (isJobProcessAlive(entry.meta)) return false;
+      if (isProtectedWorktreeJob(entry.meta)) return false;
+      return true;
+    })
+    .sort((left, right) => {
+      const leftStamp = jobTimestamp(left.meta!) ?? 0;
+      const rightStamp = jobTimestamp(right.meta!) ?? 0;
+      return rightStamp - leftStamp;
+    });
+  const maxAgeSec = policy.maxDays * 24 * 60 * 60;
+  for (let index = 0; index < terminal.length; index += 1) {
+    const entry = terminal[index]!;
+    const meta = entry.meta!;
+    const stamp = jobTimestamp(meta);
+    const ageSec = stamp === null ? null : Math.max(0, input.nowSec - stamp);
+    const tooOld = ageSec !== null && ageSec > maxAgeSec;
+    const excess = index >= policy.maxJobs;
+    if (!tooOld && !excess) {
+      continue;
+    }
+    if (!isSafeChildName(entry.dirName)) {
+      continue;
+    }
+    const dir = path.join(input.jobsDir, entry.dirName);
+    if (!pathInside(input.jobsDir, dir) || !fs.existsSync(dir)) {
+      continue;
+    }
+    const bytes = await directoryBytesAsync(dir);
+    if (await removeDirectoryAsync(dir)) {
+      report.removedJobs += 1;
+      report.reclaimedBytes += bytes;
+      report.removedJobIds.push(entry.dirName);
+    } else {
+      report.errors.push(`Could not remove job directory ${entry.dirName}`);
+    }
+  }
 
   return report;
 }
