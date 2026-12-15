@@ -1,0 +1,136 @@
+// Static UI serving, /preload.js shim, health payload, and auto-open panel helpers.
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import { PLUGIN_ROOT, SERVER_VERSION } from "../../shared/constants";
+import { readPanelPillState } from "../../shared/panel_pill";
+import {
+  DAEMON_VERSION_FALLBACK,
+  HttpError,
+  MIME_TYPES,
+  activeJobCount,
+  sendJson,
+  sendText,
+  type DaemonServerDeps,
+  type Dict,
+  type RouteContext,
+} from "./shared";
+
+function uiDirectory(deps: DaemonServerDeps): string {
+  return deps.uiDir ?? path.join(PLUGIN_ROOT, "dist", "ui");
+}
+
+export function serveStaticUi(ctx: RouteContext, pathname: string): boolean {
+  if (ctx.req.method !== "GET" && ctx.req.method !== "HEAD") return false;
+  const root = path.resolve(uiDirectory(ctx.deps));
+  const relative = pathname === "/" ? "side-panel.html" : pathname.replace(/^\/+/, "");
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(relative);
+  } catch {
+    throw new HttpError(400, "malformed asset path");
+  }
+  const target = path.resolve(root, decoded);
+  if (target !== root && !target.startsWith(`${root}${path.sep}`)) {
+    throw new HttpError(403, "asset path escapes the UI directory");
+  }
+  let contents: Buffer;
+  try {
+    contents = fs.readFileSync(target);
+  } catch {
+    if (pathname === "/") {
+      sendText(
+        ctx.res,
+        503,
+        "Brawn UI bundle is not built yet. Run `npm run build:ui` and restart the Daemon.\n",
+        "text/plain; charset=utf-8",
+      );
+      return true;
+    }
+    throw new HttpError(404, "not found");
+  }
+  ctx.res.statusCode = 200;
+  ctx.res.setHeader(
+    "Content-Type",
+    MIME_TYPES[path.extname(target).toLowerCase()] ?? "application/octet-stream",
+  );
+  ctx.res.setHeader("Cache-Control", pathname === "/" ? "no-store" : "public, max-age=60");
+  ctx.res.end(ctx.req.method === "HEAD" ? undefined : contents);
+  return true;
+}
+
+function preloadFile(deps: DaemonServerDeps): string {
+  const configured =
+    deps.preloadPath ??
+    process.env.BRAWN_PRELOAD_PATH ??
+    process.env.ANTIGRAVITY_PRELOAD_PATH;
+  if (configured) return configured;
+  return path.join(
+    os.homedir(),
+    ".gemini",
+    "antigravity",
+    "lib",
+    "node_modules",
+    "sidecar_sdk",
+    "preload.js",
+  );
+}
+
+export function servePreload(ctx: RouteContext): void {
+  if (ctx.req.method !== "GET" && ctx.req.method !== "HEAD") {
+    throw new HttpError(405, "method not allowed");
+  }
+  ctx.res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+  ctx.res.setHeader("Cache-Control", "no-store");
+  if (ctx.deps.mode === "sidecar") {
+    try {
+      const body = fs.readFileSync(preloadFile(ctx.deps));
+      ctx.res.statusCode = 200;
+      ctx.res.end(ctx.req.method === "HEAD" ? undefined : body);
+      return;
+    } catch {
+      throw new HttpError(404, "Antigravity sidecar preload.js is unavailable");
+    }
+  }
+  ctx.res.statusCode = 200;
+  const shim =
+    'window.__BRAWN_DAEMON__ = { mode: "standalone" };\n';
+  ctx.res.end(ctx.req.method === "HEAD" ? undefined : shim);
+}
+
+/** Effective auto-panel toggle; a settings read failure keeps the default on. */
+export function autoOpenPanelEnabled(deps: DaemonServerDeps): boolean {
+  try {
+    return deps.manager.getSettings().auto_open_panel !== false;
+  } catch {
+    return true;
+  }
+}
+
+/** Sidecar pill state echoed on a dispatch response; null for other modes. */
+export function panelPillMetadata(deps: DaemonServerDeps, conversationId: string): Dict | null {
+  if (deps.mode !== "sidecar") return null;
+  try {
+    return {
+      mode: "sidecar",
+      ...readPanelPillState(conversationId, deps.manager.stateDir),
+    };
+  } catch {
+    return { mode: "sidecar", pending: false, shown: false };
+  }
+}
+
+export function healthPayload(deps: DaemonServerDeps): Dict {
+  return {
+    ok: true,
+    pid: process.pid,
+    version: deps.version ?? DAEMON_VERSION_FALLBACK,
+    mode: deps.mode,
+    host_adapter: deps.adapter.name,
+    uptime_ms: Math.max(0, Date.now() - (deps.startedAt ?? Date.now())),
+    active_jobs: activeJobCount(deps.manager),
+  };
+}
+

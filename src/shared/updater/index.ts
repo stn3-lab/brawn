@@ -22,7 +22,7 @@ export {
   type UpdateCheckOptions,
   type UpdateInstallSource,
   type UpdateUrgency,
-} from "./updater/types";
+} from "./types";
 
 export {
   compareSemver,
@@ -30,12 +30,12 @@ export {
   normalizeVersion,
   parseSemver,
   type ParsedSemver,
-} from "./updater/semver";
+} from "./semver";
 
 export {
   parseSha256Sums,
   verifySha256,
-} from "./updater/archive";
+} from "./archive";
 
 export {
   assertAllowedUrl,
@@ -57,10 +57,10 @@ export {
   writeUpdateCache,
   type ParsedUpdateManifest,
   type ReleaseBodyMarkers,
-} from "./updater/github";
+} from "./github";
 
 export {
   cleanupLegacyUpgradeDirs,
   performSelfUpgrade,
   prepareMarketplaceMigration,
-} from "./updater/upgrade";
+} from "./upgrade";
