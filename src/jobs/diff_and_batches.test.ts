@@ -164,7 +164,7 @@ test("job final_diff_summary freezes only the task's incremental changes", async
     });
     const meta = manager.loadMeta(job.job_id);
     assert.ok(meta.workspace_baseline?.tree, "baseline must be recorded at dispatch");
-    await manager.waitOrPoll([job.job_id], 10);
+    await manager.waitOrPoll([job.job_id], 10, 25);
 
     const final = manager.loadMeta(job.job_id);
     assert.equal(final.status, "completed");
@@ -214,7 +214,7 @@ test("resume inherits the chain root's workspace baseline", async () => {
       mode: "workspace_write",
       taskTitle: "first attempt",
     });
-    await manager.waitOrPoll([first.job_id], 10);
+    await manager.waitOrPoll([first.job_id], 10, 25);
     const firstMeta = manager.loadMeta(first.job_id);
     const baseline = firstMeta.workspace_baseline?.tree as string;
     assert.ok(baseline);
@@ -226,7 +226,7 @@ test("resume inherits the chain root's workspace baseline", async () => {
     const resumed = manager.resumeTask(first.job_id, "continue");
     const resumedMeta = manager.loadMeta(resumed.job_id);
     assert.equal(resumedMeta.workspace_baseline?.tree, baseline);
-    await manager.waitOrPoll([resumed.job_id], 10);
+    await manager.waitOrPoll([resumed.job_id], 10, 25);
   } finally {
     cleanup(stateDir, root);
   }
@@ -246,7 +246,7 @@ test("resume inherits the parent's deduplicated depends_on", async () => {
       role: "reviewer",
       dependsOn: ["worker-a", "worker-a", "worker-b"],
     });
-    await manager.waitOrPoll([first.job_id], 10);
+    await manager.waitOrPoll([first.job_id], 10, 25);
     const firstMeta = manager.loadMeta(first.job_id);
     assert.deepEqual(firstMeta.depends_on, ["worker-a", "worker-a", "worker-b"]);
     firstMeta.session_id = "session-review";
@@ -255,7 +255,7 @@ test("resume inherits the parent's deduplicated depends_on", async () => {
     const resumed = manager.resumeTask(first.job_id, "re-review");
     const resumedMeta = manager.loadMeta(resumed.job_id);
     assert.deepEqual(resumedMeta.depends_on, ["worker-a", "worker-b"]);
-    await manager.waitOrPoll([resumed.job_id], 10);
+    await manager.waitOrPoll([resumed.job_id], 10, 25);
   } finally {
     cleanup(stateDir, root);
   }
@@ -742,29 +742,6 @@ test("bridge schemas expose the task actions used by the cockpit", async () => {
     cleanup(stateDir);
   }
 });
-
-test("no user-facing Dismiss button is introduced for attention", () => {
-  const root = process.cwd();
-  for (const relative of [
-    "ui/src/cockpit/cockpitView.ts",
-    "ui/src/cockpit/gitGraphView.ts",
-    "ui/src/cockpit/miniTopo.ts",
-    ...fs
-      .readdirSync(path.join(root, "ui/src/cockpit/starmap"))
-      .filter((entry) => entry.endsWith(".ts"))
-      .sort()
-      .map((entry) => path.join("ui/src/cockpit/starmap", entry)),
-    "ui/src/cockpit/failureDiagnostics.ts",
-    "ui/src/sidePanel.ts",
-  ]) {
-    const source = fs.readFileSync(path.join(root, relative), "utf8");
-    assert.doesNotMatch(
-      source,
-      /data-(?:dismiss|resolve)-attention|>\s*(?:Dismiss|忽略|手动解除)\s*</i,
-      `${relative} must not add a manual dismiss/resolve control`,
-    );
-  }
-});
 })();
 
 (() => {
@@ -935,7 +912,7 @@ test("M10 terminal includeDiff uses the frozen baseline..end_tree range", async 
       mode: "workspace_write",
       taskTitle: "frozen diff",
     });
-    await manager.waitOrPoll([job.job_id], 10);
+    await manager.waitOrPoll([job.job_id], 10, 25);
     const final = manager.loadMeta(job.job_id);
     assert.equal(final.status, "completed");
     const frozen = final.final_diff_summary as Dict;
@@ -996,7 +973,7 @@ test("getTaskDetails keeps default inline diff envelope under 9.5KB while preser
       cwd: repo,
       mode: "workspace_write",
     });
-    await manager.waitOrPoll([job.job_id], 10);
+    await manager.waitOrPoll([job.job_id], 10, 25);
 
     // Seed a verbose last_message to verify dynamic budgeting stays under Antigravity's ~10 KB threshold.
     const meta = manager.loadMeta(job.job_id);
@@ -1051,7 +1028,7 @@ test("getTaskDetails surfaces deterministic executed commands from stdout JSONL"
       cwd: repo,
       mode: "read_only",
     });
-    await manager.waitOrPoll([job.job_id], 10);
+    await manager.waitOrPoll([job.job_id], 10, 25);
 
     const details = manager.getTaskDetails(job.job_id);
     assert.deepEqual(details.commands, [

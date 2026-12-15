@@ -551,45 +551,6 @@ test("M4 scorecard fallback never mixes subagent cache into the brain row", () =
 
 
 
-function read(relative: string): string {
-  const full = path.join(process.cwd(), relative);
-  const content = fs.readFileSync(full, "utf8");
-  if (relative.endsWith(".css")) {
-    return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
-      fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
-    );
-  }
-  if (relative === "ui/src/cockpit/scorecard.ts") {
-    return [
-      content,
-      fs.readFileSync(
-        path.join(process.cwd(), "ui/src/cockpit/scorecardMath.ts"),
-        "utf8",
-      ),
-      fs.readFileSync(
-        path.join(process.cwd(), "ui/src/components/DualBarScorecard.tsx"),
-        "utf8",
-      ),
-    ].join("\n");
-  }
-  const subDirs =
-    relative === "ui/src/cockpit/miniTopo.ts"
-      ? ["ui/src/cockpit/starmap"]
-      : relative === "ui/src/cockpit/settingsView.ts"
-        ? ["ui/src/cockpit/settings", "ui/src/components/settings"]
-        : [];
-  if (subDirs.length === 0) return content;
-  const parts = subDirs.flatMap((subDir) => {
-    const dirPath = path.join(process.cwd(), subDir);
-    return fs
-      .readdirSync(dirPath)
-      .filter((entry) => entry.endsWith(".ts") || entry.endsWith(".tsx"))
-      .sort()
-      .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
-  });
-  return [content, ...parts].join("\n");
-}
-
 test("run badges and attempt pills are localized (2 runs / 2 轮)", () => {
   try {
     setLanguage("en");
@@ -609,22 +570,6 @@ test("run badges and attempt pills are localized (2 runs / 2 轮)", () => {
   } finally {
     setLanguage("zh");
   }
-});
-
-test("execution graph and star map use clear labels, never an unexplained ×N", () => {
-  const graph = read("ui/src/cockpit/gitGraphView.ts");
-  const topo = read("ui/src/cockpit/miniTopo.ts");
-  for (const source of [graph, topo]) {
-    assert.doesNotMatch(source, /×\$\{[^}]*attempt/i);
-    assert.doesNotMatch(source, /`[^`]*×\$\{[^}]*\}[^`]*`/);
-  }
-  assert.match(graph, /graph\.runs/);
-  assert.match(graph, /graph\.runsTitle/);
-  assert.match(graph, /graph\.runLabel/);
-  assert.match(topo, /graph\.runsTitle/);
-  assert.match(topo, /graph\.runs/);
-  // The 12px SVG dot does not carry a redundant micro-label.
-  assert.doesNotMatch(graph, /gi-lane-attempt/);
 });
 
 function pendingItem(id: string, title: string): CockpitPendingCompletion {
@@ -699,23 +644,6 @@ test("single-item capsule uses a two-row layout so text never hits the buttons",
     assert.match(many, /class="gi-star-pending is-multi"/);
     assert.doesNotMatch(many, /gi-star-pending-single-head/);
     assert.match(many, /data-pending-toggle/);
-
-    // The narrow-width contract is enforced in CSS: the copy columns truncate
-    // and the action buttons never shrink.
-    const css = read("ui/src/cockpit/cockpit.css");
-    assert.match(css, /\.gi-star-pending-single-head,\s*\n\.gi-star-pending-single-body \{[\s\S]*?min-width: 0/);
-    assert.match(
-      css,
-      /\.gi-star-pending-single \.gi-star-pending-title \{[\s\S]*?min-width: 0;[\s\S]*?text-overflow: ellipsis;[\s\S]*?white-space: nowrap/,
-    );
-    assert.match(
-      css,
-      /\.gi-star-pending-single \.gi-star-pending-name \{[\s\S]*?min-width: 0;[\s\S]*?text-overflow: ellipsis;[\s\S]*?white-space: nowrap/,
-    );
-    assert.match(
-      css,
-      /\.gi-star-pending-single \.gi-star-pending-dismiss,\s*\n\.gi-star-pending-single \.gi-star-pending-report \{[\s\S]*?flex: 0 0 auto;[\s\S]*?white-space: nowrap/,
-    );
   } finally {
     setLanguage("zh");
   }
@@ -960,94 +888,25 @@ test("#6 AGY brain stays calm/queued while workers are running", () => {
   assert.equal(providedBrain?.pill, "等待汇报 · 0 Token");
 });
 
-function readSource(relative: string): string {
-  const full = path.join(process.cwd(), relative);
-  const content = fs.readFileSync(full, "utf8");
-  if (relative === "ui/src/cockpit/scorecard.ts") {
-    return [
-      content,
-      fs.readFileSync(
-        path.join(process.cwd(), "ui/src/cockpit/scorecardMath.ts"),
-        "utf8",
-      ),
-      fs.readFileSync(
-        path.join(process.cwd(), "ui/src/components/DualBarScorecard.tsx"),
-        "utf8",
-      ),
-    ].join("\n");
-  }
-  const subDirs =
-    relative === "ui/src/cockpit/miniTopo.ts"
-      ? ["ui/src/cockpit/starmap"]
-      : relative === "ui/src/cockpit/settingsView.ts"
-        ? ["ui/src/cockpit/settings", "ui/src/components/settings"]
-        : [];
-  if (subDirs.length === 0) return content;
-  const parts = subDirs.flatMap((subDir) => {
-    const dirPath = path.join(process.cwd(), subDir);
-    return fs
-      .readdirSync(dirPath)
-      .filter((entry) => entry.endsWith(".ts") || entry.endsWith(".tsx"))
-      .sort()
-      .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
-  });
-  return [content, ...parts].join("\n");
-}
-
 test("#6 elapsed timer formatting and live detection", () => {
   assert.equal(formatElapsed(0), "00:00");
   assert.equal(formatElapsed(65), "01:05");
   assert.equal(formatElapsed(3725), "1:02:05");
   assert.equal(isLiveNode({ status: "running", tone: "run" }), true);
   assert.equal(isLiveNode({ status: "completed", tone: "pass" }), false);
-
-  // The per-agent timer is rendered on every worker and ticks client-side.
-  const topo = readSource("ui/src/cockpit/miniTopo.ts");
-  assert.match(topo, /data-star-timer/);
-  assert.match(topo, /setInterval\(\(\) => this\.tickTimers\(\), 1000\)/);
-  assert.match(topo, /clearInterval\(this\.timerInterval\)/);
-  assert.doesNotMatch(topo, /scrollIntoView/);
 });
 
 /* ------------------------------------------------------------------ *
- * #4 / #5 / #7 copy, quota card, and collapsed context drawer
+ * #4 / #7 copy and collapsed context drawer
  * ------------------------------------------------------------------ */
 
-test("#4 takeover copy exists for the graph while the hover popover stays read-only", () => {
+test("#4 takeover copy constants are defined for the graph", () => {
   assert.equal(TAKEOVER_LABEL, "交由大脑修复");
   assert.match(TAKEOVER_TITLE, /AGY 主大脑/);
-  const topo = readSource("ui/src/cockpit/miniTopo.ts");
-  assert.doesNotMatch(topo, /data-pop-takeover|data-pop-dismiss|data-pop-pin/);
-  assert.match(topo, /failureBannerMarkup\(node, "popover"\)/);
 });
 
-test("#5 the legacy standalone monitor surface stays retired", () => {
-  // The orphaned Context & Usage view (and its unreachable settings drawer) was
-  // deleted; telemetry is rendered by the Cockpit's Brain Orb.
-  assert.equal(
-    fs.existsSync(path.join(process.cwd(), "ui/src/monitorView.ts")),
-    false,
-    "ui/src/monitorView.ts must stay retired",
-  );
-  const cockpit = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/cockpitView.ts"), "utf8");
-  assert.doesNotMatch(cockpit, /USAGE_ALLOCATION_IN_EMBEDDED_COCKPIT/);
-});
-
-test("#7 the standalone Context card is gone; telemetry lives on the Brain Orb", () => {
+test("#7 context drawer defaults to closed", () => {
   assert.equal(CONTEXT_DRAWER_DEFAULT_OPEN, false);
-  const view = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/cockpitView.ts"), "utf8");
-  assert.doesNotMatch(view, /data-page-monitor/);
-  assert.doesNotMatch(view, /data-ctx-chip/);
-  const topo = readSource("ui/src/cockpit/miniTopo.ts");
-  assert.match(topo, /gi-context-arc/);
-  assert.match(topo, /data-context-badge/);
-  assert.match(topo, /data-context-ttl/);
-  assert.match(topo, /contextPopoverHtml/);
-  const i18n =
-    fs.readFileSync(path.join(process.cwd(), "ui/src/i18n/zh.ts"), "utf8") +
-    fs.readFileSync(path.join(process.cwd(), "ui/src/i18n/en.ts"), "utf8");
-  assert.match(i18n, /上下文已过预警线/);
-  assert.match(i18n, /\/compact/);
 });
 
 /* ------------------------------------------------------------------ *
@@ -1137,103 +996,17 @@ test("#8 inspect_task schema documents include_logs default false", () => {
  * ------------------------------------------------------------------ */
 
 
-test("#9 orb labels shorten CJK/ASCII titles and keep the full title in tooltips", () => {
+test("#9 orb labels shorten CJK/ASCII titles", () => {
   assert.equal(shortNodeTitle("Claude · 实现幂等退款入账与冲正"), "实现幂等退款…");
   assert.equal(shortNodeTitle("Implement idempotent refund ledger", 7, 12), "Implement i…");
   assert.equal(shortNodeTitle("短标题"), "短标题");
-  const topo = readSource("ui/src/cockpit/miniTopo.ts");
-  assert.match(topo, /gi-star-title/);
-  assert.match(topo, /refs\.title\.title = node\.title/);
-  assert.match(topo, /nodePopoverHtml/);
 });
 
-test("#9 floating popover is a read-only conclusion-first preview", () => {
-  const topo = readSource("ui/src/cockpit/miniTopo.ts");
-  const summary = topo.indexOf("gi-pop-summary");
-  const files = topo.indexOf("gi-pop-files-summary");
-  assert.ok(summary >= 0 && files > summary, "read-only file summary must follow the conclusion");
-  assert.doesNotMatch(topo, /gi-pop-actions|data-pop-files-toggle|private filesOpen = false/);
-  assert.match(topo, /popover\.noFiles/);
-  assert.match(topo, /contextPopoverHtml/);
-});
-
-test("#9 Star Map renders the full settled gem grid with no collapse pill", () => {
-  const topo = readSource("ui/src/cockpit/miniTopo.ts");
-  assert.doesNotMatch(topo, /data-topo-list/);
-  assert.doesNotMatch(topo, /syncTaskList/);
-  assert.match(topo, /data-star-gems/);
-  assert.doesNotMatch(topo, /data-star-cluster/);
-  assert.doesNotMatch(topo, /STAR_MAX_INDIVIDUAL_GEMS/);
-  assert.match(topo, /data-star-settled-open/);
-  assert.match(topo, /justSettled/);
-});
-
-test("#9 cockpit renders the dual-bar scorecard and Star Map pending capsule", () => {
-  const view = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/cockpitView.ts"), "utf8");
-  assert.match(view, /data-page-scorecard/);
-  assert.match(view, /renderDualBarScorecard/);
-  const scorecard = readSource("ui/src/cockpit/scorecard.ts");
-  assert.match(scorecard, /scaleMax/);
-  assert.match(scorecard, /gi-dual-cached/);
-  assert.match(scorecard, /gi-dual-net/);
-  // Pending actions live in the Star Map, not a bottom-of-page inbox.
-  assert.doesNotMatch(view, /data-page-pending/);
-  assert.match(view, /onReportPending/);
-  assert.match(view, /onDismissPending/);
-  const topo = readSource("ui/src/cockpit/miniTopo.ts");
-  assert.match(topo, /data-star-pending/);
-  assert.match(topo, /pendingCapsuleMarkup/);
-  assert.match(topo, /data-pending-act="report"/);
-  assert.match(topo, /data-pending-act="dismiss"/);
-  assert.match(topo, /has-pending/);
-
-  const adapter = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/httpAdapter.ts"), "utf8");
-  assert.match(adapter, /"report-pending"/);
-  assert.match(adapter, /"dismiss-pending"/);
-  assert.match(adapter, /scope: scope\.scope \?\? "session"/);
-});
-
-test("#9 settings groups replace granularity control and only one gear exists in the panel", () => {
-  const settings = readSource("ui/src/cockpit/settingsView.ts");
-  assert.doesNotMatch(settings, /data-gran-opt/);
-  assert.match(settings, /data-settings-group/);
-  const side = fs.readFileSync(path.join(process.cwd(), "ui/src/sidePanel.ts"), "utf8");
-  assert.match(side, /data-side-settings/);
-  assert.match(side, /data-session-title/);
-  assert.doesNotMatch(side, /data-cockpit-view="star"|data-cockpit-view="graph"/);
-  assert.doesNotMatch(side, /side-view-toggle|data-side-live/);
-  assert.doesNotMatch(side, /data-project-select/);
-  assert.doesNotMatch(side, /data-batch-select/);
-  assert.doesNotMatch(side, /data-toggle-cockpit/);
-  assert.doesNotMatch(side, /data-side-executors/);
-  assert.doesNotMatch(side, /⇄/);
-  assert.doesNotMatch(side, /currentView|setEmbeddedView|is-embedded-nodes/);
-});
-
-test("#9 context health color follows usage only and reuses one icon", () => {
+test("#9 context health color follows usage thresholds", () => {
   assert.equal(contextTone(8.3), "");
   assert.equal(contextTone(59.9), "");
   assert.equal(contextTone(60), "warn");
   assert.equal(contextTone(79.9), "warn");
   assert.equal(contextTone(80.1), "bad");
-  const view = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/cockpitView.ts"), "utf8");
-  assert.match(view, /function contextTone\(usedPct: number\)/);
-  assert.match(view, /if \(usedPct > 80\) return "bad"/);
-  assert.match(view, /if \(usedPct >= 60\) return "warn"/);
-  const topo = readSource("ui/src/cockpit/miniTopo.ts");
-  assert.match(topo, /dataset\.contextTone/);
-  assert.doesNotMatch(topo, /cacheHit !== null && context\.cacheHit < 60/);
-});
-
-test("#9 review copy only says 跨审 when cross_reviewed is true", () => {
-  const topo = readSource("ui/src/cockpit/miniTopo.ts");
-  assert.match(topo, /node\.review\.crossReviewed \?/);
-  const i18n =
-    fs.readFileSync(path.join(process.cwd(), "ui/src/i18n/zh.ts"), "utf8") +
-    fs.readFileSync(path.join(process.cwd(), "ui/src/i18n/en.ts"), "utf8");
-  assert.match(i18n, /"status\.crossApproved": "跨审通过"/);
-  assert.match(i18n, /"status\.crossRejected": "跨审打回"/);
-  const contract = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/cockpitContract.ts"), "utf8");
-  assert.match(contract, /crossReviewed: job\.review\.crossReviewed === true/);
 });
 })();

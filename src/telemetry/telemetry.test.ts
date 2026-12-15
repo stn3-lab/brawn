@@ -623,6 +623,7 @@ test("circuit breaker terminates job", async () => {
       "setTimeout(() => {}, 30000);";
     const manager = new jobs.JobManager(stateDir, {
       buildCliCommand: () => [[process.execPath, "-e", script], null],
+      loopCheckIntervalSec: 0.05,
     });
     const job = manager.dispatchTask({
       executor: "codex",
@@ -664,6 +665,7 @@ test("max turns guard", async () => {
       "setTimeout(() => {}, 30000);";
     const manager = new jobs.JobManager(stateDir, {
       buildCliCommand: () => [[process.execPath, "-e", script], null],
+      loopCheckIntervalSec: 0.05,
     });
     const job = manager.dispatchTask({
       executor: "codex",
@@ -699,7 +701,7 @@ test("dispatch persists limits and resume inherits", async () => {
       maxTurns: 30,
       allowedPaths: ["server"],
     });
-    await manager.waitOrPoll([first.job_id], 5);
+    await manager.waitOrPoll([first.job_id], 5, 25);
     const meta = manager.loadMeta(first.job_id);
     assert.equal(meta.max_consecutive_errors, 7);
     assert.equal(meta.max_turns, 30);
@@ -711,7 +713,7 @@ test("dispatch persists limits and resume inherits", async () => {
     assert.equal(resumed.max_consecutive_errors, 7);
     assert.equal(resumed.max_turns, 30);
     assert.deepEqual(resumed.allowed_paths, ["server"]);
-    await manager.waitOrPoll([second.job_id], 5);
+    await manager.waitOrPoll([second.job_id], 5, 25);
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(projectDir, { recursive: true, force: true });

@@ -304,6 +304,16 @@ export async function spawnWorker(
       let lastHeartbeatSaved = 0.0;
       let lastLoopCheck = 0.0;
       let signature: { size: number; mtimeNs: bigint } | null = null;
+      const loopCheckIntervalSec =
+        typeof host.loopCheckIntervalSec === "number" &&
+        Number.isFinite(host.loopCheckIntervalSec) &&
+        host.loopCheckIntervalSec > 0
+          ? host.loopCheckIntervalSec
+          : LOOP_CHECK_INTERVAL_SEC;
+      const pollIntervalMs = Math.max(
+        10,
+        Math.round(Math.min(IDLE_POLL_INTERVAL_SEC, loopCheckIntervalSec) * 1000),
+      );
 
       while (true) {
         if (exitInfo) {
@@ -335,7 +345,7 @@ export async function spawnWorker(
           break;
         }
 
-        if ((maxConsecutiveErrors > 0 || maxTurns > 0) && now - lastLoopCheck >= LOOP_CHECK_INTERVAL_SEC) {
+        if ((maxConsecutiveErrors > 0 || maxTurns > 0) && now - lastLoopCheck >= loopCheckIntervalSec) {
           lastLoopCheck = now;
           let currentSignature: { size: number; mtimeNs: bigint } | null = signature;
           try {
@@ -373,7 +383,7 @@ export async function spawnWorker(
           }
         }
 
-        await Promise.race([delayMs(IDLE_POLL_INTERVAL_SEC * 1000), exitPromise]);
+        await Promise.race([delayMs(pollIntervalMs), exitPromise]);
       }
 
       if (timedOut) {

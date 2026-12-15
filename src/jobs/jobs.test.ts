@@ -399,17 +399,17 @@ test("resume chain aggregates root and attempts", async () => {
       batchId: "batch-chain",
       phase: "explore",
     });
-    await manager.waitOrPoll([first.job_id], 5);
+    await manager.waitOrPoll([first.job_id], 5, 25);
     const firstMeta = manager.loadMeta(first.job_id);
     firstMeta.session_id = "thread-chain";
     manager._save_meta(firstMeta);
     const second = manager.resumeTask(first.job_id, "continue");
-    await manager.waitOrPoll([second.job_id], 5);
+    await manager.waitOrPoll([second.job_id], 5, 25);
     const secondMeta = manager.loadMeta(second.job_id);
     secondMeta.session_id = "thread-chain";
     manager._save_meta(secondMeta);
     const third = manager.resumeTask(second.job_id, "continue again");
-    await manager.waitOrPoll([third.job_id], 5);
+    await manager.waitOrPoll([third.job_id], 5, 25);
 
     const state = manager.getDashboardState({ batchId: "__all__" });
     const jobsById = Object.fromEntries(state.jobs.map((job: Dict) => [job.job_id, job]));
@@ -597,7 +597,7 @@ test("timeout defaults clamps and zero idle disable", async () => {
     assert.equal(defaultJob.wait_command, undefined);
     assert.equal(defaultJob.end_your_turn, true);
     assert.equal(manager.loadMeta(disabledJob.job_id).idle_timeout_sec, 0);
-    await manager.waitOrPoll([defaultJob.job_id, disabledJob.job_id], 5);
+    await manager.waitOrPoll([defaultJob.job_id, disabledJob.job_id], 5, 25);
   } finally {
     cleanup(stateDir, projectDir);
   }
@@ -777,7 +777,7 @@ async function dispatchAndWait(manager: jobs.JobManager, project: string, option
     role: "explorer",
     ...options,
   });
-  await manager.waitOrPoll([job.job_id], 5);
+  await manager.waitOrPoll([job.job_id], 5, 25);
   return job;
 }
 
@@ -825,7 +825,7 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
     // 2. Omitted executor selects enabled codex; never falls back to disabled executors.
     const job = manager.dispatchTask({ prompt: "run", cwd: projectDir, role: "explorer" });
     assert.equal(job.executor, "codex");
-    await manager.waitOrPoll([job.job_id], 5);
+    await manager.waitOrPoll([job.job_id], 5, 25);
     assert.deepEqual(launched, ["codex"]);
 
     // 3. Seed session_id so resumeTask can be tested; disabling codex rejects resumeTask immediately.
@@ -875,6 +875,47 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
     );
   } finally {
     cleanup(stateDir, projectDir, pluginDir);
+  }
+});
+
+test("resume_task preserves parent origin_conversation_id so auto-wakeup works", async () => {
+  const dir = tmp("brawn-resume-origin-");
+  try {
+    const stateDir = path.join(dir, "state");
+    const projectDir = path.join(dir, "proj");
+    fs.mkdirSync(path.join(stateDir, "jobs", "parent-1"), { recursive: true });
+    fs.mkdirSync(projectDir, { recursive: true });
+    const manager = new jobs.JobManager(stateDir, {
+      env: {},
+      buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
+    });
+    fs.writeFileSync(
+      path.join(stateDir, "jobs", "parent-1", "meta.json"),
+      JSON.stringify({
+        job_id: "parent-1",
+        executor: "codex",
+        role: "reviewer",
+        mode: "read_only",
+        status: "completed",
+        session_id: "sess-123",
+        effective_cwd: projectDir,
+        project_root: projectDir,
+        origin_conversation_id: "conv-origin-999",
+        created_at: 1_700_000_000,
+      }),
+      "utf8",
+    );
+    const resumed = manager.resumeTask({ jobId: "parent-1", prompt: "Re-review" });
+    try {
+      const childMeta = JSON.parse(
+        fs.readFileSync(path.join(stateDir, "jobs", resumed.job_id, "meta.json"), "utf8"),
+      );
+      assert.equal(childMeta.origin_conversation_id, "conv-origin-999");
+    } finally {
+      await manager.waitOrPoll([resumed.job_id], 5, 25);
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
 })();

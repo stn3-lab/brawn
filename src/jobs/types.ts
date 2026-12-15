@@ -155,6 +155,8 @@ export interface JobManagerOptions {
     state: "absent" | "unheld" | "held" | "advisory" | "indeterminate";
     aliveOwnerPids: number[];
   };
+  /** Override loop-guard polling interval in seconds (default: LOOP_CHECK_INTERVAL_SEC = 10.0). */
+  loopCheckIntervalSec?: number;
 }
 
 export interface DispatchTaskOptions {
@@ -334,6 +336,7 @@ export interface JobManagerHost {
   readonly capabilityProbe: (options?: CapabilityProbeOptions) => EnvironmentCapabilities;
   readonly env: Record<string, string | undefined>;
   readonly readOnly: boolean;
+  readonly loopCheckIntervalSec: number;
   readonly procs: Map<string, ChildProcess>;
   readonly doneEvents: Map<string, DoneEvent>;
   readonly finalizing: Set<string>;
@@ -392,7 +395,11 @@ export interface JobManagerHost {
   persistOutputHeartbeat(jobId: string): void;
 
   dispatchTask(options: DispatchTaskOptions): Dict;
-  waitOrPoll(jobIds: string[], waitSeconds?: number): Promise<Dict[]>;
+  waitOrPoll(
+    jobIds: string[],
+    waitSeconds?: number,
+    pollIntervalMs?: number,
+  ): Promise<Dict[]>;
   getDashboardState(
     options?: DashboardOptions | number,
     selectedJobIdArg?: string | null,

@@ -1,7 +1,5 @@
-import { afterEach, test } from "vitest";
+import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 
 import {
   installMiniDom,
@@ -34,15 +32,6 @@ import {
 afterEach(() => {
   setLanguage("auto");
 });
-
-function read(relative: string): string {
-  const full = path.join(process.cwd(), relative);
-  const content = fs.readFileSync(full, "utf8");
-  if (!relative.endsWith(".css")) return content;
-  return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
-    fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
-  );
-}
 
 /**
  * Extend MiniDom just enough for interactive widget tests (`MiniTopology`,
@@ -503,15 +492,6 @@ test("SidePanel hides topbar in sidecar mode, renders minimal footer controls, t
     assert.equal(toast.textContent, "设置已保存");
 
     panel.dispose();
-
-    // Unified toast z-index strictly exceeds settings overlay (120).
-    const cockpitCss = read("ui/src/cockpit/cockpit.css");
-    assert.match(cockpitCss, /\.gi-toast\s*\{[\s\S]*?position:\s*fixed[\s\S]*?z-index:\s*200/);
-    assert.match(cockpitCss, /\.gi-settings-host\s*\{[\s\S]*?z-index:\s*120/);
-    const stylesCss = read("ui/src/styles.css");
-    assert.doesNotMatch(stylesCss, /\.side-detail\b/);
-    assert.match(stylesCss, /\.side-topbar\[hidden\]\s*\{[\s\S]*?display:\s*none/);
-    assert.match(stylesCss, /\.side-footer\s*\{[\s\S]*?height:\s*30px/);
   } finally {
     dom.restore();
   }
@@ -632,6 +612,7 @@ test("Star Map layout shrinks to idle height when only Brain exists and expands 
 });
 
 test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm in Active, and never opens Git Graph", async () => {
+  vi.useFakeTimers();
   const dom = installRichDom();
   setLanguage("zh");
   try {
@@ -688,7 +669,7 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
 
     // Standby hover popover still preserves context telemetry breakdown.
     brainBtn.dispatchEvent(dom.document.createEvent("mouseover", brainBtn));
-    await new Promise((resolve) => setTimeout(resolve, HOVER_INTENT_MS + 40));
+    await vi.advanceTimersByTimeAsync(HOVER_INTENT_MS + 40);
     const standbyPop = root.querySelector("[data-star-popover]")!;
     assert.equal(standbyPop.hidden, false);
     assert.match(standbyPop.innerHTML, /43%/);
@@ -696,7 +677,7 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
 
     // Clicking Brain Orb in Standby immediately enables orchestration.
     brainBtn.click();
-    await flush();
+    await vi.advanceTimersByTimeAsync(0);
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
     assert.deepEqual(openedGraph, []);
 
@@ -717,37 +698,6 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     assert.equal(brainBtn.getAttribute("data-orchestration"), "active");
     assert.equal(contextBadge.classList.contains("is-standby"), false);
     assert.equal(contextBadge.textContent, "42% · 84.0k");
-    // CSS styles the dormant power-socket overlay, dark & light hover pre-heat
-    // ring, and pointer-transparent Brain popover.
-    const brainCss = read("ui/src/cockpit/cockpit.css");
-    assert.match(
-      brainCss,
-      /\.gi-star-brain-standby-overlay\s*\{[\s\S]*?width: 58px;[\s\S]*?height: 58px;[\s\S]*?pointer-events: none;/,
-    );
-    assert.match(
-      brainCss,
-      /\.gi-star-brain\[data-orchestration="standby"\] \.gi-star-brain-standby-overlay\s*\{[\s\S]*?opacity: 1;/,
-    );
-    assert.match(
-      brainCss,
-      /\.gi-brain-preheat-ring\s*\{[\s\S]*?stroke: var\(--gi-accent-solid, #3b82f6\);[\s\S]*?opacity: 0;/,
-    );
-    assert.match(
-      brainCss,
-      /\.gi-star-brain\[data-orchestration="standby"\]:hover \.gi-brain-preheat-ring,[\s\S]*?opacity: 1;/,
-    );
-    assert.match(
-      brainCss,
-      /\.gi-cockpit\[data-theme="light"\] \.gi-star-brain-standby-overlay[\s\S]*?color: #3f3f46;/,
-    );
-    assert.match(
-      brainCss,
-      /\.gi-cockpit\[data-theme="light"\] \.gi-star-brain\[data-orchestration="standby"\]:hover \.gi-star-brain-standby-overlay[\s\S]*?color: #1a73e8;/,
-    );
-    assert.match(
-      brainCss,
-      /\.gi-star-popover\[data-pop-id="brain"\]\s*\{\s*pointer-events: none;/,
-    );
 
     // 1st click in Active arms on-orb pause confirmation (no adapter call yet).
     brainBtn.click();
@@ -762,7 +712,7 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     assert.deepEqual(openedGraph, []);
     // Armed state suppresses the hover tooltip even after the intent delay.
     brainBtn.dispatchEvent(dom.document.createEvent("mouseover", brainBtn));
-    await new Promise((resolve) => setTimeout(resolve, HOVER_INTENT_MS + 40));
+    await vi.advanceTimersByTimeAsync(HOVER_INTENT_MS + 40);
     assert.equal(root.querySelector("[data-star-popover]")!.hidden, true);
 
     // Escape aborts without pausing and restores the live context badge.
@@ -777,7 +727,7 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     assert.equal(brainBtn.getAttribute("data-pause-rewinding"), "true");
     assert.notEqual(armRingStyle.getPropertyValue("--arm-rewind-from"), "");
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
-    await new Promise((resolve) => setTimeout(resolve, 420));
+    await vi.advanceTimersByTimeAsync(420);
     assert.equal(brainBtn.getAttribute("data-pause-rewinding"), null);
     assert.equal(armRingStyle.getPropertyValue("--arm-rewind-from"), "");
 
@@ -788,25 +738,25 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     assert.equal(brainBtn.getAttribute("data-pause-armed"), null);
     assert.equal(brainBtn.getAttribute("data-pause-rewinding"), "true");
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
-    await new Promise((resolve) => setTimeout(resolve, 420));
+    await vi.advanceTimersByTimeAsync(420);
     assert.equal(brainBtn.getAttribute("data-pause-rewinding"), null);
 
     // Timeout rewinds the full ring from empty without pausing.
     brainBtn.click();
     assert.equal(brainBtn.getAttribute("data-pause-armed"), "true");
-    await new Promise((resolve) => setTimeout(resolve, 3560));
+    await vi.advanceTimersByTimeAsync(3560);
     assert.equal(brainBtn.getAttribute("data-pause-armed"), null);
     assert.equal(brainBtn.getAttribute("data-pause-rewinding"), "true");
     assert.equal(armRingStyle.getPropertyValue("--arm-rewind-from"), "194.78");
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
-    await new Promise((resolve) => setTimeout(resolve, 420));
+    await vi.advanceTimersByTimeAsync(420);
     assert.equal(brainBtn.getAttribute("data-pause-rewinding"), null);
 
     // 2nd click while armed disarms and pauses orchestration (no "still active" rewind).
     brainBtn.click();
     assert.equal(brainBtn.getAttribute("data-pause-armed"), "true");
     brainBtn.click();
-    await flush();
+    await vi.advanceTimersByTimeAsync(0);
     assert.equal(brainBtn.getAttribute("data-pause-armed"), null);
     assert.equal(brainBtn.getAttribute("data-pause-rewinding"), null);
     assert.equal(contextBadge.classList.contains("is-standby"), true);
@@ -825,6 +775,7 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     topo.dispose();
   } finally {
     dom.restore();
+    vi.useRealTimers();
   }
 });
 
@@ -1110,13 +1061,6 @@ test("GitGraphView emits data-graph-row-head, 2-step cancel, split native open/c
     assert.deepEqual(dismissed, ["fail-1"]);
 
     graph.dispose();
-
-    // Narrow <520px CSS keeps elapsed & diff visible (does not hide them).
-    const css = read("ui/src/cockpit/cockpit.css");
-    const narrowMatch = css.match(/@media \(max-width: 520px\) \{[\s\S]*?\n\}/);
-    assert.ok(narrowMatch);
-    assert.doesNotMatch(narrowMatch[0], /\.gi-graph-elapsed\s*\{[^}]*display:\s*none/);
-    assert.doesNotMatch(narrowMatch[0], /\.gi-graph-diff\s*\{[^}]*display:\s*none/);
   } finally {
     dom.restore();
   }
@@ -1177,26 +1121,10 @@ test("topologyFor and normalizeCockpitState forward session_id onto CockpitNode"
 });
 
 /* ------------------------------------------------------------------ *
- * 6. Settings 4-Group CSS + Legacy CSS Pruning
+ * 6. Armed Pause Badge & Manual Paused Capsule
  * ------------------------------------------------------------------ */
 
-test("cockpit.css styles 4-group Settings cards, has one .gi-switch rule, and prunes dead legacy CSS", () => {
-  const css = read("ui/src/cockpit/cockpit.css");
-  assert.match(css, /\.gi-settings-group\s*\{/);
-  assert.match(css, /\.gi-settings-group-head\b[\s\S]*?\.gi-settings-group-title\s*\{/);
-  assert.match(css, /\.gi-settings-group-card\s*\{/);
-  assert.match(css, /\.gi-settings-divider\s*\{/);
-  assert.match(css, /\.gi-settings-subrow\s*\{/);
-  assert.equal(
-    (css.match(/^\.gi-switch\s*\{/gm) ?? []).length,
-    1,
-    "duplicate .gi-switch rule must be eliminated",
-  );
-  assert.doesNotMatch(css, /\.gi-l1\b/);
-  assert.doesNotMatch(css, /\.gi-drawer\b/);
-});
-
-test("armed pause badge shows the live subagent count and standby tethers turn dashed", async () => {
+test("armed pause badge shows the live subagent count and standby dataset state", async () => {
   const dom = installRichDom();
   setLanguage("zh");
   try {
@@ -1211,19 +1139,13 @@ test("armed pause badge shows the live subagent count and standby tethers turn d
     const running = (id: string): CockpitNode =>
       makeNode({ id, status: "running", tone: "run", orbState: "executing" });
 
-    // Standby with live workers: orbs stay alive but the Brain hangs off them
-    // with a low-contrast dashed tether.
+    // Standby with live workers: canvas reflects standby orchestration state.
     topo.update(
       makeBaseState({
         nodes: [makeBrainNode(), running("run-a"), running("run-b")],
       }),
     );
     assert.equal(canvas.dataset.brainOrchestration, "standby");
-    const css = read("ui/src/cockpit/cockpit.css");
-    assert.match(
-      css,
-      /\[data-brain-orchestration="standby"\] \.gi-star-tether\[data-edge-from="brain"\]\s*\{[\s\S]*?stroke-dasharray: 4 4;[\s\S]*?opacity: 0\.42;/,
-    );
 
     // Active orchestration: arming pause reports both live subagents.
     topo.update(

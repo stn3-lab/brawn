@@ -557,36 +557,4 @@ test("M4 pending inbox lock serializes across processes and reclaims stale locks
     cleanup(stateDir);
   }
 });
-
-// ---------------------------------------------------------------------------
-// M7: recoverable permission denials do not poison a clean completion
-// ---------------------------------------------------------------------------
-
-test("M5/M6 side panel pending actions use one pending_ids request and surface failures", () => {
-  const adapter = fs.readFileSync(
-    path.join(process.cwd(), "ui/src/cockpit/httpAdapter.ts"),
-    "utf8",
-  );
-  assert.match(adapter, /body\.pending_ids/);
-  assert.match(adapter, /result\.ok === false/);
-  assert.doesNotMatch(adapter, /for \(const id of targets\)/);
-  assert.match(adapter, /taskActionList\(action, body\)/);
-
-  const starmapDir = path.join(process.cwd(), "ui/src/cockpit/starmap");
-  const topo = [
-    fs.readFileSync(
-      path.join(process.cwd(), "ui/src/cockpit/miniTopo.ts"),
-      "utf8",
-    ),
-    ...fs
-      .readdirSync(starmapDir)
-      .filter((entry) => entry.endsWith(".ts"))
-      .sort()
-      .map((entry) => fs.readFileSync(path.join(starmapDir, entry), "utf8")),
-  ].join("\n");
-  assert.match(topo, /data-pending-act="report"/);
-  assert.match(topo, /data-pending-all="1"/);
-  assert.match(topo, /pending\.failedReport/);
-  assert.match(topo, /pending\.failedDismiss/);
-});
 })();

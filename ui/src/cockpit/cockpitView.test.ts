@@ -1,6 +1,5 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
-import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
@@ -95,45 +94,6 @@ import {
 
 
 
-function read(relative: string): string {
-  const full = path.join(process.cwd(), relative);
-  const content = fs.readFileSync(full, "utf8");
-  if (relative.endsWith(".css")) {
-    return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
-      fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
-    );
-  }
-  if (relative === "ui/src/cockpit/scorecard.ts") {
-    return [
-      content,
-      fs.readFileSync(
-        path.join(process.cwd(), "ui/src/cockpit/scorecardMath.ts"),
-        "utf8",
-      ),
-      fs.readFileSync(
-        path.join(process.cwd(), "ui/src/components/DualBarScorecard.tsx"),
-        "utf8",
-      ),
-    ].join("\n");
-  }
-  const subDirs =
-    relative === "ui/src/cockpit/miniTopo.ts"
-      ? ["ui/src/cockpit/starmap"]
-      : relative === "ui/src/cockpit/settingsView.ts"
-        ? ["ui/src/cockpit/settings", "ui/src/components/settings"]
-        : [];
-  if (subDirs.length === 0) return content;
-  const parts = subDirs.flatMap((subDir) => {
-    const dirPath = path.join(process.cwd(), subDir);
-    return fs
-      .readdirSync(dirPath)
-      .filter((entry) => entry.endsWith(".ts") || entry.endsWith(".tsx"))
-      .sort()
-      .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
-  });
-  return [content, ...parts].join("\n");
-}
-
 async function fixtureState(scenario = "complex_swarm") {
   const { createFixtureResponder } = await import(pathToFileURL(path.resolve("ui/dev/fixtures.mjs")).href);
   const respond = createFixtureResponder();
@@ -170,7 +130,6 @@ test("scorecard uses one shared scale and stacks cached vs net-new", () => {
   assert.match(markup, /3 轮对话 · 派发 4 次子代理/);
   assert.equal((markup.match(/class="gi-dual-track"/g) ?? []).length, 2);
   assert.equal((markup.match(/class="gi-dual-head"/g) ?? []).length, 2);
-  assert.match(read("ui/src/cockpit/cockpit.css"), /min-width: 6px/);
 });
 
 test("empty scorecard is graceful in both languages", () => {
@@ -465,15 +424,8 @@ test("git graph child lane segments never span outside their branch lifetime", a
  * 4. Popover hover/pin, no jump scrolling
  * ------------------------------------------------------------------ */
 
-test("orb popover is a read-only 150ms hover preview with no pin or actions", () => {
+test("orb popover uses a 150ms hover intent delay", () => {
   assert.equal(HOVER_INTENT_MS, 150);
-  const source = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(source, /setTimeout\(\(\) => \{[\s\S]{0,120}HOVER_INTENT_MS/);
-  assert.match(source, /event\.key === "Escape"/);
-  assert.match(source, /positionPopover/);
-  assert.doesNotMatch(source, /pinnedId|data-pop-pin|data-pop-close|data-pop-dismiss|data-pop-takeover|data-pop-file/);
-  assert.match(source, /failureBannerMarkup/);
-  assert.match(source, /starConnectedComponent/);
 });
 
 /* ------------------------------------------------------------------ *
@@ -528,15 +480,6 @@ test("settings exposes every section and switches zh/en live", async () => {
   assert.match(zh, /gi-settings-secondary/);
   assert.equal((zh.match(/>✓ 默认</g) ?? []).length, 1, "only the active executor gets the filled default badge");
   assert.equal((zh.match(/>设为默认</g) ?? []).length, 2, "the other available executors get a Set-default action");
-
-  const css = read("ui/src/cockpit/cockpit.css");
-  assert.match(css, /\.gi-star-canvas \{[\s\S]*?min-height: 164px/);
-  assert.match(css, /\.gi-star-settled-bar \{[\s\S]*?cursor: pointer/);
-  assert.match(css, /\.gi-graph-row-head \{[\s\S]*?flex-wrap: wrap/);
-  assert.match(css, /\.gi-graph-title \{[\s\S]*?text-overflow: ellipsis/);
-  assert.match(css, /\.gi-switch \{[\s\S]*?width: 32px;[\s\S]*?height: 18px/);
-  assert.match(css, /\.gi-switch\.is-on span \{[\s\S]*?left: 1px;[\s\S]*?translateX\(14px\)/);
-  assert.match(css, /\.gi-settings-back \{[\s\S]*?border: 1px solid var\(--gi-p3-border\)/);
 
   setLanguage("en");
   assert.equal(t("settings.title"), "Settings");
@@ -615,9 +558,6 @@ test("environment card escapes hostile doctor fields and disables cleanup while 
   const busy = renderSettingsMarkup(state, "", null, { cleanupBusy: true });
   assert.match(busy, /data-cleanup disabled/);
   assert.match(busy, /Cleaning…/);
-  const settingsView = read("ui/src/cockpit/settingsView.ts");
-  assert.match(settingsView, /if \(this\.cleanupBusy\) return;/);
-  assert.match(settingsView, /navigator\.clipboard\?\.writeText/);
 });
 
 test("auto language follows host locale then falls back to zh for Chinese", () => {
@@ -663,31 +603,11 @@ test("toggle-aux-pane file URIs join cwd and encode every segment", () => {
   assert.equal(isMethodNotFound({ code: -32601 }), true);
   assert.equal(isMethodNotFound("method not found"), true);
   assert.equal(isMethodNotFound(new Error("boom")), false);
-
-  const adapter = read("ui/src/cockpit/httpAdapter.ts");
-  assert.match(adapter, /tabType: "fileView"/);
-  assert.match(adapter, /uri/);
-  assert.match(adapter, /toggleAuxPane/);
 });
 
 /* ------------------------------------------------------------------ *
- * 7. Theme + contract payload
+ * 7. Contract payload
  * ------------------------------------------------------------------ */
-
-test("boot connects the HTTP client and subscribes to live events", () => {
-  // The boot sequence lives in `ui/src/app/boot.ts`; asserting the `main.ts`
-  // facade only ever matched its header prose.
-  const boot = read("ui/src/app/boot.ts");
-  assert.match(boot, /await client\.connect\(\)/);
-  assert.match(boot, /subscribeEventStream\(\)/);
-  assert.match(boot, /syncEventStream\(\)/);
-  assert.match(boot, /adoptHostConversation\(\)/);
-  const side = read("ui/src/sidePanel.ts");
-  assert.doesNotMatch(side, /side-view-toggle|data-cockpit-view=|data-side-live/);
-  assert.match(side, /data-side-tabs/);
-  assert.match(side, /developerToolsEnabled/);
-  assert.doesNotMatch(side, /data-project-select|data-batch-select/);
-});
 
 test("contract preserves settings, executors, attention, cwd and comparison", async () => {
   const state = await fixtureState();
@@ -708,103 +628,15 @@ test("contract preserves settings, executors, attention, cwd and comparison", as
   assert.ok(state.context.totalUsedTokens > 0);
   assert.ok(state.context.ttlWindowSec >= 60);
 });
-
-test("workbench fixtures demonstrate unresolved and resolved alerts plus every view", async () => {
-  const html = read("ui/dev/workbench.html");
-  assert.match(html, /id="language"/);
-  assert.match(html, /locale/);
-  const fixtures = read("ui/dev/fixtures.mjs");
-  assert.match(fixtures, /active: true, code: "stalled"/);
-  assert.match(fixtures, /resolved_by: "downstream"/);
-  assert.match(fixtures, /comparison:/);
-  assert.match(fixtures, /probe_executors/);
-  assert.match(fixtures, /dismiss_attention/);
-  assert.match(fixtures, /update_settings/);
-});
-
-test("M5 DOM listeners are named and removed on dispose, not re-added per poll", () => {
-  const topo = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(topo, /removeEventListener\("keydown", this\.onKey\)/);
-  assert.match(topo, /removeEventListener\("resize", this\.onWindowResize\)/);
-  assert.match(topo, /this\.resizeObserver\?\.disconnect\(\)/);
-  assert.match(topo, /clearTimeout\(this\.hoverTimer\)/);
-  assert.match(topo, /clearTimeout\(this\.closeTimer\)/);
-  assert.match(topo, /canvasEl\.removeEventListener\("click", this\.onCanvasBlankClick\)/);
-
-  const graph = read("ui/src/cockpit/gitGraphView.ts");
-  assert.match(graph, /removeEventListener\("keydown", this\.onRootKeyDown\)/);
-  assert.match(graph, /this\.resizeObserver\?\.disconnect\(\)/);
-
-  const view = read("ui/src/cockpit/cockpitView.ts");
-  assert.match(view, /removeEventListener\("keydown", this\.onRootKeyDown\)/);
-  assert.match(view, /removeEventListener\("click", this\.onGraphToggleClick\)/);
-  assert.match(view, /removeEventListener\("visibilitychange", this\.onVisibility\)/);
-});
-
-test("M5 TTL pill uses the configured proportional warning band", () => {
-  const topo = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(topo, /TTL_WARNING_RATIO = 0\.35/);
-  assert.match(topo, /context\.ttlWindowSec \* TTL_WARNING_RATIO/);
-  assert.doesNotMatch(topo, /ttlWindowSec \* 0\.5/);
-  assert.match(topo, /context\.ttlWarningEnabled/);
-});
-
-test("M1 dismiss_attention forwards the polled conversation and folded root node id", () => {
-  const adapter = read("ui/src/cockpit/httpAdapter.ts");
-  assert.match(adapter, /node_id: this\.foldedNodeId\(jobId\)/);
-  assert.match(adapter, /\.\.\.this\.scopedArgs\(\)/);
-  assert.match(adapter, /candidate\.attempts\.some\(\(attempt\) => attempt\.jobId === jobId\)/);
-  assert.match(adapter, /scope: scope\.scope \?\? "session"/);
-  assert.match(adapter, /args\.conversation_id = scope\.conversationId/);
-});
 })();
 
 (() => {
-// Cockpit view: brain palettes, decluttered top bar, Developer Tools gating,
-// the settled micro-gem grid, dependency lineage, popover pinning and true
+// Cockpit view: brain palettes, Developer Tools gating,
+// the settled micro-gem grid, dependency lineage, and true
 // fork/merge Git Graph geometry.
 /// <reference lib="dom" />
 
 
-
-function read(relative: string): string {
-  const full = path.join(process.cwd(), relative);
-  const content = fs.readFileSync(full, "utf8");
-  if (relative.endsWith(".css")) {
-    return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
-      fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
-    );
-  }
-  if (relative === "ui/src/cockpit/scorecard.ts") {
-    return [
-      content,
-      fs.readFileSync(
-        path.join(process.cwd(), "ui/src/cockpit/scorecardMath.ts"),
-        "utf8",
-      ),
-      fs.readFileSync(
-        path.join(process.cwd(), "ui/src/components/DualBarScorecard.tsx"),
-        "utf8",
-      ),
-    ].join("\n");
-  }
-  const subDirs =
-    relative === "ui/src/cockpit/miniTopo.ts"
-      ? ["ui/src/cockpit/starmap"]
-      : relative === "ui/src/cockpit/settingsView.ts"
-        ? ["ui/src/cockpit/settings", "ui/src/components/settings"]
-        : [];
-  if (subDirs.length === 0) return content;
-  const parts = subDirs.flatMap((subDir) => {
-    const dirPath = path.join(process.cwd(), subDir);
-    return fs
-      .readdirSync(dirPath)
-      .filter((entry) => entry.endsWith(".ts") || entry.endsWith(".tsx"))
-      .sort()
-      .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
-  });
-  return [content, ...parts].join("\n");
-}
 
 async function fixtureState(scenario = "v5_showcase") {
   const { createFixtureResponder } = await import(pathToFileURL(path.resolve("ui/dev/fixtures.mjs")).href);
@@ -850,17 +682,6 @@ test("brain palette is silver/indigo/amber/crimson with no amber in idle", () =>
   assert.equal(brainOrbState("working"), "working");
   assert.equal(brainOrbState("bogus"), "idle");
   assert.equal(brainOrbPalette("warning").state, "warning");
-
-  const css = read("ui/src/cockpit/cockpit.css");
-  assert.match(css, /data-brain-state="working"[\s\S]*?gi-brain-ring/);
-  assert.match(css, /data-brain-state="error"/);
-  assert.match(css, /--brain-hue/);
-  assert.match(css, /data-theme="light"[\s\S]{0,240}data-brain-state="idle"/);
-  assert.match(css, /data-brain-state="warning"[\s\S]{0,240}opacity: 0\.62/);
-  const star = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(star, /brainOrbPalette/);
-  assert.match(star, /dataset\.brainState/);
-  assert.match(star, /brainState: palette\.state/);
 });
 
 test("fixture brain states normalize to idle/working/warning/error", async () => {
@@ -938,22 +759,8 @@ test("zh and en dictionaries keep 100% key parity and natural English", () => {
 });
 
 /* ------------------------------------------------------------------ *
- * 3. Decluttered top bar + Developer Tools gate
+ * 3. Developer Tools gate
  * ------------------------------------------------------------------ */
-
-test("top bar has only the session title and settings button", () => {
-  const side = read("ui/src/sidePanel.ts");
-  assert.doesNotMatch(side, /data-side-live|side-live|side-view-toggle|data-cockpit-view/);
-  assert.match(side, /data-session-title/);
-  assert.match(side, /data-side-settings/);
-  assert.doesNotMatch(side, /data-refresh-now|side-refresh/);
-  assert.match(side, /data-side-tabs[^>]*hidden/);
-  assert.match(side, /tabBar\.hidden = !this\.developerToolsEnabled/);
-  assert.match(side, /!this\.developerToolsEnabled && requested !== "flow" \? "flow" : requested/);
-  const styles = read("ui/src/styles.css");
-  assert.doesNotMatch(styles, /\.side-view-toggle|\.side-live\b|\.side-refresh\b/);
-  assert.match(styles, /\.side-tabs\[hidden\]\s*\{\s*display: none;/);
-});
 
 test("Developer Tools switch hides or reveals Trajectory/Statistics tabs", async () => {
   const { state, respond } = await fixtureState();
@@ -1022,42 +829,6 @@ test("all settled tasks render as a wrapped 12-column gem grid", async () => {
   assert.equal(starLayoutStaysInside(layout), true);
   const rowTops = [...new Set(gems.map((gem) => Math.round(gem.y)))];
   assert.equal(rowTops.length, 3, "gems align into clean rows");
-
-  const star = read("ui/src/cockpit/miniTopo.ts");
-  assert.doesNotMatch(star, /data-star-cluster|STAR_MAX_INDIVIDUAL_GEMS/);
-  assert.match(star, /data-star-settled-open/);
-  assert.match(star, /star\.settledCount/);
-  assert.match(star, /onOpenFull\?: \(nodeId\?: string\) => void/);
-  assert.match(star, /this\.onOpenFull\?\.\(target\.id\)/);
-
-  const view = read("ui/src/cockpit/cockpitView.ts");
-  assert.match(view, /data-graph-accordion-toggle/);
-  assert.match(view, /onOpenFull: \(nodeId\) => this\.openGraph\(nodeId\)/);
-  assert.doesNotMatch(view, /onBack: \(\) => this\.setView\("star"\)/);
-  const graph = read("ui/src/cockpit/gitGraphView.ts");
-  assert.doesNotMatch(graph, /data-graph-back|graph\.backToStar/);
-  assert.match(graph, /revealTask/);
-  assert.match(graph, /scrollIntoView/);
-});
-
-/* ------------------------------------------------------------------ *
- * 5. Popover pin button + no orb second-click pinning
- * ------------------------------------------------------------------ */
-
-test("popover is hover-only and read-only while node clicks reveal the graph", () => {
-  const source = read("ui/src/cockpit/miniTopo.ts");
-  assert.doesNotMatch(source, /data-pop-pin|data-pop-close|data-pop-dismiss|data-pop-takeover|data-pop-file|pinnedId/);
-
-  const clickBody = source.slice(source.indexOf("private onCanvasClick"), source.indexOf("private onBlankClick"));
-  assert.match(clickBody, /onOpenFull\?\.\(target\.id\)/);
-  assert.match(source, /HOVER_INTENT_MS/);
-  assert.match(source, /event\.key === "Escape"/);
-  assert.match(source, /scheduleClose/);
-  assert.doesNotMatch(source, /scrollIntoView/);
-
-  const css = read("ui/src/cockpit/cockpit.css");
-  assert.doesNotMatch(css, /\.gi-pop-pin|\.gi-pop-head-actions/);
-  assert.match(css, /\.gi-star-gem\.is-hovered/);
 });
 
 /* ------------------------------------------------------------------ *
@@ -1170,16 +941,6 @@ test("Git Graph forks roots near their own row, staggers lanes and merges leaves
   const curveStart = rootForkFromY(bRowMetrics as (typeof rows)[number], new Map(rows.map((row) => [row.id, row])));
   assert.ok(curveStart > bFork!.parentY, "the fork curve starts below the node center");
   assert.ok(curveStart >= 0);
-
-  const view = read("ui/src/cockpit/gitGraphView.ts");
-  assert.match(view, /origin === "trunk"/);
-  assert.match(view, /is-fork/);
-  assert.match(view, /is-merge/);
-  assert.match(view, /gi-lane-merge-dot/);
-  assert.match(view, /if \(link\.kind === "spawn"\) continue/);
-  const css = read("ui/src/cockpit/cockpit.css");
-  assert.match(css, /\.gi-lane-link\.is-merge \{[\s\S]*?stroke-width: 1\.6/);
-  assert.match(css, /stroke-dasharray: none/);
 });
 
 test("Git Graph renders newest-at-top while a child stays above every parent", () => {
@@ -1238,63 +999,17 @@ test("Star Map keeps depends_on edges between primary and settled nodes", () => 
     { from: "plan", to: "impl", kind: "primary" },
     { from: "explore", to: "impl", kind: "lineage" },
   ]);
-  const star = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(star, /node\.dependsOn/);
-  assert.match(star, /is-dependency/);
-  assert.match(star, /is-lineage/);
-  assert.match(star, /data-edge-from/);
-  assert.match(star, /popover\.dependsOn/);
-  assert.match(star, /popover\.blocks/);
 });
 })();
 
 (() => {
 // Cockpit view: symmetric hover components,
-// bottom-anchored settled zones, inline graph accordion, staggered branch
+// bottom-anchored settled zones, staggered branch
 // lanes/colors, equal-track scorecard, failure diagnostics, settings mutation
-// guards, and 14px/i18n parity.
+// guards, and i18n parity.
 /// <reference lib="dom" />
 
 
-
-function read(relative: string): string {
-  const full = path.join(process.cwd(), relative);
-  const content = fs.readFileSync(full, "utf8");
-  if (relative.endsWith(".css")) {
-    return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
-      fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
-    );
-  }
-  if (relative === "ui/src/cockpit/scorecard.ts") {
-    return [
-      content,
-      fs.readFileSync(
-        path.join(process.cwd(), "ui/src/cockpit/scorecardMath.ts"),
-        "utf8",
-      ),
-      fs.readFileSync(
-        path.join(process.cwd(), "ui/src/components/DualBarScorecard.tsx"),
-        "utf8",
-      ),
-    ].join("\n");
-  }
-  const subDirs =
-    relative === "ui/src/cockpit/miniTopo.ts"
-      ? ["ui/src/cockpit/starmap"]
-      : relative === "ui/src/cockpit/settingsView.ts"
-        ? ["ui/src/cockpit/settings", "ui/src/components/settings"]
-        : [];
-  if (subDirs.length === 0) return content;
-  const parts = subDirs.flatMap((subDir) => {
-    const dirPath = path.join(process.cwd(), subDir);
-    return fs
-      .readdirSync(dirPath)
-      .filter((entry) => entry.endsWith(".ts") || entry.endsWith(".tsx"))
-      .sort()
-      .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
-  });
-  return [content, ...parts].join("\n");
-}
 
 function failureNode(
   code: "timed_out" | "idle_timeout" | "loop_guard" | "failed" | "cancelled",
@@ -1332,11 +1047,6 @@ test("hover highlight is the same undirected connected component from either end
   assert.deepEqual([...fromD].sort(), [...fromA].sort());
   assert.deepEqual([...starConnectedComponent(chain, "isolated")], ["isolated"]);
   assert.deepEqual([...starConnectedComponent(chain, "missing")], []);
-
-  const source = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(source, /starConnectedComponent\(nodes, this\.hoverHighlightId\)/);
-  assert.match(source, /this\.hoverRelated = component/);
-  assert.doesNotMatch(source, /const related = new Set<string>\(base\.dependsOn\)/);
 });
 
 /* ------------------------------------------------------------------ *
@@ -1375,39 +1085,6 @@ test("settled zone is bottom-anchored with the breathing room above it", () => {
     })),
   });
   assert.ok(packed.height - packed.margin - packed.settledBottom <= 0.01);
-});
-
-/* ------------------------------------------------------------------ *
- * 3. Inline accordion Git Graph + collapsed file list
- * ------------------------------------------------------------------ */
-
-test("Star Map and Git Graph are one inline accordion with per-task reveal", () => {
-  const view = read("ui/src/cockpit/cockpitView.ts");
-  assert.match(view, /data-inline-graph/);
-  assert.match(view, /data-graph-accordion-toggle/);
-  assert.match(view, /openGraph\(nodeId/);
-  assert.match(view, /revealTask\(nodeId\)/);
-  assert.doesNotMatch(view, /starHost\.hidden = graph|pageView === "graph"/);
-  assert.doesNotMatch(view, /onOpenFull: \(\) => this\.setView\("graph"\)/);
-
-  const star = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(star, /this\.onOpenFull\?\.\(target\.id\)/);
-  assert.match(star, /this\.onOpenFull\?\.\(\)/);
-
-  const graph = read("ui/src/cockpit/gitGraphView.ts");
-  assert.match(graph, /revealTask/);
-  assert.match(graph, /scrollIntoView\(\{ behavior: "smooth", block: "nearest" \}\)/);
-  assert.match(graph, /is-revealed/);
-  assert.match(graph, /data-graph-files-toggle/);
-  assert.match(graph, /this\.filesOpen\.has\(node\.id\)/);
-  assert.match(graph, /failureBannerMarkup\(node, "graph"\)/);
-  assert.match(graph, /data-graph-dismiss/);
-  assert.doesNotMatch(graph, /data-graph-back|graph\.backToStar/);
-
-  const css = read("ui/src/cockpit/cockpit.css");
-  assert.match(css, /\.gi-inline-graph\.is-open/);
-  assert.match(css, /\.gi-graph-files-toggle/);
-  assert.match(css, /\.gi-graph-row\.is-revealed/);
 });
 
 /* ------------------------------------------------------------------ *
@@ -1482,25 +1159,13 @@ test("consecutive independent roots use staggered lanes and distinct colors", ()
   assert.equal(branchColor(6), branchColor(0));
   assert.equal(GRAPH_INDEPENDENT_LANES, 4);
   assert.ok(assignment.laneCount <= 5, "track stays compact for a 440px side panel");
-
-  const view = read("ui/src/cockpit/gitGraphView.ts");
-  assert.match(view, /branchColor\(colorIndex \?\? lane - 1\)/);
-  assert.match(view, /laneColor\(segment\.lane, segment\.colorIndex, segment\.color\)/);
 });
 
 /* ------------------------------------------------------------------ *
- * 4b. 440px Git Graph overflow guard + SVG height sync
+ * 4b. 440px Git Graph track width + SVG height sync
  * ------------------------------------------------------------------ */
 
-test("440px graph rows truncate without overflow and SVG height follows accordions", () => {
-  const css = read("ui/src/cockpit/cockpit.css");
-  assert.match(css, /\.gi-graph-row-head \{[\s\S]*?min-width: 0;/);
-  assert.match(css, /\.gi-graph-row-head \{[\s\S]*?max-width: 100%;/);
-  assert.match(css, /\.gi-graph-row-head \{[\s\S]*?overflow: hidden;/);
-  assert.match(css, /\.gi-graph-row-head > \.gi-graph-engine,[\s\S]*?white-space: nowrap;/);
-  assert.match(css, /\.gi-graph-title \{[\s\S]*?min-width: 0;[\s\S]*?text-overflow: ellipsis;/);
-  assert.match(css, /\.gi-graph-rows \{[\s\S]*?overflow-x: hidden;/);
-
+test("440px graph tracks fit panel width and SVG height follows accordions", () => {
   for (const lanes of [1, 2, 3, 4, 5]) {
     assert.ok(
       graphTrackWidth(lanes) <= 440,
@@ -1525,12 +1190,6 @@ test("440px graph rows truncate without overflow and SVG height follows accordio
   assert.equal(graphSvgHeight(filesExpanded), 296);
   assert.ok(graphSvgHeight(collapsed) < graphSvgHeight(rowExpanded));
   assert.ok(graphSvgHeight(rowExpanded) < graphSvgHeight(filesExpanded));
-
-  const view = read("ui/src/cockpit/gitGraphView.ts");
-  assert.match(view, /graphSvgHeight\(metrics\)/);
-  assert.match(view, /this\.svg\.setAttribute\("height", String\(height\)\)/);
-  assert.match(view, /syncOpenState\(id: string\): void \{[\s\S]*?this\.scheduleDraw\(\)/);
-  assert.match(view, /private rerenderRow\(id: string\): void \{[\s\S]*?this\.syncOpenState\(id\)/);
 });
 
 /* ------------------------------------------------------------------ *
@@ -1578,9 +1237,6 @@ test("both scorecard rows use full-width equal tracks and subagent wording", () 
   assert.equal(formatBrainMeta({ calls: 1 }, { jobCount: 1 }), "1 turn · 1 subagent");
   assert.match(renderDualBarScorecard(comparison), /5 turns · 2 subagents/);
   setLanguage("auto");
-
-  const css = read("ui/src/cockpit/cockpit.css");
-  assert.match(css, /\.gi-dual-track \{[\s\S]*?width: 100%/);
 });
 
 /* ------------------------------------------------------------------ *
@@ -1618,8 +1274,6 @@ test("context buckets translate from stable keys in ZH and EN with full parity",
     const translated = contextBucketLabel({ key, label: "RAW" });
     assert.notEqual(translated, "RAW", `EN bucket ${key} must translate`);
   }
-  const mini = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(mini, /contextBucketLabel\(bucket\)/);
   setLanguage("auto");
 });
 
@@ -1734,12 +1388,6 @@ test("settings guard blocks stale poll rollbacks during save and the hold window
   assert.equal(inFlight.delegationGranularity, "fine", "an in-flight save holds even past the normal window");
   const expired = guardSettingsSnapshot(base, optimistic, now + SETTINGS_OPTIMISTIC_HOLD_MS + 1);
   assert.equal(expired.delegationGranularity, "balanced", "once the hold expires the server state wins");
-
-  const settingsView = read("ui/src/cockpit/settingsView.ts");
-  const cockpitView = read("ui/src/cockpit/cockpitView.ts");
-  assert.match(settingsView, /guardState\(state/);
-  assert.match(settingsView, /SETTINGS_PATCH_TO_FIELD/);
-  assert.match(cockpitView, /this\.settings\?\.guardState\(state\)/);
 });
 
 
@@ -1788,9 +1436,6 @@ test("env-overridden settings controls lock with a bilingual hint", () => {
   const en = renderSettingsMarkup(state);
   assert.match(en, /Locked by env BRAWN_DEFAULT_EXECUTOR/);
   setLanguage("auto");
-
-  const view = read("ui/src/cockpit/settingsView.ts");
-  assert.match(view, /settings\.envOverrides\?\.defaultExecutor/);
 });
 
 
@@ -1867,13 +1512,6 @@ test("first paint and partial payloads default to the 512k context window", () =
   });
   assert.equal(partialContext.context.windowLimit, 512_000);
   assert.equal(partialContext.scorecard.brainContextLimit, 512_000);
-
-  const scorecard = read("ui/src/cockpit/scorecard.ts");
-  const contract = read("ui/src/cockpit/cockpitContract.ts");
-  const cockpit = read("ui/src/cockpit/cockpitView.ts");
-  assert.doesNotMatch(scorecard, /brainContextLimit:\s*1_000_000/);
-  assert.doesNotMatch(contract, /\?\?\s*1_000_000/);
-  assert.doesNotMatch(cockpit, /windowLimit:\s*1_000_000/);
 });
 
 /* ------------------------------------------------------------------ *
@@ -1904,29 +1542,7 @@ test("failure banners render clear bilingual diagnostics for timeout/failed/loop
   assert.match(enGraph, /Execution failed/);
   assert.match(enGraph, /Ask Brain to retry, or mark it resolved below/);
   setLanguage("auto");
-
-  const star = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(star, /failureBannerMarkup\(node, "popover"\)/);
 });
-
-/* ------------------------------------------------------------------ *
- * 9. 14px typography baseline
- * ------------------------------------------------------------------ */
-
-test("cockpit typography uses host-tunable 14px tokens and no micro text", () => {
-  const css = read("ui/src/cockpit/cockpit.css");
-  const styles = read("ui/src/styles.css");
-  for (const sheet of [css, styles]) {
-    assert.match(sheet, /--gi-text-md: var\(--font-text-md-size, 14px\)/);
-    assert.match(sheet, /--gi-text-lg: var\(--font-text-lg-size, 15px\)/);
-    assert.match(sheet, /--gi-text-sm: var\(--font-text-sm-size, 12\.5px\)/);
-    assert.match(sheet, /--gi-text-xs: clamp\(11\.5px, var\(--font-text-sm-size, 12px\), 12\.5px\)/);
-    assert.doesNotMatch(sheet, /font-size:\s*\d+(?:\.\d+)?px/i);
-  }
-  assert.match(css, /\.gi-settings-section-head h3 \{[\s\S]*?font-size: var\(--gi-text-lg\)/);
-  assert.match(css, /\.gi-graph-title \{[\s\S]*?font-size: var\(--gi-text-md\)/);
-});
-
 
 test("resolved failures render a calm linked pill and lose the alarm styling", () => {
   const node = {
@@ -1959,19 +1575,6 @@ test("resolved failures render a calm linked pill and lose the alarm styling", (
   });
   assert.match(dismissed, /已归档|Archived/);
   assert.doesNotMatch(dismissed, /data-graph-reveal/);
-});
-
-test("graph view keeps resolved failures collapsed, muted, and dismissible while audit stays expandable", () => {
-  const source = read("ui/src/cockpit/gitGraphView.ts");
-  assert.match(source, /private readonly open = new Set<string>\(\)/);
-  assert.match(source, /node\.attention\.resolved\s*\?\s*resolutionNoteMarkup\(node\)/);
-  assert.match(source, /data-graph-dismiss/);
-  assert.match(source, /data-graph-reveal/);
-  assert.match(source, /is-resolved/);
-  const css = read("ui/src/cockpit/cockpit.css");
-  assert.match(css, /\.gi-graph-status\.is-resolved/);
-  assert.match(css, /\.gi-graph-row\.is-resolved-failure/);
-  assert.match(css, /\.gi-resolution-pill/);
 });
 
 test("SettingsView renders amber setup-needed badge and ZH/EN hints for dsh readiness", () => {

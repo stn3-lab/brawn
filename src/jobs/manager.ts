@@ -41,6 +41,7 @@ import { inspectPresenceLock, type LsIdentity } from "../wake/ls_hub";
 import { isKnownWindowScopeKey, scopeKeyPid } from "../wake/scope";
 import { normalizeConversationId } from "../shared/conversation_id";
 import {
+  LOOP_CHECK_INTERVAL_SEC,
   VALID_DELEGATION_GRANULARITIES,
   VALID_EXECUTORS,
   type AppJobActionOptions,
@@ -150,6 +151,7 @@ export class JobManager implements JobManagerHost {
   readonly capabilityProbe: (options?: CapabilityProbeOptions) => EnvironmentCapabilities;
   readonly env: Record<string, string | undefined>;
   readonly readOnly: boolean;
+  readonly loopCheckIntervalSec: number;
   readonly procs = new Map<string, ChildProcess>();
   readonly doneEvents = new Map<string, DoneEvent>();
   readonly finalizing = new Set<string>();
@@ -184,6 +186,12 @@ export class JobManager implements JobManagerHost {
     this.capabilityProbe = options.probeCapabilities ?? probeEnvironmentCapabilities;
     this.env = options.env ?? (process.env as Record<string, string | undefined>);
     this.readOnly = Boolean(options.readOnly);
+    this.loopCheckIntervalSec =
+      typeof options.loopCheckIntervalSec === "number" &&
+      Number.isFinite(options.loopCheckIntervalSec) &&
+      options.loopCheckIntervalSec > 0
+        ? options.loopCheckIntervalSec
+        : LOOP_CHECK_INTERVAL_SEC;
     if (!this.readOnly) {
       ensureStateDir(this.stateDir);
       fs.mkdirSync(this.jobsDir, { recursive: true, mode: PRIVATE_DIR_MODE });
@@ -855,12 +863,20 @@ export class JobManager implements JobManagerHost {
 
   // -- polling -------------------------------------------------------------
 
-  waitOrPoll(jobIds: string[], waitSeconds = 20): Promise<Dict[]> {
-    return waitOrPoll(this, jobIds, waitSeconds);
+  waitOrPoll(
+    jobIds: string[],
+    waitSeconds = 20,
+    pollIntervalMs = 500,
+  ): Promise<Dict[]> {
+    return waitOrPoll(this, jobIds, waitSeconds, pollIntervalMs);
   }
 
-  wait_or_poll(jobIds: string[], waitSeconds = 20): Promise<Dict[]> {
-    return this.waitOrPoll(jobIds, waitSeconds);
+  wait_or_poll(
+    jobIds: string[],
+    waitSeconds = 20,
+    pollIntervalMs = 500,
+  ): Promise<Dict[]> {
+    return this.waitOrPoll(jobIds, waitSeconds, pollIntervalMs);
   }
 
   // -- resume --------------------------------------------------------------

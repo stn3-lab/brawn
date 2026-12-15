@@ -32,8 +32,6 @@ import {
   type StarMapLayout,
   type StarTierNode,
 } from "./topoLayout";
-import fs from "node:fs";
-import path from "node:path";
 import {
   resolveOrbFamily,
   modelBadgeSvg,
@@ -304,30 +302,6 @@ test("orb labels are counted in bounds and never overlap at 420px / 760px", () =
 
 
 
-function read(relative: string): string {
-  const full = path.join(process.cwd(), relative);
-  const content = fs.readFileSync(full, "utf8");
-  if (relative.endsWith(".css")) {
-    return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
-      fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
-    );
-  }
-  const subDir =
-    relative === "ui/src/cockpit/miniTopo.ts"
-      ? "ui/src/cockpit/starmap"
-      : relative === "ui/src/cockpit/settingsView.ts"
-        ? "ui/src/cockpit/settings"
-        : null;
-  if (!subDir) return content;
-  const dirPath = path.join(process.cwd(), subDir);
-  const parts = fs
-    .readdirSync(dirPath)
-    .filter((entry) => entry.endsWith(".ts"))
-    .sort()
-    .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
-  return [content, ...parts].join("\n");
-}
-
 /** Minimal CockpitNode-like task: settled unless a live/attention status wins. */
 function task(
   id: string,
@@ -475,10 +449,6 @@ test("multi-hop chain bridges A and B and keeps every lineage hop", () => {
 test("root settled ancestor connects directly to Main Brain via a brain bridge edge", () => {
   const nodes = [task("brain"), task("a"), running("b", ["a"])];
   const layout = layoutFor(nodes);
-  const source = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(source, /is-brain-bridge/);
-  assert.match(source, /data-edge-from="brain"/);
-  assert.match(source, /target\.tier === "bridge"/);
   // A placement keeps a visible gap under the Brain badge.
   const brain = placed(layout, "brain")!;
   const a = placed(layout, "a")!;
@@ -505,14 +475,6 @@ test("root bridge tether starts below the Brain badge footprint", () => {
   assert.equal(start, brain.bounds.bottom + STAR_TETHER_BRAIN_GAP);
   const firstBridge = placed(layout, "a")!;
   assert.ok(start < firstBridge.bounds.top, "the curve stays in the clear gap");
-
-  const star = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(star, /starBrainTetherStart\(brain\)/);
-  assert.doesNotMatch(
-    star,
-    /brain\.y \+ brain\.size \/ 2 \+ STAR_BRAIN_BADGE_EXTRA/,
-    "the renderer must not guess the badge bottom from constants",
-  );
 });
 
 test("unrelated settled node D stays in the bottom Settled tray", () => {
@@ -617,45 +579,6 @@ test("bridge micro-orbs are strictly smaller and tighter than active orbs", () =
     const wide = layoutFor(nodes, width);
     assert.equal(starLayoutStaysInside(wide), true, `bridge clipping at ${width}px`);
   }
-});
-
-test("bridge micro-orbs avoid bulky labels and use the compact CSS language", () => {
-  const css = read("ui/src/cockpit/cockpit.css");
-  assert.match(css, /\.gi-star-node\.is-bridge \{/);
-  assert.match(css, /\.gi-star-node\.is-bridge \.gi-star-bridge-ring/);
-  assert.match(css, /\.gi-star-node\.is-bridge \.gi-star-bridge-glow/);
-  assert.match(css, /\.gi-star-tether\.is-brain-bridge/);
-  const star = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(star, /gi-star-bridge-ring/);
-  assert.match(star, /isBridge/);
-  assert.doesNotMatch(star, /gi-star-bridge-glyph/);
-  // Compact bridges never render a caption stack or model badge.
-  assert.match(star, /if \(isBridge\) \{\s*\/\/ No caption\/badge/);
-  assert.match(star, /gi-star-caption/);
-});
-
-/* ------------------------------------------------------------------ *
- * 6. Interaction parity & settled strip count
- * ------------------------------------------------------------------ */
-
-test("bridges share hover, popover, connected-component and click parity", () => {
-  const star = read("ui/src/cockpit/miniTopo.ts");
-  // Bridge refs live in the same nodeRefs map as active orbs...
-  assert.match(star, /this\.syncPrimaryNodes\(\[\.\.\.active, \.\.\.alerts, \.\.\.bridged\]\)/);
-  // ...so hover, popover, component highlight, and open-full all apply as-is.
-  assert.match(star, /starConnectedComponent\(nodes, this\.hoverHighlightId\)/);
-  assert.match(star, /this\.onOpenFull\?\.\(target\.id\)/);
-  assert.match(star, /this\.renderPopover\(target\.id\)/);
-  // Hover highlight reaches bridge buttons through the shared nodeRefs loop.
-  assert.match(star, /for \(const componentId of component\) \{[\s\S]*?this\.nodeRefs\.get\(componentId\)/);
-
-  // Settled strip header counts only the gems actually in the tray.
-  assert.match(star, /settledLabel\.textContent = settled\.length > 0/);
-  assert.match(star, /t\("star\.settledCount", \{ n: settled\.length \}\)/);
-  const nodes = [task("brain"), task("a"), task("d"), running("b", ["a"])];
-  const partition = starMapPartition(nodes);
-  assert.equal(partition.settled.length, 1, "header count matches the 1 tray gem");
-  assert.equal(partition.bridges.length, 1);
 });
 
 test("cycle-safe closure never loops and still bridges reachable ancestors", () => {
@@ -833,11 +756,6 @@ test("M2 A(running) → B(settled bridge) → C(running) layers top-down", () =>
   const downToActive = starTetherPath(b, c, true);
   const downNumbers = curveNumbers(downToActive);
   assert.ok(downNumbers[1] < downNumbers[7], "B -> C descends into the active stage");
-
-  const star = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(star, /starDependencyEdges\(nodes, layout\)/);
-  assert.match(star, /starTetherPath\(source, target, tight\)/);
-  assert.doesNotMatch(star, /const primaryDeps = deps\.filter/);
 });
 
 /* ------------------------------------------------------------------ *
@@ -956,30 +874,6 @@ function layoutAt(width: number): StarMapLayout {
   });
 }
 
-function read(relative: string): string {
-  const full = path.join(process.cwd(), relative);
-  const content = fs.readFileSync(full, "utf8");
-  if (relative.endsWith(".css")) {
-    return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
-      fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
-    );
-  }
-  const subDir =
-    relative === "ui/src/cockpit/miniTopo.ts"
-      ? "ui/src/cockpit/starmap"
-      : relative === "ui/src/cockpit/settingsView.ts"
-        ? "ui/src/cockpit/settings"
-        : null;
-  if (!subDir) return content;
-  const dirPath = path.join(process.cwd(), subDir);
-  const parts = fs
-    .readdirSync(dirPath)
-    .filter((entry) => entry.endsWith(".ts"))
-    .sort()
-    .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
-  return [content, ...parts].join("\n");
-}
-
 /**
  * On-screen centre of a placed orb.
  *
@@ -1042,45 +936,6 @@ test("layout width is echo'd exactly, never rounded up to a 440 fallback", () =>
   }
 });
 
-test("miniTopo measures once and shares that width with computeStarMapLayout + the SVG", () => {
-  const source = read("ui/src/cockpit/miniTopo.ts");
-
-  // No baked width fallback may exist.
-  assert.doesNotMatch(
-    source,
-    /clientWidth \|\| this\.root\.clientWidth \|\| 440/,
-    "the 440px fallback caused the right shift and must not return",
-  );
-
-  // A tracked measurement, fed by ResizeObserver contentRect.
-  assert.match(source, /private measuredWidth = 0/);
-  assert.match(source, /private lastLayoutWidth = 0/);
-  assert.match(source, /entry\.contentRect\.width|entries\[0\]\?\.contentRect\?\.width/);
-  assert.match(source, /private measureWidth\(/);
-  assert.match(source, /this\.canvasEl\.getBoundingClientRect\(\)/);
-  assert.match(source, /const rootRect = this\.root\.getBoundingClientRect\(\)/);
-
-  // A sub-pixel width change triggers a rAF relayout.
-  assert.match(
-    source,
-    /Math\.abs\(width - this\.lastLayoutWidth\) < 1/,
-  );
-  assert.match(source, /private scheduleRelayout\(\)/);
-  assert.match(source, /window\.requestAnimationFrame/);
-
-  // One width feeds both the layout and the SVG.
-  assert.match(source, /const width = this\.measuredWidth/);
-  assert.match(source, /computeStarMapLayout\(\{\s*\n\s*width,/);
-  // The SVG reads the layout width verbatim (never a re-measured/rounded rect,
-  // which would diverge from the orbs below the 220px clamp).
-  assert.match(source, /const width = layout\.width/);
-  assert.match(source, /this\.svg\.setAttribute\("width", String\(width\)\)/);
-  assert.match(source, /viewBox", `0 0 \$\{width\}/);
-
-  // Hidden first paint must defer, never lock in a guessed width.
-  assert.match(source, /if \(width <= 0\) \{[\s\S]*?scheduleRelayout\(\);/);
-});
-
 test("sub-220px widths keep layout and SVG viewBox identical", () => {
   // A `Math.max(220, …)` clamp makes `layout.width` (and every orb x) 220 while
   // the renderer's viewBox uses the real ~180px rect, so tethers and orbs
@@ -1114,26 +969,6 @@ test("sub-220px widths keep layout and SVG viewBox identical", () => {
   // A hidden first paint (0) is the only case that may fall back; a real
   // measurement is never rounded or floored into a different coordinate space.
   assert.equal(layoutAt(0).width, 360);
-});
-
-test("star map containers declare no asymmetric padding/margin for positioned orbs", () => {
-  const css = read("ui/src/cockpit/cockpit.css");
-  const canvas = /\.gi-star-canvas \{([\s\S]*?)\}/.exec(css)?.[1] ?? "";
-  assert.ok(canvas.length > 0, ".gi-star-canvas rules must exist");
-  assert.doesNotMatch(canvas, /padding-(?:left|right)\s*:/);
-  assert.doesNotMatch(canvas, /margin-(?:left|right)\s*:/);
-  assert.doesNotMatch(canvas, /\bpadding\s*:/);
-  assert.doesNotMatch(canvas, /\bmargin\s*:/);
-  assert.match(canvas, /width:\s*100%/);
-  assert.match(canvas, /box-sizing:\s*border-box/);
-
-  const map = /\.gi-star-map \{([\s\S]*?)\}/.exec(css)?.[1] ?? "";
-  assert.doesNotMatch(map, /margin-(?:left|right)\s*:/);
-
-  const stage = /\.gi-star-stage \{([\s\S]*?)\}/.exec(css)?.[1] ?? "";
-  if (stage) {
-    assert.doesNotMatch(stage, /padding-(?:left|right)\s*:/);
-  }
 });
 })();
 

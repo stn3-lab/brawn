@@ -854,8 +854,15 @@ export async function waitOrPoll(
   host: JobManagerHost,
   jobIds: string[],
   waitSeconds = 20,
+  pollIntervalMs = 500,
 ): Promise<Dict[]> {
   const wait = Math.max(0, Math.min(Math.trunc(Number(waitSeconds)), 30));
+  const intervalMs =
+    typeof pollIntervalMs === "number" &&
+    Number.isFinite(pollIntervalMs) &&
+    pollIntervalMs > 0
+      ? Math.trunc(pollIntervalMs)
+      : 500;
   const deadline = host.clock() + wait;
 
   while (host.clock() < deadline) {
@@ -868,7 +875,7 @@ export async function waitOrPoll(
     if (finishedAny) {
       break;
     }
-    await delayMs(500);
+    await delayMs(intervalMs);
   }
 
   const results: Dict[] = [];

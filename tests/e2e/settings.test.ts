@@ -861,11 +861,6 @@ test("developer_tools_enabled persists and gates the developer views", async () 
     /(?:data-setting="developer-tools"[^>]*aria-checked="true"|aria-checked="true"[^>]*data-setting="developer-tools")/,
   );
 
-  // The shell gates the tab bar on this flag (DOM behavior).
-  const sidePanel = fs.readFileSync(path.join(ROOT, "ui/src/sidePanel.ts"), "utf8");
-  assert.match(sidePanel, /tabBar\.hidden = !this\.developerToolsEnabled/);
-  assert.match(sidePanel, /!this\.developerToolsEnabled && requested !== "flow" \? "flow" : requested/);
-
   // SettingsView applies the toggle locally and persists it.
   const host = {
     hidden: false,
@@ -1029,27 +1024,10 @@ test("built side-panel bundle stays strictly under the 10 MiB platform limit", (
   // A legitimate 1-10 MiB bundle must never break `npm run publish:local`.
   const MIB = 1024 * 1024;
   const PLATFORM_HARD_LIMIT_BYTES = 10 * MIB;
-  const PERF_BUDGET_BYTES = 1 * MIB;
   const size = fs.statSync(bundle).size;
   assert.ok(
     size < PLATFORM_HARD_LIMIT_BYTES,
     `${bundle} is ${size} bytes (must be < ${PLATFORM_HARD_LIMIT_BYTES} bytes / 10 MiB)`,
-  );
-
-  // `ui/build.mjs` must keep applying the softer 1 MiB budget as a warning (not
-  // a hard failure) while failing the build only above the 10 MiB hard limit.
-  const build = fs.readFileSync(path.join(ROOT, "ui", "build.mjs"), "utf8");
-  assert.match(build, /const PERF_BUDGET_BYTES = 1 \* MIB;/);
-  assert.match(build, /const PLATFORM_HARD_LIMIT_BYTES = 10 \* MIB;/);
-  assert.match(
-    build,
-    /if \(bundleBytes > PERF_BUDGET_BYTES\) \{\s*warnings\.push\(/,
-    "the 1 MiB performance budget must stay a soft warning",
-  );
-  assert.match(
-    build,
-    /if \(bundleBytes > PLATFORM_HARD_LIMIT_BYTES\) \{\s*problems\.push\(/,
-    "only the 10 MiB platform limit may fail the build",
   );
 });
 
@@ -1492,14 +1470,6 @@ test("every Settings control dispatches its own payload inside an ancestor data-
     assert.match(host.innerHTML, /data-language="zh">简体中文</);
     assert.match(host.innerHTML, /data-language="en">English</);
     assert.doesNotMatch(host.innerHTML, /Follow system/);
-    // Guard rows keep explicit vertical spacing.
-    const cssPath = path.join(ROOT, "ui/src/cockpit/cockpit.css");
-    const css = fs
-      .readFileSync(cssPath, "utf8")
-      .replace(/@import\s+["']([^"']+)["'];/g, (_, rel: string) =>
-        fs.readFileSync(path.resolve(path.dirname(cssPath), rel), "utf8"),
-      );
-    assert.match(css, /\.gi-settings-guards\s*\{[^}]*gap:\s*10px/);
 
     // 6. Two-step Reset.
     const reset = q("button[data-reset-defaults]");

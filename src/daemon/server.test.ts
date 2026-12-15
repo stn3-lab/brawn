@@ -434,6 +434,13 @@ test("health is unauthenticated and reports daemon identity", async () => {
   assert.equal(body.pid, process.pid);
   assert.equal(body.active_jobs, 1);
   assert.ok(Number(body.uptime_ms) >= 0);
+  assert.deepEqual(body.host_capabilities, {
+    supportsSidecar: false,
+    supportsNativeWake: false,
+    supportsContextTelemetry: false,
+    supportsSidebarTitle: false,
+    supportsHookInjection: false,
+  });
 });
 
 test("protected routes reject missing and invalid tokens", async () => {
@@ -2189,6 +2196,50 @@ test("POST /api/tasks and POST /api/tasks/:id/resume map expected domain errors 
     } finally {
       realManager.dispatchTaskAsync = originalDispatchAsync;
     }
+  } finally {
+    await local.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("GET /api/benchmark requires auth and returns benchmark envelope", async () => {
+  const unauth = await fetch(`${fixture.base}/api/benchmark`);
+  assert.equal(unauth.status, 401);
+
+  const dir = tmp("brawn-benchmark-");
+  const realManager = new JobManager(path.join(dir, "state"), { env: {} });
+  const local = createDaemonServer({
+    manager: realManager,
+    monitor: fixture.monitor,
+    adapter: new GenericHostAdapter(),
+    mode: "standalone",
+    token: "benchmark-token",
+    uiDir: fixture.uiDir,
+  });
+  const bound = await local.start(0);
+  try {
+    const health = await fetch(`${bound.url}/api/health`);
+    assert.equal(health.status, 200);
+    const healthBody = await json(health);
+    assert.equal(healthBody.ok, true);
+    assert.deepEqual(healthBody.host_capabilities, {
+      supportsSidecar: false,
+      supportsNativeWake: false,
+      supportsContextTelemetry: false,
+      supportsSidebarTitle: false,
+      supportsHookInjection: false,
+    });
+
+    const res = await fetch(
+      `${bound.url}/api/benchmark?project_root=${encodeURIComponent(dir)}&since_days=7`,
+      { headers: { Authorization: "Bearer benchmark-token" } },
+    );
+    assert.equal(res.status, 200);
+    const body = await json(res);
+    assert.equal(body.ok, true);
+    assert.ok(body.totals);
+    assert.ok(Array.isArray(body.strategies));
+    assert.ok(Array.isArray(body.granularity_curve));
   } finally {
     await local.stop();
     fs.rmSync(dir, { recursive: true, force: true });

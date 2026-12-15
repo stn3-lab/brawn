@@ -3,30 +3,10 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-  buildCockpitState,
-  computeBrainState,
-} from "./cockpit_bridge";
-import {
-  CLAUDE_CONTEXT_WINDOW,
-  ContextMonitor,
-  DEFAULT_CONTEXT_WINDOW,
-  reconcileContextBuckets,
-  windowLimitFor,
-} from "./context_monitor";
+import { buildCockpitState } from "./cockpit_bridge";
+import { ContextMonitor } from "./context_monitor";
 import { JobManager } from "../jobs/jobs";
-import { runNotifierTick } from "../wake/notifier";
-import { readPendingCompletions } from "../wake/pending_completions";
-import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
-import {
-  readConfig,
-  readUnifiedSettings,
-  resolveDefaultExecutor,
-  resolveGranularity,
-  updateUnifiedSettings,
-} from "../shared/settings";
 
-(() => {
 type Dict = Record<string, any>;
 
 const NOW_MS = new Date(2026, 4, 1, 12, 0, 0).getTime();
@@ -86,59 +66,6 @@ function setup(env: Record<string, string | undefined> = {}): Fixture {
   return { base, antigravity, plugins, state, project, manager, monitor };
 }
 
-function transcriptPath(fixture: Fixture, conversationId: string): string {
-  return path.join(
-    fixture.antigravity,
-    "brain",
-    conversationId,
-    ".system_generated",
-    "logs",
-    "transcript.jsonl",
-  );
-}
-
-function writeTranscript(
-  fixture: Fixture,
-  conversationId: string,
-  steps: Dict[],
-  mtimeSec = NOW_SEC,
-): void {
-  const target = transcriptPath(fixture, conversationId);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(
-    target,
-    `${steps.map((step) => JSON.stringify(step)).join("\n")}\n`,
-    "utf8",
-  );
-  fs.utimesSync(target, mtimeSec, mtimeSec);
-}
-
-function iso(date: Date): string {
-  return date.toISOString();
-}
-
-function plannerStep(
-  index: number,
-  createdAt: Date,
-  input: number,
-  cacheRead: number,
-  content = "ok",
-): Dict {
-  return {
-    step_index: index,
-    source: "MODEL",
-    type: "PLANNER_RESPONSE",
-    created_at: iso(createdAt),
-    model: "gemini-3-pro",
-    content,
-    thinking: "",
-    tool_calls: [],
-    input_tokens: input,
-    cache_read_tokens: cacheRead,
-    output_tokens: 100,
-  };
-}
-
 function seedJob(fixture: Fixture, meta: Dict): Dict {
   const jobId = String(meta.job_id);
   const jobDir = path.join(fixture.manager.jobsDir, jobId);
@@ -181,10 +108,6 @@ function cockpit(fixture: Fixture, options: Dict = {}): Dict {
     ...options,
   }) as Dict;
 }
-
-// ---------------------------------------------------------------------------
-// 1. Settings precedence + fresh update responses
-// ---------------------------------------------------------------------------
 
 test("failed/timed-out/cancelled nodes expose structured failure diagnostics", () => {
   const fixture = setup();
@@ -266,8 +189,3 @@ test("failed/timed-out/cancelled nodes expose structured failure diagnostics", (
     cleanup(fixture.base);
   }
 });
-
-// ---------------------------------------------------------------------------
-// 5. Abnormal terminal jobs bypass `user_moved_on` deferral
-// ---------------------------------------------------------------------------
-})();
