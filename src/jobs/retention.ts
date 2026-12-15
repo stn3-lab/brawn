@@ -11,7 +11,9 @@ import { spawnSync } from "node:child_process";
 
 import * as git_ops from "./git_ops";
 import { isPidAlive } from "../shared/utils";
-import type { Dict } from "./types";
+import type { Dict, DiskUsageSummary, RetentionReport } from "./types";
+
+export type { DiskUsageSummary, RetentionReport };
 
 export const DEFAULT_RETENTION_MAX_JOBS = 120;
 export const DEFAULT_RETENTION_MAX_DAYS = 14;
@@ -44,25 +46,6 @@ export const DEFAULT_RETENTION_POLICY: RetentionPolicy = {
   maxDays: DEFAULT_RETENTION_MAX_DAYS,
   orphanGraceSec: DEFAULT_ORPHAN_GRACE_SEC,
 };
-
-export interface DiskUsageSummary {
-  jobsDirBytes: number;
-  worktreesDirBytes: number;
-  totalBytes: number;
-  terminalJobCount: number;
-  orphanWorktreeCount: number;
-}
-
-export interface RetentionReport {
-  removedJobs: number;
-  removedWorktrees: number;
-  reclaimedBytes: number;
-  removedJobIds: string[];
-  removedWorktreeIds: string[];
-  /** Orphans preserved because they are dirty, unmerged, or unreadable. */
-  skippedWorktrees: string[];
-  errors: string[];
-}
 
 export interface RetentionInput {
   jobsDir: string;

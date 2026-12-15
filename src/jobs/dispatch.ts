@@ -10,6 +10,7 @@ import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 
 import * as git_ops from "./git_ops";
+import * as git_ops_async from "./git_ops_async";
 import { pruneStalePendingCompletions } from "../wake/pending_completions";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
 import { readWakeAnchor, type WakeAnchor } from "../wake/wake_anchor";
@@ -185,7 +186,69 @@ export function dispatchTaskWithArgs(
   return dispatchTask(host, opts);
 }
 
-export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): Dict {
+/** Async variant normalizing both supported `dispatchTaskAsync` call shapes. */
+export function dispatchTaskAsyncWithArgs(
+  host: JobManagerHost,
+  arg: DispatchTaskOptions | string,
+  promptArg?: string,
+  cwdArg?: string,
+  optionsArg?: Partial<Omit<DispatchTaskOptions, "executor" | "prompt" | "cwd">>,
+): Promise<Dict> {
+  const opts: DispatchTaskOptions =
+    typeof arg === "string"
+      ? { ...(optionsArg ?? {}), executor: arg, prompt: promptArg ?? "", cwd: cwdArg ?? "" }
+      : arg;
+  return dispatchTaskAsync(host, opts);
+}
+
+interface PreparedDispatch {
+  opts: DispatchTaskOptions;
+  resolvedProfile: ReturnType<typeof resolveAgentProfile>;
+  acpAdapter: ExecutorAdapter | null;
+  executor: string;
+  executorRequested: string;
+  executorFallback: { requested: string; selected: string } | null;
+  prompt: string;
+  role: string;
+  phase: string | null;
+  resolvedMode: string;
+  timeoutSec: number;
+  idleTimeoutSec: number;
+  maxConsecutiveErrors: number;
+  maxTurns: number;
+  allowedPaths: string[] | null;
+  originConversationId: string | null;
+  normalizedDependsOn: string[];
+  resumeSessionId: string | null;
+  useWorktree: boolean;
+  explicitModel: string | null;
+  configModel: string | null;
+  model: string | null;
+  parentJobId: string | null;
+  taskTitle: string | null;
+  batchId: string | null;
+  assignmentReason: string | null;
+  projectRoot: string | null;
+  projectName: string | null;
+  supersedes: string[];
+  baseCwd: string;
+  jobId: string;
+}
+
+interface BuiltDispatch {
+  jobDir: string;
+  resolvedRoot: string;
+  resolvedName: string;
+  originLs: OriginLs | null;
+  stdoutPath: string;
+  stderrPath: string;
+  lastMsgPath: string;
+  explicitReasoningEffort: string | null;
+  cmd: string[];
+  stdinText: string | null;
+}
+
+function prepareDispatch(host: JobManagerHost, opts: DispatchTaskOptions): PreparedDispatch {
   const requestedProfileId =
     typeof opts.profile === "string" && opts.profile.trim()
       ? opts.profile.trim()
@@ -332,14 +395,65 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     String(stamp.getMinutes()).padStart(2, "0") +
     String(stamp.getSeconds()).padStart(2, "0");
   const jobId = `${executor}-${hhmmss}-${randomBytes(3).toString("hex")}`;
-  let worktreeInfo: Dict | null = null;
-  let effectiveCwd = baseCwd;
-  if (useWorktree && !resumeSessionId) {
-    const branchName = `brawn/${jobId}`;
-    const wtRoot = path.join(host.worktreesDir, jobId);
-    worktreeInfo = git_ops.createWorktree(baseCwd, wtRoot, branchName) as Dict;
-    effectiveCwd = String(worktreeInfo.effective_cwd);
-  }
+
+  return {
+    opts,
+    resolvedProfile,
+    acpAdapter,
+    executor,
+    executorRequested,
+    executorFallback,
+    prompt,
+    role,
+    phase,
+    resolvedMode,
+    timeoutSec,
+    idleTimeoutSec,
+    maxConsecutiveErrors,
+    maxTurns,
+    allowedPaths,
+    originConversationId,
+    normalizedDependsOn,
+    resumeSessionId,
+    useWorktree,
+    explicitModel,
+    configModel,
+    model,
+    parentJobId,
+    taskTitle,
+    batchId,
+    assignmentReason,
+    projectRoot,
+    projectName,
+    supersedes,
+    baseCwd,
+    jobId,
+  };
+}
+
+function buildDispatchCommandAndFiles(
+  host: JobManagerHost,
+  prep: PreparedDispatch,
+  worktreeInfo: Dict | null,
+  effectiveCwd: string,
+  isGit: boolean,
+): BuiltDispatch {
+  const {
+    opts,
+    resolvedProfile,
+    acpAdapter,
+    executor,
+    prompt,
+    role,
+    resolvedMode,
+    originConversationId,
+    resumeSessionId,
+    explicitModel,
+    projectRoot,
+    projectName,
+    baseCwd,
+    jobId,
+  } = prep;
 
   // Create the job directory only after worktree preparation succeeds so a
   // failed dispatch cannot leave an empty `jobs/<id>` behind.
@@ -355,7 +469,6 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
   } else {
     [resolvedRoot, resolvedName] = resolveProjectIdentity(baseCwd, worktreeInfo);
   }
-  const isGit = git_ops.isGitRepo(effectiveCwd);
   // Record which LS/window dispatched this job. The CSRF token is deliberately
   // never written: wake-time delivery re-reads it from the live hub file.
   const originLs: OriginLs | null =
@@ -452,18 +565,68 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
           },
         );
 
-  // Capture the pre-task workspace exactly once. A resume inherits the chain
-  // root's baseline so the whole retry chain diffs against "before the first
-  // attempt", not against each attempt. Worktrees are isolated from HEAD and
-  // do not need (or want) a main-workspace snapshot.
-  let workspaceBaseline: WorkspaceBaseline | null =
-    opts.workspaceBaseline ?? opts.workspace_baseline ?? null;
-  if (!workspaceBaseline && !worktreeInfo) {
-    const tree = git_ops.captureWorkspaceTree(effectiveCwd);
-    if (tree) {
-      workspaceBaseline = { tree, captured_at: host.clock() };
-    }
-  }
+  return {
+    jobDir,
+    resolvedRoot,
+    resolvedName,
+    originLs,
+    stdoutPath,
+    stderrPath,
+    lastMsgPath,
+    explicitReasoningEffort,
+    cmd,
+    stdinText,
+  };
+}
+
+function commitAndSpawnDispatch(
+  host: JobManagerHost,
+  prep: PreparedDispatch,
+  built: BuiltDispatch,
+  worktreeInfo: Dict | null,
+  effectiveCwd: string,
+  workspaceBaseline: WorkspaceBaseline | null,
+): Dict {
+  const {
+    resolvedProfile,
+    acpAdapter,
+    executor,
+    executorRequested,
+    executorFallback,
+    role,
+    phase,
+    resolvedMode,
+    timeoutSec,
+    idleTimeoutSec,
+    maxConsecutiveErrors,
+    maxTurns,
+    allowedPaths,
+    originConversationId,
+    normalizedDependsOn,
+    resumeSessionId,
+    configModel,
+    model,
+    parentJobId,
+    taskTitle,
+    batchId,
+    assignmentReason,
+    supersedes,
+    baseCwd,
+    jobId,
+  } = prep;
+  const {
+    jobDir,
+    resolvedRoot,
+    resolvedName,
+    originLs,
+    stdoutPath,
+    stderrPath,
+    lastMsgPath,
+    explicitReasoningEffort,
+    cmd,
+    stdinText,
+  } = built;
+
   const wakeAnchor: WakeAnchor | null = originConversationId
     ? readWakeAnchor(originConversationId, {
         nowSec: host.clock(),
@@ -595,6 +758,73 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
   }
   resp.worktree_status = meta.worktree_status;
   return resp;
+}
+
+export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): Dict {
+  const prep = prepareDispatch(host, opts);
+  const { jobId, baseCwd } = prep;
+  let worktreeInfo: Dict | null = null;
+  let effectiveCwd = baseCwd;
+  if (prep.useWorktree && !prep.resumeSessionId) {
+    const branchName = `brawn/${jobId}`;
+    const wtRoot = path.join(host.worktreesDir, jobId);
+    worktreeInfo = git_ops.createWorktree(baseCwd, wtRoot, branchName) as Dict;
+    effectiveCwd = String(worktreeInfo.effective_cwd);
+  }
+  const isGit = git_ops.isGitRepo(effectiveCwd);
+  const built = buildDispatchCommandAndFiles(host, prep, worktreeInfo, effectiveCwd, isGit);
+
+  // Capture the pre-task workspace exactly once. A resume inherits the chain
+  // root's baseline so the whole retry chain diffs against "before the first
+  // attempt", not against each attempt. Worktrees are isolated from HEAD and
+  // do not need (or want) a main-workspace snapshot.
+  let workspaceBaseline: WorkspaceBaseline | null =
+    opts.workspaceBaseline ?? opts.workspace_baseline ?? null;
+  if (!workspaceBaseline && !worktreeInfo) {
+    const tree = git_ops.captureWorkspaceTree(effectiveCwd);
+    if (tree) {
+      workspaceBaseline = { tree, captured_at: host.clock() };
+    }
+  }
+
+  return commitAndSpawnDispatch(host, prep, built, worktreeInfo, effectiveCwd, workspaceBaseline);
+}
+
+/** Non-blocking dispatch using async worktree creation and workspace tree capture. */
+export async function dispatchTaskAsync(
+  host: JobManagerHost,
+  opts: DispatchTaskOptions,
+): Promise<Dict> {
+  const prep = prepareDispatch(host, opts);
+  const { jobId, baseCwd } = prep;
+  let worktreeInfo: Dict | null = null;
+  let effectiveCwd = baseCwd;
+  if (prep.useWorktree && !prep.resumeSessionId) {
+    const branchName = `brawn/${jobId}`;
+    const wtRoot = path.join(host.worktreesDir, jobId);
+    worktreeInfo = (await git_ops_async.createWorktreeAsync(
+      baseCwd,
+      wtRoot,
+      branchName,
+      host.env,
+    )) as Dict;
+    effectiveCwd = String(worktreeInfo.effective_cwd);
+  }
+  const isGit = worktreeInfo
+    ? true
+    : (await git_ops_async.getRepoRootAsync(effectiveCwd)) !== null;
+  const built = buildDispatchCommandAndFiles(host, prep, worktreeInfo, effectiveCwd, isGit);
+
+  let workspaceBaseline: WorkspaceBaseline | null =
+    opts.workspaceBaseline ?? opts.workspace_baseline ?? null;
+  if (!workspaceBaseline && !worktreeInfo) {
+    const tree = await git_ops_async.captureWorkspaceTreeAsync(effectiveCwd);
+    if (tree) {
+      workspaceBaseline = { tree, captured_at: host.clock() };
+    }
+  }
+
+  return commitAndSpawnDispatch(host, prep, built, worktreeInfo, effectiveCwd, workspaceBaseline);
 }
 
 /** Normalize both supported `resumeTask` call shapes. */

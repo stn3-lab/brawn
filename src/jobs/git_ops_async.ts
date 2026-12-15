@@ -21,7 +21,7 @@ import type {
   RemoveWorktreeResult,
 } from "./git_ops";
 import { invalidateDiffCache } from "./git_ops";
-import { warmupWorktree, type WorktreeWarmupReport } from "./worktree_warmup";
+import { warmupWorktreeAsync, type WorktreeWarmupReport } from "./worktree_warmup";
 
 export function runGitAsync(
   cwd: string,
@@ -188,7 +188,7 @@ export async function createWorktreeAsync(
   const statusRes = await runGitAsync(repoRoot, ["status", "--porcelain"]);
   const resolvedWt = safeRealpath(worktreeRoot);
   const effectiveCwd = relSubpath === "." ? resolvedWt : path.join(resolvedWt, relSubpath);
-  const warmup = warmupWorktree(repoRoot, resolvedWt, { env });
+  const warmup = await warmupWorktreeAsync(repoRoot, resolvedWt, { env });
 
   return {
     repo_root: repoRoot,

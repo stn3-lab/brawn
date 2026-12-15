@@ -291,8 +291,9 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
       }
       let result: Dict;
       try {
-        result = manager.dispatchTask({
+        const dispatchOpts = {
           executor: asString(body.executor) || undefined,
+          profile: asString(body.profile) || null,
           prompt,
           cwd: path.resolve(cwd),
           role: asString(body.role) || "implementer",
@@ -326,7 +327,11 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
           originConversationId: conversationIdFrom(
             body.conversation_id ?? body.origin_conversation_id,
           ),
-        });
+        };
+        result =
+          typeof manager.dispatchTaskAsync === "function"
+            ? await manager.dispatchTaskAsync(dispatchOpts)
+            : manager.dispatchTask(dispatchOpts);
       } catch (error) {
         rethrowTaskDomainError(error);
       }

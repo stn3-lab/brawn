@@ -26,8 +26,6 @@ import {
   hasDshTuiProfile,
   inspectDshReadiness,
   resolveDshBin,
-  type DshReadinessReason,
-  type DshReadinessStatus,
 } from "./dsh";
 import { resolveAgyBin } from "./executors/agy";
 import {
@@ -35,51 +33,21 @@ import {
   resolveDefaultExecutorSafe,
   type ExecutorName,
 } from "../shared/settings";
+import type {
+  CapabilityProbeOptions,
+  EnvironmentCapabilities,
+  ExecutorCapability,
+  ExecutorReadiness,
+  ExecutorReadinessReason,
+} from "./capability_types";
 
-export type ExecutorReadiness = DshReadinessStatus;
-export type ExecutorReadinessReason = DshReadinessReason;
-
-export interface ExecutorCapability {
-  name: ExecutorName;
-  available: boolean;
-  path: string | null;
-  version: string | null;
-  is_default: boolean;
-  readiness?: ExecutorReadiness;
-  readiness_reason?: ExecutorReadinessReason | null;
-  native_open_supported?: boolean;
-}
-
-export interface EnvironmentCapabilities {
-  claude: boolean;
-  codex: boolean;
-  dsh: boolean;
-  agy?: boolean;
-  agentapi: boolean;
-  dsh_tui_available?: boolean;
-  /**
-   * Detailed executor status. Optional so injected probes in tests / embedding
-   * hosts can supply the booleans-only shape.
-   */
-  executors?: ExecutorCapability[];
-}
-
-export interface CapabilityProbeOptions {
-  env?: Record<string, string | undefined>;
-  platform?: NodeJS.Platform;
-  homeDir?: string;
-  /** Injectable cache for tests or long-lived callers. */
-  cache?: Map<string, { at: number; value: EnvironmentCapabilities }>;
-  ttlMs?: number;
-  now?: () => number;
-  /** Ignore the 30 s cache and re-run every CLI probe. */
-  forceRefresh?: boolean;
-  /** State root used to resolve the persisted default executor. */
-  stateDir?: string;
-  pluginRoot?: string;
-  /** Explicit default executor (wins over env/config resolution). */
-  defaultExecutor?: string | null;
-}
+export type {
+  CapabilityProbeOptions,
+  EnvironmentCapabilities,
+  ExecutorCapability,
+  ExecutorReadiness,
+  ExecutorReadinessReason,
+};
 
 const DEFAULT_CACHE_TTL_MS = 30_000;
 const VERSION_PROBE_TIMEOUT_MS = 2_000;

@@ -116,6 +116,28 @@ describe("Refactor UI Boundary: Built Bundle & Rendered DOM Contracts", () => {
     }
   });
 
+  test("DualBarScorecard and scorecardMath stay strictly acyclic", () => {
+    const dualBarSource = fs.readFileSync(
+      path.resolve("ui/src/components/DualBarScorecard.tsx"),
+      "utf8",
+    );
+    const scorecardMathSource = fs.readFileSync(
+      path.resolve("ui/src/cockpit/scorecardMath.ts"),
+      "utf8",
+    );
+    assert.doesNotMatch(
+      dualBarSource,
+      /from\s+["'][^"']*\/scorecard(?:\.ts)?["']/,
+      "DualBarScorecard.tsx must not import scorecard.ts",
+    );
+    assert.match(dualBarSource, /from\s+["']\.\.\/cockpit\/scorecardMath["']/);
+    assert.doesNotMatch(
+      scorecardMathSource,
+      /from\s+["'][^"']*components/,
+      "scorecardMath.ts must remain a leaf module with zero component imports",
+    );
+  });
+
   test("Debug views (TrajectoryView and StatsView) mount cleanly", () => {
     const env = installMiniDom();
     const doc = env.document as unknown as {

@@ -103,6 +103,19 @@ function read(relative: string): string {
       fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
     );
   }
+  if (relative === "ui/src/cockpit/scorecard.ts") {
+    return [
+      content,
+      fs.readFileSync(
+        path.join(process.cwd(), "ui/src/cockpit/scorecardMath.ts"),
+        "utf8",
+      ),
+      fs.readFileSync(
+        path.join(process.cwd(), "ui/src/components/DualBarScorecard.tsx"),
+        "utf8",
+      ),
+    ].join("\n");
+  }
   const subDir =
     relative === "ui/src/cockpit/miniTopo.ts"
       ? "ui/src/cockpit/starmap"
@@ -760,6 +773,19 @@ function read(relative: string): string {
       fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
     );
   }
+  if (relative === "ui/src/cockpit/scorecard.ts") {
+    return [
+      content,
+      fs.readFileSync(
+        path.join(process.cwd(), "ui/src/cockpit/scorecardMath.ts"),
+        "utf8",
+      ),
+      fs.readFileSync(
+        path.join(process.cwd(), "ui/src/components/DualBarScorecard.tsx"),
+        "utf8",
+      ),
+    ].join("\n");
+  }
   const subDir =
     relative === "ui/src/cockpit/miniTopo.ts"
       ? "ui/src/cockpit/starmap"
@@ -1234,6 +1260,19 @@ function read(relative: string): string {
     return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
       fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
     );
+  }
+  if (relative === "ui/src/cockpit/scorecard.ts") {
+    return [
+      content,
+      fs.readFileSync(
+        path.join(process.cwd(), "ui/src/cockpit/scorecardMath.ts"),
+        "utf8",
+      ),
+      fs.readFileSync(
+        path.join(process.cwd(), "ui/src/components/DualBarScorecard.tsx"),
+        "utf8",
+      ),
+    ].join("\n");
   }
   const subDir =
     relative === "ui/src/cockpit/miniTopo.ts"

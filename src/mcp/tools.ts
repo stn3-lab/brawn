@@ -42,6 +42,7 @@ const dispatchShape = {
   conversation_id: z.string().optional().describe(CONVERSATION_DESCRIPTION),
   session_id: z.string().optional().describe("Host session id when conversation_id is omitted."),
   executor: z.enum(EXECUTORS).optional().describe("Executor CLI. Omit to use the configured default executor."),
+  profile: z.string().optional().describe("Optional agent profile id (built-in or from <stateDir>/profiles/*.json)."),
   role: z.enum(ROLES).default("implementer").describe("Task role."),
   mode: z.enum(["read_only", "workspace_write"]).optional().describe("Filesystem permission mode."),
   model: z.string().optional().describe("Executor model override."),

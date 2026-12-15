@@ -1,0 +1,51 @@
+// Leaf capability interfaces shared across jobs, executors, and manager types.
+//
+// Keeping these types free of runtime imports prevents circular dependencies
+// between `capabilities.ts`, `types.ts`, `helpers.ts`, and executor adapters.
+
+import type { ExecutorName } from "../shared/settings";
+
+export type ExecutorReadiness = "ready" | "needs_setup";
+export type ExecutorReadinessReason = "desktop_account_only" | "missing_api_key";
+
+export interface ExecutorCapability {
+  name: ExecutorName;
+  available: boolean;
+  path: string | null;
+  version: string | null;
+  is_default: boolean;
+  readiness?: ExecutorReadiness;
+  readiness_reason?: ExecutorReadinessReason | null;
+  native_open_supported?: boolean;
+}
+
+export interface EnvironmentCapabilities {
+  claude: boolean;
+  codex: boolean;
+  dsh: boolean;
+  agy?: boolean;
+  agentapi: boolean;
+  dsh_tui_available?: boolean;
+  /**
+   * Detailed executor status. Optional so injected probes in tests / embedding
+   * hosts can supply the booleans-only shape.
+   */
+  executors?: ExecutorCapability[];
+}
+
+export interface CapabilityProbeOptions {
+  env?: Record<string, string | undefined>;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  /** Injectable cache for tests or long-lived callers. */
+  cache?: Map<string, { at: number; value: EnvironmentCapabilities }>;
+  ttlMs?: number;
+  now?: () => number;
+  /** Ignore the 30 s cache and re-run every CLI probe. */
+  forceRefresh?: boolean;
+  /** State root used to resolve the persisted default executor. */
+  stateDir?: string;
+  pluginRoot?: string;
+  /** Explicit default executor (wins over env/config resolution). */
+  defaultExecutor?: string | null;
+}

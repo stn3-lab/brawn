@@ -10,11 +10,29 @@ import type { ChildProcess } from "node:child_process";
 import type {
   CapabilityProbeOptions,
   EnvironmentCapabilities,
-} from "./capabilities";
+} from "./capability_types";
 import type { UnifiedSettings } from "../shared/settings";
 import type { LsIdentity, OriginLs } from "../wake/ls_hub";
-import type { DiskUsageSummary, RetentionReport } from "./retention";
 import { TERMINAL_FAILURE_STATUSES } from "./status";
+
+export interface DiskUsageSummary {
+  jobsDirBytes: number;
+  worktreesDirBytes: number;
+  totalBytes: number;
+  terminalJobCount: number;
+  orphanWorktreeCount: number;
+}
+
+export interface RetentionReport {
+  removedJobs: number;
+  removedWorktrees: number;
+  reclaimedBytes: number;
+  removedJobIds: string[];
+  removedWorktreeIds: string[];
+  /** Orphans preserved because they are dirty, unmerged, or unreadable. */
+  skippedWorktrees: string[];
+  errors: string[];
+}
 
 export type Dict = Record<string, any>;
 

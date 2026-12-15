@@ -8,7 +8,7 @@ import type { ContextMonitor } from "../../cockpit/context_monitor";
 import type { JobManager } from "../../jobs/jobs";
 import { normalizeConversationId } from "../../shared/conversation_id";
 import type { FetchLike } from "../../shared/updater";
-import type { HostAdapter } from "../../adapters/types";
+import { getHostCapabilities, type HostAdapter } from "../../adapters/types";
 import type { NativeLauncher } from "../native_open";
 import { syncConversationTitles } from "../sidebar_titles";
 import {
@@ -122,6 +122,7 @@ export const TASK_DOMAIN_ERROR_PATTERNS: readonly RegExp[] = [
   /^Cannot resume job\b.*?\bis disabled in Brawn Settings\b/i,
   /^(?:Invalid|Unsupported) (?:default )?executor\b/i,
   // Task input / cwd / limit / worktree validation
+  /^Unknown agent profile\b/i,
   /^Invalid (?:role|phase|mode)\b/i,
   /^cwd (?:must be|does not exist)\b/i,
   /^Refusing to run executor directly in protected root directory:/i,
@@ -305,6 +306,7 @@ export function resyncSidebarTitle(
   deps: DaemonServerDeps,
   conversationId?: string | null,
 ): void {
+  if (!getHostCapabilities(deps.adapter).supportsSidebarTitle) return;
   const id = asString(conversationId);
   void syncConversationTitles(deps.manager, deps.adapter, {
     conversationIds: id ? [id] : [],

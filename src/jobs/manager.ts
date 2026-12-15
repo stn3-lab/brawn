@@ -87,7 +87,11 @@ import {
   spawnWorker,
   terminateProcessGroup,
 } from "./runner";
-import { dispatchTaskWithArgs, resumeTaskWithArgs } from "./dispatch";
+import {
+  dispatchTaskAsyncWithArgs,
+  dispatchTaskWithArgs,
+  resumeTaskWithArgs,
+} from "./dispatch";
 import {
   RETENTION_SWEEP_INTERVAL_SEC,
   inspectStorage,
@@ -820,6 +824,22 @@ export class JobManager implements JobManagerHost {
     return dispatchTaskWithArgs(this, arg, promptArg, cwdArg, optionsArg);
   }
 
+  dispatchTaskAsync(options: DispatchTaskOptions): Promise<Dict>;
+  dispatchTaskAsync(
+    executor: string,
+    prompt: string,
+    cwd: string,
+    options?: Partial<Omit<DispatchTaskOptions, "executor" | "prompt" | "cwd">>,
+  ): Promise<Dict>;
+  dispatchTaskAsync(
+    arg: DispatchTaskOptions | string,
+    promptArg?: string,
+    cwdArg?: string,
+    optionsArg?: Partial<Omit<DispatchTaskOptions, "executor" | "prompt" | "cwd">>,
+  ): Promise<Dict> {
+    return dispatchTaskAsyncWithArgs(this, arg, promptArg, cwdArg, optionsArg);
+  }
+
   dispatch_task(
     executor: string,
     prompt: string,
@@ -1084,6 +1104,9 @@ export class JobManager implements JobManagerHost {
   summarizeDelegationBenchmark(
     options: DelegationBenchmarkOptions = {},
   ): DelegationBenchmarkReport {
-    return analyzeDelegationBenchmark(this.loadAllMetas(), options);
+    return analyzeDelegationBenchmark(this.loadAllMetas(), {
+      nowSec: this.now(),
+      ...options,
+    });
   }
 }

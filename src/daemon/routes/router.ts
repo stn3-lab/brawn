@@ -8,6 +8,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { Hono } from "hono";
 
+import { getHostCapabilities } from "../../adapters/types";
 import {
   constantTimeTokenEqual,
   handleBrowserSessionBootstrap,
@@ -18,6 +19,7 @@ import {
 } from "../auth";
 import { handleActions, handleHookEvent, handleShutdown } from "./actions";
 import {
+  handleBenchmark,
   handleCockpitState,
   handleStats,
   handleTrajectory,
@@ -61,6 +63,18 @@ function createDaemonApp(): Hono<DaemonHonoEnv> {
     return ok();
   });
 
+  app.use("/_sidecar/*", async (c, next) => {
+    requireAuthorized(c.env.ctx);
+    await next();
+  });
+
+  app.use("/api/*", async (c, next) => {
+    if (c.env.ctx.url.pathname !== "/api/health") {
+      requireAuthorized(c.env.ctx);
+    }
+    await next();
+  });
+
   app.all("/api/health", (c) => {
     sendJson(c.env.ctx.res, 200, healthPayload(c.env.ctx.deps));
     return ok();
@@ -68,7 +82,6 @@ function createDaemonApp(): Hono<DaemonHonoEnv> {
 
   app.all("/_sidecar/*", async (c) => {
     const ctx = c.env.ctx;
-    requireAuthorized(ctx);
     const handled = await handleSidecarRoute(ctx, ctx.url.pathname);
     if (!handled) {
       sendJson(ctx.res, 404, { ok: false, error: "not found" });
@@ -78,7 +91,6 @@ function createDaemonApp(): Hono<DaemonHonoEnv> {
 
   app.all("/api/auth/session", (c) => {
     const ctx = c.env.ctx;
-    requireAuthorized(ctx);
     requireMethod(ctx, "POST");
     const presented =
       presentedDaemonToken(ctx.req, ctx.url) ||
@@ -94,6 +106,7 @@ function createDaemonApp(): Hono<DaemonHonoEnv> {
       ok: true,
       mode: ctx.deps.mode,
       host_adapter: ctx.deps.adapter.name,
+      host_capabilities: getHostCapabilities(ctx.deps.adapter),
       daemon_origin: daemonOrigin(ctx.req),
     });
     return ok();
@@ -101,7 +114,6 @@ function createDaemonApp(): Hono<DaemonHonoEnv> {
 
   app.all("/api/events", (c) => {
     const ctx = c.env.ctx;
-    requireAuthorized(ctx);
     requireMethod(ctx, "GET");
     ctx.res.setHeader("Connection", "Upgrade");
     ctx.res.setHeader("Upgrade", "websocket");
@@ -113,26 +125,22 @@ function createDaemonApp(): Hono<DaemonHonoEnv> {
   });
 
   app.all("/api/daemon/shutdown", async (c) => {
-    requireAuthorized(c.env.ctx);
     await handleShutdown(c.env.ctx);
     return ok();
   });
 
   app.all("/api/state/cockpit", async (c) => {
-    requireAuthorized(c.env.ctx);
     await handleCockpitState(c.env.ctx);
     return ok();
   });
 
   app.all("/api/tasks", async (c) => {
-    requireAuthorized(c.env.ctx);
     await handleTasksCollection(c.env.ctx);
     return ok();
   });
 
   app.all("/api/tasks/*", async (c) => {
     const ctx = c.env.ctx;
-    requireAuthorized(ctx);
     const task = taskRoute(ctx.url.pathname);
     if (task === null) {
       sendJson(ctx.res, 404, { ok: false, error: "not found" });
@@ -143,54 +151,48 @@ function createDaemonApp(): Hono<DaemonHonoEnv> {
   });
 
   app.all("/api/trajectory", (c) => {
-    requireAuthorized(c.env.ctx);
     handleTrajectory(c.env.ctx);
     return ok();
   });
 
   app.all("/api/trajectory/step", (c) => {
-    requireAuthorized(c.env.ctx);
     handleTrajectoryStep(c.env.ctx);
     return ok();
   });
 
   app.all("/api/trajectory/executor", (c) => {
-    requireAuthorized(c.env.ctx);
     handleTrajectoryExecutor(c.env.ctx);
     return ok();
   });
 
   app.all("/api/stats", (c) => {
-    requireAuthorized(c.env.ctx);
     handleStats(c.env.ctx);
     return ok();
   });
 
+  app.all("/api/benchmark", (c) => {
+    handleBenchmark(c.env.ctx);
+    return ok();
+  });
+
   app.all("/api/settings", async (c) => {
-    requireAuthorized(c.env.ctx);
     await handleSettings(c.env.ctx);
     return ok();
   });
 
   app.all("/api/actions/*", async (c) => {
     const ctx = c.env.ctx;
-    requireAuthorized(ctx);
     await handleActions(ctx, ctx.url.pathname);
     return ok();
   });
 
   app.all("/api/host/hook-event", async (c) => {
-    requireAuthorized(c.env.ctx);
     await handleHookEvent(c.env.ctx);
     return ok();
   });
 
   app.notFound((c) => {
-    const ctx = c.env.ctx;
-    if (ctx.url.pathname.startsWith("/api/")) {
-      requireAuthorized(ctx);
-    }
-    sendJson(ctx.res, 404, { ok: false, error: "not found" });
+    sendJson(c.env.ctx.res, 404, { ok: false, error: "not found" });
     return ok();
   });
 

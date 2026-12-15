@@ -5,18 +5,19 @@
 
 import type { VNode } from "preact";
 import { t } from "../i18n";
-import type { CockpitSessionComparison } from "../cockpit/cockpitContract";
-import type { StackedBarGeometry } from "../cockpit/scorecard";
+import {
+  comparisonScaleMax,
+  formatBrainMeta,
+  formatCacheHit,
+  formatCompactTokens,
+  formatSubagentMeta,
+  stackedBarGeometry,
+  type CockpitSessionComparison,
+  type StackedBarGeometry,
+} from "../cockpit/scorecardMath";
 
 export interface DualBarScorecardProps {
   comparison: CockpitSessionComparison;
-  scaleMax: number;
-  mainGeometry: StackedBarGeometry;
-  subGeometry: StackedBarGeometry;
-  brainMeta: string;
-  subagentMeta: string;
-  formatCompactTokens: (value: number) => string;
-  formatCacheHit: (rate: number | null | undefined) => string;
 }
 
 function StackedBar({ geometry }: { geometry: StackedBarGeometry }): VNode {
@@ -51,8 +52,6 @@ interface ScorecardRowProps {
   cacheRate: number | null | undefined;
   geometry: StackedBarGeometry;
   meta: string;
-  formatCompactTokens: (value: number) => string;
-  formatCacheHit: (rate: number | null | undefined) => string;
 }
 
 function ScorecardRow({
@@ -61,8 +60,6 @@ function ScorecardRow({
   cacheRate,
   geometry,
   meta,
-  formatCompactTokens,
-  formatCacheHit,
 }: ScorecardRowProps): VNode {
   const breakdownTitle = `${t("scorecard.tip")} · ${t("scorecard.legend.cached")}: ${formatCompactTokens(geometry.cachedTokens)} · ${t("scorecard.legend.netNew")}: ${formatCompactTokens(geometry.netTokens)}`;
   return (
@@ -89,11 +86,9 @@ function ScorecardRow({
 function LegendTooltip({
   main,
   sub,
-  formatCompactTokens,
 }: {
   main: StackedBarGeometry;
   sub: StackedBarGeometry;
-  formatCompactTokens: (value: number) => string;
 }): VNode {
   return (
     <div class="gi-dual-legend-tip" role="tooltip" data-scorecard-legend={true}>
@@ -117,16 +112,7 @@ function LegendTooltip({
   );
 }
 
-export function DualBarScorecard({
-  comparison,
-  scaleMax,
-  mainGeometry,
-  subGeometry,
-  brainMeta,
-  subagentMeta,
-  formatCompactTokens,
-  formatCacheHit,
-}: DualBarScorecardProps): VNode {
+export function DualBarScorecard({ comparison }: DualBarScorecardProps): VNode {
   const hasAny =
     comparison.main.hasData ||
     comparison.subagents.hasData ||
@@ -143,6 +129,11 @@ export function DualBarScorecard({
       </section>
     );
   }
+  const scaleMax = comparisonScaleMax(comparison);
+  const mainGeometry = stackedBarGeometry(comparison.main, scaleMax);
+  const subGeometry = stackedBarGeometry(comparison.subagents, scaleMax);
+  const brainMeta = formatBrainMeta(comparison.main, comparison.subagents);
+  const subagentMeta = formatSubagentMeta(comparison.subagents);
   return (
     <section
       class="gi-dual-scorecard"
@@ -156,8 +147,6 @@ export function DualBarScorecard({
         cacheRate={comparison.main.cacheHitRate}
         geometry={mainGeometry}
         meta={brainMeta}
-        formatCompactTokens={formatCompactTokens}
-        formatCacheHit={formatCacheHit}
       />
       <ScorecardRow
         kind="subagents"
@@ -165,14 +154,8 @@ export function DualBarScorecard({
         cacheRate={comparison.subagents.cacheHitRate}
         geometry={subGeometry}
         meta={subagentMeta}
-        formatCompactTokens={formatCompactTokens}
-        formatCacheHit={formatCacheHit}
       />
-      <LegendTooltip
-        main={mainGeometry}
-        sub={subGeometry}
-        formatCompactTokens={formatCompactTokens}
-      />
+      <LegendTooltip main={mainGeometry} sub={subGeometry} />
     </section>
   );
 }

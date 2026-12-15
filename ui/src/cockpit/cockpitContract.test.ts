@@ -563,6 +563,10 @@ function read(relative: string): string {
     return [
       content,
       fs.readFileSync(
+        path.join(process.cwd(), "ui/src/cockpit/scorecardMath.ts"),
+        "utf8",
+      ),
+      fs.readFileSync(
         path.join(process.cwd(), "ui/src/components/DualBarScorecard.tsx"),
         "utf8",
       ),
@@ -960,6 +964,10 @@ function readSource(relative: string): string {
   if (relative === "ui/src/cockpit/scorecard.ts") {
     return [
       content,
+      fs.readFileSync(
+        path.join(process.cwd(), "ui/src/cockpit/scorecardMath.ts"),
+        "utf8",
+      ),
       fs.readFileSync(
         path.join(process.cwd(), "ui/src/components/DualBarScorecard.tsx"),
         "utf8",

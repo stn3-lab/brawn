@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { getHostCapabilities } from "../../adapters/types";
 import { PLUGIN_ROOT, SERVER_VERSION } from "../../shared/constants";
 import { readPanelPillState } from "../../shared/panel_pill";
 import {
@@ -129,6 +130,7 @@ export function healthPayload(deps: DaemonServerDeps): Dict {
     version: deps.version ?? DAEMON_VERSION_FALLBACK,
     mode: deps.mode,
     host_adapter: deps.adapter.name,
+    host_capabilities: getHostCapabilities(deps.adapter),
     uptime_ms: Math.max(0, Date.now() - (deps.startedAt ?? Date.now())),
     active_jobs: activeJobCount(deps.manager),
   };

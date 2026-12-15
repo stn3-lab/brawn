@@ -25,6 +25,8 @@ import {
   type CockpitSession,
   type CockpitState,
 } from "./cockpitContract";
+import { DualBarScorecard } from "../components/DualBarScorecard";
+import { h, mountComponent } from "../components/vnodeHtml";
 import { emptyScorecard, renderDualBarScorecard } from "./scorecard";
 import { MiniTopology, pendingCapsuleMarkup } from "./miniTopo";
 import { GitGraphView } from "./gitGraphView";
@@ -547,6 +549,7 @@ export class CockpitController {
   private toastTimer: number | undefined;
   private unboundSignature = "";
   private scorecardSignature = "";
+  private unmountScorecard: (() => void) | null = null;
   private graphOpen = true;
   private displayedConversationId = "";
 
@@ -836,6 +839,17 @@ export class CockpitController {
   }
 
   private renderScorecard(state: CockpitState): void {
+    if (
+      typeof this.scorecardEl.appendChild === "function" &&
+      typeof document !== "undefined" &&
+      typeof document.createTextNode === "function"
+    ) {
+      this.unmountScorecard = mountComponent(
+        h(DualBarScorecard, { comparison: state.scorecard.comparison }),
+        this.scorecardEl,
+      );
+      return;
+    }
     const html = renderDualBarScorecard(state.scorecard.comparison);
     if (html !== this.scorecardSignature) {
       this.scorecardSignature = html;
@@ -971,6 +985,8 @@ export class CockpitController {
     window.removeEventListener("resize", this.onResize);
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
+    this.unmountScorecard?.();
+    this.unmountScorecard = null;
     this.star?.dispose();
     this.graph?.dispose();
     this.settings?.dispose();

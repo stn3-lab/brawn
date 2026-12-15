@@ -71,6 +71,13 @@ describe("Refactor Functional Boundary: Daemon HTTP & Auth Contract", () => {
     assert.equal(health.status, 200);
     const healthJson = (await health.json()) as Record<string, unknown>;
     assert.equal(healthJson.ok, true);
+    assert.deepEqual(healthJson.host_capabilities, {
+      supportsSidecar: false,
+      supportsNativeWake: false,
+      supportsContextTelemetry: false,
+      supportsSidebarTitle: false,
+      supportsHookInjection: false,
+    });
 
     for (const endpoint of [
       "/api/state/cockpit",
@@ -78,6 +85,7 @@ describe("Refactor Functional Boundary: Daemon HTTP & Auth Contract", () => {
       "/api/tasks",
       "/api/trajectory",
       "/api/stats",
+      "/api/benchmark",
     ]) {
       const res = await fetch(`${base}${endpoint}`);
       assert.equal(res.status, 401, `${endpoint} must reject unauthenticated requests`);
@@ -164,6 +172,17 @@ describe("Refactor Functional Boundary: Daemon HTTP & Auth Contract", () => {
 
     const stats = await fetch(`${base}/api/stats`, { headers: bearer() });
     assert.equal(stats.status, 200);
+
+    const benchmark = await fetch(
+      `${base}/api/benchmark?project_root=${encodeURIComponent(root)}&since_days=7`,
+      { headers: bearer() },
+    );
+    assert.equal(benchmark.status, 200);
+    const benchmarkBody = (await benchmark.json()) as Record<string, unknown>;
+    assert.equal(benchmarkBody.ok, true);
+    assert.ok(benchmarkBody.totals);
+    assert.ok(Array.isArray(benchmarkBody.strategies));
+    assert.ok(Array.isArray(benchmarkBody.granularity_curve));
 
     const sessionMode = await fetch(`${base}/api/actions/session-mode`, {
       method: "POST",

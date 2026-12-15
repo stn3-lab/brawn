@@ -137,3 +137,45 @@ export function handleStats(ctx: RouteContext): void {
     executors: snapshot.executors ?? [],
   });
 }
+
+export function handleBenchmark(ctx: RouteContext): void {
+  const { deps, res, url } = ctx;
+  requireMethod(ctx, "GET");
+  if (typeof deps.manager.summarizeDelegationBenchmark !== "function") {
+    sendJson(res, 200, {
+      ok: true,
+      totals: {
+        scanned_jobs: 0,
+        included_jobs: 0,
+        excluded_jobs: 0,
+        task_chains: 0,
+        strategy_count: 0,
+        frontier_count: 0,
+        dominated_count: 0,
+        insufficient_data_count: 0,
+      },
+      latency_metric: "median",
+      min_samples: 1,
+      strategies: [],
+      frontier: [],
+      dominated: [],
+      granularity_curve: [],
+    });
+    return;
+  }
+  const project = asString(url.searchParams.get("project_root"));
+  const rawSinceDays = url.searchParams.get("since_days");
+  const parsedSinceDays =
+    rawSinceDays !== null && rawSinceDays.trim() !== ""
+      ? numberFrom(rawSinceDays, Number.NaN)
+      : Number.NaN;
+  const sinceDays =
+    Number.isFinite(parsedSinceDays) && parsedSinceDays > 0
+      ? parsedSinceDays
+      : null;
+  const report = deps.manager.summarizeDelegationBenchmark({
+    projectRoot: project && project !== ALL_PROJECTS_ROOT ? project : null,
+    sinceDays,
+  });
+  sendJson(res, 200, { ok: true, ...report });
+}

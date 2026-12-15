@@ -21,7 +21,7 @@ import {
   lookupWindowsEnv,
   pathFallbacksEnabled,
 } from "../../shared/executable";
-import { type EnvironmentCapabilities } from "../capabilities";
+import type { EnvironmentCapabilities } from "../capability_types";
 import { isDict } from "../helpers";
 import { PRIVATE_FILE_MODE, applyPrivateFileMode, expandHomePath } from "../../shared/utils";
 import type {

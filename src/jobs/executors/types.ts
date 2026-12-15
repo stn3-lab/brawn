@@ -17,7 +17,7 @@
 // Capability probing (`src/jobs/capabilities.ts`) and any dashboard counters
 // that name an executor are optional follow-ups, not part of the contract.
 
-import type { EnvironmentCapabilities } from "../capabilities";
+import type { EnvironmentCapabilities } from "../capability_types";
 
 export interface ExecutorCommandOptions {
   prompt: string;

@@ -48,6 +48,10 @@ export interface DelegationBenchmarkOptions {
   projectRoot?: string | null;
   /** Optional filter restricting analysis to one `role` (e.g., `implementer`). */
   role?: string | null;
+  /** Optional lookback window in days (positive number); older jobs are excluded. */
+  sinceDays?: number | null;
+  /** Reference epoch seconds used with `sinceDays` (defaults to current time). */
+  nowSec?: number;
   /** Minimum task chains required to participate in Pareto frontier classification. Default `1`. */
   minSamples?: number;
   /** Latency coordinate used for Pareto dominance (`median` or `p90`). Default `"median"`. */
@@ -534,6 +538,17 @@ export function analyzeDelegationBenchmark(
     typeof options.role === "string" && options.role.trim()
       ? options.role.trim().toLowerCase()
       : null;
+  const sinceDays =
+    typeof options.sinceDays === "number" &&
+    Number.isFinite(options.sinceDays) &&
+    options.sinceDays > 0
+      ? options.sinceDays
+      : null;
+  const nowSec =
+    typeof options.nowSec === "number" && Number.isFinite(options.nowSec)
+      ? options.nowSec
+      : Date.now() / 1000;
+  const cutoffSec = sinceDays !== null ? nowSec - sinceDays * 24 * 60 * 60 : null;
   const minSamples = Math.max(1, Math.trunc(options.minSamples ?? 1));
   const latencyMetric: "median" | "p90" =
     options.latencyMetric === "p90" ? "p90" : "median";
@@ -559,6 +574,16 @@ export function analyzeDelegationBenchmark(
     }
     if (roleFilter !== null && normalizeLabel(raw.role, "") !== roleFilter) {
       continue;
+    }
+    if (cutoffSec !== null) {
+      const jobTime =
+        finiteNumber(raw.finished_at) ??
+        finiteNumber(raw.ended_at) ??
+        finiteNumber(raw.created_at) ??
+        finiteNumber(raw.started_at);
+      if (jobTime !== null && jobTime < cutoffSec) {
+        continue;
+      }
     }
 
     const jobId =
