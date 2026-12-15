@@ -86,6 +86,8 @@ export interface BuildCockpitStateOptions {
   host_conversation_id?: string | null;
   /** Side panel defaults to the current session; pass `project` to opt out. */
   scope?: "session" | "project" | null;
+  /** Override context-monitor telemetry scans for non-AGY hosts. */
+  supportsContextTelemetry?: boolean;
   /** Authoritative async verdict from `AgyHostAdapter.getBrainState()`. */
   rpcBrainActive?: boolean | null;
   limit?: number;

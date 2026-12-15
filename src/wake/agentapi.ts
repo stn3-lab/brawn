@@ -17,8 +17,8 @@ import {
   refreshHub,
   type LsHubInfo,
   type LsHubInput,
-} from "./ls_hub";
-import { normalizeLoopbackUrl } from "./platform_discovery";
+} from "../adapters/agy/ls_hub";
+import { normalizeLoopbackUrl } from "../adapters/agy/platform_discovery";
 
 const AGENTAPI_WRAPPER_MAX_BYTES = 4096;
 const AGENTAPI_WINDOWS_BIN_NAMES = [

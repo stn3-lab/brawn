@@ -24,6 +24,8 @@ export interface ContextMonitorOptions {
   pluginsDir?: string | URL;
   stateDir?: string | URL;
   jobManager?: MonitorJobManagerLike;
+  /** When false, never scan the AGY data root for transcripts/telemetry. */
+  supportsContextTelemetry?: boolean;
   /** Injectable clock; defaults to local `new Date()`. */
   clock?: () => Date | number;
   /** Alias accepted by consumers that prefer a `now` seam. */
@@ -95,6 +97,7 @@ export class ContextMonitorState {
   readonly antigravityDir: string;
   readonly pluginsDir: string;
   readonly stateDir: string;
+  readonly supportsContextTelemetry: boolean;
 
   _clock: () => Date;
   readonly _analyzeStdout: typeof analyzeStdout;
@@ -128,6 +131,8 @@ export class ContextMonitorState {
       };
     }
     const home = os.homedir();
+    this.supportsContextTelemetry =
+      options.supportsContextTelemetry !== false;
     const managerState =
       options.jobManager?.stateDir instanceof URL
         ? fileURLToPath(options.jobManager.stateDir)

@@ -207,6 +207,9 @@ export function buildCockpitState(
   const jobProject = unbound
     ? { root: null, name: null, updatedAt: 0 }
     : projectRootForConversation(jobManager, requestedConversationId as string);
+  const supportsContextTelemetry =
+    options.supportsContextTelemetry ??
+    (contextMonitor.supportsContextTelemetry !== false);
 
   const discoverySnapshot = contextMonitor.snapshotWithWindows(
     unbound ? UNBOUND_CONVERSATION_SENTINEL : requestedConversationId,
@@ -218,6 +221,7 @@ export function buildCockpitState(
       : requestedConversationId
         ? null
         : projectRoot,
+    supportsContextTelemetry,
   );
   const primary = discoverySnapshot.primary as Dict;
   const conversations = Array.isArray(primary.conversations)
@@ -407,14 +411,20 @@ export function buildCockpitState(
   if (isDict(context.settings)) {
     context.settings = { ...context.settings, ...settings };
   }
-  const brainActivity: BrainActivityResult = detectBrainActivitySync({
-    rpcResult: options.rpcBrainActive ?? null,
-    stateDir: jobManager.stateDir,
-    conversationId: scopedConversationId,
-    antigravityDir: contextMonitor.antigravity_dir,
-    env: jobManager.environment(),
-    now: asNumber(dashboard.generated_at, jobManager.now()),
-  });
+  const brainActivity: BrainActivityResult = supportsContextTelemetry
+    ? detectBrainActivitySync({
+        rpcResult: options.rpcBrainActive ?? null,
+        stateDir: jobManager.stateDir,
+        conversationId: scopedConversationId,
+        antigravityDir: contextMonitor.antigravity_dir,
+        env: jobManager.environment(),
+        now: asNumber(dashboard.generated_at, jobManager.now()),
+      })
+    : {
+        brain_active: false,
+        source: "none",
+        reason: "context_telemetry_disabled",
+      };
   const brain = computeBrainState({
     activity: brainActivity,
     active_subagents: activeCount,

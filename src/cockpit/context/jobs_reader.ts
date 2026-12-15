@@ -100,9 +100,10 @@ export class JobTelemetryMonitor {
         stream_parser.extractModel(stdoutPath, executor) ||
         (executor === "agy"
           ? stream_parser.extractAgyTranscriptModel(text(meta.session_id) || null, {
-              antigravityDirs: this.state.antigravityDir
-                ? [this.state.antigravityDir]
-                : undefined,
+              antigravityDirs:
+                this.state.supportsContextTelemetry && this.state.antigravityDir
+                  ? [this.state.antigravityDir]
+                  : undefined,
             })
           : executor === "dsh"
             ? stream_parser.extractDshProfileModel({ jobDir })

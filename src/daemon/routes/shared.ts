@@ -9,6 +9,7 @@ import type { JobManager } from "../../jobs/jobs";
 import { normalizeConversationId } from "../../shared/conversation_id";
 import type { FetchLike } from "../../shared/updater";
 import { getHostCapabilities, type HostAdapter } from "../../adapters/types";
+import type { HostAdapterRegistry } from "../../adapters/registry";
 import type { NativeLauncher } from "../native_open";
 import { syncConversationTitles } from "../sidebar_titles";
 import {
@@ -43,6 +44,8 @@ export interface DaemonServerDeps {
   manager: JobManager;
   monitor: ContextMonitor;
   adapter: HostAdapter;
+  /** Multi-host lookup seam; defaults to the active adapter only. */
+  registry?: HostAdapterRegistry;
   mode: DaemonMode;
   token: string;
   sidecarToken?: string | null;
@@ -363,19 +366,6 @@ export function boundedReason(value: unknown): string | null {
   return raw;
 }
 
-export function taskDetails(
-  manager: JobManager,
-  jobId: string,
-  options: Dict,
-): Dict {
-  return manager.getTaskDetails(jobId, {
-    includeDiff: options.include_diff === true || options.includeDiff === true,
-    includeLogs: options.include_logs === true || options.includeLogs === true,
-    diffMaxLines: clampInt(options.diff_max_lines ?? options.diffMaxLines, 1, 2000, 250),
-    logTailLines: clampInt(options.log_tail_lines ?? options.logTailLines, 0, 500, 80),
-  });
-}
-
 export function numberFrom(value: unknown, fallback: number): number {
   if (value === null || value === undefined || value === "") return fallback;
   const parsed = typeof value === "number" ? value : Number(value);
@@ -399,18 +389,6 @@ export function normalizeHookTimestamp(value: unknown): number | undefined {
   const parsed = typeof value === "number" ? value : Number(value);
   if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
   return parsed < 1e12 ? parsed * 1000 : parsed;
-}
-
-export function taskRoute(pathname: string): { jobId: string; action: string | null } | null {
-  const match = /^\/api\/tasks\/([^/]+)(?:\/([a-z-]+))?\/?$/.exec(pathname);
-  if (!match) return null;
-  let jobId: string;
-  try {
-    jobId = decodeURIComponent(match[1]);
-  } catch {
-    return null;
-  }
-  return { jobId, action: match[2] ?? null };
 }
 
 export function requireMethod(ctx: RouteContext, method: string): void {

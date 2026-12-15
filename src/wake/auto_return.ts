@@ -4,7 +4,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { conversationTranscriptPath } from "./conversation_store";
+import { conversationTranscriptPath } from "../adapters/agy/conversation_store";
 import {
   conversationTopicSwitched,
   latestConversationFinishedMs,
@@ -14,7 +14,7 @@ import {
   readPendingCompletions,
   type PendingCompletion,
 } from "./pending_completions";
-import { readWakeAnchor } from "./wake_anchor";
+import { readWakeAnchor } from "../adapters/agy/wake_anchor";
 import { readUnifiedSettings, type InterjectedWakeMode } from "../shared/settings";
 import { readSessionOrchestrationState } from "../shared/session_orchestration";
 import { resolveStateDir } from "./snapshot";

@@ -8,15 +8,15 @@ import {
   type HubTargetResolution,
   type LsHubInfo,
   type OriginLs,
-} from "./ls_hub";
+} from "../adapters/agy/ls_hub";
 import {
   conversationTranscriptPath,
   findWakeMarker,
   readConversationStepHead,
   type ConversationStepHead,
-} from "./conversation_store";
+} from "../adapters/agy/conversation_store";
 import { addPendingCompletion } from "./pending_completions";
-import { readWakeAnchor, wakeAnchorAdvanced } from "./wake_anchor";
+import { readWakeAnchor, wakeAnchorAdvanced } from "../adapters/agy/wake_anchor";
 import {
   beginWakeInflight,
   cancelWakeInflight,
@@ -75,6 +75,10 @@ import {
   runAutoReturnTick,
   type AutoReturnTickResult,
 } from "./auto_return";
+import {
+  getHostCapabilities,
+  type HostAdapter,
+} from "../adapters/types";
 
 export {
   verifyWakeDelivery,
@@ -138,10 +142,34 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
   const readHead = (conversationId: string): ConversationStepHead =>
     options.readStepHead?.(conversationId, { agyDataDir: appDataDir }) ??
     readConversationStepHead(conversationId, { agyDataDir: appDataDir });
+  const adapter: HostAdapter | undefined = options.adapter;
+  const adapterSupportsNativeWake =
+    adapter !== undefined && getHostCapabilities(adapter).supportsNativeWake;
+  const usingAdapterWake =
+    options.deliver === undefined && adapterSupportsNativeWake;
+  const nativeWakeUnsupported =
+    options.deliver === undefined &&
+    adapter !== undefined &&
+    !adapterSupportsNativeWake;
+  // Only AGY (or an explicit test delivery override) uses AGY hub discovery
+  // and transcript verification. Other native-wake hosts own their transport.
+  const usesAgyWakePipeline =
+    adapter === undefined || options.deliver !== undefined || adapter.name === "agy";
   const deliver =
     options.deliver ??
-    ((conversationId: string, message: string, hub?: LsHubInfo | null) =>
-      sendWake(conversationId, message, { hub }));
+    (adapterSupportsNativeWake
+      ? async (conversationId: string, message: string): Promise<SendResult> => {
+          const result = await adapter.sendWakeMessage({
+            conversationId,
+            message,
+          });
+          return {
+            ok: result.ok,
+            detail: result.error ?? result.via,
+          };
+        }
+      : (conversationId: string, message: string, hub?: LsHubInfo | null) =>
+          sendWake(conversationId, message, { hub }));
 
   const pendingAudit = (
     dir: string,
@@ -199,8 +227,17 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       result.skipped.push({ job_id: job.job_id, reason: "canceled task is silent" });
       continue;
     }
-    const transcript = conversationTranscriptPath(job.origin_conversation_id, appDataDir);
-    if (alreadyAcknowledged(transcript, job.job_id)) {
+    if (nativeWakeUnsupported) {
+      result.skipped.push({
+        job_id: job.job_id,
+        reason: "host does not support native wake",
+      });
+      continue;
+    }
+    const transcript = usesAgyWakePipeline
+      ? conversationTranscriptPath(job.origin_conversation_id, appDataDir)
+      : null;
+    if (transcript !== null && alreadyAcknowledged(transcript, job.job_id)) {
       markNotified(jobDir, nowSec);
       result.skipped.push({ job_id: job.job_id, reason: "already seen in transcript" });
       continue;
@@ -259,49 +296,52 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       continue;
     }
 
-    const currentAnchor = readWakeAnchor(job.origin_conversation_id, {
-      appDataDir,
-      nowSec,
-    });
-    const baselineReliable =
-      job.wake_anchor !== null &&
-      job.wake_anchor !== undefined &&
-      job.wake_anchor.reliable !== false;
-    if (
-      baselineReliable &&
-      (currentAnchor === null || currentAnchor.reliable === false)
-    ) {
-      result.skipped.push({
-        job_id: job.job_id,
-        reason: "wake anchor unavailable; re-checking next tick",
-      });
-      continue;
-    }
-    if (
-      !conversationIdle(job.origin_conversation_id, transcript, nowSec, {
-        stateDir,
-        graceSec: idleGraceSec,
-      })
-    ) {
-      result.skipped.push({ job_id: job.job_id, reason: "conversation busy" });
-      continue;
-    }
-
-    // The user chatted while this job ran. Do not swallow the wake: once the
-    // brain is IDLE, wait a short quiet window with no further user turns and
-    // then deliver normally with a continuity note.
-    const advanced = wakeAnchorAdvanced(job.wake_anchor ?? null, currentAnchor);
-    if (advanced) {
-      const debounceSkip = checkQuietIdleDebounce(
-        jobDir,
-        job,
-        currentAnchor,
+    let advanced = false;
+    if (usesAgyWakePipeline && transcript !== null) {
+      const currentAnchor = readWakeAnchor(job.origin_conversation_id, {
+        appDataDir,
         nowSec,
-        idleDebounceSec,
-      );
-      if (debounceSkip !== null) {
-        result.skipped.push({ job_id: job.job_id, reason: debounceSkip });
+      });
+      const baselineReliable =
+        job.wake_anchor !== null &&
+        job.wake_anchor !== undefined &&
+        job.wake_anchor.reliable !== false;
+      if (
+        baselineReliable &&
+        (currentAnchor === null || currentAnchor.reliable === false)
+      ) {
+        result.skipped.push({
+          job_id: job.job_id,
+          reason: "wake anchor unavailable; re-checking next tick",
+        });
         continue;
+      }
+      if (
+        !conversationIdle(job.origin_conversation_id, transcript, nowSec, {
+          stateDir,
+          graceSec: idleGraceSec,
+        })
+      ) {
+        result.skipped.push({ job_id: job.job_id, reason: "conversation busy" });
+        continue;
+      }
+
+      // The user chatted while this job ran. Do not swallow the wake: once the
+      // brain is IDLE, wait a short quiet window with no further user turns and
+      // then deliver normally with a continuity note.
+      advanced = wakeAnchorAdvanced(job.wake_anchor ?? null, currentAnchor);
+      if (advanced) {
+        const debounceSkip = checkQuietIdleDebounce(
+          jobDir,
+          job,
+          currentAnchor,
+          nowSec,
+          idleDebounceSec,
+        );
+        if (debounceSkip !== null) {
+          result.skipped.push({ job_id: job.job_id, reason: debounceSkip });
+          continue;
+        }
       }
     }
 
@@ -423,31 +463,36 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       return { sent, skipped };
     }
 
-    const origins = entries
-      .map((item) => item.job.origin_ls)
-      .filter((origin): origin is OriginLs => origin !== null);
     let resolution: HubTargetResolution;
-    try {
-      resolution = options.resolveTarget
-        ? normalizeTargetResolution(
-            await options.resolveTarget(conversationId, {
-              originLs: origins,
-              jobs: entries.map((item) => item.job),
-            }),
-          )
-        : await resolveTargetHubsForConversation(conversationId, {
-            daemonDir,
-            presenceDir,
-            originLs: origins,
-            isPidAlive: options.isPidAlive,
-            lockOwnerResolver: options.lockOwnerResolver,
-            now: () => nowSec,
-          });
-    } catch (error) {
+    if (!usesAgyWakePipeline) {
       resolution = normalizeTargetResolution(null);
-      resolution.detail = error instanceof Error ? error.message : String(error);
+      resolution.detail = `delivered by host adapter ${adapter?.name ?? "unknown"}`;
+    } else {
+      const origins = entries
+        .map((item) => item.job.origin_ls)
+        .filter((origin): origin is OriginLs => origin !== null);
+      try {
+        resolution = options.resolveTarget
+          ? normalizeTargetResolution(
+              await options.resolveTarget(conversationId, {
+                originLs: origins,
+                jobs: entries.map((item) => item.job),
+              }),
+            )
+          : await resolveTargetHubsForConversation(conversationId, {
+              daemonDir,
+              presenceDir,
+              originLs: origins,
+              isPidAlive: options.isPidAlive,
+              lockOwnerResolver: options.lockOwnerResolver,
+              now: () => nowSec,
+            });
+      } catch (error) {
+        resolution = normalizeTargetResolution(null);
+        resolution.detail = error instanceof Error ? error.message : String(error);
+      }
     }
-    if (!resolution.hub) {
+    if (!resolution.hub && !usingAdapterWake) {
       // No proven owner: queue as pending. Never guess another window's hub —
       // writing through a second LS overwrites the conversation cursor.
       for (const item of entries) {
@@ -472,6 +517,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       });
       return { sent, skipped };
     }
+    const hub = resolution.hub;
 
     const claimed: PendingWakeEntry[] = [];
     for (const entry of entries) {
@@ -497,7 +543,24 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     );
     // Capture the DB step head BEFORE delivery. `agentapi` exiting 0 only means
     // the prompt was accepted; the step head/marker proves it actually landed.
-    const baseline = readHead(conversationId);
+    const shouldVerifyViaAgy = usesAgyWakePipeline || options.verifyDelivery === true;
+    const baseline: ConversationStepHead = shouldVerifyViaAgy
+      ? readHead(conversationId)
+      : {
+          conversationId,
+          db: {
+            path: "",
+            state: "absent",
+            reader: null,
+            available: false,
+            stepCount: 0,
+            maxStepIndex: -1,
+            activityAt: 0,
+            error: null,
+          },
+          transcript: { path: "", available: false, size: 0, mtime: 0 },
+          authoritative: false,
+        };
     // Mark the wake as in-flight BEFORE delivery: its PreInvocation hook must
     // not be mistaken for a human prompt that could hijack a manual `+` panel.
     const inflightToken = beginWakeInflight(stateDir, conversationId, nowSec);
@@ -508,7 +571,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       cancelWakeInflight(stateDir, conversationId, inflightToken);
       const detail = scrubWakeDetail(
         error instanceof Error ? error.message : String(error),
-        [resolution.hub.csrfToken],
+        hub ? [hub.csrfToken] : [],
       );
       for (const item of claimed) {
         pendingAudit(item.dir, resolution, detail, nowSec, {
@@ -526,7 +589,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       // Nothing was injected: drop the marker so a later genuine prompt is
       // never consumed as a wake-up.
       cancelWakeInflight(stateDir, conversationId, inflightToken);
-      const detail = scrubWakeDetail(delivered.detail, [resolution.hub.csrfToken]);
+      const detail = scrubWakeDetail(delivered.detail, hub ? [hub.csrfToken] : []);
       for (const item of claimed) {
         pendingAudit(item.dir, resolution, detail, nowSec, {
           wake_token: wakeToken,
@@ -545,7 +608,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       wakeToken,
       baseline,
       agyDataDir: appDataDir,
-      verifyDelivery: options.verifyDelivery,
+      verifyDelivery: shouldVerifyViaAgy ? options.verifyDelivery : false,
       timeoutMs: options.verifyTimeoutMs,
       pollMs: options.verifyPollMs,
       readStepHead: options.readStepHead,
@@ -578,9 +641,9 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       const attempts = (current?.wake_delivery?.attempts ?? 0) + 1;
       recordWakeDelivery(item.dir, {
         at: nowSec,
-        target_hub_pid: resolution.hub.pid,
-        target_http_port: resolution.hub.httpPort,
-        target_ls_version: resolution.hub.lsVersion,
+        target_hub_pid: hub?.pid ?? null,
+        target_http_port: hub?.httpPort ?? null,
+        target_ls_version: hub?.lsVersion ?? null,
         resolution_reason: resolution.reason,
         verified: true,
         verification: verification.reason,
@@ -596,11 +659,13 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       conversation_id: conversationId,
       job_ids: claimed.map((item) => item.job.job_id),
       message,
-      target_hub: {
-        pid: resolution.hub.pid,
-        http_port: resolution.hub.httpPort,
-        ls_version: resolution.hub.lsVersion,
-      },
+      target_hub: hub
+        ? {
+            pid: hub.pid,
+            http_port: hub.httpPort,
+            ls_version: hub.lsVersion,
+          }
+        : null,
       verification: verification.reason,
     });
     return { sent, skipped };

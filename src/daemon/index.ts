@@ -4,8 +4,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { createHostAdapter } from "../adapters";
-import type { HostAdapter } from "../adapters/types";
+import { HostAdapterRegistry, createHostAdapter } from "../adapters";
+import {
+  getHostCapabilities,
+  type HostAdapter,
+} from "../adapters/types";
 import {
   brainStatePath,
   readAllBrainHookStates,
@@ -53,6 +56,8 @@ export interface StartDaemonOptions {
   mode?: DaemonMode;
   token?: string;
   adapter?: HostAdapter;
+  /** Multi-host lookup seam; defaults to a registry containing the active adapter. */
+  registry?: HostAdapterRegistry;
   manager?: JobManager;
   monitor?: ContextMonitor;
   uiDir?: string;
@@ -268,7 +273,15 @@ export async function startDaemon(
   }
   const configuredToken = String(env[DAEMON_TOKEN_ENV] ?? "").trim();
   const token = options.token ?? (configuredToken || createDaemonToken());
-  const adapter = options.adapter ?? createHostAdapter({ env });
+  const registry = options.registry ?? new HostAdapterRegistry();
+  const adapter =
+    options.adapter ??
+    (registry.list().length > 0
+      ? registry.resolve()
+      : createHostAdapter({ env }));
+  if (registry.get(adapter.name) !== adapter) {
+    registry.register(adapter, { active: true });
+  }
   const ensuredStateDir = ensureStateDir(dataDir);
   try {
     migrateLegacyGeminironPreferencesIfNeeded(ensuredStateDir, {
@@ -285,7 +298,12 @@ export async function startDaemon(
     // Best-effort self-heal of legacy upgrade dirs must never block startup.
   }
   const monitor =
-    options.monitor ?? new ContextMonitor({ stateDir: manager.stateDir, jobManager: manager });
+    options.monitor ??
+    new ContextMonitor({
+      stateDir: manager.stateDir,
+      jobManager: manager,
+      supportsContextTelemetry: getHostCapabilities(adapter).supportsContextTelemetry,
+    });
   manager.setCockpitStateBuilder((cockpitOptions) =>
     buildCockpitState(manager, monitor, cockpitOptions),
   );
@@ -293,6 +311,7 @@ export async function startDaemon(
     manager,
     monitor,
     adapter,
+    registry,
     mode,
     token,
     sidecarToken: String(env.ANTIGRAVITY_SIDECAR_UI_TOKEN ?? "").trim() || null,
@@ -364,6 +383,7 @@ export async function startDaemon(
       normalizeBooleanSetting(env.BRAWN_NOTIFIER_DISABLE) === true;
     if (!deferred && !notifierDisabled) {
       notifier = startNotifier({
+        adapter,
         stateDir: dataDir,
         appDataDir: manager.appDataDir,
         daemonDir: path.join(manager.appDataDir, "daemon"),

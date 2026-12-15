@@ -7,7 +7,10 @@
 import * as http from "node:http";
 import * as https from "node:https";
 
-import { isLoopbackHost, normalizeLoopbackUrl } from "./platform_discovery";
+import {
+  isLoopbackHost,
+  normalizeLoopbackUrl,
+} from "../adapters/agy/platform_discovery";
 
 const DEFAULT_LOOPBACK_TIMEOUT_MS = 15_000;
 

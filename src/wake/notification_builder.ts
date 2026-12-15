@@ -26,7 +26,7 @@ import {
   DEFAULT_STOP_MAX_AGE_SEC,
   markWakeIdleDebounce,
 } from "./delivery_state";
-import type { WakeAnchor } from "./wake_anchor";
+import type { WakeAnchor } from "../adapters/agy/wake_anchor";
 
 type Dict = Record<string, any>;
 

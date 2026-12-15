@@ -2,8 +2,13 @@
 
 import * as path from "node:path";
 
-import { ALL_PROJECTS_ROOT } from "../../jobs/types";
+import {
+  ALL_PROJECTS_ROOT,
+  type ResumeTaskOptions,
+  type TaskDetailsOptions,
+} from "../../jobs/types";
 import { isTerminalFailureStatus } from "../../jobs/resolution";
+import type { JobManager } from "../../jobs/jobs";
 import {
   NativeOpenError,
   openTaskNative,
@@ -16,6 +21,7 @@ import {
   asString,
   assertMutationScope,
   boundedReason,
+  clampInt,
   conversationIdFrom,
   delay,
   findTask,
@@ -29,10 +35,57 @@ import {
   resyncSidebarTitle,
   rethrowTaskDomainError,
   sendJson,
-  taskDetails,
   type Dict,
   type RouteContext,
 } from "./shared";
+
+interface AsyncTaskManager {
+  resumeTaskAsync?: (options: ResumeTaskOptions) => Promise<Dict> | Dict;
+  getTaskDetailsAsync?: (
+    jobId: string,
+    options: TaskDetailsOptions,
+  ) => Promise<Dict> | Dict;
+  manageJobAsync?: (
+    action: string,
+    jobId?: string | null,
+    limit?: number,
+    options?: { reason?: string | null },
+  ) => Promise<Dict> | Dict;
+}
+
+async function resumeTask(
+  manager: JobManager,
+  options: ResumeTaskOptions,
+): Promise<Dict> {
+  const asyncResume = (manager as unknown as AsyncTaskManager).resumeTaskAsync;
+  return typeof asyncResume === "function"
+    ? await asyncResume.call(manager, options)
+    : manager.resumeTask(options);
+}
+
+async function getTaskDetails(
+  manager: JobManager,
+  jobId: string,
+  options: TaskDetailsOptions,
+): Promise<Dict> {
+  const asyncDetails = (manager as unknown as AsyncTaskManager).getTaskDetailsAsync;
+  return typeof asyncDetails === "function"
+    ? await asyncDetails.call(manager, jobId, options)
+    : manager.getTaskDetails(jobId, options);
+}
+
+async function manageJob(
+  manager: JobManager,
+  action: string,
+  jobId: string,
+  limit?: number,
+  options?: { reason?: string | null },
+): Promise<Dict> {
+  const asyncManage = (manager as unknown as AsyncTaskManager).manageJobAsync;
+  return typeof asyncManage === "function"
+    ? await asyncManage.call(manager, action, jobId, limit, options)
+    : manager.manageJob(action, jobId, limit, options);
+}
 
 export async function handleTasks(ctx: RouteContext, task: { jobId: string; action: string | null }): Promise<void> {
   const { deps, req, res, url } = ctx;
@@ -44,11 +97,21 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
     return;
   }
   if (req.method === "GET" && task.action === "details") {
-    const details = taskDetails(manager, task.jobId, {
-      include_diff: url.searchParams.get("include_diff") === "true",
-      include_logs: url.searchParams.get("include_logs") === "true",
-      diff_max_lines: url.searchParams.get("diff_max_lines") ?? undefined,
-      log_tail_lines: url.searchParams.get("log_tail_lines") ?? undefined,
+    const details = await getTaskDetails(manager, task.jobId, {
+      includeDiff: url.searchParams.get("include_diff") === "true",
+      includeLogs: url.searchParams.get("include_logs") === "true",
+      diffMaxLines: clampInt(
+        url.searchParams.get("diff_max_lines"),
+        1,
+        2000,
+        250,
+      ),
+      logTailLines: clampInt(
+        url.searchParams.get("log_tail_lines"),
+        0,
+        500,
+        80,
+      ),
     });
     sendJson(res, 200, { ok: true, details });
     return;
@@ -65,7 +128,7 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
     const parentConversation = asString(meta.origin_conversation_id) || null;
     let result: Dict;
     try {
-      result = manager.resumeTask({
+      result = await resumeTask(manager, {
         jobId: task.jobId,
         prompt,
         timeoutSec: numberFrom(body.timeout_sec ?? body.timeoutSec, 14400),
@@ -127,7 +190,7 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
     assertMutationScope(meta, body);
     const reason = boundedReason(body.reason);
     const wasActive = ACTIVE_STATUSES.has(asString(meta.status).toLowerCase());
-    const result = manager.manageJob("cancel", task.jobId, 20, { reason });
+    const result = await manageJob(manager, "cancel", task.jobId, 20, { reason });
     let cleanup: Dict | null = null;
     let cleanupError: string | null = null;
     if (body.cleanup_worktree === true || body.cleanup === true) {
@@ -135,7 +198,7 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
       // process-group termination a brief head start instead of racing it.
       if (wasActive) await delay(120);
       try {
-        cleanup = manager.manageJob("cleanup_worktree", task.jobId);
+        cleanup = await manageJob(manager, "cleanup_worktree", task.jobId);
       } catch (error) {
         cleanupError =
           error instanceof Error ? error.message : String(error);
@@ -163,8 +226,8 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
     const reason = boundedReason(body.reason);
     const result =
       body.dismiss === true && isTerminalFailureStatus(meta.status)
-        ? manager.manageJob("cancel", task.jobId, 20, { reason })
-        : manager.manageJob("resolve", task.jobId, 20, { reason });
+        ? await manageJob(manager, "cancel", task.jobId, 20, { reason })
+        : await manageJob(manager, "resolve", task.jobId, 20, { reason });
     const updated = findTask(manager, task.jobId);
     publishTask(deps, updated ?? result);
     const resolvedConversation =
@@ -184,7 +247,7 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
   }
 
   if (task.action === "cleanup") {
-    const result = manager.manageJob("cleanup_worktree", task.jobId);
+    const result = await manageJob(manager, "cleanup_worktree", task.jobId);
     publishTask(deps, result);
     sendJson(res, 200, { ok: true, ...result });
     return;

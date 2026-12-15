@@ -79,7 +79,7 @@ export function getHostCapabilities(
 
 /** Host boundary consumed by the Daemon core. */
 export interface HostAdapter {
-  readonly name: "agy" | "generic";
+  readonly name: string;
   readonly capabilities?: HostCapabilities;
 
   isAvailable(): boolean;

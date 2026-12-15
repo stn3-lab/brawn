@@ -10,8 +10,8 @@ import {
   ACTIVE_TASK_STATUSES,
   TERMINAL_FAILURE_STATUSES,
 } from "../jobs/status";
-import type { OriginLs } from "./ls_hub";
-import type { WakeAnchor } from "./wake_anchor";
+import type { OriginLs } from "../adapters/agy/ls_hub";
+import type { WakeAnchor } from "../adapters/agy/wake_anchor";
 import type { WakeDeliveryAudit } from "./delivery_state";
 
 type Dict = Record<string, any>;

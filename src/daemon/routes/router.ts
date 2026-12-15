@@ -32,9 +32,7 @@ import {
   HttpError,
   daemonOrigin,
   requireAuthorized,
-  requireMethod,
   sendJson,
-  taskRoute,
   type DaemonServerDeps,
   type RouteContext,
 } from "./shared";
@@ -49,7 +47,7 @@ interface DaemonHonoEnv {
 }
 
 function createDaemonApp(): Hono<DaemonHonoEnv> {
-  const app = new Hono<DaemonHonoEnv>();
+  const app = new Hono<DaemonHonoEnv>({ strict: false });
   const ok = () => new Response(null, { status: 204 });
 
   app.all("/preload.js", (c) => {
@@ -69,18 +67,19 @@ function createDaemonApp(): Hono<DaemonHonoEnv> {
   });
 
   app.use("/api/*", async (c, next) => {
-    if (c.env.ctx.url.pathname !== "/api/health") {
+    const pathname = c.env.ctx.url.pathname.replace(/\/+$/, "") || "/";
+    if (pathname !== "/api/health") {
       requireAuthorized(c.env.ctx);
     }
     await next();
   });
 
-  app.all("/api/health", (c) => {
+  app.get("/api/health", (c) => {
     sendJson(c.env.ctx.res, 200, healthPayload(c.env.ctx.deps));
     return ok();
   });
 
-  app.all("/_sidecar/*", async (c) => {
+  app.post("/_sidecar/*", async (c) => {
     const ctx = c.env.ctx;
     const handled = await handleSidecarRoute(ctx, ctx.url.pathname);
     if (!handled) {
@@ -89,9 +88,8 @@ function createDaemonApp(): Hono<DaemonHonoEnv> {
     return ok();
   });
 
-  app.all("/api/auth/session", (c) => {
+  app.post("/api/auth/session", (c) => {
     const ctx = c.env.ctx;
-    requireMethod(ctx, "POST");
     const presented =
       presentedDaemonToken(ctx.req, ctx.url) ||
       presentedSidecarToken(ctx.req, ctx.url);
@@ -112,9 +110,8 @@ function createDaemonApp(): Hono<DaemonHonoEnv> {
     return ok();
   });
 
-  app.all("/api/events", (c) => {
+  app.get("/api/events", (c) => {
     const ctx = c.env.ctx;
-    requireMethod(ctx, "GET");
     ctx.res.setHeader("Connection", "Upgrade");
     ctx.res.setHeader("Upgrade", "websocket");
     sendJson(ctx.res, 426, {
@@ -124,72 +121,113 @@ function createDaemonApp(): Hono<DaemonHonoEnv> {
     return ok();
   });
 
-  app.all("/api/daemon/shutdown", async (c) => {
+  app.post("/api/daemon/shutdown", async (c) => {
     await handleShutdown(c.env.ctx);
     return ok();
   });
 
-  app.all("/api/state/cockpit", async (c) => {
+  app.get("/api/state/cockpit", async (c) => {
     await handleCockpitState(c.env.ctx);
     return ok();
   });
 
-  app.all("/api/tasks", async (c) => {
+  app.get("/api/tasks", async (c) => {
     await handleTasksCollection(c.env.ctx);
     return ok();
   });
 
-  app.all("/api/tasks/*", async (c) => {
-    const ctx = c.env.ctx;
-    const task = taskRoute(ctx.url.pathname);
-    if (task === null) {
-      sendJson(ctx.res, 404, { ok: false, error: "not found" });
-      return ok();
-    }
-    await handleTasks(ctx, task);
+  app.post("/api/tasks", async (c) => {
+    await handleTasksCollection(c.env.ctx);
     return ok();
   });
 
-  app.all("/api/trajectory", (c) => {
+  app.get("/api/tasks/:id", async (c) => {
+    await handleTasks(c.env.ctx, { jobId: c.req.param("id"), action: null });
+    return ok();
+  });
+
+  app.get("/api/tasks/:id/details", async (c) => {
+    await handleTasks(c.env.ctx, { jobId: c.req.param("id"), action: "details" });
+    return ok();
+  });
+
+  app.post("/api/tasks/:id/:action", async (c) => {
+    await handleTasks(c.env.ctx, {
+      jobId: c.req.param("id"),
+      action: c.req.param("action"),
+    });
+    return ok();
+  });
+
+  app.get("/api/trajectory", (c) => {
     handleTrajectory(c.env.ctx);
     return ok();
   });
 
-  app.all("/api/trajectory/step", (c) => {
+  app.get("/api/trajectory/step", (c) => {
     handleTrajectoryStep(c.env.ctx);
     return ok();
   });
 
-  app.all("/api/trajectory/executor", (c) => {
+  app.get("/api/trajectory/executor", (c) => {
     handleTrajectoryExecutor(c.env.ctx);
     return ok();
   });
 
-  app.all("/api/stats", (c) => {
+  app.get("/api/stats", (c) => {
     handleStats(c.env.ctx);
     return ok();
   });
 
-  app.all("/api/benchmark", (c) => {
+  app.get("/api/benchmark", (c) => {
     handleBenchmark(c.env.ctx);
     return ok();
   });
 
-  app.all("/api/settings", async (c) => {
+  app.get("/api/settings", async (c) => {
     await handleSettings(c.env.ctx);
     return ok();
   });
 
-  app.all("/api/actions/*", async (c) => {
-    const ctx = c.env.ctx;
-    await handleActions(ctx, ctx.url.pathname);
+  app.on(["POST", "PATCH"], "/api/settings", async (c) => {
+    await handleSettings(c.env.ctx);
     return ok();
   });
 
-  app.all("/api/host/hook-event", async (c) => {
+  app.post("/api/actions/:action", async (c) => {
+    await handleActions(c.env.ctx, c.req.param("action"));
+    return ok();
+  });
+
+  app.post("/api/host/hook-event", async (c) => {
     await handleHookEvent(c.env.ctx);
     return ok();
   });
+
+  // Existing paths answer unsupported methods with 405 instead of 404.
+  for (const path of [
+    "/_sidecar/*",
+    "/api/health",
+    "/api/auth/session",
+    "/api/events",
+    "/api/daemon/shutdown",
+    "/api/state/cockpit",
+    "/api/tasks",
+    "/api/tasks/:id",
+    "/api/tasks/:id/:action",
+    "/api/trajectory",
+    "/api/trajectory/step",
+    "/api/trajectory/executor",
+    "/api/stats",
+    "/api/benchmark",
+    "/api/settings",
+    "/api/actions/:action",
+    "/api/host/hook-event",
+  ]) {
+    app.all(path, () => {
+      throw new HttpError(405, "method not allowed");
+    });
+  }
 
   app.notFound((c) => {
     sendJson(c.env.ctx.res, 404, { ok: false, error: "not found" });

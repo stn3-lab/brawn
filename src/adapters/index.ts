@@ -15,6 +15,7 @@ import {
   type HostAdapter,
   type HostCapabilities,
 } from "./types";
+import { HostAdapterRegistry } from "./registry";
 
 export interface CreateHostAdapterOptions extends AgyAdapterOptions {
   /** Force one adapter; omitted means "detect from the environment". */
@@ -53,5 +54,6 @@ export {
   DEFAULT_HOST_CAPABILITIES,
   GENERIC_HOST_CAPABILITIES,
   GenericHostAdapter,
+  HostAdapterRegistry,
   getHostCapabilities,
 };

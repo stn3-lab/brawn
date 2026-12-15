@@ -3,8 +3,8 @@
 // Thin re-export barrel preserving every public notifier symbol while
 // delegating implementation to cohesive submodules under `src/wake/`.
 
-export { readHub } from "./ls_hub";
-export { conversationTranscriptPath } from "./conversation_store";
+export { readHub } from "../adapters/agy/ls_hub";
+export { conversationTranscriptPath } from "../adapters/agy/conversation_store";
 export {
   TERMINAL_STATUSES,
   RUNNING_STATUSES,

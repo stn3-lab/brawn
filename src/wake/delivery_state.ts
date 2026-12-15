@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 
-import type { WakeAnchor } from "./wake_anchor";
+import type { WakeAnchor } from "../adapters/agy/wake_anchor";
 
 type Dict = Record<string, any>;
 

@@ -15,7 +15,7 @@ import {
   defaultDaemonDir,
   resolveLsIdentity,
   type LsIdentity,
-} from "./ls_hub";
+} from "../adapters/agy/ls_hub";
 
 export interface ConversationBinding {
   conversation_id: string;

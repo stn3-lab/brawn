@@ -59,13 +59,13 @@ import {
   type RouteContext,
 } from "./shared";
 
-export async function handleActions(ctx: RouteContext, pathname: string): Promise<void> {
+export async function handleActions(ctx: RouteContext, action: string): Promise<void> {
   const { deps, req, res } = ctx;
   requireMethod(ctx, "POST");
   const body = await readJsonBody(req);
   const { manager } = deps;
 
-  if (pathname === "/api/actions/probe-executors") {
+  if (action === "probe-executors") {
     const capabilities = await probeEnvironmentCapabilitiesAsync({
       forceRefresh: body.force_refresh !== false,
       env: manager.environment(),
@@ -81,7 +81,7 @@ export async function handleActions(ctx: RouteContext, pathname: string): Promis
     return;
   }
 
-  if (pathname === "/api/actions/onboarding-dismiss") {
+  if (action === "onboarding-dismiss") {
     const rawKind = asString(body.kind) || "onboarding";
     if (rawKind !== "onboarding" && rawKind !== "legacy_geminiron") {
       throw new HttpError(400, 'kind must be "onboarding" or "legacy_geminiron"');
@@ -98,7 +98,7 @@ export async function handleActions(ctx: RouteContext, pathname: string): Promis
     return;
   }
 
-  if (pathname === "/api/actions/check-update") {
+  if (action === "check-update") {
     const env = manager.environment?.() ?? process.env;
     const hooks = deps.updater ?? {};
     const update = await checkForUpdate({
@@ -119,7 +119,7 @@ export async function handleActions(ctx: RouteContext, pathname: string): Promis
     return;
   }
 
-  if (pathname === "/api/actions/self-upgrade") {
+  if (action === "self-upgrade") {
     const env = manager.environment?.() ?? process.env;
     const hooks = deps.updater ?? {};
     const result = await performSelfUpgrade({
@@ -146,7 +146,7 @@ export async function handleActions(ctx: RouteContext, pathname: string): Promis
     return;
   }
 
-  if (pathname === "/api/actions/dismiss-update") {
+  if (action === "dismiss-update") {
     const env = manager.environment?.() ?? process.env;
     const hooks = deps.updater ?? {};
     const requestedVersion =
@@ -169,7 +169,7 @@ export async function handleActions(ctx: RouteContext, pathname: string): Promis
     return;
   }
 
-  if (pathname === "/api/actions/prepare-marketplace-migration") {
+  if (action === "prepare-marketplace-migration") {
     const env = manager.environment?.() ?? process.env;
     const hooks = deps.updater ?? {};
     const cache = readUpdateCache(manager.stateDir);
@@ -190,7 +190,7 @@ export async function handleActions(ctx: RouteContext, pathname: string): Promis
     return;
   }
 
-  if (pathname === "/api/actions/cleanup-storage") {
+  if (action === "cleanup-storage") {
     if (body.confirm_cleanup !== true && body.confirm !== true) {
       throw new HttpError(400, "cleanup-storage requires confirm_cleanup: true");
     }
@@ -204,7 +204,7 @@ export async function handleActions(ctx: RouteContext, pathname: string): Promis
     return;
   }
 
-  if (pathname === "/api/actions/session-mode") {
+  if (action === "session-mode") {
     const conversationId = conversationIdFrom(
       body.conversation_id ?? body.conversationId,
     );
@@ -336,7 +336,7 @@ export async function handleActions(ctx: RouteContext, pathname: string): Promis
     return;
   }
 
-  if (pathname === "/api/actions/dismiss-attention") {
+  if (action === "dismiss-attention") {
     const jobId = asString(body.job_id ?? body.jobId);
     if (!jobId) throw new HttpError(400, "job_id is required");
     const conversationId = conversationIdFrom(
@@ -389,7 +389,7 @@ export async function handleActions(ctx: RouteContext, pathname: string): Promis
       : [];
   const pendingIds = rawPendingIds.map(String).filter(Boolean);
 
-  if (pathname === "/api/actions/report-pending") {
+  if (action === "report-pending") {
     const result = await reportPendingCompletions({
       stateDir: manager.stateDir,
       conversationId,
@@ -402,7 +402,7 @@ export async function handleActions(ctx: RouteContext, pathname: string): Promis
     return;
   }
 
-  if (pathname === "/api/actions/dismiss-pending") {
+  if (action === "dismiss-pending") {
     if (!conversationId && !pendingId && pendingIds.length === 0) {
       throw new HttpError(400, "conversation_id or pending_id is required");
     }
@@ -418,7 +418,7 @@ export async function handleActions(ctx: RouteContext, pathname: string): Promis
     return;
   }
 
-  if (pathname === "/api/actions/hold-pending") {
+  if (action === "hold-pending") {
     if (!conversationId && !pendingId && pendingIds.length === 0) {
       throw new HttpError(400, "conversation_id or pending_id is required");
     }

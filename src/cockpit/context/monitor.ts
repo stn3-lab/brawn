@@ -50,6 +50,7 @@ export class ContextMonitor {
   readonly antigravityDir: string;
   readonly pluginsDir: string;
   readonly stateDir: string;
+  readonly supportsContextTelemetry: boolean;
   readonly state: ContextMonitorState;
 
   private readonly _jobs: JobTelemetryMonitor;
@@ -70,6 +71,7 @@ export class ContextMonitor {
     this.antigravityDir = this.state.antigravityDir;
     this.pluginsDir = this.state.pluginsDir;
     this.stateDir = this.state.stateDir;
+    this.supportsContextTelemetry = this.state.supportsContextTelemetry;
 
     this._jobs = new JobTelemetryMonitor(this.state);
     this._transcript = new TranscriptMonitor(this.state, (target, signature) =>
@@ -122,6 +124,7 @@ export class ContextMonitor {
   // -- snapshots and projections ----------------------------------------
 
   protected _scanConversations(jobRoots: string[], jobs: Dict[] = []): Dict[] {
+    if (!this.supportsContextTelemetry) return [];
     return this._cache.scanConversations(jobRoots, jobs);
   }
 
@@ -278,6 +281,9 @@ export class ContextMonitor {
 
   /** Exact session-cumulative main-session usage for one conversation. */
   sessionUsage(conversationId?: string | null): SessionTokenUsage {
+    if (!this.supportsContextTelemetry) {
+      return sessionUsageFromSteps([]);
+    }
     const id = typeof conversationId === "string" ? conversationId.trim() : "";
     if (id) {
       const target = path.join(
@@ -346,10 +352,16 @@ export class ContextMonitor {
     conversationId: string | null | SnapshotOptions = null,
     window: string | null = null,
     projectRoot: string | null = null,
+    supportsContextTelemetry: boolean = this.supportsContextTelemetry,
   ): ContextMonitorPayload {
     const timing = beginTiming("snapshot");
     try {
-      return this._snapshot(conversationId, window, projectRoot);
+      return this._snapshot(
+        conversationId,
+        window,
+        projectRoot,
+        supportsContextTelemetry,
+      );
     } finally {
       finishTiming(timing);
     }
@@ -359,6 +371,7 @@ export class ContextMonitor {
     conversationId: string | null | SnapshotOptions = null,
     window: string | null = null,
     projectRoot: string | null = null,
+    supportsContextTelemetry: boolean = this.supportsContextTelemetry,
   ): ContextMonitorPayload {
     if (conversationId !== null && typeof conversationId === "object") {
       const options = conversationId;
@@ -381,9 +394,11 @@ export class ContextMonitor {
       }
     }
 
-    const conversations = measureTiming("scan_conversations", () =>
-      this._scanConversations(jobRoots, jobs),
-    );
+    const conversations = supportsContextTelemetry
+      ? measureTiming("scan_conversations", () =>
+          this._scanConversations(jobRoots, jobs),
+        )
+      : [];
     const active = measureTiming("select_active", () =>
       this._selectActive(conversations, conversationId, projectRoot, now),
     );
@@ -429,6 +444,7 @@ export class ContextMonitor {
     conversationId: string | null | SnapshotOptions = null,
     window: string | null = null,
     projectRoot: string | null = null,
+    supportsContextTelemetry: boolean = this.supportsContextTelemetry,
   ): {
     primary: ContextMonitorPayload;
     windows: Record<
@@ -447,7 +463,12 @@ export class ContextMonitor {
   } {
     const timing = beginTiming("snapshot_with_windows");
     try {
-      return this._snapshotWithWindows(conversationId, window, projectRoot);
+      return this._snapshotWithWindows(
+        conversationId,
+        window,
+        projectRoot,
+        supportsContextTelemetry,
+      );
     } finally {
       finishTiming(timing);
     }
@@ -457,6 +478,7 @@ export class ContextMonitor {
     conversationId: string | null | SnapshotOptions = null,
     window: string | null = null,
     projectRoot: string | null = null,
+    supportsContextTelemetry: boolean = this.supportsContextTelemetry,
   ): {
     primary: ContextMonitorPayload;
     windows: Record<
@@ -494,9 +516,11 @@ export class ContextMonitor {
       }
     }
 
-    const conversations = measureTiming("scan_conversations", () =>
-      this._scanConversations(jobRoots, jobs),
-    );
+    const conversations = supportsContextTelemetry
+      ? measureTiming("scan_conversations", () =>
+          this._scanConversations(jobRoots, jobs),
+        )
+      : [];
     const active = measureTiming("select_active", () =>
       this._selectActive(conversations, conversationId, projectRoot, now),
     );

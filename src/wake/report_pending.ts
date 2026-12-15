@@ -12,18 +12,19 @@ import {
   type LsHubInfo,
   type LsHubInput,
   type OriginLs,
-} from "./ls_hub";
+} from "../adapters/agy/ls_hub";
 import {
   conversationHeadAdvanced,
   findWakeMarker,
   readConversationStepHead,
   type ConversationStepHead,
-} from "./conversation_store";
+} from "../adapters/agy/conversation_store";
 import {
   confirmPendingCompletions,
   listPendingCompletions,
   type PendingCompletion,
 } from "./pending_completions";
+import type { HostAdapter } from "../adapters/types";
 import {
   cancelWakeInflight,
   claimWakeInflight,
@@ -55,6 +56,8 @@ export interface NotifierOptions {
   appDataDir?: string;
   daemonDir?: string;
   presenceDir?: string;
+  /** Host adapter used for native wake delivery and capability gating. */
+  adapter?: HostAdapter;
   idleGraceSec?: number;
   /** Quiet-idle window after mid-flight user chat (default 5s). */
   idleDebounceSec?: number;

@@ -505,7 +505,7 @@ export function createAcpAdapter(options: AcpAdapterOptions): ExecutorAdapter {
     missingMessage(): string {
       return (
         `Cannot start ${label} jobs because the \`${cli}\` CLI was not found on PATH. ` +
-        `Install it (${installHint}), then restart Antigravity.`
+        `Install it (${installHint}), then restart the host application.`
       );
     },
   };

@@ -32,6 +32,7 @@ export class ContextMonitorCache {
   ) {}
 
   scanConversations(jobRoots: string[], jobs: Dict[] = []): Dict[] {
+    if (!this.state.supportsContextTelemetry) return [];
     const conversations: Dict[] = [];
     const seenConversationIds = new Set<string>();
     const livePaths = new Set<string>();

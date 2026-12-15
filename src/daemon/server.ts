@@ -7,6 +7,7 @@ import type { Duplex } from "node:stream";
 import type { ContextMonitor } from "../cockpit/context_monitor";
 import type { JobManager } from "../jobs/jobs";
 import type { HostAdapter } from "../adapters/types";
+import { HostAdapterRegistry } from "../adapters/registry";
 import { SERVER_VERSION } from "../shared/constants";
 import type { DaemonMetadata, DaemonMode } from "./types";
 import { createDaemonToken } from "./lifecycle";
@@ -45,6 +46,7 @@ export interface CreateDaemonServerDeps {
   manager: JobManager;
   monitor: ContextMonitor;
   adapter: HostAdapter;
+  registry?: HostAdapterRegistry;
   mode: DaemonMode;
   port?: number;
   token?: string;
@@ -401,6 +403,7 @@ export function createDaemonServer(
     manager: deps.manager,
     monitor: deps.monitor,
     adapter: deps.adapter,
+    registry: deps.registry ?? new HostAdapterRegistry(deps.adapter),
     mode: deps.mode,
     token,
     sidecarToken,
