@@ -1,16 +1,22 @@
 // Host-agnostic adapter used outside the Antigravity Sidecar environment.
 
-import type {
-  BrainStateSnapshot,
-  HostAdapter,
-  HostHookEvent,
-  SendWakeMessageOptions,
-  SidebarTitleState,
-  WakeDeliveryResult,
+import {
+  DEFAULT_HOST_CAPABILITIES,
+  type BrainStateSnapshot,
+  type HostAdapter,
+  type HostCapabilities,
+  type HostHookEvent,
+  type SendWakeMessageOptions,
+  type SidebarTitleState,
+  type WakeDeliveryResult,
 } from "./types";
+
+export const GENERIC_HOST_CAPABILITIES: Readonly<HostCapabilities> =
+  DEFAULT_HOST_CAPABILITIES;
 
 export class GenericHostAdapter implements HostAdapter {
   readonly name = "generic" as const;
+  readonly capabilities: HostCapabilities = GENERIC_HOST_CAPABILITIES;
 
   isAvailable(): boolean {
     return true;

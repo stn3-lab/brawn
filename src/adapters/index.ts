@@ -1,8 +1,20 @@
 // Host adapter selection for the Daemon.
 
-import { AgyHostAdapter, type AgyAdapterOptions } from "./agy_adapter";
-import { GenericHostAdapter } from "./generic_adapter";
-import type { HostAdapter } from "./types";
+import {
+  AGY_HOST_CAPABILITIES,
+  AgyHostAdapter,
+  type AgyAdapterOptions,
+} from "./agy_adapter";
+import {
+  GENERIC_HOST_CAPABILITIES,
+  GenericHostAdapter,
+} from "./generic_adapter";
+import {
+  DEFAULT_HOST_CAPABILITIES,
+  getHostCapabilities,
+  type HostAdapter,
+  type HostCapabilities,
+} from "./types";
 
 export interface CreateHostAdapterOptions extends AgyAdapterOptions {
   /** Force one adapter; omitted means "detect from the environment". */
@@ -34,5 +46,12 @@ export function createHostAdapter(
   return detected ? new AgyHostAdapter(agyOptions) : new GenericHostAdapter();
 }
 
-export type { HostAdapter, AgyAdapterOptions };
-export { AgyHostAdapter, GenericHostAdapter };
+export type { HostAdapter, HostCapabilities, AgyAdapterOptions };
+export {
+  AGY_HOST_CAPABILITIES,
+  AgyHostAdapter,
+  DEFAULT_HOST_CAPABILITIES,
+  GENERIC_HOST_CAPABILITIES,
+  GenericHostAdapter,
+  getHostCapabilities,
+};

@@ -17,12 +17,21 @@ import { resolveLsConnection, type LsConnection } from "../wake/ls_hub";
 import type {
   BrainStateSnapshot,
   HostAdapter,
+  HostCapabilities,
   HostHookEvent,
   SendWakeMessageOptions,
   SidebarTitleState,
   StartConversationOptions,
   WakeDeliveryResult,
 } from "./types";
+
+export const AGY_HOST_CAPABILITIES: Readonly<HostCapabilities> = Object.freeze({
+  supportsSidecar: true,
+  supportsNativeWake: true,
+  supportsContextTelemetry: true,
+  supportsSidebarTitle: true,
+  supportsHookInjection: true,
+});
 
 export const AGENTAPI_DEFAULT_TIMEOUT_MS = 15_000;
 export const SIDEBAR_TITLE_DEFAULT_DEBOUNCE_MS = 400;
@@ -252,6 +261,7 @@ function createDefaultExecutor(
 /** Process-wide Antigravity host adapter. */
 export class AgyHostAdapter implements HostAdapter {
   readonly name = "agy" as const;
+  readonly capabilities: HostCapabilities = AGY_HOST_CAPABILITIES;
 
   private readonly env: EnvRecord;
   private readonly homeDir: string;

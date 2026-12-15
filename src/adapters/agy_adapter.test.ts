@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
+  AGY_HOST_CAPABILITIES,
   AgyHostAdapter,
   BRAIN_STATE_DEFAULT_TTL_MS,
   resolveAgentApiCommand,
@@ -13,8 +14,16 @@ import {
   type ExecFileImpl,
   type FetchLike,
 } from "./agy_adapter";
-import { GenericHostAdapter } from "./generic_adapter";
-import { createHostAdapter } from "./index";
+import {
+  GENERIC_HOST_CAPABILITIES,
+  GenericHostAdapter,
+} from "./generic_adapter";
+import {
+  createHostAdapter,
+  DEFAULT_HOST_CAPABILITIES,
+  getHostCapabilities,
+} from "./index";
+import type { HostAdapter } from "./types";
 
 interface RecordedExec {
   file: string;
@@ -788,4 +797,55 @@ test("in-memory hook idle expires after 2s and falls back to LS RPC without spoo
   } finally {
     await adapter.dispose();
   }
+});
+
+test("declarative HostCapabilities reflect agy, generic, and fallback adapters", () => {
+  const agy = new AgyHostAdapter({ env: {} });
+  const generic = new GenericHostAdapter();
+
+  assert.deepEqual(agy.capabilities, {
+    supportsSidecar: true,
+    supportsNativeWake: true,
+    supportsContextTelemetry: true,
+    supportsSidebarTitle: true,
+    supportsHookInjection: true,
+  });
+  assert.equal(agy.capabilities, AGY_HOST_CAPABILITIES);
+  assert.deepEqual(getHostCapabilities(agy), AGY_HOST_CAPABILITIES);
+
+  assert.deepEqual(generic.capabilities, {
+    supportsSidecar: false,
+    supportsNativeWake: false,
+    supportsContextTelemetry: false,
+    supportsSidebarTitle: false,
+    supportsHookInjection: false,
+  });
+  assert.equal(generic.capabilities, GENERIC_HOST_CAPABILITIES);
+  assert.deepEqual(getHostCapabilities(generic), DEFAULT_HOST_CAPABILITIES);
+
+  // Minimal mock adapter omitting `capabilities` remains valid and defaults to false.
+  const minimalMock: HostAdapter = {
+    name: "generic",
+    isAvailable: () => true,
+    sendWakeMessage: async () => ({ ok: false, via: "noop" }),
+    updateSidebarTitle: async () => {},
+    getBrainState: async () => null,
+    handleHookEvent: async () => {},
+    dispose: () => {},
+  };
+  assert.deepEqual(getHostCapabilities(minimalMock), DEFAULT_HOST_CAPABILITIES);
+  assert.deepEqual(getHostCapabilities(null), DEFAULT_HOST_CAPABILITIES);
+  assert.deepEqual(getHostCapabilities(undefined), DEFAULT_HOST_CAPABILITIES);
+
+  assert.deepEqual(
+    createHostAdapter({ env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:1" } }).capabilities,
+    AGY_HOST_CAPABILITIES,
+  );
+  assert.deepEqual(
+    createHostAdapter({ env: {} }).capabilities,
+    GENERIC_HOST_CAPABILITIES,
+  );
+
+  agy.dispose();
+  generic.dispose();
 });

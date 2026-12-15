@@ -53,9 +53,34 @@ export interface StartConversationOptions {
   projectId?: string;
 }
 
+/** Declarative feature capabilities exposed by a host adapter. */
+export interface HostCapabilities {
+  readonly supportsSidecar: boolean;
+  readonly supportsNativeWake: boolean;
+  readonly supportsContextTelemetry: boolean;
+  readonly supportsSidebarTitle: boolean;
+  readonly supportsHookInjection: boolean;
+}
+
+export const DEFAULT_HOST_CAPABILITIES: Readonly<HostCapabilities> = Object.freeze({
+  supportsSidecar: false,
+  supportsNativeWake: false,
+  supportsContextTelemetry: false,
+  supportsSidebarTitle: false,
+  supportsHookInjection: false,
+});
+
+/** Return an adapter's declared capabilities, defaulting omitted fields to false. */
+export function getHostCapabilities(
+  adapter?: Pick<HostAdapter, "capabilities"> | null,
+): HostCapabilities {
+  return adapter?.capabilities ?? DEFAULT_HOST_CAPABILITIES;
+}
+
 /** Host boundary consumed by the Daemon core. */
 export interface HostAdapter {
   readonly name: "agy" | "generic";
+  readonly capabilities?: HostCapabilities;
 
   isAvailable(): boolean;
 

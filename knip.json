@@ -21,8 +21,10 @@
         "tests/**/*.test.ts"
       ],
       "project": [
-        "src/**/*.ts",
-        "shared/**/*.ts",
+        "src/**/*.ts!",
+        "!src/**/*.test.ts!",
+        "shared/**/*.ts!",
+        "!shared/**/*.test.ts!",
         "scripts/**/*.mjs",
         "tests/**/*.ts"
       ]
@@ -35,7 +37,8 @@
       ],
       "project": [
         "dev/**/*.mjs",
-        "src/**/*.ts"
+        "src/**/*.ts!",
+        "!src/**/*.test.ts!"
       ]
     }
   },
