@@ -1,5 +1,6 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -935,6 +936,155 @@ test("hook_guard injects a 1-time critical update reminder and stamps announced_
       .join("\n");
     assert.doesNotMatch(secondText, /Brawn Critical Update/);
   } finally {
+    cleanup(base);
+  }
+});
+
+test("performSelfUpgrade succeeds while a live child process holds sidecars/cockpit as cwd", async () => {
+  const base = tmp();
+  let child: ChildProcess | null = null;
+  try {
+    const stateDir = path.join(base, "plugin_data", "brawn");
+    const pluginsDir = path.join(base, "plugins");
+    const pluginRoot = path.join(pluginsDir, "brawn");
+    const sidecarDir = path.join(pluginRoot, "sidecars", "cockpit");
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(path.join(pluginRoot, "dist"), { recursive: true });
+    fs.mkdirSync(sidecarDir, { recursive: true });
+
+    const originalConfig = JSON.stringify({ language: "en", default_executor: "dsh" });
+    fs.writeFileSync(path.join(stateDir, "config.json"), originalConfig, "utf8");
+    fs.writeFileSync(
+      path.join(pluginRoot, "plugin.json"),
+      JSON.stringify({ name: "brawn", version: "0.2.0-beta" }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(pluginRoot, "dist", "daemon.mjs"), "// daemon 0.2.0-beta\n", "utf8");
+    fs.writeFileSync(
+      path.join(sidecarDir, "sidecar.json"),
+      JSON.stringify({ command: "node", args: ["../../dist/daemon.mjs"] }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(pluginRoot, "obsolete.txt"), "remove-on-upgrade", "utf8");
+
+    // Spawn a real live child process with cwd pinned to sidecars/cockpit
+    // (on Windows this holds a real NTFS directory handle that blocks dir rename).
+    child = spawn(
+      process.execPath,
+      ["-e", "process.stdout.write('ready\\n'); setInterval(() => {}, 1000);"],
+      {
+        cwd: sidecarDir,
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
+        shell: false,
+      },
+    );
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("timed out waiting for child process")), 5_000);
+      timer.unref?.();
+      child?.once("error", (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+      child?.once("exit", (code, signal) => {
+        clearTimeout(timer);
+        reject(new Error(`child exited before ready (code=${code}, signal=${signal})`));
+      });
+      child?.stdout?.on("data", (chunk: Buffer) => {
+        if (chunk.toString("utf8").includes("ready")) {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    });
+    assert.equal(child.exitCode, null);
+
+    const isWin = process.platform === "win32";
+    const archiveFilename = isWin ? "brawn-v0.2.1-beta.zip" : "brawn-v0.2.1-beta.tar.gz";
+    const payloadFiles = {
+      "plugin.json": JSON.stringify({ name: "brawn", version: "0.2.1-beta" }),
+      "dist/daemon.mjs": "// upgraded daemon 0.2.1-beta payload\n",
+      "sidecars/cockpit/sidecar.json": JSON.stringify({
+        command: "node",
+        args: ["../../dist/daemon.mjs"],
+      }),
+    };
+    const archiveBuf = isWin ? buildZip(payloadFiles) : buildTarGz(payloadFiles);
+    const archiveSha = createHash("sha256").update(archiveBuf).digest("hex");
+    const archiveUrl = `https://github.com/stn3-lab/brawn/releases/download/v0.2.1-beta/${archiveFilename}`;
+    const sumsUrl = "https://github.com/stn3-lab/brawn/releases/download/v0.2.1-beta/SHA256SUMS.txt";
+
+    writeUpdateCache(stateDir, {
+      checked_at: 1_700_000_000,
+      latest_version: "0.2.1-beta",
+      release_url: "https://github.com/stn3-lab/brawn/releases/tag/v0.2.1-beta",
+      summary: "Live child cwd upgrade test",
+      urgency: "normal",
+      min_version: null,
+      published_at: null,
+      marketplace_id: null,
+      marketplace_url: null,
+      assets: {
+        tar_gz_url: isWin ? null : archiveUrl,
+        zip_url: isWin ? archiveUrl : null,
+        sha256sums_url: sumsUrl,
+        manifest_url: null,
+      },
+      dismissed_version: null,
+      announced_critical_version: null,
+    });
+
+    const result = await performSelfUpgrade({
+      stateDir,
+      pluginRoot,
+      currentVersion: "0.2.0-beta",
+      platform: process.platform,
+      homeDir: base,
+      env: {},
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url === sumsUrl) return new Response(`${archiveSha}  ${archiveFilename}\n`, { status: 200 });
+        if (url === archiveUrl) return new Response(new Uint8Array(archiveBuf), { status: 200 });
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    assert.deepEqual(result, { ok: true, version: "0.2.1-beta", requires_reload: true });
+    assert.equal(child.exitCode, null);
+    assert.deepEqual(fs.readdirSync(pluginsDir), ["brawn"]);
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(pluginRoot, "plugin.json"), "utf8")).version,
+      "0.2.1-beta",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(pluginRoot, "dist", "daemon.mjs"), "utf8"),
+      "// upgraded daemon 0.2.1-beta payload\n",
+    );
+    assert.equal(fs.readFileSync(path.join(stateDir, "config.json"), "utf8"), originalConfig);
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          try {
+            child?.kill("SIGKILL");
+          } catch {
+            // ignore
+          }
+          resolve();
+        }, 3_000);
+        timer.unref?.();
+        child?.once("exit", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+        try {
+          child?.kill();
+        } catch {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    }
     cleanup(base);
   }
 });
