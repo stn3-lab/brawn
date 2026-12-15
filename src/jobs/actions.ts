@@ -5,6 +5,7 @@
 import * as fs from "node:fs";
 
 import * as git_ops from "./git_ops";
+import { applyWorktreeToRepoAsync, removeWorktreeAsync } from "./git_ops_async";
 import * as stream_parser from "../telemetry/stream_parser";
 import * as telemetry from "../telemetry/telemetry";
 import { dismissAttention } from "../wake/attention";
@@ -558,6 +559,35 @@ export function mergeWorktree(host: JobManagerHost, jobId: string, cleanup = fal
   const result = git_ops.applyWorktreeToRepo(wtRoot, repoRoot) as Dict;
   if (result.applied && cleanup) {
     result.cleanup = git_ops.removeWorktree(repoRoot, wtRoot, wt.branch ?? null) as Dict;
+  }
+  if (result.applied) {
+    const latest = host.loadMeta(jobId);
+    latest.worktree_status =
+      cleanup && result.cleanup && result.cleanup.cleaned ? "cleaned" : "merged";
+    host._save_meta(latest);
+  }
+  return result;
+}
+
+export async function mergeWorktreeAsync(
+  host: JobManagerHost,
+  jobId: string,
+  cleanup = false,
+): Promise<Dict> {
+  const meta = host.loadMeta(jobId);
+  if (meta.status === "running") {
+    throw new Error(`Job ${jobId} is still running.`);
+  }
+  const wt = meta.worktree;
+  if (!isDict(wt) || Object.keys(wt).length === 0) {
+    throw new Error(`Job ${jobId} did not use an isolated worktree; edits are already in ${meta.effective_cwd}.`);
+  }
+
+  const wtRoot = String(wt.worktree_root);
+  const repoRoot = String(wt.repo_root);
+  const result = (await applyWorktreeToRepoAsync(wtRoot, repoRoot)) as Dict;
+  if (result.applied && cleanup) {
+    result.cleanup = (await removeWorktreeAsync(repoRoot, wtRoot, wt.branch ?? null)) as Dict;
   }
   if (result.applied) {
     const latest = host.loadMeta(jobId);

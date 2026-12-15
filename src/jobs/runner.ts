@@ -8,6 +8,7 @@ import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
 
 import * as git_ops from "./git_ops";
+import { getIncrementalDiffSummaryAsync } from "./git_ops_async";
 import { inferOutcomeFromLog, logQuietSec } from "../telemetry/outcome";
 import * as stream_parser from "../telemetry/stream_parser";
 import * as telemetry from "../telemetry/telemetry";
@@ -532,7 +533,7 @@ export async function spawnWorker(
       const effectiveCwdValue =
         typeof meta.effective_cwd === "string" ? meta.effective_cwd : "";
       const finalDiff = effectiveCwdValue
-        ? git_ops.getIncrementalDiffSummary(effectiveCwdValue, baselineTree)
+        ? await getIncrementalDiffSummaryAsync(effectiveCwdValue, baselineTree)
         : null;
       if (finalDiff !== null) {
         meta.final_diff_summary = {

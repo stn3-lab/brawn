@@ -736,10 +736,11 @@ async function handleTasks(ctx: RouteContext, task: { jobId: string; action: str
   }
 
   if (task.action === "merge") {
-    const result = manager.mergeWorktree(
-      task.jobId,
-      body.cleanup === true || body.cleanup_worktree === true,
-    );
+    const cleanup = body.cleanup === true || body.cleanup_worktree === true;
+    const result =
+      typeof manager.mergeWorktreeAsync === "function"
+        ? await manager.mergeWorktreeAsync(task.jobId, cleanup)
+        : manager.mergeWorktree(task.jobId, cleanup);
     publishTask(deps, result);
     sendJson(res, 200, { ok: true, ...result });
     return;

@@ -104,6 +104,7 @@ import {
   getTaskDetails as readTaskDetails,
   manageJob as runManageJob,
   mergeWorktree as applyWorktreeMerge,
+  mergeWorktreeAsync as applyWorktreeMergeAsync,
   waitOrPoll,
 } from "./actions";
 
@@ -946,6 +947,10 @@ export class JobManager implements JobManagerHost {
 
   mergeWorktree(jobId: string, cleanup = false): Dict {
     return applyWorktreeMerge(this, jobId, cleanup);
+  }
+
+  mergeWorktreeAsync(jobId: string, cleanup = false): Promise<Dict> {
+    return applyWorktreeMergeAsync(this, jobId, cleanup);
   }
 
   merge_worktree(jobId: string, cleanup = false): Dict {

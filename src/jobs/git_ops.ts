@@ -8,6 +8,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { PRIVATE_DIR_MODE, rmWithRetry, safeRealpath } from "../shared/utils";
+import { warmupWorktree, type WorktreeWarmupReport } from "./worktree_warmup";
 
 export interface GitResult {
   returncode: number;
@@ -87,6 +88,7 @@ export interface CreateWorktreeResult {
   effective_cwd: string;
   branch: string;
   source_had_uncommitted_changes: boolean;
+  warmup?: WorktreeWarmupReport;
 }
 
 /** Create an isolated Git worktree from HEAD, preserving any subdirectory offset. */
@@ -94,6 +96,7 @@ export function createWorktree(
   cwd: string,
   worktreeRoot: string,
   branchName: string,
+  env: Record<string, string | undefined> = process.env,
 ): CreateWorktreeResult {
   const repoRoot = getRepoRoot(cwd);
   if (repoRoot === null) {
@@ -131,12 +134,16 @@ export function createWorktree(
   const dirtyCheck = runGit(repoRoot, ["status", "--porcelain"]);
   const hasUncommittedInSource = dirtyCheck.stdout.trim().length > 0;
 
+  const resolvedWorktreeRoot = safeRealpath(worktreeRoot);
+  const warmup = warmupWorktree(repoRoot, resolvedWorktreeRoot, { env });
+
   return {
     repo_root: repoRoot,
-    worktree_root: safeRealpath(worktreeRoot),
+    worktree_root: resolvedWorktreeRoot,
     effective_cwd: effectiveCwd,
     branch: branchName,
     source_had_uncommitted_changes: hasUncommittedInSource,
+    warmup,
   };
 }
 
