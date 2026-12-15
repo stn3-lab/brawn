@@ -30,6 +30,7 @@ import {
 import { delayMs, fileSize, isDict, isoNow, toReturnCode } from "./helpers";
 import { workspaceBaselineTree } from "./store";
 import { getExecutorAdapter, missingExecutorMessage } from "./executors/registry";
+import type { ExecutorAdapter } from "./executors/types";
 
 export function createDoneEvent(host: JobManagerHost, jobId: string): DoneEvent {
   let resolveFn!: () => void;
@@ -164,8 +165,9 @@ export async function spawnWorker(
   idleTimeoutSec: number | null,
   maxConsecutiveErrors: number,
   maxTurns: number,
+  adapterOverride: ExecutorAdapter | null = null,
 ): Promise<void> {
-  const adapter = getExecutorAdapter(executor);
+  const adapter = adapterOverride ?? getExecutorAdapter(executor);
   let outFd: number;
   let errFd: number;
   try {
@@ -241,7 +243,7 @@ export async function spawnWorker(
 
     if (!spawnResult.ok) {
       const message = spawnResult.error.code === "ENOENT"
-        ? missingExecutorMessage(executor)
+        ? (adapter ? adapter.missingMessage() : missingExecutorMessage(executor))
         : `Runner error: ${spawnResult.error.message}`;
       try {
         fs.writeSync(errFd, Buffer.from(`${message}\n`, "utf8"));

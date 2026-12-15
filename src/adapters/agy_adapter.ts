@@ -13,7 +13,7 @@ import {
   sidebarPrefixes,
   stripManagedPrefix,
 } from "./sidebar_prefix";
-import { resolveLsConnection, type LsConnection } from "../wake/ls_hub";
+import { resolveLsConnection, type LsConnection } from "./agy";
 import type {
   BrainStateSnapshot,
   HostAdapter,

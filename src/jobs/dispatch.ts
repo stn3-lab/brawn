@@ -67,7 +67,10 @@ import {
   missingAnyExecutorsMessage,
   missingExecutorMessage,
 } from "./executors/registry";
+import { createAcpAdapter } from "./executors/acp";
+import type { ExecutorAdapter } from "./executors/types";
 import { resolveCodexConfigModel } from "./executors/codex_config";
+import { formatProfilePrompt, resolveAgentProfile } from "./profiles";
 
 /** Executors whose adapter reports them as installed in this environment. */
 function availableExecutors(host: JobManagerHost): Set<string> {
@@ -183,15 +186,44 @@ export function dispatchTaskWithArgs(
 }
 
 export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): Dict {
-  const requestedExecutor =
+  const requestedProfileId =
+    typeof opts.profile === "string" && opts.profile.trim()
+      ? opts.profile.trim()
+      : null;
+  const resolvedProfile = requestedProfileId
+    ? resolveAgentProfile(requestedProfileId, host.stateDir)
+    : null;
+  if (requestedProfileId !== null && resolvedProfile === null) {
+    throw new Error(
+      `Unknown agent profile '${requestedProfileId}'. Add a JSON profile under '${path.join(host.stateDir, "profiles")}' or use a built-in profile.`,
+    );
+  }
+
+  const callerExecutor =
     typeof opts.executor === "string" && opts.executor.trim()
       ? opts.executor.trim().toLowerCase()
       : undefined;
-  if (requestedExecutor !== undefined && !EXECUTOR_SET.has(requestedExecutor)) {
+  if (callerExecutor !== undefined && !EXECUTOR_SET.has(callerExecutor)) {
     throw new Error(
-      `Invalid executor '${requestedExecutor}'. Expected one of ${JSON.stringify(VALID_EXECUTORS)}.`,
+      `Invalid executor '${callerExecutor}'. Expected one of ${JSON.stringify(VALID_EXECUTORS)}.`,
     );
   }
+
+  let acpAdapter: ExecutorAdapter | null = null;
+  let requestedExecutor = callerExecutor;
+  if (requestedExecutor === undefined && resolvedProfile !== null) {
+    if (resolvedProfile.harness === "acp" && resolvedProfile.acp_command) {
+      acpAdapter = createAcpAdapter({
+        name: resolvedProfile.id,
+        label: resolvedProfile.label,
+        cli: resolvedProfile.acp_command,
+        args: resolvedProfile.acp_args,
+      });
+    } else {
+      requestedExecutor = resolvedProfile.harness;
+    }
+  }
+
   const currentSettings = host.getSettings();
   const disabledExecutors = new Set<string>(currentSettings.disabled_executors ?? []);
   if (requestedExecutor !== undefined && disabledExecutors.has(requestedExecutor)) {
@@ -200,12 +232,14 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     );
   }
   let executor =
-    requestedExecutor ?? resolveDefaultExecutor(host.pluginRoot, host.stateDir, host.env);
+    acpAdapter !== null
+      ? "acp"
+      : requestedExecutor ?? resolveDefaultExecutor(host.pluginRoot, host.stateDir, host.env);
   let executorFallback: { requested: string; selected: string } | null = null;
   const available = host.usesDefaultCliBuilder ? availableExecutors(host) : null;
   const isUsable = (name: string): boolean =>
     !disabledExecutors.has(name) && (available === null || available.has(name));
-  if (requestedExecutor === undefined && !isUsable(executor)) {
+  if (acpAdapter === null && requestedExecutor === undefined && !isUsable(executor)) {
     if (defaultExecutorPinnedByEnv(host.env)) {
       if (disabledExecutors.has(executor)) {
         throw new Error(
@@ -229,7 +263,7 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     executorFallback = { requested: executor, selected: fallback };
     executor = fallback;
   }
-  if (disabledExecutors.has(executor)) {
+  if (acpAdapter === null && disabledExecutors.has(executor)) {
     throw new Error(
       `Executor '${executor}' is disabled in Brawn Settings. Enable it in Settings or choose an enabled executor.`,
     );
@@ -251,13 +285,21 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     opts.maxConsecutiveErrors ?? opts.max_consecutive_errors,
   );
   const maxTurns = normalizeMaxTurns(opts.maxTurns ?? opts.max_turns);
-  const allowedPaths = normalizeAllowedPaths(opts.allowedPaths ?? opts.allowed_paths);
+  const callerAllowedPaths = opts.allowedPaths ?? opts.allowed_paths;
+  const allowedPaths = normalizeAllowedPaths(
+    callerAllowedPaths !== undefined && callerAllowedPaths !== null
+      ? callerAllowedPaths
+      : resolvedProfile?.allowed_paths ?? null,
+  );
   const originConversationId =
     opts.originConversationId ?? opts.origin_conversation_id ?? null;
   const normalizedDependsOn = (opts.dependsOn ?? opts.depends_on ?? []).map((item) => String(item));
   const resumeSessionId = opts.resumeSessionId ?? opts.resume_session_id ?? null;
   const useWorktree = Boolean(opts.useWorktree ?? opts.use_worktree);
-  const explicitModel = opts.model ?? null;
+  const explicitModel =
+    opts.model !== undefined && opts.model !== null && String(opts.model).trim() !== ""
+      ? String(opts.model)
+      : resolvedProfile?.model ?? null;
   // Codex resolves its own configured model from config.toml. Persist that
   // model for the sidebar, but never forward it as `-m` unless the caller
   // pinned it explicitly.
@@ -277,7 +319,11 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     : [];
 
   const baseCwd = validateCwd(opts.cwd);
-  if (available !== null && !available.has(executor)) {
+  if (acpAdapter !== null) {
+    if (host.usesDefaultCliBuilder && !acpAdapter.isAvailable(host.capabilities())) {
+      throw new Error(acpAdapter.missingMessage());
+    }
+  } else if (available !== null && !available.has(executor)) {
     throw new Error(missingExecutorMessage(executor));
   }
   const stamp = new Date(host.clock() * 1000);
@@ -323,7 +369,11 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
       agyDataDir: host.appDataDir,
       now: () => host.clock(),
     });
-  const fullPrompt = composeExecutionPrompt(role, prompt, ROLE_PREAMBLES[role], {
+  const promptWithProfile =
+    resolvedProfile !== null && !resumeSessionId
+      ? formatProfilePrompt(resolvedProfile, prompt)
+      : prompt;
+  const fullPrompt = composeExecutionPrompt(role, promptWithProfile, ROLE_PREAMBLES[role], {
     resume: Boolean(resumeSessionId),
     env: host.env,
   });
@@ -338,7 +388,12 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
   });
   applyPrivateFileMode(promptPath);
 
-  const rawReasoningEffort = (opts.reasoningEffort ?? opts.reasoning_effort ?? "").trim().toLowerCase();
+  const callerReasoningEffort = (opts.reasoningEffort ?? opts.reasoning_effort ?? "")
+    .trim()
+    .toLowerCase();
+  const rawReasoningEffort = callerReasoningEffort
+    ? callerReasoningEffort
+    : (resolvedProfile?.reasoning_effort ?? "").trim().toLowerCase();
   const explicitReasoningEffort =
     rawReasoningEffort === "low" ||
     rawReasoningEffort === "medium" ||
@@ -350,22 +405,52 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     explicitReasoningEffort ??
     (executor === "dsh" ? resolveDshReasoningEffort(host.getSettings(), role) : "inherit");
 
-  const [cmd, stdinText] = host.cliBuilder(
-    executor,
-    fullPrompt,
-    effectiveCwd,
-    resolvedMode,
-    lastMsgPath,
-    explicitModel,
-    resumeSessionId,
-    isGit,
-    worktreeInfo ? String(worktreeInfo.worktree_root) : null,
-    host.env,
-    {
-      role,
-      reasoningEffort: effectiveReasoningEffort,
-    },
-  );
+  const [cmd, stdinText] =
+    acpAdapter !== null && host.usesDefaultCliBuilder
+      ? resumeSessionId
+        ? acpAdapter.buildResumeCommand(
+            {
+              prompt: fullPrompt,
+              effectiveCwd,
+              mode: resolvedMode,
+              lastMsgPath,
+              model: explicitModel,
+              isGit,
+              worktreePath: worktreeInfo ? String(worktreeInfo.worktree_root) : null,
+              env: host.env,
+              role,
+              reasoningEffort: effectiveReasoningEffort,
+            },
+            resumeSessionId,
+          )
+        : acpAdapter.buildCommand({
+            prompt: fullPrompt,
+            effectiveCwd,
+            mode: resolvedMode,
+            lastMsgPath,
+            model: explicitModel,
+            isGit,
+            worktreePath: worktreeInfo ? String(worktreeInfo.worktree_root) : null,
+            env: host.env,
+            role,
+            reasoningEffort: effectiveReasoningEffort,
+          })
+      : host.cliBuilder(
+          executor,
+          fullPrompt,
+          effectiveCwd,
+          resolvedMode,
+          lastMsgPath,
+          explicitModel,
+          resumeSessionId,
+          isGit,
+          worktreeInfo ? String(worktreeInfo.worktree_root) : null,
+          host.env,
+          {
+            role,
+            reasoningEffort: effectiveReasoningEffort,
+          },
+        );
 
   // Capture the pre-task workspace exactly once. A resume inherits the chain
   // root's baseline so the whole retry chain diffs against "before the first
@@ -397,6 +482,7 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     executor,
     executor_requested: executorRequested,
     executor_fallback: executorFallback,
+    ...(resolvedProfile ? { profile: resolvedProfile.id } : {}),
     role,
     mode: resolvedMode,
     project_root: resolvedRoot,
@@ -469,6 +555,7 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     idleTimeoutSec === 0 ? null : idleTimeoutSec,
     maxConsecutiveErrors,
     maxTurns,
+    acpAdapter,
   );
 
   const resp: Dict = {
@@ -479,6 +566,7 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
     executor,
     executor_requested: executorRequested,
     executor_fallback: executorFallback,
+    ...(resolvedProfile ? { profile: resolvedProfile.id } : {}),
     role,
     mode: resolvedMode,
     effective_cwd: effectiveCwd,
@@ -601,8 +689,10 @@ export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict 
     opts.originConversationId ?? opts.origin_conversation_id ?? null;
   const resumeOrigin = parentOrigin || requestedOrigin || null;
 
+  const isAcpResume =
+    prevExecutor === "acp" && typeof prev.profile === "string" && prev.profile.trim().length > 0;
   const result = dispatchTask(host, {
-    executor: prev.executor,
+    ...(isAcpResume ? { profile: String(prev.profile) } : { executor: prev.executor }),
     prompt: opts.prompt,
     cwd: effCwd,
     role: prev.role,

@@ -141,6 +141,8 @@ export interface JobManagerOptions {
 
 export interface DispatchTaskOptions {
   executor?: string;
+  /** Optional AgentProfile id resolved from `<stateDir>/profiles/*.json` or built-ins. */
+  profile?: string | null;
   prompt: string;
   cwd: string;
   role?: string;

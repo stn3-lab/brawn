@@ -75,8 +75,19 @@ export {
 
 export { filterBenignStderr, isBenignStderrLine } from "./text";
 export { buildCliCommand, missingExecutorMessage } from "./executors/registry";
+export {
+  createAcpAdapter,
+  parseAcpTranscript,
+  type AcpAdapterOptions,
+  type AcpTranscriptResult,
+} from "./executors/acp";
 export { extractClaudeResult } from "./executors/claude";
 export { scanCodexJsonl } from "./executors/codex";
+export {
+  loadAgentProfiles,
+  resolveAgentProfile,
+  type AgentProfile,
+} from "./profiles";
 export { JobManager } from "./manager";
 
 import * as dsh from "./dsh";
