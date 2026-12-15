@@ -9,10 +9,19 @@
 // triggers recursive Brawn hooks.
 
 import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 
 import * as stream_parser from "../../telemetry/stream_parser";
-import { isExecutableFile } from "../../shared/executable";
-import { findExecutable, type EnvironmentCapabilities } from "../capabilities";
+import {
+  executableEnvValue,
+  executableNames,
+  findExecutableInPath,
+  isExecutableFile,
+  lookupWindowsEnv,
+  pathFallbacksEnabled,
+} from "../../shared/executable";
+import { type EnvironmentCapabilities } from "../capabilities";
 import { isDict } from "../helpers";
 import { PRIVATE_FILE_MODE, applyPrivateFileMode, expandHomePath } from "../../shared/utils";
 import type {
@@ -23,26 +32,130 @@ import type {
 
 const VALID_AGY_EFFORTS = new Set(["low", "medium", "high", "max"]);
 
+export interface AgyResolveOptions {
+  homeDir?: string;
+  fallbacks?: boolean;
+  probe?: (filePath: string) => boolean;
+}
+
 function normalizeAgyEffort(raw?: string): string | null {
   if (!raw) return null;
   const normalized = raw.trim().toLowerCase();
   return VALID_AGY_EFFORTS.has(normalized) ? normalized : null;
 }
 
+/** Platform fallback directories where the Antigravity CLI (`agy`) is installed. */
+export function agyFallbackDirs(
+  env: Record<string, string | undefined> = process.env,
+  platform: NodeJS.Platform = process.platform,
+  homeDir: string = executableEnvValue(env, "HOME", "USERPROFILE") || os.homedir(),
+): string[] {
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const push = (dir: string): void => {
+    const trimmed = dir.trim();
+    if (!trimmed) return;
+    const key = platform === "win32" ? trimmed.toLowerCase() : trimmed;
+    if (!seen.has(key)) {
+      seen.add(key);
+      dirs.push(trimmed);
+    }
+  };
+
+  if (platform === "win32") {
+    const windowsHome =
+      lookupWindowsEnv(env, "USERPROFILE") || homeDir || os.homedir();
+    const localAppData =
+      lookupWindowsEnv(env, "LOCALAPPDATA") ||
+      path.win32.join(windowsHome, "AppData", "Local");
+    const programFiles =
+      lookupWindowsEnv(env, "ProgramFiles") || "C:\\Program Files";
+    push(path.win32.join(localAppData, "Programs", "Antigravity", "bin"));
+    push(
+      path.win32.join(
+        localAppData,
+        "Programs",
+        "Antigravity",
+        "resources",
+        "app",
+        "bin",
+      ),
+    );
+    push(path.win32.join(programFiles, "Antigravity", "bin"));
+    push(path.win32.join(programFiles, "Antigravity", "resources", "app", "bin"));
+    push(path.win32.join(windowsHome, ".antigravity", "bin"));
+    push(path.win32.join(windowsHome, ".gemini", "antigravity", "bin"));
+    return dirs;
+  }
+
+  if (platform === "darwin") {
+    push("/Applications/Antigravity.app/Contents/Resources/app/bin");
+    push(
+      path.posix.join(
+        homeDir,
+        "Applications",
+        "Antigravity.app",
+        "Contents",
+        "Resources",
+        "app",
+        "bin",
+      ),
+    );
+  }
+  push(path.posix.join(homeDir, ".antigravity", "bin"));
+  push(path.posix.join(homeDir, ".gemini", "antigravity", "bin"));
+  return dirs;
+}
+
 /** Resolve the `agy` binary, honoring `BRAWN_AGY_BIN` before PATH/fallbacks. */
 export function resolveAgyBin(
   env: Record<string, string | undefined> = process.env,
   platform: NodeJS.Platform = process.platform,
+  options: AgyResolveOptions = {},
 ): string | null {
+  const homeDir =
+    options.homeDir || executableEnvValue(env, "HOME", "USERPROFILE") || os.homedir();
+  const probe = options.probe ?? ((candidate: string) => isExecutableFile(candidate, platform));
+
   const override = (env.BRAWN_AGY_BIN ?? "").trim();
   if (override) {
-    const expanded = expandHomePath(override);
-    if (isExecutableFile(expanded, platform)) {
+    const expanded = expandHomePath(override, homeDir);
+    if (probe(expanded)) {
       return expanded;
     }
     return null;
   }
-  return findExecutable("agy", env, platform);
+  const onPath = findExecutableInPath("agy", env, {
+    platform,
+    homeDir,
+    fallbacks: options.fallbacks,
+    probe: options.probe,
+  });
+  if (onPath) {
+    return onPath;
+  }
+
+  if (options.fallbacks === false || !pathFallbacksEnabled(env)) {
+    return null;
+  }
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
+  const names = executableNames("agy", platform, env);
+  for (const dir of agyFallbackDirs(env, platform, homeDir)) {
+    for (const name of names) {
+      const candidate = pathApi.join(dir, name);
+      if (probe(candidate)) {
+        return candidate;
+      }
+      const foldedName = name.toLowerCase();
+      if (platform === "win32" && foldedName !== name) {
+        const folded = pathApi.join(dir, foldedName);
+        if (probe(folded)) {
+          return folded;
+        }
+      }
+    }
+  }
+  return null;
 }
 
 function buildCommand(

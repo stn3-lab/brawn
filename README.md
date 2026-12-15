@@ -42,7 +42,9 @@ Paste this into Antigravity (or any coding agent with shell access):
 ```text
 Install the Brawn Antigravity plugin on this machine.
 
-1. Detect the operating system.
+1. Detect the operating system and check that Node.js (20.19+ or 22.12+) and Git are installed.
+   If either is missing, install it first (e.g. winget on Windows, Homebrew on macOS, or the
+   system package manager on Linux) and refresh PATH before continuing.
 2. Download the newest release (including beta/prerelease) from
    https://api.github.com/repos/stn3-lab/brawn/releases?per_page=1
    (macOS/Linux: brawn-v*.tar.gz, Windows: brawn-v*.zip) plus SHA256SUMS.txt.
@@ -51,7 +53,9 @@ Install the Brawn Antigravity plugin on this machine.
 3. If no release is available or download fails, build from source:
    git clone https://github.com/stn3-lab/brawn.git && cd brawn
    npm ci && npm --prefix ui ci && npm run publish:local
-4. Tell me to toggle Brawn off/on in Antigravity Customizations (or restart Antigravity).
+4. Output [Brawn](sidecar://brawn/cockpit/) so I can open the side panel directly.
+   Only mention [Brawn](customization://brawn) as a fallback if the side panel does not open
+   or after an in-place upgrade.
 ```
 
 <details>
@@ -60,7 +64,7 @@ Install the Brawn Antigravity plugin on this machine.
 **Install or upgrade (macOS / Linux)**
 
 ```bash
-VERSION=v0.2.0-beta
+VERSION=v0.2.1-beta
 BASE="https://github.com/stn3-lab/brawn/releases/download/${VERSION}"
 ARCHIVE="brawn-${VERSION}.tar.gz"
 curl -fLO "${BASE}/${ARCHIVE}" && curl -fLO "${BASE}/SHA256SUMS.txt"
@@ -72,7 +76,7 @@ tar -xzf "${ARCHIVE}" -C ~/.gemini/config/plugins/brawn
 **Install or upgrade (Windows PowerShell)**
 
 ```powershell
-$Version = "v0.2.0-beta"
+$Version = "v0.2.1-beta"
 $Base = "https://github.com/stn3-lab/brawn/releases/download/$Version"
 $Archive = "brawn-$Version.zip"
 Invoke-WebRequest -Uri "$Base/$Archive" -OutFile $Archive

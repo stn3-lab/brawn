@@ -205,7 +205,12 @@ export async function spawnWorker(
       let settled = false;
       let childProcess: ChildProcess;
       try {
-        const invocation = resolveSpawnCommand(cmd[0], cmd.slice(1));
+        const invocation = resolveSpawnCommand(
+          cmd[0],
+          cmd.slice(1),
+          process.platform,
+          spawnEnv,
+        );
         childProcess = spawn(invocation.command, invocation.args, {
           cwd: effectiveCwd,
           env: spawnEnv,
@@ -491,6 +496,12 @@ export async function spawnWorker(
           env: host.environment(),
         },
       );
+    }
+    if (!discoveredModel && executor === "dsh") {
+      discoveredModel = stream_parser.extractDshProfileModel({
+        jobDir: path.dirname(stdoutPath),
+        env: host.childEnv(),
+      });
     }
     if (discoveredModel) {
       meta.resolved_model = discoveredModel;

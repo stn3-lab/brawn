@@ -57,7 +57,7 @@ function buildCommand(
 
   if (options.mode === "workspace_write") {
     const addDirs = new Set<string>();
-    const common = dsh.resolveGitCommonDir(options.effectiveCwd);
+    const common = dsh.resolveGitCommonDir(options.effectiveCwd, env);
     if (common) {
       addDirs.add(common);
     }

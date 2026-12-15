@@ -1616,3 +1616,70 @@ test("PreToolUse throttle-records brain running (2s) and pushes tool_use on tran
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
+
+test("/brawn hook on 0 usable agents keeps session inactive and surfaces clear guidance", () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-zero-agents-hook-"));
+  const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-empty-path-"));
+  const convId = "33333333-4444-4555-8666-777777777777";
+  const env = {
+    PLUGIN_DATA: stateDir,
+    PATH: emptyDir,
+    HOME: emptyDir,
+    USERPROFILE: emptyDir,
+    BRAWN_DISABLE_PATH_FALLBACKS: "1",
+    BRAWN_DSH_BIN: "",
+    DSH_BIN: "",
+    BRAWN_AGY_BIN: "",
+  };
+  try {
+    // First /brawn invocation with 0 installed local agents:
+    // stays safely inactive (no deadlock) and injects clear guidance.
+    const first = runPayload(
+      {
+        hookEventName: "PreInvocation",
+        conversationId: convId,
+        prompt: "/brawn fix the build",
+      },
+      env,
+    );
+    assert.equal(first.status, 0, first.stderr);
+    const firstText = String(first.output?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "");
+    assert.match(firstText, /0 local agents/i);
+    assert.match(firstText, /dispatch_task/);
+    assert.match(firstText, /Re-check/i);
+
+    // Direct code edit must remain allowed because orchestration stayed inactive.
+    assertAllowed(
+      {
+        ...payload("edit_file", { Path: path.join(PROJECT_ROOT, "src", "app.ts") }),
+        conversationId: convId,
+      },
+      env,
+    );
+
+    // A repeat /brawn invocation after first-run onboarding was already stamped
+    // still keeps orchestration inactive and repeats the guidance cleanly.
+    const second = runPayload(
+      {
+        hookEventName: "PreInvocation",
+        conversationId: convId,
+        prompt: "/brawn try again",
+      },
+      env,
+    );
+    assert.equal(second.status, 0, second.stderr);
+    const secondText = String(second.output?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "");
+    assert.match(secondText, /0 local agents/i);
+    assert.match(secondText, /Re-check/i);
+    assertAllowed(
+      {
+        ...payload("edit_file", { Path: path.join(PROJECT_ROOT, "src", "app.ts") }),
+        conversationId: convId,
+      },
+      env,
+    );
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(emptyDir, { recursive: true, force: true });
+  }
+});

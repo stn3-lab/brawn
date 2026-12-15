@@ -235,10 +235,24 @@ test("parseBrawnSlashDirective recognises /brawn activate and pause forms", () =
 test("/brawn PreInvocation activates session persistently and deduplicates by transcript step_index", () => {
   const stateDir = tempStateDir();
   const brainDir = tempStateDir();
+  const binDir = tempStateDir();
   const cid = "77777777-8888-4999-8aaa-bbbbbbbbbbbb";
   const artifactDir = path.join(brainDir, cid);
   const logDir = path.join(artifactDir, ".system_generated", "logs");
   fs.mkdirSync(logDir, { recursive: true });
+  const fakeCodex = path.join(binDir, process.platform === "win32" ? "codex.cmd" : "codex");
+  fs.writeFileSync(
+    fakeCodex,
+    process.platform === "win32" ? "@echo off\r\necho 1.0.0\r\n" : "#!/bin/sh\necho 1.0.0\n",
+    { mode: 0o755 },
+  );
+  const hookEnv = {
+    BRAWN_STATE_DIR: stateDir,
+    PATH: binDir,
+    HOME: binDir,
+    USERPROFILE: binDir,
+    BRAWN_DISABLE_PATH_FALLBACKS: "1",
+  };
   const transcriptPath = path.join(logDir, "transcript.jsonl");
   try {
     // Turn 1: user sends `/brawn fix caching` (transcript fallback when payload omits prompt).
@@ -262,7 +276,7 @@ test("/brawn PreInvocation activates session persistently and deduplicates by tr
         invocationNum: 0,
         artifactDirectoryPath: artifactDir,
       },
-      { BRAWN_STATE_DIR: stateDir },
+      hookEnv,
     );
     assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), true);
     const brief = buildPreInvocationInjection({
@@ -301,7 +315,7 @@ test("/brawn PreInvocation activates session persistently and deduplicates by tr
         invocationNum: 0,
         artifactDirectoryPath: artifactDir,
       },
-      { BRAWN_STATE_DIR: stateDir },
+      hookEnv,
     );
     assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), true);
 
@@ -322,7 +336,7 @@ test("/brawn PreInvocation activates session persistently and deduplicates by tr
         invocationNum: 0,
         artifactDirectoryPath: artifactDir,
       },
-      { BRAWN_STATE_DIR: stateDir },
+      hookEnv,
     );
     assert.equal(isSessionOrchestrationActive(cid, stateDir, {}), false);
     const paused = buildPreInvocationInjection({
@@ -339,6 +353,7 @@ test("/brawn PreInvocation activates session persistently and deduplicates by tr
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(brainDir, { recursive: true, force: true });
+    fs.rmSync(binDir, { recursive: true, force: true });
   }
 });
 

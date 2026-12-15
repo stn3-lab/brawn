@@ -15,6 +15,7 @@ import {
   type CapabilityProbeOptions,
   type EnvironmentCapabilities,
 } from "./capabilities";
+import { withLiveWindowsPath } from "../shared/executable";
 import { PLUGIN_ROOT, conversationBindingPath } from "../shared/constants";
 import {
   EXECUTOR_NAMES,
@@ -549,18 +550,20 @@ export class JobManager implements JobManagerHost {
   }
 
   childEnv(): NodeJS.ProcessEnv {
+    let merged: NodeJS.ProcessEnv;
     if (this.env === process.env) {
-      return process.env;
-    }
-    const merged: NodeJS.ProcessEnv = { ...process.env };
-    for (const [key, value] of Object.entries(this.env)) {
-      if (value === undefined) {
-        delete merged[key];
-      } else {
-        merged[key] = value;
+      merged = process.env;
+    } else {
+      merged = { ...process.env };
+      for (const [key, value] of Object.entries(this.env)) {
+        if (value === undefined) {
+          delete merged[key];
+        } else {
+          merged[key] = value;
+        }
       }
     }
-    return merged;
+    return withLiveWindowsPath(merged) as NodeJS.ProcessEnv;
   }
 
   metaPath(jobId: string): string {

@@ -171,6 +171,49 @@ export class HttpError extends Error {
   }
 }
 
+const TASK_DOMAIN_ERROR_PATTERNS: readonly RegExp[] = [
+  // Missing / unavailable / disabled local agents or executors
+  /^Cannot start\b.*?(?:executor|local agents?|CLI|was not found)/i,
+  /^Executor '[^']+'(?:\s+\([^)]+\))?\s+is disabled in Brawn Settings\b/i,
+  /^Cannot resume job\b.*?\bis disabled in Brawn Settings\b/i,
+  /^(?:Invalid|Unsupported) (?:default )?executor\b/i,
+  // Task input / cwd / limit / worktree validation
+  /^Invalid (?:role|phase|mode)\b/i,
+  /^cwd (?:must be|does not exist)\b/i,
+  /^Refusing to run executor directly in protected root directory:/i,
+  /^(?:timeout_sec|idle_timeout_sec|max_consecutive_errors|max_turns|allowed_paths) must be\b/i,
+  /^(?:Cannot create (?:a Git )?worktree|git worktree add failed:)/i,
+  // Resume preconditions
+  /^Job\b.*?\b(?:is still running|has no recorded session_id)\b/i,
+  /^Job working directory no longer exists:/i,
+];
+
+function isSystemOrProgrammingError(error: Error): boolean {
+  if (
+    error instanceof TypeError ||
+    error instanceof ReferenceError ||
+    error instanceof SyntaxError ||
+    error instanceof RangeError ||
+    error instanceof URIError ||
+    error instanceof EvalError
+  ) {
+    return true;
+  }
+  const errno = error as NodeJS.ErrnoException;
+  return typeof errno.code === "string" || typeof errno.syscall === "string";
+}
+
+function rethrowTaskDomainError(error: unknown): never {
+  if (error instanceof HttpError) throw error;
+  if (error instanceof Error && !isSystemOrProgrammingError(error)) {
+    const message = error.message.trim();
+    if (message && TASK_DOMAIN_ERROR_PATTERNS.some((pattern) => pattern.test(message))) {
+      throw new HttpError(400, message);
+    }
+  }
+  throw error;
+}
+
 function asString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
@@ -643,30 +686,35 @@ async function handleTasks(ctx: RouteContext, task: { jobId: string; action: str
     if (!prompt.trim()) throw new HttpError(400, "prompt is required");
     const requestedConversation = assertMutationScope(meta, body);
     const parentConversation = asString(meta.origin_conversation_id) || null;
-    const result = manager.resumeTask({
-      jobId: task.jobId,
-      prompt,
-      timeoutSec: numberFrom(body.timeout_sec ?? body.timeoutSec, 14400),
-      taskTitle: asString(body.task_title ?? body.taskTitle) || null,
-      batchId: asString(body.batch_id ?? body.batchId) || null,
-      phase: asString(body.phase) || null,
-      idleTimeoutSec:
-        body.idle_timeout_sec === undefined && body.idleTimeoutSec === undefined
-          ? null
-          : numberFrom(body.idle_timeout_sec ?? body.idleTimeoutSec, 0),
-      maxConsecutiveErrors: optionalInt(
-        body.max_consecutive_errors ?? body.maxConsecutiveErrors,
-      ),
-      maxTurns: optionalInt(body.max_turns ?? body.maxTurns),
-      allowedPaths: Array.isArray(body.allowed_paths)
-        ? body.allowed_paths.map(String)
-        : Array.isArray(body.allowedPaths)
-          ? body.allowedPaths.map(String)
-          : null,
-      // A parent with an authoritative origin keeps it; a body-supplied
-      // conversation can only fill in a parent that has none.
-      originConversationId: parentConversation ?? requestedConversation,
-    });
+    let result: Dict;
+    try {
+      result = manager.resumeTask({
+        jobId: task.jobId,
+        prompt,
+        timeoutSec: numberFrom(body.timeout_sec ?? body.timeoutSec, 14400),
+        taskTitle: asString(body.task_title ?? body.taskTitle) || null,
+        batchId: asString(body.batch_id ?? body.batchId) || null,
+        phase: asString(body.phase) || null,
+        idleTimeoutSec:
+          body.idle_timeout_sec === undefined && body.idleTimeoutSec === undefined
+            ? null
+            : numberFrom(body.idle_timeout_sec ?? body.idleTimeoutSec, 0),
+        maxConsecutiveErrors: optionalInt(
+          body.max_consecutive_errors ?? body.maxConsecutiveErrors,
+        ),
+        maxTurns: optionalInt(body.max_turns ?? body.maxTurns),
+        allowedPaths: Array.isArray(body.allowed_paths)
+          ? body.allowed_paths.map(String)
+          : Array.isArray(body.allowedPaths)
+            ? body.allowedPaths.map(String)
+            : null,
+        // A parent with an authoritative origin keeps it; a body-supplied
+        // conversation can only fill in a parent that has none.
+        originConversationId: parentConversation ?? requestedConversation,
+      });
+    } catch (error) {
+      rethrowTaskDomainError(error);
+    }
     const parent = findTask(manager, task.jobId);
     if (parent !== null && result.parent_resolution) {
       publishTask(deps, parent);
@@ -1644,42 +1692,47 @@ export async function handleDaemonRequest(
         }
         supersedes = supersedesRaw.map(String);
       }
-      const result = manager.dispatchTask({
-        executor: asString(body.executor) || undefined,
-        prompt,
-        cwd: path.resolve(cwd),
-        role: asString(body.role) || "implementer",
-        mode: asString(body.mode) || null,
-        useWorktree: body.use_worktree === true || body.useWorktree === true,
-        timeoutSec: numberFrom(body.timeout_sec ?? body.timeoutSec, 14400),
-        model: asString(body.model) || null,
-        reasoningEffort: asString(body.reasoning_effort ?? body.reasoningEffort) || null,
-        taskTitle: asString(body.task_title ?? body.taskTitle) || null,
-        batchId: asString(body.batch_id ?? body.batchId) || null,
-        phase: asString(body.phase) || null,
-        dependsOn: Array.isArray(body.depends_on)
-          ? body.depends_on.map(String)
-          : Array.isArray(body.dependsOn)
-            ? body.dependsOn.map(String)
+      let result: Dict;
+      try {
+        result = manager.dispatchTask({
+          executor: asString(body.executor) || undefined,
+          prompt,
+          cwd: path.resolve(cwd),
+          role: asString(body.role) || "implementer",
+          mode: asString(body.mode) || null,
+          useWorktree: body.use_worktree === true || body.useWorktree === true,
+          timeoutSec: numberFrom(body.timeout_sec ?? body.timeoutSec, 14400),
+          model: asString(body.model) || null,
+          reasoningEffort: asString(body.reasoning_effort ?? body.reasoningEffort) || null,
+          taskTitle: asString(body.task_title ?? body.taskTitle) || null,
+          batchId: asString(body.batch_id ?? body.batchId) || null,
+          phase: asString(body.phase) || null,
+          dependsOn: Array.isArray(body.depends_on)
+            ? body.depends_on.map(String)
+            : Array.isArray(body.dependsOn)
+              ? body.dependsOn.map(String)
+              : null,
+          supersedes,
+          assignmentReason:
+            asString(body.assignment_reason ?? body.assignmentReason) || null,
+          idleTimeoutSec:
+            body.idle_timeout_sec === undefined && body.idleTimeoutSec === undefined
+              ? null
+              : numberFrom(body.idle_timeout_sec ?? body.idleTimeoutSec, 0),
+          maxConsecutiveErrors: optionalInt(
+            body.max_consecutive_errors ?? body.maxConsecutiveErrors,
+          ),
+          maxTurns: optionalInt(body.max_turns ?? body.maxTurns),
+          allowedPaths: Array.isArray(body.allowed_paths)
+            ? body.allowed_paths.map(String)
             : null,
-        supersedes,
-        assignmentReason:
-          asString(body.assignment_reason ?? body.assignmentReason) || null,
-        idleTimeoutSec:
-          body.idle_timeout_sec === undefined && body.idleTimeoutSec === undefined
-            ? null
-            : numberFrom(body.idle_timeout_sec ?? body.idleTimeoutSec, 0),
-        maxConsecutiveErrors: optionalInt(
-          body.max_consecutive_errors ?? body.maxConsecutiveErrors,
-        ),
-        maxTurns: optionalInt(body.max_turns ?? body.maxTurns),
-        allowedPaths: Array.isArray(body.allowed_paths)
-          ? body.allowed_paths.map(String)
-          : null,
-        originConversationId: conversationIdFrom(
-          body.conversation_id ?? body.origin_conversation_id,
-        ),
-      });
+          originConversationId: conversationIdFrom(
+            body.conversation_id ?? body.origin_conversation_id,
+          ),
+        });
+      } catch (error) {
+        rethrowTaskDomainError(error);
+      }
       const saved = findTask(manager, String(result.job_id ?? ""));
       publishTask(deps, saved ?? result);
       const superseded = Array.isArray((result as Dict).superseded)

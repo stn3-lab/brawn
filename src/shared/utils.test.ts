@@ -297,6 +297,46 @@ test("resolveSpawnCommand quotes a spaced batch executable without caret-escapin
   }
 });
 
+test("resolveSpawnCommand quotes Windows DeepSeek Harness space-in-path dsh.cmd with outer /s quotes", () => {
+  const dshCmd =
+    "C:\\Users\\san-x\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.cmd";
+  const versionRun = resolveSpawnCommand(dshCmd, ["--version"], "win32", {
+    ComSpec: "C:\\Windows\\system32\\cmd.exe",
+  });
+  assert.equal(versionRun.command, "C:\\Windows\\system32\\cmd.exe");
+  assert.deepEqual(versionRun.args.slice(0, 3), ["/d", "/s", "/c"]);
+  assert.equal(versionRun.shell, false);
+  assert.equal(versionRun.windowsVerbatimArguments, true);
+  const versionLine = versionRun.args[3];
+  assert.ok(versionLine.startsWith(`""${dshCmd}" `), versionLine);
+  assert.ok(versionLine.endsWith('"'), versionLine);
+  assert.ok(!versionLine.includes("DeepSeek^ Harness"), versionLine);
+
+  // Multiple arguments including a spaced --add-dir path remain wrapped in outer quotes for /s.
+  const workerRun = resolveSpawnCommand(
+    dshCmd,
+    ["--profile", "headless", "--add-dir", "C:\\Users\\san-x\\My Project", "-"],
+    "win32",
+    { COMSPEC: "C:\\Windows\\system32\\cmd.exe" },
+  );
+  assert.equal(workerRun.command, "C:\\Windows\\system32\\cmd.exe");
+  assert.deepEqual(workerRun.args.slice(0, 3), ["/d", "/s", "/c"]);
+  assert.equal(workerRun.windowsVerbatimArguments, true);
+  assert.ok(workerRun.args[3].startsWith(`""${dshCmd}" `), workerRun.args[3]);
+  assert.ok(workerRun.args[3].endsWith('"'), workerRun.args[3]);
+
+  // Empty args still keep outer quotes so cmd.exe /s strips only the outer pair.
+  const noArgs = resolveSpawnCommand(dshCmd, [], "win32");
+  assert.equal(noArgs.args[3], `""${dshCmd}""`);
+
+  // .bat and uppercase .CMD follow the exact same safe wrapping.
+  const upperBat = "C:\\Program Files (x86)\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\DSH.BAT";
+  const batRun = resolveSpawnCommand(upperBat, ["--version"], "win32");
+  assert.deepEqual(batRun.args.slice(0, 3), ["/d", "/s", "/c"]);
+  assert.equal(batRun.windowsVerbatimArguments, true);
+  assert.ok(batRun.args[3].startsWith(`""${upperBat}" `), batRun.args[3]);
+});
+
 test("resolveSpawnCommand escapes cmd metacharacters for native .cmd wrappers", () => {
   const dir = tmpDir();
   try {

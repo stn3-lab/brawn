@@ -550,6 +550,7 @@ export function resolveSpawnCommand(
   command: string,
   args: string[] = [],
   platform: NodeJS.Platform = process.platform,
+  env: Record<string, string | undefined> = process.env,
 ): SpawnCommand {
   if (platform !== "win32") {
     return { command, args: [...args], shell: false };
@@ -588,8 +589,14 @@ export function resolveSpawnCommand(
       quoteWindowsExecutable(command),
       ...args.map(escapeWindowsCmdArgument),
     ].join(" ");
+    const comSpec =
+      env.ComSpec ||
+      env.COMSPEC ||
+      process.env.ComSpec ||
+      process.env.COMSPEC ||
+      "cmd.exe";
     return {
-      command: process.env.ComSpec || "cmd.exe",
+      command: comSpec,
       args: ["/d", "/s", "/c", `"${commandLine}"`],
       shell: false,
       windowsVerbatimArguments: true,

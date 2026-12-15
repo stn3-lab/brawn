@@ -15,11 +15,14 @@ type Dict = Record<string, any>;
 export const MAX_STEPS = 40;
 export const DETAIL_LIMIT = 240;
 export const MODEL_SCAN_BYTES = 64 * 1024;
+const DSH_CONFIG_MAX_BYTES = 128 * 1024;
 const MODEL_PREFIXES = ["auto/", "group/"];
 const MODEL_SUFFIX_RE = /\[[0-9]+[mM]\]$/;
 const SHELL_WRAPPER_RE = /^(?:\/usr)?\/bin\/(?:zsh|bash|sh)\s+-l?c\s+([\s\S]*)$/;
 const THINKING_TOOL_RE = /\b(?:Read|Glob|Grep)\b/i;
 const VERIFY_KEYWORDS = ["unittest", "pytest", "test", "tsc", "typecheck", "lint", "build"];
+const VERIFY_COMMAND_RE =
+  /\b(?:pytest|unittest|vitest|jest|mocha|tsc|typecheck|eslint|ruff|flake8|mypy|pyright|pylint|biome|oxlint|lint|build|check|verify|ctest|rspec|phpunit|test)\b|\b(?:cargo|go|npm|pnpm|yarn|bun|make|mvn|gradle|dotnet|mix)\s+(?:run\s+)?(?:test|check|vet|clippy|build|lint|typecheck)\b/i;
 
 const ACTIVITY_LABELS: Record<string, string> = {
   preparing: "准备环境中…",
@@ -93,6 +96,16 @@ export function normalizeModelName(value: unknown): string | null {
   if (!text) {
     return null;
   }
+  let providerHint = "";
+  const separator = text.indexOf("::");
+  if (separator > 0) {
+    const left = text.slice(0, separator).trim();
+    const right = text.slice(separator + 2).trim();
+    if (left && right) {
+      providerHint = left;
+      text = right;
+    }
+  }
   let changed = true;
   while (changed) {
     changed = false;
@@ -104,22 +117,45 @@ export function normalizeModelName(value: unknown): string | null {
     }
   }
   text = text.replace(MODEL_SUFFIX_RE, "").trim();
-  return text || null;
+  if (!text) {
+    return null;
+  }
+  if (
+    providerHint &&
+    !classifyModelProvider(text) &&
+    classifyModelProvider(providerHint)
+  ) {
+    return `${providerHint.toLowerCase()}/${text}`;
+  }
+  return text;
+}
+
+function modelFieldFromDict(record: unknown): unknown {
+  if (!isDict(record)) return null;
+  const direct = record.model ?? record.model_id ?? record.modelId;
+  if (typeof direct === "string" && direct.trim()) {
+    return direct;
+  }
+  if (isDict(direct)) {
+    const nested = direct.id ?? direct.model ?? direct.model_id ?? direct.modelId ?? direct.name;
+    if (typeof nested === "string" && nested.trim()) {
+      return nested;
+    }
+  }
+  return null;
 }
 
 function eventModel(event: Dict): unknown {
   if (event.event === "init" && isDict(event.init)) {
-    const initModel = event.init.model ?? event.init.model_id ?? event.init.modelId;
+    const initModel = modelFieldFromDict(event.init);
     if (initModel) return initModel;
   }
   if (event.event === "step_update" && isDict(event.step_update)) {
-    const stepModel =
-      event.step_update.model ?? event.step_update.model_id ?? event.step_update.modelId;
+    const stepModel = modelFieldFromDict(event.step_update);
     if (stepModel) return stepModel;
   }
   if (event.event === "result" && isDict(event.result)) {
-    const resultModel =
-      event.result.model ?? event.result.model_id ?? event.result.modelId;
+    const resultModel = modelFieldFromDict(event.result);
     if (resultModel) return resultModel;
   }
   const eventType = event.type;
@@ -128,20 +164,28 @@ function eventModel(event: Dict): unknown {
     eventType === "session" ||
     (eventType === "status" && (event.phase === "turn_start" || event.phase === "session_start"))
   ) {
-    return event.model ?? event.modelId ?? event.model_id;
+    const statusModel = modelFieldFromDict(event);
+    if (statusModel) return statusModel;
   }
   if (eventType === "system" && event.subtype === "init") {
-    return event.model;
+    const initModel = modelFieldFromDict(event);
+    if (initModel) return initModel;
   }
   if (eventType === "assistant") {
-    const message = event.message;
-    if (isDict(message) && message.model) {
-      return message.model;
+    const messageModel = modelFieldFromDict(event.message);
+    if (messageModel) {
+      return messageModel;
     }
   }
-  const model = event.model ?? event.model_id ?? event.modelId;
-  if (typeof model === "string" && model.trim()) {
-    return model;
+  const topLevel = modelFieldFromDict(event);
+  if (topLevel) {
+    return topLevel;
+  }
+  for (const key of ["config", "response", "data", "metadata", "session", "message", "final"]) {
+    const nested = modelFieldFromDict(event[key]);
+    if (nested) {
+      return nested;
+    }
   }
   return null;
 }
@@ -214,7 +258,7 @@ function scanChunkForModel(raw: string): string | null {
   return null;
 }
 
-/** Read the first 64 KB of a stdout log (plus tail 64 KB for `agy`) and return the running model name. */
+/** Read the first 64 KB of a stdout log (plus tail 64 KB for `agy`/`dsh`) and return the running model name. */
 export function extractModel(stdoutPath: string, executor?: string | null): string | null {
   const head = readPrefix(stdoutPath, MODEL_SCAN_BYTES);
   if (head === null) {
@@ -224,11 +268,321 @@ export function extractModel(stdoutPath: string, executor?: string | null): stri
   if (fromHead) {
     return fromHead;
   }
-  const isAgy = typeof executor === "string" && executor.trim().toLowerCase() === "agy";
-  if (isAgy && head.fileSize > MODEL_SCAN_BYTES) {
+  const normalizedExecutor = typeof executor === "string" ? executor.trim().toLowerCase() : "";
+  const scanTail = normalizedExecutor === "agy" || normalizedExecutor === "dsh";
+  if (scanTail && head.fileSize > MODEL_SCAN_BYTES) {
     const tail = readSuffix(stdoutPath, MODEL_SCAN_BYTES, head.fileSize);
     if (tail !== null) {
       return scanChunkForModel(tail);
+    }
+  }
+  return null;
+}
+
+export interface DshModelLookupOptions {
+  jobDir?: string | null;
+  profile?: string | null;
+  homeDir?: string | null;
+  env?: Record<string, string | undefined>;
+  platform?: NodeJS.Platform;
+}
+
+function dshEnvValue(
+  env: Record<string, string | undefined>,
+  ...keys: string[]
+): string {
+  for (const key of keys) {
+    const val = env[key];
+    if (typeof val === "string" && val.trim()) {
+      return val.trim();
+    }
+  }
+  const wanted = new Set(keys.map((key) => key.toLowerCase()));
+  for (const [key, val] of Object.entries(env)) {
+    if (wanted.has(key.toLowerCase()) && typeof val === "string" && val.trim()) {
+      return val.trim();
+    }
+  }
+  return "";
+}
+
+function unquoteYamlScalar(raw: string): string {
+  const text = raw.trim();
+  if (!text || text.startsWith("#")) return "";
+  if (text.startsWith('"')) {
+    let escaped = false;
+    for (let i = 1; i < text.length; i += 1) {
+      const ch = text[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        const quoted = text.slice(0, i + 1);
+        try {
+          const parsed = JSON.parse(quoted);
+          return typeof parsed === "string" ? parsed.trim() : "";
+        } catch {
+          return text.slice(1, i).trim();
+        }
+      }
+    }
+    return text.slice(1).trim();
+  }
+  if (text.startsWith("'")) {
+    let out = "";
+    for (let i = 1; i < text.length; i += 1) {
+      if (text[i] === "'") {
+        if (text[i + 1] === "'") {
+          out += "'";
+          i += 1;
+          continue;
+        }
+        return out.trim();
+      }
+      out += text[i];
+    }
+    return out.trim();
+  }
+  const commentIdx = text.search(/\s+#/);
+  const bare = commentIdx >= 0 ? text.slice(0, commentIdx) : text;
+  return bare.trim();
+}
+
+function combineDshProviderModel(provider: string | null, model: string | null): string | null {
+  const normalizedModel = normalizeModelName(model);
+  if (!normalizedModel) return null;
+  if (classifyModelProvider(normalizedModel)) {
+    return normalizedModel;
+  }
+  const cleanProvider = typeof provider === "string" ? provider.trim() : "";
+  if (cleanProvider && classifyModelProvider(cleanProvider)) {
+    return `${cleanProvider.toLowerCase()}/${normalizedModel}`;
+  }
+  return normalizedModel;
+}
+
+/**
+ * Extract only the `agent-default-model` (`provider` + `model`) entry from a
+ * `dsh` Cordis YAML config or patch file. Ignores all other entries and fields
+ * so secrets/API keys are never read, stored, or returned.
+ */
+function parseDshAgentDefaultModel(yamlText: string): string | null {
+  let resolved: string | null = null;
+  let curItemIndent = -1;
+  let curIsAgentDefault = false;
+  let curConfigIndent: number | null = null;
+  let curConfigChildIndent: number | null = null;
+  let curProvider: string | null = null;
+  let curModel: string | null = null;
+
+  const flush = (): void => {
+    if (curIsAgentDefault && curModel) {
+      const candidate = combineDshProviderModel(curProvider, curModel);
+      if (candidate) {
+        resolved = candidate;
+      }
+    }
+    curItemIndent = -1;
+    curIsAgentDefault = false;
+    curConfigIndent = null;
+    curConfigChildIndent = null;
+    curProvider = null;
+    curModel = null;
+  };
+
+  const applyItemKey = (key: string, rest: string, keyIndent: number): void => {
+    if (key === "id") {
+      if (unquoteYamlScalar(rest) === "agent-default-model") {
+        curIsAgentDefault = true;
+      }
+      return;
+    }
+    if (key === "config") {
+      const scalar = unquoteYamlScalar(rest);
+      if (!scalar) {
+        curConfigIndent = keyIndent;
+        curConfigChildIndent = null;
+      }
+    }
+  };
+
+  for (const rawLine of yamlText.split(/\r?\n/)) {
+    const trimmed = rawLine.trimStart();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = rawLine.length - trimmed.length;
+
+    const itemMatch = /^-\s*(.*)$/.exec(trimmed);
+    if (itemMatch) {
+      flush();
+      curItemIndent = indent;
+      const afterDash = itemMatch[1] ?? "";
+      const inlineKey = /^([A-Za-z0-9_-]+)\s*:(.*)$/.exec(afterDash);
+      if (inlineKey) {
+        const keyIndent = indent + (trimmed.length - afterDash.length);
+        applyItemKey(inlineKey[1], inlineKey[2] ?? "", keyIndent);
+      }
+      continue;
+    }
+
+    if (curItemIndent < 0) continue;
+    if (indent <= curItemIndent) {
+      flush();
+      continue;
+    }
+
+    if (curConfigIndent !== null && indent <= curConfigIndent) {
+      curConfigIndent = null;
+      curConfigChildIndent = null;
+    }
+
+    const kv = /^([A-Za-z0-9_-]+)\s*:(.*)$/.exec(trimmed);
+    if (!kv) continue;
+    const key = kv[1];
+    const rest = kv[2] ?? "";
+
+    if (curConfigIndent === null) {
+      applyItemKey(key, rest, indent);
+      continue;
+    }
+
+    if (curConfigChildIndent === null) {
+      curConfigChildIndent = indent;
+    }
+    if (indent !== curConfigChildIndent) {
+      continue;
+    }
+    if (key === "model") {
+      const value = unquoteYamlScalar(rest);
+      if (value) curModel = value;
+    } else if (key === "provider") {
+      const value = unquoteYamlScalar(rest);
+      if (value) curProvider = value;
+    }
+  }
+  flush();
+  return resolved;
+}
+
+function readBoundedDshConfig(filePath: string): string | null {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size === 0 || stat.size > DSH_CONFIG_MAX_BYTES) {
+      return null;
+    }
+    const buffer = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const read = fs.readSync(fd, buffer, offset, stat.size - offset, offset);
+      if (read <= 0) break;
+      offset += read;
+    }
+    return buffer.subarray(0, offset).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/**
+ * Resolve the configured model for a `dsh` job when its JSON stdout omits it.
+ *
+ * Precedence mirrors `dsh`'s patch layering:
+ *   1. `<jobDir>/dsh-model-patch.yml` (per-job model override, if present)
+ *   2. `BRAWN_DSH_PATCH` (explicit user patch overlay)
+ *   3. `<dshHome>/profiles/<profile>/cordis.patch.yml`
+ *   4. `<dshHome>/profiles/<profile>/cordis.yml`
+ */
+export function extractDshProfileModel(options: DshModelLookupOptions = {}): string | null {
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const homeDir =
+    (options.homeDir && options.homeDir.trim()) ||
+    (env.HOME && env.HOME.trim()) ||
+    dshEnvValue(env, "USERPROFILE") ||
+    os.homedir();
+
+  const candidates: string[] = [];
+  const pushUnique = (target: string | null | undefined): void => {
+    if (!target || !target.trim()) return;
+    const resolved = path.resolve(expandHomePath(target.trim(), homeDir));
+    if (!candidates.includes(resolved)) {
+      candidates.push(resolved);
+    }
+  };
+
+  if (options.jobDir && options.jobDir.trim()) {
+    pushUnique(path.join(options.jobDir.trim(), "dsh-model-patch.yml"));
+  }
+  const extraPatch = (env.BRAWN_DSH_PATCH ?? "").trim();
+  if (extraPatch) {
+    pushUnique(extraPatch);
+  }
+
+  const rawProfile =
+    (options.profile && options.profile.trim()) ||
+    (env.BRAWN_DSH_PROFILE && env.BRAWN_DSH_PROFILE.trim()) ||
+    "headless";
+  if (rawProfile && !rawProfile.includes("/") && !rawProfile.includes("\\") && !rawProfile.includes("..")) {
+    const envDshHome = (env.DSH_HOME ?? "").trim();
+    const dshHomes: string[] = [];
+    if (envDshHome) {
+      dshHomes.push(expandHomePath(envDshHome, homeDir));
+    } else {
+      if (homeDir) {
+        dshHomes.push(path.join(homeDir, ".dsh"));
+      }
+      const userProfile = dshEnvValue(env, "USERPROFILE");
+      if (userProfile) {
+        dshHomes.push(path.join(userProfile, ".dsh"));
+      }
+      const windowsHome =
+        (options.homeDir && options.homeDir.trim()) || userProfile || homeDir;
+      const appData =
+        dshEnvValue(env, "APPDATA") ||
+        (platform === "win32" && windowsHome
+          ? path.join(windowsHome, "AppData", "Roaming")
+          : "");
+      const localAppData =
+        dshEnvValue(env, "LOCALAPPDATA") ||
+        (platform === "win32" && windowsHome
+          ? path.join(windowsHome, "AppData", "Local")
+          : "");
+      if (appData) {
+        dshHomes.push(path.join(appData, "DeepSeek Harness"));
+      }
+      if (localAppData) {
+        dshHomes.push(path.join(localAppData, "DeepSeek Harness"));
+      }
+    }
+    for (const dshHome of dshHomes) {
+      const profileDir = path.join(dshHome, "profiles", rawProfile);
+      pushUnique(path.join(profileDir, "cordis.patch.yml"));
+      pushUnique(path.join(profileDir, "cordis.yml"));
+      pushUnique(path.join(dshHome, "cordis.patch.yml"));
+      pushUnique(path.join(dshHome, "cordis.yml"));
+    }
+  }
+
+  for (const candidate of candidates) {
+    const content = readBoundedDshConfig(candidate);
+    if (!content) continue;
+    const model = parseDshAgentDefaultModel(content);
+    if (model) {
+      return model;
     }
   }
   return null;
@@ -1633,7 +1987,26 @@ export function extractExecutedCommands(
     }
   }
 
-  return records.slice(-maxCommands);
+  if (records.length <= maxCommands) {
+    return records;
+  }
+  // Keep verification commands (tests, builds, typechecks, lint) in the top N
+  // even when followed by trailing git/inspection shell calls, preserving
+  // chronological order.
+  const verifyIndices: number[] = [];
+  const otherIndices: number[] = [];
+  records.forEach((record, index) => {
+    if (VERIFY_COMMAND_RE.test(record.command)) {
+      verifyIndices.push(index);
+    } else {
+      otherIndices.push(index);
+    }
+  });
+  const selectedVerify = verifyIndices.slice(-maxCommands);
+  const remaining = maxCommands - selectedVerify.length;
+  const selectedOther = remaining > 0 ? otherIndices.slice(-remaining) : [];
+  const selected = [...selectedVerify, ...selectedOther].sort((a, b) => a - b);
+  return selected.map((index) => records[index]);
 }
 
 // Keep the type exported for downstream modules/tests that need the JSON shape.

@@ -8,6 +8,7 @@ import { inferOutcomeFromLog } from "./outcome";
 import {
   MODEL_SCAN_BYTES,
   extractAgyTranscriptModel,
+  extractDshProfileModel,
   extractExecutedCommands,
   extractModel,
   modelProvider,
@@ -643,5 +644,220 @@ test("extractAgyTranscriptModel resolves agy subagent model from antigravity-cli
     );
   } finally {
     cleanup(home);
+  }
+});
+
+test("extractExecutedCommands preserves verification commands in top 6 and keeps output_tail compact", () => {
+  const dir = tmpDir();
+  try {
+    const log = path.join(dir, "dsh-cmds.log");
+    const longLine = `PASS ${"x".repeat(400)}`;
+    const events: Dict[] = [
+      { type: "tool_call", callId: "v1", tool: "bash", input: { command: "pytest -q tests/test_core.py" } },
+      { type: "tool_result", callId: "v1", status: "completed", result: `${longLine}\n166 passed in 1.2s\n[exit code: 0]` },
+    ];
+    for (let i = 0; i < 8; i += 1) {
+      events.push(
+        { type: "tool_call", callId: `s${i}`, tool: "bash", input: { command: `git status --short #${i}` } },
+        { type: "tool_result", callId: `s${i}`, status: "completed", result: "M app.py\n[exit code: 0]" },
+      );
+    }
+    fs.writeFileSync(log, jsonl(...events), "utf8");
+    const commands = extractExecutedCommands(log, 6);
+    assert.equal(commands.length, 6);
+    assert.equal(commands[0]?.command, "pytest -q tests/test_core.py");
+    assert.equal(commands[0]?.exit_code, 0);
+    assert.equal(commands[0]?.ok, true);
+    assert.ok((commands[0]?.output_tail?.length ?? 0) <= 220);
+    assert.equal(commands[5]?.command, "git status --short #7");
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("extractModel reads nested dsh stream fields and tail events beyond 64KB", () => {
+  const dir = tmpDir();
+  try {
+    const nestedLog = path.join(dir, "dsh-nested.log");
+    fs.writeFileSync(
+      nestedLog,
+      jsonl(
+        { type: "session", sessionId: "s-nested", config: { model: "magpie::auto/deepseek-v4.1-flash[1m]" } },
+      ),
+      "utf8",
+    );
+    assert.equal(extractModel(nestedLog, "dsh"), "deepseek-v4.1-flash");
+    assert.equal(modelProvider(extractModel(nestedLog, "dsh")), "deepseek");
+
+    const responseLog = path.join(dir, "dsh-tail.log");
+    const padLine = JSON.stringify({ type: "thinking", text: "p".repeat(4000) });
+    const lines = Array.from({ length: 22 }, () => padLine);
+    lines.push(JSON.stringify({ type: "final", response: { model_id: "claude-sonnet-4-5" } }));
+    fs.writeFileSync(responseLog, lines.join("\n"), "utf8");
+    assert.ok(fs.statSync(responseLog).size > MODEL_SCAN_BYTES);
+    assert.equal(extractModel(responseLog, "dsh"), "claude-sonnet-4-5");
+    assert.equal(modelProvider(extractModel(responseLog, "dsh")), "anthropic");
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("extractDshProfileModel resolves agent-default-model from patch and profile configs safely", () => {
+  const home = tmpDir();
+  const jobDir = tmpDir();
+  try {
+    const profileDir = path.join(home, ".dsh", "profiles", "headless");
+    fs.mkdirSync(profileDir, { recursive: true });
+    // cordis.patch.yml with unrelated models and secrets must only read agent-default-model.
+    fs.writeFileSync(
+      path.join(profileDir, "cordis.patch.yml"),
+      [
+        "- id: llm-pi-ai # magpie",
+        "  config:",
+        "    apiKey: sk-secret-must-never-leak",
+        "- id: agent-default-model # magpie",
+        "  config:",
+        "    provider: magpie",
+        '    model: "auto/deepseek-v4.1-flash"',
+        "- id: web-search-deepseek",
+        "  config:",
+        '    model: "wrong-search-model"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    assert.equal(
+      extractDshProfileModel({ homeDir: home, env: { HOME: home } }),
+      "deepseek-v4.1-flash",
+    );
+    assert.equal(modelProvider("deepseek-v4.1-flash"), "deepseek");
+
+    // Falls back to cordis.yml when cordis.patch.yml omits agent-default-model.
+    const customDir = path.join(home, ".dsh", "profiles", "custom");
+    fs.mkdirSync(customDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(customDir, "cordis.yml"),
+      [
+        "- id: agent-default-model",
+        "  config:",
+        "    provider: anthropic",
+        "    model: claude-opus-4-6",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const customModel = extractDshProfileModel({
+      homeDir: home,
+      env: { HOME: home, BRAWN_DSH_PROFILE: "custom" },
+    });
+    assert.equal(customModel, "claude-opus-4-6");
+    assert.equal(modelProvider(customModel), "anthropic");
+
+    // Provider fallback helps classify bare non-prefixed model ids (e.g. deepseek + v4.1).
+    fs.writeFileSync(
+      path.join(customDir, "cordis.patch.yml"),
+      [
+        "- id: agent-default-model",
+        "  config:",
+        "    provider: openai",
+        "    model: gpt-5-codex",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const openaiModel = extractDshProfileModel({
+      homeDir: home,
+      env: { HOME: home, BRAWN_DSH_PROFILE: "custom" },
+    });
+    assert.equal(openaiModel, "gpt-5-codex");
+    assert.equal(modelProvider(openaiModel), "openai");
+
+    // Per-job dsh-model-patch.yml with only reasoningEffort falls through to profile config.
+    fs.writeFileSync(
+      path.join(jobDir, "dsh-model-patch.yml"),
+      "- id: agent-default-model\n  config:\n    reasoningEffort: \"high\"\n",
+      "utf8",
+    );
+    assert.equal(
+      extractDshProfileModel({ jobDir, homeDir: home, env: { HOME: home } }),
+      "deepseek-v4.1-flash",
+    );
+
+    // Per-job dsh-model-patch.yml with an explicit model wins over profile config.
+    fs.writeFileSync(
+      path.join(jobDir, "dsh-model-patch.yml"),
+      '- id: agent-default-model\n  config:\n    provider: google\n    model: "gemini-2.5-pro"\n',
+      "utf8",
+    );
+    const patchModel = extractDshProfileModel({ jobDir, homeDir: home, env: { HOME: home } });
+    assert.equal(patchModel, "gemini-2.5-pro");
+    assert.equal(modelProvider(patchModel), "google");
+  } finally {
+    cleanup(home, jobDir);
+  }
+});
+
+test("extractDshProfileModel discovers Windows cordis configs under USERPROFILE, APPDATA, and LOCALAPPDATA", () => {
+  const root = tmpDir();
+  try {
+    const userProfile = path.join(root, "user");
+    const appData = path.join(root, "roaming");
+    const localAppData = path.join(root, "local");
+    fs.mkdirSync(userProfile, { recursive: true });
+    fs.mkdirSync(appData, { recursive: true });
+    fs.mkdirSync(localAppData, { recursive: true });
+
+    // 1. %LOCALAPPDATA%\DeepSeek Harness\profiles\headless\cordis.yml
+    const localProfile = path.join(localAppData, "DeepSeek Harness", "profiles", "headless");
+    fs.mkdirSync(localProfile, { recursive: true });
+    fs.writeFileSync(
+      path.join(localProfile, "cordis.yml"),
+      "- id: agent-default-model\n  config:\n    provider: deepseek\n    model: deepseek-v4-local\n",
+      "utf8",
+    );
+    assert.equal(
+      extractDshProfileModel({
+        homeDir: userProfile,
+        platform: "win32",
+        env: { USERPROFILE: userProfile, APPDATA: appData, LOCALAPPDATA: localAppData },
+      }),
+      "deepseek-v4-local",
+    );
+
+    // 2. %APPDATA%\DeepSeek Harness\cordis.patch.yml takes precedence over LOCALAPPDATA.
+    const appDataDsh = path.join(appData, "DeepSeek Harness");
+    fs.mkdirSync(appDataDsh, { recursive: true });
+    fs.writeFileSync(
+      path.join(appDataDsh, "cordis.patch.yml"),
+      "- id: agent-default-model\n  config:\n    provider: deepseek\n    model: deepseek-v4-roaming\n",
+      "utf8",
+    );
+    assert.equal(
+      extractDshProfileModel({
+        homeDir: userProfile,
+        platform: "win32",
+        env: { USERPROFILE: userProfile, APPDATA: appData, LOCALAPPDATA: localAppData },
+      }),
+      "deepseek-v4-roaming",
+    );
+
+    // 3. %USERPROFILE%\.dsh\profiles\headless\cordis.patch.yml takes precedence over APPDATA.
+    const userDshProfile = path.join(userProfile, ".dsh", "profiles", "headless");
+    fs.mkdirSync(userDshProfile, { recursive: true });
+    fs.writeFileSync(
+      path.join(userDshProfile, "cordis.patch.yml"),
+      "- id: agent-default-model\n  config:\n    provider: deepseek\n    model: deepseek-v4-user\n",
+      "utf8",
+    );
+    assert.equal(
+      extractDshProfileModel({
+        homeDir: userProfile,
+        platform: "win32",
+        env: { USERPROFILE: userProfile, APPDATA: appData, LOCALAPPDATA: localAppData },
+      }),
+      "deepseek-v4-user",
+    );
+  } finally {
+    cleanup(root);
   }
 });

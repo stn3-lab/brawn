@@ -242,4 +242,69 @@ test("scanDshResult reads bounded head and tail on multi-MB logs", () => {
     cleanup(dir);
   }
 });
+
+test("resolveDshBin discovers Windows DeepSeek Harness bundle candidates after PATH", () => {
+  const baseEnv = {
+    PATH: "C:\\Windows\\System32",
+    USERPROFILE: "C:\\Users\\san-x",
+    LOCALAPPDATA: "C:\\Users\\san-x\\AppData\\Local",
+    ProgramFiles: "C:\\Program Files",
+    "ProgramFiles(x86)": "C:\\Program Files (x86)",
+    BRAWN_DISABLE_PATH_FALLBACKS: "1",
+  };
+  const bundleDirs = dsh.windowsDshBundleDirs(baseEnv, "C:\\Users\\san-x");
+  assert.deepEqual(bundleDirs, [
+    "C:\\Users\\san-x\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin",
+    "C:\\Program Files\\DeepSeek Harness\\resources\\runtime\\cli\\bin",
+    "C:\\Program Files (x86)\\DeepSeek Harness\\resources\\runtime\\cli\\bin",
+  ]);
+
+  // 1. %LOCALAPPDATA%\Programs\DeepSeek Harness\...\dsh.cmd
+  const localCmd = `${bundleDirs[0]}\\dsh.cmd`;
+  assert.equal(
+    dsh.resolveDshBin({
+      env: baseEnv,
+      platform: "win32",
+      homeDir: "C:\\Users\\san-x",
+      probe: (candidate) => candidate === localCmd,
+    }),
+    localCmd,
+  );
+
+  // 2. %ProgramFiles%\DeepSeek Harness\...\dsh.exe
+  const pfExe = `${bundleDirs[1]}\\dsh.exe`;
+  assert.equal(
+    dsh.resolveDshBin({
+      env: baseEnv,
+      platform: "win32",
+      homeDir: "C:\\Users\\san-x",
+      probe: (candidate) => candidate === pfExe,
+    }),
+    pfExe,
+  );
+
+  // 3. %ProgramFiles(x86)%\DeepSeek Harness\...\dsh.bat
+  const pf86Bat = `${bundleDirs[2]}\\dsh.bat`;
+  assert.equal(
+    dsh.resolveDshBin({
+      env: baseEnv,
+      platform: "win32",
+      homeDir: "C:\\Users\\san-x",
+      probe: (candidate) => candidate === pf86Bat,
+    }),
+    pf86Bat,
+  );
+
+  // 4. PATH still takes precedence over Windows bundle fallback.
+  const onPath = "C:\\Windows\\System32\\dsh.cmd";
+  assert.equal(
+    dsh.resolveDshBin({
+      env: baseEnv,
+      platform: "win32",
+      homeDir: "C:\\Users\\san-x",
+      probe: (candidate) => candidate === onPath || candidate === localCmd,
+    }),
+    onPath,
+  );
+});
 })();

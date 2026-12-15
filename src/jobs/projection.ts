@@ -2,6 +2,7 @@
 // activity, orb state, diff evidence, and review/verification facts.
 
 import * as fs from "node:fs";
+import * as path from "node:path";
 
 import * as stream_parser from "../telemetry/stream_parser";
 import * as telemetry from "../telemetry/telemetry";
@@ -141,19 +142,34 @@ export function dashboardJob(
   const currentIdleState = idleState(status, idleSec);
   const vendorName = vendor(meta.executor ?? null);
   const resolvedSessionId = snapshot.session_id || meta.session_id || null;
+  const normalizedExecutor = String(meta.executor ?? "").trim().toLowerCase();
   let resolvedModel =
     stream_parser.normalizeModelName(meta.model ?? null) ??
     stream_parser.normalizeModelName(meta.resolved_model ?? null);
+  let resolvedFromDshProfile = false;
   if (!resolvedModel) {
     resolvedModel = stream_parser.extractModel(stdoutPath, meta.executor ?? null);
   }
-  if (!resolvedModel && String(meta.executor ?? "").trim().toLowerCase() === "agy") {
+  if (!resolvedModel && normalizedExecutor === "agy") {
     resolvedModel = stream_parser.extractAgyTranscriptModel(resolvedSessionId, {
       antigravityDirs: host.appDataDir ? [host.appDataDir] : undefined,
       env: host.environment(),
     });
   }
-  if (resolvedModel && !meta.resolved_model && !host.readOnly && meta.job_id) {
+  if (!resolvedModel && normalizedExecutor === "dsh") {
+    resolvedModel = stream_parser.extractDshProfileModel({
+      jobDir: path.dirname(stdoutPath),
+      env: host.childEnv(),
+    });
+    resolvedFromDshProfile = Boolean(resolvedModel);
+  }
+  if (
+    resolvedModel &&
+    !meta.resolved_model &&
+    !host.readOnly &&
+    meta.job_id &&
+    (!resolvedFromDshProfile || status !== "running")
+  ) {
     try {
       const latest = host.loadMeta(String(meta.job_id));
       if (!latest.resolved_model) {

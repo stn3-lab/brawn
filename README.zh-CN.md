@@ -34,14 +34,16 @@ Antigravity 并面向多宿主工具演进，让最强模型专注产品与架�
 ```text
 在这台机器上安装 Brawn（Antigravity 插件）：
 
-1. 识别当前操作系统。
+1. 识别当前操作系统，检查 Node.js（20.19+ 或 22.12+）与 Git 是否已安装；如缺少则先安装
+   （Windows 可用 winget，macOS 可用 Homebrew，Linux 可用系统包管理器）并刷新 PATH。
 2. 从 https://api.github.com/repos/stn3-lab/brawn/releases?per_page=1 下载最新发布包（含 beta/prerelease：
    macOS/Linux 用 brawn-v*.tar.gz，Windows 用 brawn-v*.zip）以及 SHA256SUMS.txt，
    校验 SHA-256 后干净解压到 ~/.gemini/config/plugins/brawn（Windows 为 %USERPROFILE%\.gemini\config\plugins\brawn）。
 3. 如果暂时没有发布包或下载失败，改为源码构建安装：
    git clone https://github.com/stn3-lab/brawn.git && cd brawn
    npm ci && npm --prefix ui ci && npm run publish:local
-4. 完成后提醒我在 Antigravity 左侧栏 Customizations 开关一次 Brawn（或重启 Antigravity）以加载插件。
+4. 完成后直接输出 [Brawn](sidecar://brawn/cockpit/) 让我打开侧边栏；仅在侧边栏未打开或原地升级后才提示通过
+   [Brawn](customization://brawn) 重新加载。
 ```
 
 <details>
@@ -50,7 +52,7 @@ Antigravity 并面向多宿主工具演进，让最强模型专注产品与架�
 **安装或升级（macOS / Linux）**
 
 ```bash
-VERSION=v0.2.0-beta
+VERSION=v0.2.1-beta
 BASE="https://github.com/stn3-lab/brawn/releases/download/${VERSION}"
 ARCHIVE="brawn-${VERSION}.tar.gz"
 curl -fLO "${BASE}/${ARCHIVE}" && curl -fLO "${BASE}/SHA256SUMS.txt"
@@ -62,7 +64,7 @@ tar -xzf "${ARCHIVE}" -C ~/.gemini/config/plugins/brawn
 **安装或升级（Windows PowerShell）**
 
 ```powershell
-$Version = "v0.2.0-beta"
+$Version = "v0.2.1-beta"
 $Base = "https://github.com/stn3-lab/brawn/releases/download/$Version"
 $Archive = "brawn-$Version.zip"
 Invoke-WebRequest -Uri "$Base/$Archive" -OutFile $Archive

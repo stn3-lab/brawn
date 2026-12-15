@@ -104,7 +104,9 @@ export class JobTelemetryMonitor {
                 ? [this.state.antigravityDir]
                 : undefined,
             })
-          : null) ||
+          : executor === "dsh"
+            ? stream_parser.extractDshProfileModel({ jobDir })
+            : null) ||
         "";
       jobs.push({
         job_id: text(meta.job_id) || jobName,

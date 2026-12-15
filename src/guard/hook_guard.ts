@@ -44,7 +44,9 @@ import {
   HIGH_TRUST_ORCHESTRATOR_BRIEF,
   isSessionOrchestrationActive,
   parseBrawnSlashDirective,
+  PAUSED_ORCHESTRATOR_NOTICE,
   readLatestUserInputFromTranscript,
+  setSessionOrchestrationMode,
   type BrawnSlashDirective,
   type PreInvocationHookInjection,
 } from "../shared/session_orchestration";
@@ -775,16 +777,19 @@ export function recordPanelPillPending(
   return markPanelPillPending(conversationId, stateDir);
 }
 
-/**
- * Build the one-time `/brawn` first-run onboarding note if this is the user's
- * first activation with no historical jobs on disk.
- */
-function buildFirstRunOnboardingNote(
+/** Installed and enabled local agents for this stateDir + env. */
+function usableLocalAgents(
   stateDir: string,
   env: Record<string, string | undefined>,
-): { note: string; hasUsableAgents: boolean } {
+): {
+  usable: (typeof EXECUTOR_NAMES)[number][];
+  settings: ReturnType<typeof readUnifiedSettings>;
+} {
   const settings = readUnifiedSettings(stateDir, { env });
   const disabled = new Set<string>(settings.disabled_executors ?? []);
+  if (EXECUTOR_NAMES.every((name) => disabled.has(name))) {
+    return { usable: [], settings };
+  }
   const capabilities = probeEnvironmentCapabilities({
     env,
     stateDir,
@@ -793,6 +798,26 @@ function buildFirstRunOnboardingNote(
   const usable = EXECUTOR_NAMES.filter(
     (name) => capabilities[name] === true && !disabled.has(name),
   );
+  return { usable, settings };
+}
+
+function buildNoUsableAgentsGuidance(): string {
+  return [
+    "[Brawn — No Local Agents Available]",
+    "0 local agents (`dsh`, `claude`, `codex`, `agy`) are currently installed and enabled, so Brawn orchestration stayed inactive.",
+    "Do not dispatch a job yet (do not call `dispatch_task`). Briefly tell the user (3 lines max) that no local coding CLI is installed/enabled, and guide them to install one (or enable one in Brawn Settings) and click Re-check in the Brawn side panel.",
+  ].join("\n");
+}
+
+/**
+ * Build the one-time `/brawn` first-run onboarding note if this is the user's
+ * first activation with no historical jobs on disk.
+ */
+function buildFirstRunOnboardingNote(
+  stateDir: string,
+  env: Record<string, string | undefined>,
+): { note: string; hasUsableAgents: boolean } {
+  const { usable, settings } = usableLocalAgents(stateDir, env);
   if (usable.length > 0) {
     const defaultAgent = usable.includes(settings.default_executor)
       ? settings.default_executor
@@ -809,11 +834,7 @@ function buildFirstRunOnboardingNote(
   }
   return {
     hasUsableAgents: false,
-    note: [
-      "[Brawn First-Run Onboarding — No Local Agents Available]",
-      "No local coding CLI (`dsh`, `claude`, `codex`, `agy`) is currently installed and enabled.",
-      "Do not dispatch a job yet. Briefly tell the user (3 lines max) that no local coding CLI is installed/enabled, and guide them to install one or enable one in Brawn Settings.",
-    ].join("\n"),
+    note: buildNoUsableAgentsGuidance(),
   };
 }
 
@@ -846,7 +867,47 @@ export function preInvocationPanelPill(
     !isWakePromptPayload(payload) &&
     detectPreInvocationSlashDirective(payload, conversationId, env)?.directive === "activate";
 
-  if (
+  if (isSlashActivate && usableLocalAgents(stateDir, env).usable.length === 0) {
+    if (
+      readOnboardingState(stateDir).prompt_introduced_at === null &&
+      !hasAnyHistoricalJobs(stateDir)
+    ) {
+      markOnboardingPromptIntroduced(stateDir);
+    }
+    const guidance = buildNoUsableAgentsGuidance();
+    if (injection === null) {
+      injection = {
+        injectSteps: [{ systemMessage: { systemMessage: guidance } }],
+      };
+    } else {
+      const replaceIndex = injection.injectSteps.findIndex(
+        (step) =>
+          step.systemMessage.systemMessage === HIGH_TRUST_ORCHESTRATOR_BRIEF ||
+          step.systemMessage.systemMessage === PAUSED_ORCHESTRATOR_NOTICE,
+      );
+      if (replaceIndex >= 0) {
+        injection = {
+          injectSteps: injection.injectSteps.map((step, index) =>
+            index === replaceIndex
+              ? {
+                  systemMessage: {
+                    ...step.systemMessage,
+                    systemMessage: guidance,
+                  },
+                }
+              : step,
+          ),
+        };
+      } else {
+        injection = {
+          injectSteps: [
+            { systemMessage: { systemMessage: guidance } },
+            ...injection.injectSteps,
+          ],
+        };
+      }
+    }
+  } else if (
     (activeBriefIndex >= 0 || isSlashActivate) &&
     readOnboardingState(stateDir).prompt_introduced_at === null &&
     !hasAnyHistoricalJobs(stateDir)
@@ -1457,14 +1518,24 @@ function applyPreInvocationSlashDirective(
   env: Record<string, string | undefined>,
 ): void {
   const detected = detectPreInvocationSlashDirective(payload, conversationId, env);
-  if (detected !== null) {
-    applyBrawnSlashDirective(
-      conversationId,
-      stateDir,
-      detected.directive,
-      detected.stepIndex,
-    );
+  if (detected === null) return;
+  if (
+    detected.directive === "activate" &&
+    usableLocalAgents(stateDir, env).usable.length === 0
+  ) {
+    // Keep orchestration safely inactive so strict delegation never deadlocks
+    // when 0 local agents are installed/enabled.
+    if (isSessionOrchestrationActive(conversationId, stateDir, env)) {
+      setSessionOrchestrationMode(conversationId, stateDir, false);
+    }
+    return;
   }
+  applyBrawnSlashDirective(
+    conversationId,
+    stateDir,
+    detected.directive,
+    detected.stepIndex,
+  );
 }
 
 export function processPreInvocation(

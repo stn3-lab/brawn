@@ -6,6 +6,29 @@ All notable changes to Brawn are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.1-beta] - 2026-12-15
+
+### Added
+
+- Windows and cross-platform discovery for all four local agents (`dsh` DeepSeek Harness desktop
+  bundle, `agy` desktop/user binaries, and `claude`/`codex`/package-manager binaries), live Windows
+  Registry `PATH` refresh on Recheck and worker spawn (no restart required), and space-in-path
+  `.cmd` execution hardening.
+- Automatic `dsh` `resolved_model` and `model_provider` detection across macOS, Linux, and Windows
+  profiles.
+
+### Changed
+
+- Dynamic `<9.5 KB` `inspect_task` inline diff budget with verification-first command ordering.
+- Updated one-prompt install instructions in `README.md` and `README.zh-CN.md` (automatic
+  Node.js/Git check, zero manual toggle on first install, and direct sidecar pill).
+
+### Fixed
+
+- Readable HTTP `400` pass-through for expected dispatch and resume domain errors (0 available local
+  agents, disabled agent, invalid `cwd` or parameters) instead of `HTTP 500`, plus `/brawn` 0-agent
+  guidance.
+
 ## [0.2.0-beta] - 2026-12-10
 
 First public beta of the cross-platform Brawn plugin.
@@ -42,5 +65,6 @@ First public beta of the cross-platform Brawn plugin.
   preventing accidental deletion when `BRAWN_PLUGIN_DIR` points at an unrelated folder.
 - Node 20 test runs skip `node:sqlite`-dependent cases instead of crashing during module import.
 
-[Unreleased]: https://github.com/stn3-lab/brawn/compare/v0.2.0-beta...HEAD
+[Unreleased]: https://github.com/stn3-lab/brawn/compare/v0.2.1-beta...HEAD
+[0.2.1-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.0-beta...v0.2.1-beta
 [0.2.0-beta]: https://github.com/stn3-lab/brawn/releases/tag/v0.2.0-beta

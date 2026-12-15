@@ -11,7 +11,7 @@ import WebSocket from "ws";
 import { GenericHostAdapter } from "../adapters/generic_adapter";
 import type { HostAdapter, HostHookEvent } from "../adapters/types";
 import type { ContextMonitor } from "../cockpit/context_monitor";
-import type { JobManager } from "../jobs/jobs";
+import { JobManager } from "../jobs/jobs";
 import { startDaemon } from "./index";
 import { createDaemonServer, type DaemonServer } from "./server";
 import type { DaemonEventType } from "./types";
@@ -2062,6 +2062,135 @@ test("POST /api/actions/onboarding-dismiss marks onboarding or legacy_geminiron 
   assert.equal(legacyBody.ok, true);
   assert.equal(legacyBody.kind, "legacy_geminiron");
   assert.ok(readOnboardingState(fixture.dir).dismissed_legacy_geminiron_at !== null);
+});
+
+test("POST /api/tasks and POST /api/tasks/:id/resume map expected domain errors to 400 and keep unexpected errors 500", async () => {
+  const dir = tmp("brawn-domain-err-");
+  const projectDir = path.join(dir, "project");
+  fs.mkdirSync(projectDir, { recursive: true });
+  const realManager = new JobManager(path.join(dir, "state"), {
+    pluginRoot: dir,
+    env: {},
+    probeCapabilities: () => ({
+      dsh: false,
+      claude: false,
+      codex: false,
+      agy: false,
+      agentapi: false,
+    }),
+  });
+  const local = createDaemonServer({
+    manager: realManager,
+    monitor: fixture.monitor,
+    adapter: fixture.adapter,
+    mode: "standalone",
+    token: "domain-err-token",
+    uiDir: fixture.uiDir,
+  });
+  const bound = await local.start(0);
+  const headers = {
+    Authorization: "Bearer domain-err-token",
+    "Content-Type": "application/json",
+  };
+  try {
+    // 0 available agents on POST /api/tasks -> HTTP 400 with readable message (never 500).
+    const noAgentsRes = await fetch(`${bound.url}/api/tasks`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ prompt: "do work", cwd: projectDir }),
+    });
+    assert.equal(noAgentsRes.status, 400);
+    const noAgentsBody = await json(noAgentsRes);
+    assert.equal(noAgentsBody.ok, false);
+    assert.match(
+      String(noAgentsBody.error),
+      /none of the supported executor CLIs were found/i,
+    );
+    assert.notEqual(noAgentsBody.error, "internal daemon error");
+
+    // Invalid executor / role / missing cwd on POST /api/tasks -> HTTP 400 with readable message.
+    const badRoleRes = await fetch(`${bound.url}/api/tasks`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        prompt: "do work",
+        cwd: projectDir,
+        executor: "codex",
+        role: "not-a-role",
+      }),
+    });
+    assert.equal(badRoleRes.status, 400);
+    assert.match(String((await json(badRoleRes)).error), /Invalid role/i);
+
+    const missingCwdRes = await fetch(`${bound.url}/api/tasks`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        prompt: "do work",
+        cwd: path.join(dir, "does-not-exist"),
+        executor: "codex",
+      }),
+    });
+    assert.equal(missingCwdRes.status, 400);
+    assert.match(String((await json(missingCwdRes)).error), /cwd does not exist/i);
+
+    // Disabled executor on POST /api/tasks/:id/resume -> HTTP 400 with readable message.
+    realManager.updateSettings({ disabled_executors: ["codex"] });
+    const seedJobDir = path.join(realManager.jobsDir, "codex-010203-abcdef");
+    fs.mkdirSync(seedJobDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(seedJobDir, "meta.json"),
+      JSON.stringify({
+        job_id: "codex-010203-abcdef",
+        executor: "codex",
+        role: "implementer",
+        mode: "workspace_write",
+        status: "completed",
+        session_id: "sess-1",
+        effective_cwd: projectDir,
+        project_root: projectDir,
+        origin_conversation_id: "c-domain",
+      }),
+    );
+    const resumeDisabledRes = await fetch(
+      `${bound.url}/api/tasks/codex-010203-abcdef/resume`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ prompt: "continue", conversation_id: "c-domain" }),
+      },
+    );
+    assert.equal(resumeDisabledRes.status, 400);
+    const resumeDisabledBody = await json(resumeDisabledRes);
+    assert.equal(resumeDisabledBody.ok, false);
+    assert.match(
+      String(resumeDisabledBody.error),
+      /executor 'codex' is disabled in Brawn Settings/i,
+    );
+
+    // Unexpected internal crashes remain HTTP 500 without leaking internal details.
+    const originalDispatch = realManager.dispatchTask.bind(realManager);
+    (realManager as unknown as { dispatchTask: () => never }).dispatchTask = () => {
+      throw new TypeError("unexpected internal null dereference");
+    };
+    try {
+      const crashRes = await fetch(`${bound.url}/api/tasks`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ prompt: "crash", cwd: projectDir }),
+      });
+      assert.equal(crashRes.status, 500);
+      assert.deepEqual(await json(crashRes), {
+        ok: false,
+        error: "internal daemon error",
+      });
+    } finally {
+      realManager.dispatchTask = originalDispatch;
+    }
+  } finally {
+    await local.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("graceful shutdown refuses active jobs and closes when idle", async () => {

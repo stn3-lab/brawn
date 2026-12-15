@@ -246,3 +246,71 @@ test("agy subagent resolves and persists default model from antigravity-cli tran
     cleanup(stateDir, root, fakeHome);
   }
 });
+
+test("dsh resolves and persists resolved_model and model_provider from cordis.patch.yml and respects overrides", async () => {
+  const stateDir = tmp();
+  const root = tmp();
+  const fakeHome = tmp();
+  try {
+    const repo = initRepo(root);
+    const profileDir = path.join(fakeHome, ".dsh", "profiles", "headless");
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(profileDir, "cordis.patch.yml"),
+      [
+        "- id: agent-default-model # magpie",
+        "  config:",
+        "    provider: magpie",
+        '    model: "auto/deepseek-v4.1-flash"',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const manager = new jobs.JobManager(stateDir, {
+      env: { ...process.env, HOME: fakeHome, DSH_HOME: undefined, BRAWN_DSH_PROFILE: undefined, BRAWN_DSH_PATCH: undefined },
+      probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agy: true, agentapi: true }),
+      buildCliCommand: () => [
+        [
+          process.execPath,
+          "-e",
+          "console.log(JSON.stringify({type:'session',sessionId:'session-dsh-1'}));console.log(JSON.stringify({type:'final',reason:{kind:'completed'},text:'Done.'}));",
+        ],
+        null,
+      ],
+    });
+
+    // 1. Default dsh job without stream model resolves & persists from cordis.patch.yml.
+    const defaultJob = manager.dispatchTask({ executor: "dsh", prompt: "do work", cwd: repo });
+    await manager.waitOrPoll([defaultJob.job_id], 10);
+    assert.equal(manager.loadMeta(defaultJob.job_id).resolved_model, "deepseek-v4.1-flash");
+
+    // Also verify backfill on a legacy meta missing resolved_model.
+    const meta = manager.loadMeta(defaultJob.job_id);
+    delete meta.resolved_model;
+    manager._save_meta(meta);
+    const dashboard = manager.getDashboardState({ projectRoot: repo, selectedJobId: defaultJob.job_id });
+    const row = dashboard.jobs.find((item: Record<string, unknown>) => item.job_id === defaultJob.job_id);
+    assert.ok(row);
+    assert.equal(row.resolved_model, "deepseek-v4.1-flash");
+    assert.equal(row.model_provider, "deepseek");
+    assert.equal(manager.loadMeta(defaultJob.job_id).resolved_model, "deepseek-v4.1-flash");
+
+    // 2. Explicit model override takes precedence over profile config.
+    const explicitJob = manager.dispatchTask({
+      executor: "dsh",
+      prompt: "override",
+      cwd: repo,
+      model: "anthropic::claude-sonnet-4-5",
+    });
+    await manager.waitOrPoll([explicitJob.job_id], 10);
+    const explicitDash = manager.getDashboardState({ projectRoot: repo, selectedJobId: explicitJob.job_id });
+    const explicitRow = explicitDash.jobs.find((item: Record<string, unknown>) => item.job_id === explicitJob.job_id);
+    assert.ok(explicitRow);
+    assert.equal(explicitRow.resolved_model, "claude-sonnet-4-5");
+    assert.equal(explicitRow.model_provider, "anthropic");
+    assert.equal(manager.loadMeta(explicitJob.job_id).resolved_model, "claude-sonnet-4-5");
+  } finally {
+    cleanup(stateDir, root, fakeHome);
+  }
+});

@@ -967,7 +967,7 @@ test("M10 terminal includeDiff uses the frozen baseline..end_tree range", async 
   }
 });
 
-test("getTaskDetails caps oversized inline git diffs by character budget", async () => {
+test("getTaskDetails keeps default inline diff envelope under 9.5KB while preserving commands and diff_stat, and honors larger explicit diffMaxLines", async () => {
   const stateDir = tmp();
   const root = tmp("brawn-diff-cap-");
   try {
@@ -975,11 +975,13 @@ test("getTaskDetails caps oversized inline git diffs by character budget", async
     const manager = new jobs.JobManager(stateDir, {
       probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agentapi: true }),
       buildCliCommand: () => {
-        // Write 180 long lines (~21.6 KB): under the 250-line cap, over the 12 KB inline char cap.
+        // Write 180 long lines (~21.6 KB) plus a verification command and trailing shell calls.
         const script =
           "const fs=require('fs');" +
           "const body=Array.from({length:180},(_,i)=>'line_'+String(i).padStart(3,'0')+'_'+'x'.repeat(110)).join('\\n')+'\\n';" +
-          "fs.writeFileSync('big.txt', body);";
+          "fs.writeFileSync('big.txt', body);" +
+          "console.log(JSON.stringify({type:'item.completed',item:{id:'c1',type:'command_execution',command:\"/bin/zsh -lc 'npm test'\",exit_code:0,aggregated_output:'42 passed in 0.8s\\n'}}));" +
+          "for (let i=0;i<6;i++) console.log(JSON.stringify({type:'item.completed',item:{id:'g'+i,type:'command_execution',command:'git status --short',exit_code:0,aggregated_output:'M big.txt\\n'}}));";
         return [[process.execPath, "-e", script], null];
       },
     });
@@ -991,15 +993,35 @@ test("getTaskDetails caps oversized inline git diffs by character budget", async
     });
     await manager.waitOrPoll([job.job_id], 10);
 
+    // Seed a verbose last_message to verify dynamic budgeting stays under Antigravity's ~10 KB threshold.
+    const meta = manager.loadMeta(job.job_id);
+    fs.writeFileSync(meta.last_msg_path, "Summary ".repeat(450), "utf8");
+
     const details = manager.getTaskDetails(job.job_id, {
       includeDiff: true,
       diffMaxLines: 250,
     });
+    const serialized = JSON.stringify(details);
     const diff = String(details.git?.diff ?? "");
     assert.equal(details.git?.diff_truncated, true);
-    assert.ok(diff.length <= 12_200, `expected <=12200 chars, got ${diff.length}`);
+    assert.ok(serialized.length < 9_500, `expected <9500 serialized chars, got ${serialized.length}`);
+    assert.ok(String(details.git?.diff_stat ?? "").includes("big.txt"));
     assert.match(diff, /truncated \d+ chars to fit inline/);
-    assert.equal("commands" in details, false);
+    assert.ok(Array.isArray(details.commands) && details.commands.length === 6);
+    assert.ok(
+      details.commands.some((cmd: Dict) => cmd.command === "npm test" && cmd.exit_code === 0),
+      "verification command must be retained in top 6 commands",
+    );
+
+    const expanded = manager.getTaskDetails(job.job_id, {
+      includeDiff: true,
+      diffMaxLines: 500,
+    });
+    const expandedDiff = String(expanded.git?.diff ?? "");
+    assert.ok(
+      expandedDiff.length > diff.length,
+      `expected larger explicit diffMaxLines (${expandedDiff.length}) > default (${diff.length})`,
+    );
   } finally {
     cleanup(stateDir, root);
   }

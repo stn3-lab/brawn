@@ -4,6 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { clearCapabilityCache, findExecutable, probeEnvironmentCapabilities, probeEnvironmentCapabilitiesAsync } from "./capabilities";
+import { agyFallbackDirs, resolveAgyBin } from "./executors/agy";
+import { setWindowsRegistryPathReader } from "../shared/executable";
 import * as jobs from "./jobs";
 import { JobManager, missingExecutorMessage, resolveDefaultExecutor } from "./jobs";
 import * as dsh from "./dsh";
@@ -596,6 +598,113 @@ test("executor probe never throws when every CLI is missing", () => {
     assert.equal(probe.executors?.length, 4);
     assert.ok(probe.executors?.every((item) => item.available === false));
   } finally {
+    cleanup(base);
+  }
+});
+
+test("resolveAgyBin discovers Windows and macOS fallback locations and honours BRAWN_DISABLE_PATH_FALLBACKS", () => {
+  const winEnv = {
+    PATH: "C:\\Windows\\System32",
+    USERPROFILE: "C:\\Users\\san-x",
+    LOCALAPPDATA: "C:\\Users\\san-x\\AppData\\Local",
+    ProgramFiles: "C:\\Program Files",
+  };
+  const winAgyDirs = agyFallbackDirs(winEnv, "win32", "C:\\Users\\san-x");
+  assert.ok(winAgyDirs.includes("C:\\Users\\san-x\\AppData\\Local\\Programs\\Antigravity\\bin"));
+  assert.ok(winAgyDirs.includes("C:\\Users\\san-x\\AppData\\Local\\Programs\\Antigravity\\resources\\app\\bin"));
+  assert.ok(winAgyDirs.includes("C:\\Users\\san-x\\.antigravity\\bin"));
+  assert.ok(winAgyDirs.includes("C:\\Users\\san-x\\.gemini\\antigravity\\bin"));
+
+  const winTarget = "C:\\Users\\san-x\\AppData\\Local\\Programs\\Antigravity\\bin\\agy.cmd";
+  assert.equal(
+    resolveAgyBin(winEnv, "win32", {
+      homeDir: "C:\\Users\\san-x",
+      probe: (candidate) => candidate === winTarget,
+    }),
+    winTarget,
+  );
+  assert.equal(
+    resolveAgyBin({ ...winEnv, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, "win32", {
+      homeDir: "C:\\Users\\san-x",
+      probe: (candidate) => candidate === winTarget,
+    }),
+    null,
+  );
+
+  const macTarget = "/Applications/Antigravity.app/Contents/Resources/app/bin/agy";
+  assert.equal(
+    resolveAgyBin({ PATH: "/usr/bin", HOME: "/Users/alice" }, "darwin", {
+      homeDir: "/Users/alice",
+      probe: (candidate) => candidate === macTarget,
+    }),
+    macTarget,
+  );
+  assert.equal(
+    resolveAgyBin(
+      { PATH: "/usr/bin", HOME: "/Users/alice", BRAWN_DISABLE_PATH_FALLBACKS: "1" },
+      "darwin",
+      {
+        homeDir: "/Users/alice",
+        probe: (candidate) => candidate === macTarget,
+      },
+    ),
+    null,
+  );
+});
+
+test("capability forceRefresh clears cached Windows Registry PATH and rediscovers CLIs", async () => {
+  const base = tmp();
+  const home = path.join(base, "home");
+  const bin = path.join(base, "newly-installed");
+  let userRegPath = "";
+  let regReads = 0;
+  setWindowsRegistryPathReader(() => {
+    regReads += 1;
+    return { user: userRegPath, machine: "" };
+  });
+  try {
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(bin, { recursive: true });
+    const cache = new Map();
+    const env = {
+      PATH: "C:\\Windows\\System32",
+      USERPROFILE: home,
+      LOCALAPPDATA: path.join(home, "AppData", "Local"),
+    };
+    const before = probeEnvironmentCapabilities({
+      env,
+      platform: "win32",
+      homeDir: home,
+      cache,
+      now: () => 1_000,
+    });
+    assert.equal(before.claude, false);
+    assert.equal(regReads, 1);
+
+    // Simulate installing a CLI into a new dir written to HKCU\Environment\Path.
+    userRegPath = bin;
+    const cached = probeEnvironmentCapabilities({
+      env,
+      platform: "win32",
+      homeDir: home,
+      cache,
+      now: () => 1_500,
+    });
+    assert.equal(cached.claude, false);
+    assert.equal(regReads, 1);
+
+    // forceRefresh (Recheck) clears the Windows Registry PATH cache and re-reads.
+    await probeEnvironmentCapabilitiesAsync({
+      env,
+      platform: "win32",
+      homeDir: home,
+      cache,
+      now: () => 1_500,
+      forceRefresh: true,
+    });
+    assert.equal(regReads, 2);
+  } finally {
+    setWindowsRegistryPathReader(null);
     cleanup(base);
   }
 });

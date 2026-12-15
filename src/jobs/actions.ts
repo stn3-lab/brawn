@@ -420,7 +420,7 @@ export function getTaskDetails(
   const stdoutPath = String(meta.stdout_path);
   const stderrPath = String(meta.stderr_path);
 
-  const msgCap = includeDiff ? 4000 : 6000;
+  const msgCap = includeDiff ? (diffMaxLines <= 250 ? 2000 : 4000) : 6000;
   let fullMsg = fs.existsSync(lastMsgPath) ? readSummaryText(lastMsgPath, msgCap) : "";
   const [truncatedMsg, msgTruncated] = truncateText(fullMsg, msgCap);
   fullMsg = truncatedMsg;
@@ -499,19 +499,44 @@ export function getTaskDetails(
       true,
       diffMaxLines,
     );
-    // Keep inline diff under the host MCP tool spill threshold (~16-20 KB) so
-    // the brain can review it directly without extra read_file(output.txt) turns.
-    const diffCharCap =
-      diffMaxLines <= 250
-        ? 12_000
-        : Math.min(Math.max(diffMaxLines * 48, 12_000), 32_000);
-    if (typeof gitInfo.diff === "string" && gitInfo.diff.length > diffCharCap) {
-      const slice = gitInfo.diff.slice(0, diffCharCap);
-      const lastNewline = slice.lastIndexOf("\n");
-      const head = lastNewline > diffCharCap * 0.6 ? slice.slice(0, lastNewline) : slice;
-      const omitted = gitInfo.diff.length - head.length;
-      gitInfo.diff = `${head}\n... [truncated ${omitted} chars to fit inline; pass a larger diff_max_lines or inspect targeted hunks if needed]`;
-      gitInfo.diff_truncated = true;
+    // Keep default inline diffs comfortably under Antigravity's ~10 KB MCP tool
+    // spill threshold so the brain reviews the PR diff + command results directly
+    // without extra read_file(output.txt) turns.
+    const inlineDefault = diffMaxLines <= 250;
+    const { diff: _rawDiff, ...gitBase } = gitInfo;
+    void _rawDiff;
+    const baseLen = inlineDefault
+      ? JSON.stringify({ ...details, git: gitBase }).length
+      : 0;
+    const diffCharCap = inlineDefault
+      ? Math.min(6_500, Math.max(2_000, 8_800 - baseLen))
+      : Math.min(Math.max(diffMaxLines * 48, 12_000), 32_000);
+    if (typeof gitInfo.diff === "string") {
+      const fullDiff = gitInfo.diff;
+      const truncateDiff = (limit: number): string => {
+        const slice = fullDiff.slice(0, limit);
+        const lastNewline = slice.lastIndexOf("\n");
+        const head = lastNewline > limit * 0.6 ? slice.slice(0, lastNewline) : slice;
+        const omitted = fullDiff.length - head.length;
+        return `${head}\n... [truncated ${omitted} chars to fit inline; pass a larger diff_max_lines or inspect targeted hunks if needed]`;
+      };
+      if (fullDiff.length > diffCharCap) {
+        gitInfo.diff = truncateDiff(diffCharCap);
+        gitInfo.diff_truncated = true;
+      }
+      if (inlineDefault) {
+        const maxInlineEnvelope = 9_300;
+        let cap = Math.min(fullDiff.length, diffCharCap);
+        while (
+          cap > 2_000 &&
+          JSON.stringify({ ...details, git: gitInfo }).length > maxInlineEnvelope
+        ) {
+          const overflow = JSON.stringify({ ...details, git: gitInfo }).length - maxInlineEnvelope;
+          cap = Math.max(2_000, cap - Math.max(256, overflow + 128));
+          gitInfo.diff = truncateDiff(cap);
+          gitInfo.diff_truncated = true;
+        }
+      }
     }
     details.git = gitInfo;
   }

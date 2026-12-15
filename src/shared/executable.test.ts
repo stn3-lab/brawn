@@ -6,12 +6,19 @@ import * as path from "node:path";
 
 import {
   DEFAULT_PATHEXT,
+  clearWindowsRegistryPathCache,
   executableNames,
+  expandWindowsEnvRefs,
   fallbackBinaryDirs,
   findExecutableInPath,
+  mergeWindowsPathEntries,
+  parseWindowsRegQueryPath,
   pathSearchDirs,
+  readWindowsRegistryPath,
+  setWindowsRegistryPathReader,
   stripPathQuotes,
   windowsExecutableNames,
+  withLiveWindowsPath,
 } from "./executable";
 
 function tmp(prefix = "brawn-exec-"): string {
@@ -173,5 +180,156 @@ test("findExecutableInPath discovers executables in a GUI fallback directory", (
     );
   } finally {
     fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test("fallbackBinaryDirs covers Windows and macOS agy + package-manager bin dirs", () => {
+  const winDirs = fallbackBinaryDirs(
+    {
+      APPDATA: "C:\\Users\\alice\\AppData\\Roaming",
+      LOCALAPPDATA: "C:\\Users\\alice\\AppData\\Local",
+      USERPROFILE: "C:\\Users\\alice",
+      ProgramFiles: "C:\\Program Files",
+      NVM_SYMLINK: "C:\\nvm4w\\nodejs",
+    },
+    "win32",
+    "C:\\Users\\alice",
+  );
+  for (const expected of [
+    "C:\\Users\\alice\\AppData\\Roaming\\npm",
+    "C:\\Users\\alice\\AppData\\Local\\pnpm",
+    "C:\\Users\\alice\\.bun\\bin",
+    "C:\\Users\\alice\\.cargo\\bin",
+    "C:\\Users\\alice\\scoop\\shims",
+    "C:\\Users\\alice\\AppData\\Local\\Volta\\bin",
+    "C:\\nvm4w\\nodejs",
+    "C:\\Users\\alice\\AppData\\Local\\Programs\\nodejs",
+    "C:\\Program Files\\nodejs",
+    "C:\\Users\\alice\\AppData\\Local\\Programs\\Git\\cmd",
+    "C:\\Program Files\\Git\\cmd",
+    "C:\\Users\\alice\\AppData\\Local\\Programs\\Antigravity\\bin",
+    "C:\\Users\\alice\\AppData\\Local\\Programs\\Antigravity\\resources\\app\\bin",
+    "C:\\Users\\alice\\.antigravity\\bin",
+    "C:\\Users\\alice\\.gemini\\antigravity\\bin",
+  ]) {
+    assert.ok(winDirs.includes(expected), `missing win32 fallback dir: ${expected}`);
+  }
+
+  const macDirs = fallbackBinaryDirs({}, "darwin", "/Users/alice");
+  for (const expected of [
+    "/Applications/Antigravity.app/Contents/Resources/app/bin",
+    "/Users/alice/Applications/Antigravity.app/Contents/Resources/app/bin",
+    "/Users/alice/.antigravity/bin",
+    "/Users/alice/.gemini/antigravity/bin",
+    "/Users/alice/.bun/bin",
+    "/Users/alice/.cargo/bin",
+    "/Users/alice/Library/pnpm",
+  ]) {
+    assert.ok(macDirs.includes(expected), `missing darwin fallback dir: ${expected}`);
+  }
+});
+
+test("parseWindowsRegQueryPath and expandWindowsEnvRefs handle REG_EXPAND_SZ safely", () => {
+  const regOutput = [
+    "",
+    "HKEY_CURRENT_USER\\Environment",
+    "    Path    REG_EXPAND_SZ    %LOCALAPPDATA%\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin;%APPDATA%\\npm;%PATH%;%UNKNOWN_VAR%\\bin",
+    "",
+  ].join("\r\n");
+  const parsed = parseWindowsRegQueryPath(regOutput);
+  assert.equal(
+    parsed,
+    "%LOCALAPPDATA%\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin;%APPDATA%\\npm;%PATH%;%UNKNOWN_VAR%\\bin",
+  );
+  assert.equal(
+    parseWindowsRegQueryPath("HKEY_LOCAL_MACHINE\\...\r\n    Path    REG_SZ    C:\\Program Files\\nodejs\r\n"),
+    "C:\\Program Files\\nodejs",
+  );
+
+  const expanded = expandWindowsEnvRefs(parsed, {
+    USERPROFILE: "C:\\Users\\san-x",
+    PATH: "C:\\Windows\\System32",
+  });
+  assert.equal(
+    expanded,
+    "C:\\Users\\san-x\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin;C:\\Users\\san-x\\AppData\\Roaming\\npm;%PATH%;%UNKNOWN_VAR%\\bin",
+  );
+});
+
+test("live Windows Registry PATH refresh merges, caches, clears on forceRefresh, and respects guards", () => {
+  let reads = 0;
+  let userReg = "%LOCALAPPDATA%\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin";
+  let machineReg = "C:\\Program Files\\nodejs;C:\\Windows\\System32";
+  setWindowsRegistryPathReader(() => {
+    reads += 1;
+    return { user: userReg, machine: machineReg };
+  });
+  try {
+    const baseEnv = {
+      Path: "C:\\Windows\\System32",
+      USERPROFILE: "C:\\Users\\san-x",
+      LOCALAPPDATA: "C:\\Users\\san-x\\AppData\\Local",
+    };
+
+    // Guard invariants: never hit Registry on non-win32, fallbacks: false, or BRAWN_DISABLE_PATH_FALLBACKS=1.
+    assert.equal(withLiveWindowsPath(baseEnv, { platform: "darwin" }), baseEnv);
+    assert.equal(withLiveWindowsPath(baseEnv, { platform: "win32", fallbacks: false }), baseEnv);
+    const disabledEnv = { ...baseEnv, BRAWN_DISABLE_PATH_FALLBACKS: "1" };
+    assert.equal(withLiveWindowsPath(disabledEnv, { platform: "win32" }), disabledEnv);
+    assert.equal(reads, 0);
+
+    // First win32 merge reads Registry, expands %LOCALAPPDATA%, deduplicates System32, and preserves `Path` key casing.
+    const t0 = Date.now() - 2_000;
+    const merged = withLiveWindowsPath(baseEnv, { platform: "win32", now: () => t0 });
+    assert.equal(reads, 1);
+    assert.equal("PATH" in merged, false, "must not duplicate Path and PATH keys");
+    assert.equal(
+      merged.Path,
+      [
+        "C:\\Windows\\System32",
+        "C:\\Users\\san-x\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin",
+        "C:\\Program Files\\nodejs",
+      ].join(";"),
+    );
+
+    // Cached within TTL; forceRefresh re-reads and sees newly installed Git/Claude.
+    userReg = "%APPDATA%\\npm";
+    machineReg = "C:\\Program Files\\nodejs;C:\\Program Files\\Git\\cmd";
+    const cached = withLiveWindowsPath(baseEnv, { platform: "win32", now: () => t0 + 1_000 });
+    assert.equal(reads, 1);
+    assert.equal(cached.Path, merged.Path);
+
+    const refreshed = withLiveWindowsPath(baseEnv, {
+      platform: "win32",
+      forceRefresh: true,
+      now: () => t0 + 1_000,
+    });
+    assert.equal(reads, 2);
+    assert.ok(refreshed.Path?.includes("C:\\Users\\san-x\\AppData\\Roaming\\npm"));
+    assert.ok(refreshed.Path?.includes("C:\\Program Files\\Git\\cmd"));
+
+    // findExecutableInPath discovers newly registered CLI without restarting host (using warm cache).
+    const found = findExecutableInPath("claude", baseEnv, {
+      platform: "win32",
+      homeDir: "C:\\Users\\san-x",
+      probe: (candidate) =>
+        candidate === "C:\\Users\\san-x\\AppData\\Roaming\\npm\\claude.cmd",
+    });
+    assert.equal(found, "C:\\Users\\san-x\\AppData\\Roaming\\npm\\claude.cmd");
+    assert.equal(reads, 2);
+
+    clearWindowsRegistryPathCache();
+    assert.deepEqual(
+      readWindowsRegistryPath(baseEnv, { platform: "win32", now: () => t0 + 1_000 }),
+      { user: userReg, machine: machineReg },
+    );
+    assert.equal(reads, 3);
+
+    assert.equal(
+      mergeWindowsPathEntries('"C:\\Tools";C:\\Windows\\System32', { user: "c:\\tools;C:\\New", machine: "" }, {}),
+      "C:\\Tools;C:\\Windows\\System32;C:\\New",
+    );
+  } finally {
+    setWindowsRegistryPathReader(null);
   }
 });

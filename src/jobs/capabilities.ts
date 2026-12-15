@@ -15,9 +15,11 @@ import * as path from "node:path";
 
 import { resolveStateDir } from "../shared/constants";
 import {
+  clearWindowsRegistryPathCache,
   executableEnvValue,
   findExecutableInPath,
   isExecutableFile,
+  withLiveWindowsPath,
 } from "../shared/executable";
 import { resolveSpawnCommand, terminateProcessGroup } from "../shared/utils";
 import { resolveDshBin } from "./dsh";
@@ -109,7 +111,7 @@ function resolveExecutorPath(
     return resolveDshBin({ env, platform, homeDir });
   }
   if (name === "agy") {
-    return resolveAgyBin(env, platform);
+    return resolveAgyBin(env, platform, { homeDir });
   }
   return findExecutable(name, env, platform);
 }
@@ -129,7 +131,7 @@ function probeVersionSync(
   env: Record<string, string | undefined>,
 ): { ok: boolean; version: string | null } {
   try {
-    const invocation = resolveSpawnCommand(bin, ["--version"]);
+    const invocation = resolveSpawnCommand(bin, ["--version"], process.platform, env);
     const result = spawnSync(invocation.command, invocation.args, {
       env: env as NodeJS.ProcessEnv,
       encoding: "utf8",
@@ -168,7 +170,7 @@ function probeVersionAsync(
     };
     let child;
     try {
-      const invocation = resolveSpawnCommand(bin, ["--version"]);
+      const invocation = resolveSpawnCommand(bin, ["--version"], process.platform, env);
       child = spawn(invocation.command, invocation.args, {
         env: env as NodeJS.ProcessEnv,
         windowsHide: true,
@@ -308,8 +310,16 @@ function storeValue(
 export function probeEnvironmentCapabilities(
   options: CapabilityProbeOptions = {},
 ): EnvironmentCapabilities {
-  const env = options.env ?? (process.env as Record<string, string | undefined>);
+  const rawEnv = options.env ?? (process.env as Record<string, string | undefined>);
   const platform = options.platform ?? process.platform;
+  if (options.forceRefresh === true) {
+    clearWindowsRegistryPathCache();
+  }
+  const env = withLiveWindowsPath(rawEnv, {
+    platform,
+    forceRefresh: options.forceRefresh,
+    ttlMs: options.ttlMs,
+  });
   const homeDir = options.homeDir ?? homeDirFor(env, platform);
   const cache = options.cache ?? defaultCache;
   const defaultExecutor = defaultExecutorFor(options, env);
@@ -355,8 +365,16 @@ export function probeEnvironmentCapabilities(
 export async function probeEnvironmentCapabilitiesAsync(
   options: CapabilityProbeOptions = {},
 ): Promise<EnvironmentCapabilities> {
-  const env = options.env ?? (process.env as Record<string, string | undefined>);
+  const rawEnv = options.env ?? (process.env as Record<string, string | undefined>);
   const platform = options.platform ?? process.platform;
+  if (options.forceRefresh === true) {
+    clearWindowsRegistryPathCache();
+  }
+  const env = withLiveWindowsPath(rawEnv, {
+    platform,
+    forceRefresh: options.forceRefresh,
+    ttlMs: options.ttlMs,
+  });
   const homeDir = options.homeDir ?? homeDirFor(env, platform);
   const cache = options.cache ?? defaultCache;
   const defaultExecutor = defaultExecutorFor(options, env);
@@ -415,4 +433,5 @@ export function executorStatusesFromCapabilities(
 /** Clear the process-wide probe cache (used by tests and environment reloads). */
 export function clearCapabilityCache(): void {
   defaultCache.clear();
+  clearWindowsRegistryPathCache();
 }

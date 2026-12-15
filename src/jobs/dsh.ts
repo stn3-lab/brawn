@@ -10,8 +10,12 @@ import { spawnSync } from "node:child_process";
 
 import {
   executableEnvValue,
+  executableNames,
   findExecutableInPath,
   isExecutableFile,
+  lookupWindowsEnv,
+  pathFallbacksEnabled,
+  withLiveWindowsPath,
 } from "../shared/executable";
 import {
   PRIVATE_FILE_MODE,
@@ -26,6 +30,10 @@ export interface DshResolveOptions {
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
   homeDir?: string;
+  /** Disable GUI/user fallback directories in PATH lookup. */
+  fallbacks?: boolean;
+  /** Injectable file check for deterministic cross-platform discovery tests. */
+  probe?: (filePath: string) => boolean;
 }
 
 function trimmedEnv(
@@ -45,8 +53,14 @@ function findOnPath(
   env: Record<string, string | undefined>,
   platform: NodeJS.Platform,
   homeDir: string,
+  options: { fallbacks?: boolean; probe?: (filePath: string) => boolean } = {},
 ): string | null {
-  return findExecutableInPath(command, env, { platform, homeDir });
+  return findExecutableInPath(command, env, {
+    platform,
+    homeDir,
+    fallbacks: options.fallbacks,
+    probe: options.probe,
+  });
 }
 
 /** Fallback locations used by the macOS DeepSeek Harness app bundle. */
@@ -67,34 +81,127 @@ export function dshBundleCandidates(homeDir = os.homedir()): string[] {
   ];
 }
 
+/** Fallback bin directories used by the Windows DeepSeek Harness desktop bundle. */
+export function windowsDshBundleDirs(
+  env: Record<string, string | undefined> = process.env,
+  homeDir = os.homedir(),
+): string[] {
+  const windowsHome =
+    lookupWindowsEnv(env, "USERPROFILE") || homeDir || os.homedir();
+  const localAppData =
+    lookupWindowsEnv(env, "LOCALAPPDATA") ||
+    path.win32.join(windowsHome, "AppData", "Local");
+  const allowHostDefaults = pathFallbacksEnabled(env);
+  const programFiles =
+    lookupWindowsEnv(env, "ProgramFiles") ||
+    (allowHostDefaults ? "C:\\Program Files" : "");
+  const programFilesX86 =
+    lookupWindowsEnv(env, "ProgramFiles(x86)") ||
+    (allowHostDefaults ? "C:\\Program Files (x86)" : "");
+
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const push = (dir: string): void => {
+    const trimmed = dir.trim();
+    if (!trimmed) {
+      return;
+    }
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      dirs.push(trimmed);
+    }
+  };
+
+  push(
+    path.win32.join(
+      localAppData,
+      "Programs",
+      "DeepSeek Harness",
+      "resources",
+      "runtime",
+      "cli",
+      "bin",
+    ),
+  );
+  if (programFiles) {
+    push(
+      path.win32.join(
+        programFiles,
+        "DeepSeek Harness",
+        "resources",
+        "runtime",
+        "cli",
+        "bin",
+      ),
+    );
+  }
+  if (programFilesX86) {
+    push(
+      path.win32.join(
+        programFilesX86,
+        "DeepSeek Harness",
+        "resources",
+        "runtime",
+        "cli",
+        "bin",
+      ),
+    );
+  }
+  return dirs;
+}
+
 /**
  * Resolve the `dsh` binary.
  *
  * Order is part of the public contract:
- * BRAWN_DSH_BIN, DSH_BIN, PATH, then the macOS app bundle.
+ * BRAWN_DSH_BIN, DSH_BIN, PATH, then the macOS/Windows app bundle.
  */
 export function resolveDshBin(options: DshResolveOptions = {}): string | null {
   const env = options.env ?? (process.env as Record<string, string | undefined>);
   const platform = options.platform ?? process.platform;
   const homeDir =
     options.homeDir || executableEnvValue(env, "HOME", "USERPROFILE") || os.homedir();
+  const probe = options.probe ?? ((candidate: string) => isExecutableFile(candidate, platform));
 
   for (const key of ["BRAWN_DSH_BIN", "DSH_BIN"]) {
     const override = trimmedEnv(env, key);
     if (override) {
-      return isExecutableFile(override, platform) ? override : null;
+      return probe(override) ? override : null;
     }
   }
 
-  const onPath = findOnPath("dsh", env, platform, homeDir);
+  const onPath = findOnPath("dsh", env, platform, homeDir, {
+    fallbacks: options.fallbacks,
+    probe: options.probe,
+  });
   if (onPath) {
     return onPath;
   }
 
   if (platform === "darwin") {
     for (const candidate of dshBundleCandidates(homeDir)) {
-      if (isExecutableFile(candidate, platform)) {
+      if (probe(candidate)) {
         return candidate;
+      }
+    }
+  }
+
+  if (platform === "win32") {
+    const names = executableNames("dsh", platform, env);
+    for (const dir of windowsDshBundleDirs(env, homeDir)) {
+      for (const name of names) {
+        const candidate = path.win32.join(dir, name);
+        if (probe(candidate)) {
+          return candidate;
+        }
+        const foldedName = name.toLowerCase();
+        if (foldedName !== name) {
+          const folded = path.win32.join(dir, foldedName);
+          if (probe(folded)) {
+            return folded;
+          }
+        }
       }
     }
   }
@@ -220,12 +327,18 @@ function isInside(parent: string, child: string): boolean {
  * Returns null for ordinary repositories whose `.git` lives directly under
  * the effective cwd, and for directories that are not Git repositories.
  */
-export function resolveGitCommonDir(cwd: string): string | null {
+export function resolveGitCommonDir(
+  cwd: string,
+  env: Record<string, string | undefined> = process.env,
+): string | null {
   const effective = physicalPath(cwd);
+  const gitEnv = withLiveWindowsPath(env);
+  const gitBin = findExecutableInPath("git", gitEnv) || "git";
   let result: ReturnType<typeof spawnSync>;
   try {
-    result = spawnSync("git", ["rev-parse", "--git-common-dir"], {
+    result = spawnSync(gitBin, ["rev-parse", "--git-common-dir"], {
       cwd: effective,
+      env: gitEnv as NodeJS.ProcessEnv,
       encoding: "utf8",
       timeout: 10_000,
       windowsHide: true,
@@ -246,8 +359,9 @@ export function resolveGitCommonDir(cwd: string): string | null {
 
   let topLevel = "";
   try {
-    const top = spawnSync("git", ["rev-parse", "--show-toplevel"], {
+    const top = spawnSync(gitBin, ["rev-parse", "--show-toplevel"], {
       cwd: effective,
+      env: gitEnv as NodeJS.ProcessEnv,
       encoding: "utf8",
       timeout: 10_000,
       windowsHide: true,

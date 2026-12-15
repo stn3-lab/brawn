@@ -189,7 +189,9 @@ export class TrajectoryMonitor {
                 ? [this.state.antigravityDir]
                 : undefined,
             })
-          : null) ||
+          : executor === "dsh"
+            ? stream_parser.extractDshProfileModel({ jobDir })
+            : null) ||
         "";
       out.push({
         job_id: text(meta.job_id) || name,
