@@ -404,8 +404,8 @@ test("readDshProfileAgentDefaultModel reads only non-secret agent-default-model 
   }
 });
 
-test("dshAdapter.buildCommand auto-inherits desktop account config when headless is empty", () => {
-  const root = tmpDir("brawn-dsh-inherit-");
+test("dshAdapter.buildCommand never inherits desktop deepseek-account into headless", () => {
+  const root = tmpDir("brawn-dsh-no-inherit-");
   try {
     const home = path.join(root, "home");
     const desktopDir = path.join(home, ".dsh", "profiles", "desktop");
@@ -428,7 +428,7 @@ test("dshAdapter.buildCommand auto-inherits desktop account config when headless
 
     const baseEnv = { HOME: home, BRAWN_DSH_BIN: process.execPath };
 
-    // 1. Omitted model & inherit effort -> inherits provider, model, and reasoningEffort from desktop.
+    // 1. Omitted model & inherit effort -> no synthetic patch; desktop deepseek-account is NOT injected.
     const job1 = path.join(root, "job1");
     fs.mkdirSync(job1, { recursive: true });
     const [cmd1] = dshAdapter.buildCommand({
@@ -439,21 +439,10 @@ test("dshAdapter.buildCommand auto-inherits desktop account config when headless
       env: baseEnv,
       reasoningEffort: "inherit",
     });
-    const patch1Idx = cmd1.indexOf("--patch");
-    assert.ok(patch1Idx > 0);
-    assert.equal(
-      fs.readFileSync(cmd1[patch1Idx + 1], "utf8"),
-      [
-        "- id: agent-default-model",
-        "  config:",
-        '    provider: "deepseek-account"',
-        '    model: "deepseek-flash"',
-        '    reasoningEffort: "high"',
-        "",
-      ].join("\n"),
-    );
+    assert.equal(cmd1.includes("--patch"), false);
+    assert.equal(fs.existsSync(path.join(job1, "dsh-model-patch.yml")), false);
 
-    // 2. Omitted model + explicit effort -> preserves explicit effort over desktop's high.
+    // 2. Omitted model + explicit effort -> writes ONLY reasoningEffort, never desktop provider/model.
     const job2 = path.join(root, "job2");
     fs.mkdirSync(job2, { recursive: true });
     const [cmd2] = dshAdapter.buildCommand({
@@ -471,14 +460,12 @@ test("dshAdapter.buildCommand auto-inherits desktop account config when headless
       [
         "- id: agent-default-model",
         "  config:",
-        '    provider: "deepseek-account"',
-        '    model: "deepseek-flash"',
         '    reasoningEffort: "low"',
         "",
       ].join("\n"),
     );
 
-    // 3. Bare model without provider:: preserves desktop.provider.
+    // 3. Bare model without provider:: does NOT inject desktop's deepseek-account provider.
     const job3 = path.join(root, "job3");
     fs.mkdirSync(job3, { recursive: true });
     const [cmd3] = dshAdapter.buildCommand({
@@ -497,7 +484,6 @@ test("dshAdapter.buildCommand auto-inherits desktop account config when headless
       [
         "- id: agent-default-model",
         "  config:",
-        '    provider: "deepseek-account"',
         '    model: "deepseek-reasoner"',
         "",
       ].join("\n"),
@@ -527,7 +513,7 @@ test("dshAdapter.buildCommand auto-inherits desktop account config when headless
       ].join("\n"),
     );
 
-    // 5. BRAWN_DSH_PATCH disables desktop auto-inheritance.
+    // 5. BRAWN_DSH_PATCH is passed straight through without synthetic desktop patches.
     const job5 = path.join(root, "job5");
     fs.mkdirSync(job5, { recursive: true });
     const [cmd5] = dshAdapter.buildCommand({
@@ -541,7 +527,7 @@ test("dshAdapter.buildCommand auto-inherits desktop account config when headless
     assert.equal(cmd5[cmd5.indexOf("--patch") + 1], "/tmp/custom-patch.yml");
     assert.equal(fs.existsSync(path.join(job5, "dsh-model-patch.yml")), false);
 
-    // 6. Configured headless profile is NEVER overridden by desktop.
+    // 6. Configured headless profile stays untouched.
     fs.writeFileSync(
       path.join(headlessDir, "cordis.patch.yml"),
       "- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: deepseek-chat\n",
@@ -561,5 +547,149 @@ test("dshAdapter.buildCommand auto-inherits desktop account config when headless
   } finally {
     cleanup(root);
   }
+});
+
+test("inspectDshReadiness detects env, headless config, credentials keys, desktop_account_only, and oversized safety without secret leakage", () => {
+  const root = tmpDir("brawn-dsh-readiness-");
+  try {
+    const emptyHome = path.join(root, "empty");
+    fs.mkdirSync(emptyHome, { recursive: true });
+
+    // 1. Nothing configured -> needs_setup + missing_api_key.
+    assert.deepEqual(
+      dsh.inspectDshReadiness({ homeDir: emptyHome, env: { HOME: emptyHome } }),
+      { status: "needs_setup", reason: "missing_api_key" },
+    );
+
+    // 2. Ready via DEEPSEEK_API_KEY env (and never leaks secret value).
+    const secretVal = "sk-super-secret-value-999";
+    const envReady = dsh.inspectDshReadiness({
+      homeDir: emptyHome,
+      env: { HOME: emptyHome, DEEPSEEK_API_KEY: secretVal },
+    });
+    assert.deepEqual(envReady, { status: "ready", reason: null });
+    assert.equal(JSON.stringify(envReady).includes(secretVal), false);
+
+    // 3. Ready via BRAWN_DSH_PATCH env.
+    assert.deepEqual(
+      dsh.inspectDshReadiness({
+        homeDir: emptyHome,
+        env: { HOME: emptyHome, BRAWN_DSH_PATCH: "/tmp/my-patch.yml" },
+      }),
+      { status: "ready", reason: null },
+    );
+
+    // 4. Desktop account only (desktop cordis.patch.yml + empty headless + deepseek-account creds).
+    const desktopOnlyHome = path.join(root, "desktop-only");
+    const desktopDir = path.join(desktopOnlyHome, ".dsh", "profiles", "desktop");
+    const headlessDir = path.join(desktopOnlyHome, ".dsh", "profiles", "headless");
+    fs.mkdirSync(desktopDir, { recursive: true });
+    fs.mkdirSync(headlessDir, { recursive: true });
+    fs.writeFileSync(path.join(headlessDir, "cordis.patch.yml"), "[]\n", "utf8");
+    fs.writeFileSync(
+      path.join(desktopDir, "cordis.patch.yml"),
+      "- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: deepseek-flash\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(desktopOnlyHome, ".dsh", ".credentials.yaml"),
+      `deepseek-account:\n  accessToken: ${secretVal}\nopenai:\n  apiKey: ""\n`,
+      "utf8",
+    );
+    const desktopOnly = dsh.inspectDshReadiness({
+      homeDir: desktopOnlyHome,
+      env: { HOME: desktopOnlyHome },
+    });
+    assert.deepEqual(desktopOnly, {
+      status: "needs_setup",
+      reason: "desktop_account_only",
+    });
+    assert.equal(JSON.stringify(desktopOnly).includes(secretVal), false);
+
+    // 5. Adding a non-empty non-deepseek-account provider entry in .credentials.yaml marks ready without leaking values.
+    fs.writeFileSync(
+      path.join(desktopOnlyHome, ".dsh", ".credentials.yaml"),
+      `deepseek-account:\n  accessToken: ${secretVal}\ndeepseek:\n  apiKey: ${secretVal}\n`,
+      "utf8",
+    );
+    const credsReady = dsh.inspectDshReadiness({
+      homeDir: desktopOnlyHome,
+      env: { HOME: desktopOnlyHome },
+    });
+    assert.deepEqual(credsReady, { status: "ready", reason: null });
+    assert.equal(JSON.stringify(credsReady).includes(secretVal), false);
+
+    // 6. Ready via headless cordis.patch.yml with non-deepseek-account provider.
+    const headlessHome = path.join(root, "headless-ready");
+    const hDir = path.join(headlessHome, ".dsh", "profiles", "headless");
+    fs.mkdirSync(hDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(hDir, "cordis.patch.yml"),
+      "- id: agent-default-model\n  config:\n    provider: magpie\n    model: deepseek-chat\n",
+      "utf8",
+    );
+    assert.deepEqual(
+      dsh.inspectDshReadiness({ homeDir: headlessHome, env: { HOME: headlessHome } }),
+      { status: "ready", reason: null },
+    );
+
+    // 7. Headless explicitly configured with deepseek-account is still desktop_account_only.
+    fs.writeFileSync(
+      path.join(hDir, "cordis.patch.yml"),
+      "- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: deepseek-chat\n",
+      "utf8",
+    );
+    assert.deepEqual(
+      dsh.inspectDshReadiness({ homeDir: headlessHome, env: { HOME: headlessHome } }),
+      { status: "needs_setup", reason: "desktop_account_only" },
+    );
+
+    // 8. Oversized (>128 KB) .credentials.yaml is safely skipped.
+    const hugeHome = path.join(root, "huge");
+    fs.mkdirSync(path.join(hugeHome, ".dsh"), { recursive: true });
+    fs.writeFileSync(
+      path.join(hugeHome, ".dsh", ".credentials.yaml"),
+      `deepseek:\n  apiKey: ${secretVal}\n# ${"x".repeat(130 * 1024)}\n`,
+      "utf8",
+    );
+    assert.deepEqual(
+      dsh.inspectDshReadiness({ homeDir: hugeHome, env: { HOME: hugeHome } }),
+      { status: "needs_setup", reason: "missing_api_key" },
+    );
+
+    // 9. hasDshTuiProfile reflects profiles/tui presence.
+    assert.equal(dsh.hasDshTuiProfile({ homeDir: emptyHome, env: { HOME: emptyHome } }), false);
+    fs.mkdirSync(path.join(emptyHome, ".dsh", "profiles", "tui"), { recursive: true });
+    assert.equal(dsh.hasDshTuiProfile({ homeDir: emptyHome, env: { HOME: emptyHome } }), true);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("classifyDshEvents preserves MISSING_CREDENTIAL and DeepSeek account provider error details", () => {
+  const accountErr = classifyDshEvents([
+    { type: "session", sessionId: "acc-1" },
+    {
+      type: "error",
+      code: "MISSING_CREDENTIAL",
+      message: "Sign in to DeepSeek to use the account provider",
+    },
+    { type: "final", reason: { kind: "error" } },
+  ]);
+  assert.equal(accountErr.failed, true);
+  assert.match(
+    String(accountErr.failureReason),
+    /Sign in to DeepSeek to use the account provider/,
+  );
+  assert.match(accountErr.summary, /Sign in to DeepSeek to use the account provider/);
+
+  const codeOnly = classifyDshEvents([
+    { type: "session", sessionId: "acc-2" },
+    { type: "error", code: "MISSING_CREDENTIAL" },
+    { type: "final", reason: { kind: "error" } },
+  ]);
+  assert.equal(codeOnly.failed, true);
+  assert.equal(codeOnly.failureReason, "final:error: MISSING_CREDENTIAL");
+  assert.equal(codeOnly.summary, "MISSING_CREDENTIAL");
 });
 })();

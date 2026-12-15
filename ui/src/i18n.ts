@@ -255,6 +255,9 @@ export const ZH: Record<string, string> = {
   "settings.agents.available": "可用",
   "settings.agents.unavailable": "不可用",
   "settings.agents.disabled": "已禁用",
+  "settings.agents.needsSetup": "需配置 API Key",
+  "settings.agents.hint.desktopAccountOnly": "DeepSeek 网页账号仅限桌面端使用；请在 DeepSeek Harness → Models 中配置 API Key（或配置 headless profile）后点击重新检测。",
+  "settings.agents.hint.missingApiKey": "未检测到可用 API Key 或 headless 配置；请设置 DEEPSEEK_API_KEY 或在 DeepSeek Harness → Models 中配置 API Key 后点击重新检测。",
   "settings.agents.toggleAria": "启用或禁用 {name}",
   "settings.agents.allDisabledWarning": "所有可用本地 Agent 均已禁用，Brawn 编排已暂停。请至少启用一个可用 Agent。",
   "settings.agents.version": "版本",
@@ -854,6 +857,9 @@ export const ZH: Record<string, string> = {
   "native.copyCommand": "复制恢复命令",
   "native.copyCommandShort": "复制命令",
   "native.worktreeFallback": "原工作树已清理，已回退到项目根目录",
+  "native.target.deepseekHarness": "DeepSeek Harness",
+  "native.target.terminal": "Terminal",
+  "native.target.iterm2": "iTerm2",
   "toast.nativeOpened": "已在 {target} 中打开任务会话",
   "toast.nativeOpenedAndCopied": "已打开 {target}，并复制恢复命令",
   "toast.nativeCommandCopied": "已复制恢复命令",
@@ -1173,6 +1179,9 @@ export const EN: Record<string, string> = {
   "settings.agents.available": "Available",
   "settings.agents.unavailable": "Unavailable",
   "settings.agents.disabled": "Disabled",
+  "settings.agents.needsSetup": "Setup needed",
+  "settings.agents.hint.desktopAccountOnly": "DeepSeek web account login only works in the desktop app; add an API key in DeepSeek Harness → Models (or configure the headless profile), then click Re-check.",
+  "settings.agents.hint.missingApiKey": "No API key or headless config detected; set DEEPSEEK_API_KEY or add an API key in DeepSeek Harness → Models, then click Re-check.",
   "settings.agents.toggleAria": "Enable or disable {name}",
   "settings.agents.allDisabledWarning": "All available local agents are disabled; Brawn orchestration is paused. Enable at least one available agent.",
   "settings.agents.version": "Version",
@@ -1772,6 +1781,9 @@ export const EN: Record<string, string> = {
   "native.copyCommand": "Copy resume command",
   "native.copyCommandShort": "Copy command",
   "native.worktreeFallback": "Original worktree was cleaned; opened in project root",
+  "native.target.deepseekHarness": "DeepSeek Harness",
+  "native.target.terminal": "Terminal",
+  "native.target.iterm2": "iTerm2",
   "toast.nativeOpened": "Opened task session in {target}",
   "toast.nativeOpenedAndCopied": "Opened {target} and copied resume command",
   "toast.nativeCommandCopied": "Resume command copied",
@@ -1869,6 +1881,24 @@ const CONTEXT_BUCKET_KEYS = new Set([
 export function contextBucketLabel(bucket: { key: string; label?: string }): string {
   if (CONTEXT_BUCKET_KEYS.has(bucket.key)) return t(`context.bucket.${bucket.key}`);
   return bucket.label?.trim() || bucket.key;
+}
+
+/** Map raw native-open `launch_target` tokens into user-facing app names. */
+export function formatNativeLaunchTarget(
+  launchTarget: string | null | undefined,
+  fallback = "",
+): string {
+  const raw = typeof launchTarget === "string" ? launchTarget.trim() : "";
+  switch (raw.toLowerCase()) {
+    case "deepseek_harness_app":
+      return t("native.target.deepseekHarness");
+    case "terminal":
+      return t("native.target.terminal");
+    case "iterm2":
+      return t("native.target.iterm2");
+    default:
+      return raw || fallback;
+  }
 }
 
 function normalizeLanguage(value: unknown): UiLanguage {

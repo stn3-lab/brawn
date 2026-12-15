@@ -31,7 +31,7 @@ import {
 import type { HttpDaemonClient } from "./httpClient";
 import { copyText } from "./httpClient";
 import type { SessionRequestToken } from "./sessionState";
-import { t } from "../i18n";
+import { formatNativeLaunchTarget, t } from "../i18n";
 import { buildFileUri } from "./fileUri";
 
 type Json = Record<string, unknown>;
@@ -581,10 +581,11 @@ export class HttpCockpitAdapter implements CockpitAdapter {
           copied ? "success" : "info",
         );
       } else if (launched && isDshDesktop) {
+        const targetLabel = formatNativeLaunchTarget(launchTarget, executor || "DSH");
         this.host.notify(
           copied
-            ? t("toast.nativeOpenedAndCopied", { target: launchTarget || executor || "DSH" })
-            : t("toast.nativeOpened", { target: launchTarget || executor || "DSH" }),
+            ? t("toast.nativeOpenedAndCopied", { target: targetLabel })
+            : t("toast.nativeOpened", { target: targetLabel }),
           "success",
         );
       } else {
@@ -594,8 +595,12 @@ export class HttpCockpitAdapter implements CockpitAdapter {
         );
       }
     } else if (launched) {
+      const targetLabel = formatNativeLaunchTarget(
+        launchTarget,
+        executor || t("native.target.terminal"),
+      );
       this.host.notify(
-        t("toast.nativeOpened", { target: launchTarget || executor || "terminal" }),
+        t("toast.nativeOpened", { target: targetLabel }),
         "success",
       );
     } else if (!result.ok) {

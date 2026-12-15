@@ -6,6 +6,20 @@ All notable changes to Brawn are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.3-beta] - 2026-12-15
+
+### Changed
+
+- Removed cross-profile `desktop` (`deepseek-account`) inheritance into `dsh --profile headless`,
+  and added non-secret `dsh` headless readiness detection with amber setup guidance in Settings.
+- Friendly native-open launch-target labels (`DeepSeek Harness`, `Terminal`, `iTerm2`) and hiding
+  unusable `dsh` native-open buttons when no `tui` profile is present.
+
+### Security
+
+- Upgraded dev dependencies (`vitest`, `@vitest/mocker`, `tinypool`) to resolve all 6 Dependabot
+  security advisories.
+
 ## [0.2.2-beta] - 2026-12-15
 
 ### Added
@@ -89,7 +103,8 @@ First public beta of the cross-platform Brawn plugin.
   preventing accidental deletion when `BRAWN_PLUGIN_DIR` points at an unrelated folder.
 - Node 20 test runs skip `node:sqlite`-dependent cases instead of crashing during module import.
 
-[Unreleased]: https://github.com/stn3-lab/brawn/compare/v0.2.2-beta...HEAD
+[Unreleased]: https://github.com/stn3-lab/brawn/compare/v0.2.3-beta...HEAD
+[0.2.3-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.2-beta...v0.2.3-beta
 [0.2.2-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.1-beta...v0.2.2-beta
 [0.2.1-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.0-beta...v0.2.1-beta
 [0.2.0-beta]: https://github.com/stn3-lab/brawn/releases/tag/v0.2.0-beta

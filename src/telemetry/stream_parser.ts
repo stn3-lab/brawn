@@ -575,13 +575,6 @@ export function extractDshProfileModel(options: DshModelLookupOptions = {}): str
       pushUnique(path.join(dshHome, "cordis.patch.yml"));
       pushUnique(path.join(dshHome, "cordis.yml"));
     }
-    if (rawProfile === "headless") {
-      for (const dshHome of dshHomes) {
-        const desktopDir = path.join(dshHome, "profiles", "desktop");
-        pushUnique(path.join(desktopDir, "cordis.patch.yml"));
-        pushUnique(path.join(desktopDir, "cordis.yml"));
-      }
-    }
   }
 
   for (const candidate of candidates) {

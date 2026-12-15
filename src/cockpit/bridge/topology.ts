@@ -165,6 +165,10 @@ export function brainNode(
   };
 }
 
+export interface TopologyForOptions {
+  dshTuiAvailable?: boolean;
+}
+
 export function topologyFor(
   jobsInput: Dict[],
   batchId: string | null,
@@ -172,6 +176,7 @@ export function topologyFor(
   pulse: CockpitPulse,
   attention: ReadonlyMap<string, CockpitAttention> | null,
   brain: CockpitBrain,
+  options?: TopologyForOptions,
 ): CockpitTopology {
   const jobs = [...jobsInput].sort(
     (left, right) => asNumber(left.created_at) - asNumber(right.created_at),
@@ -215,6 +220,12 @@ export function topologyFor(
     const attemptCount = Math.max(ordered.length, explicitCount, 1);
     const attempts = ordered.map((attempt, index) => attemptFromJob(attempt, index));
     const node = nodeFromJob(latest, { id: root, attemptIndex: ordered.length - 1, attemptCount, attempts });
+    if (typeof options?.dshTuiAvailable === "boolean") {
+      node.native_open_supported =
+        node.executor.trim().toLowerCase() === "dsh"
+          ? options.dshTuiAvailable
+          : true;
+    }
     // A retry chain may have recorded dependencies only on an earlier attempt.
     // Aggregate the whole chain so resumed reviewers keep their original edges.
     node.depends_on = [

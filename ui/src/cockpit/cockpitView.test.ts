@@ -78,7 +78,8 @@ import {
   brainOrbPalette,
   brainOrbState,
 } from "../orbFamily";
-import { brainGraphStatus } from "./gitGraphView";
+import { brainGraphStatus, formatNativeLaunchTarget, GitGraphView } from "./gitGraphView";
+import { installMiniDom } from "../../../tests/helpers/miniDom";
 import { emptyState } from "./cockpitView";
 import { createFetchCoordinator } from "./fetchCoordinator";
 import {
@@ -1866,5 +1867,135 @@ test("graph view keeps resolved failures collapsed, muted, and dismissible while
   assert.match(css, /\.gi-graph-status\.is-resolved/);
   assert.match(css, /\.gi-graph-row\.is-resolved-failure/);
   assert.match(css, /\.gi-resolution-pill/);
+});
+
+test("SettingsView renders amber setup-needed badge and ZH/EN hints for dsh readiness", () => {
+  const makeState = (reason: "desktop_account_only" | "missing_api_key") =>
+    normalizeCockpitState({
+      priority_state: "idle",
+      executors: [
+        {
+          name: "dsh",
+          available: true,
+          version: "0.2.2",
+          is_default: true,
+          readiness: "needs_setup",
+          readiness_reason: reason,
+        },
+        {
+          name: "claude",
+          available: true,
+          version: "1.0.0",
+          is_default: false,
+        },
+      ],
+    });
+
+  try {
+    setLanguage("zh");
+    const zhDesktop = renderSettingsMarkup(makeState("desktop_account_only"));
+    assert.match(zhDesktop, /gi-badge is-warn">需配置 API Key</);
+    assert.match(zhDesktop, /DeepSeek 网页账号仅限桌面端使用；请在 DeepSeek Harness → Models 中配置 API Key（或配置 headless profile）后点击重新检测。/);
+    const zhMissing = renderSettingsMarkup(makeState("missing_api_key"));
+    assert.match(zhMissing, /data-readiness-reason="missing_api_key"/);
+    assert.match(zhMissing, /DEEPSEEK_API_KEY/);
+
+    setLanguage("en");
+    const enDesktop = renderSettingsMarkup(makeState("desktop_account_only"));
+    assert.match(enDesktop, /gi-badge is-warn">Setup needed</);
+    assert.match(enDesktop, /DeepSeek web account login only works in the desktop app; add an API key in DeepSeek Harness → Models \(or configure the headless profile\), then click Re-check\./);
+    const enMissing = renderSettingsMarkup(makeState("missing_api_key"));
+    assert.match(enMissing, /data-readiness-reason="missing_api_key"/);
+    assert.match(enMissing, /DEEPSEEK_API_KEY/);
+  } finally {
+    setLanguage("auto");
+  }
+});
+
+test("native-open maps launch_target names cleanly and hides dsh buttons when tui profile is absent", () => {
+  assert.equal(formatNativeLaunchTarget("deepseek_harness_app"), "DeepSeek Harness");
+  assert.equal(formatNativeLaunchTarget("terminal"), "Terminal");
+  assert.equal(formatNativeLaunchTarget("iterm2"), "iTerm2");
+  assert.equal(formatNativeLaunchTarget("custom-app"), "custom-app");
+
+  const dom = installMiniDom();
+  const win = globalThis.window as unknown as Record<string, unknown>;
+  const origRaf = win.requestAnimationFrame;
+  const origCaf = win.cancelAnimationFrame;
+  win.requestAnimationFrame = () => 1;
+  win.cancelAnimationFrame = () => undefined;
+  try {
+    const root = dom.document.createElement("div");
+    dom.document.body.append(root);
+    const graph = new GitGraphView(root as unknown as HTMLElement);
+    const makePayload = (dshTuiAvailable: boolean) =>
+      normalizeCockpitState({
+        priority_state: "done",
+        capabilities: {
+          dsh: true,
+          claude: true,
+          codex: true,
+          agy: true,
+          agentapi: true,
+          dsh_tui_available: dshTuiAvailable,
+        },
+        executors: [
+          { name: "dsh", available: true, is_default: true, native_open_supported: dshTuiAvailable },
+          { name: "claude", available: true, is_default: false, native_open_supported: true },
+        ],
+        topology: {
+          batch_id: "b1",
+          nodes: [
+            { id: "brain", kind: "brain", title: "AGY", status: "idle", executor: "agy" },
+            {
+              id: "dsh-job",
+              job_id: "dsh-job",
+              kind: "worker",
+              title: "DSH task",
+              status: "completed",
+              orb_state: "completed",
+              executor: "dsh",
+              session_id: "dsh-sess-1",
+            },
+            {
+              id: "claude-job",
+              job_id: "claude-job",
+              kind: "worker",
+              title: "Claude task",
+              status: "completed",
+              orb_state: "completed",
+              executor: "claude",
+              session_id: "claude-sess-1",
+            },
+          ],
+          edges: [
+            { from: "brain", to: "dsh-job", state: "completed" },
+            { from: "brain", to: "claude-job", state: "completed" },
+          ],
+        },
+      });
+
+    // Without dsh tui profile: dsh hides open/copy buttons; claude keeps them.
+    graph.update(makePayload(false));
+    const dshRowNoTui = root.querySelector('[data-graph-row="dsh-job"]')!;
+    const claudeRowNoTui = root.querySelector('[data-graph-row="claude-job"]')!;
+    assert.equal(dshRowNoTui.querySelector("[data-graph-open-native]"), null);
+    assert.equal(dshRowNoTui.querySelector("[data-graph-copy-command]"), null);
+    assert.ok(claudeRowNoTui.querySelector("[data-graph-open-native]"));
+    assert.ok(claudeRowNoTui.querySelector("[data-graph-copy-command]"));
+
+    // With dsh tui profile: dsh shows open/copy buttons too.
+    graph.update(makePayload(true));
+    const dshRowWithTui = root.querySelector('[data-graph-row="dsh-job"]')!;
+    assert.ok(dshRowWithTui.querySelector("[data-graph-open-native]"));
+    assert.ok(dshRowWithTui.querySelector("[data-graph-copy-command]"));
+    graph.dispose();
+  } finally {
+    if (origRaf === undefined) delete win.requestAnimationFrame;
+    else win.requestAnimationFrame = origRaf;
+    if (origCaf === undefined) delete win.cancelAnimationFrame;
+    else win.cancelAnimationFrame = origCaf;
+    dom.restore();
+  }
 });
 })();

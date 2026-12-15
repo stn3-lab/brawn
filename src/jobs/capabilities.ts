@@ -22,7 +22,13 @@ import {
   withLiveWindowsPath,
 } from "../shared/executable";
 import { resolveSpawnCommand, terminateProcessGroup } from "../shared/utils";
-import { resolveDshBin } from "./dsh";
+import {
+  hasDshTuiProfile,
+  inspectDshReadiness,
+  resolveDshBin,
+  type DshReadinessReason,
+  type DshReadinessStatus,
+} from "./dsh";
 import { resolveAgyBin } from "./executors/agy";
 import {
   EXECUTOR_NAMES,
@@ -30,12 +36,18 @@ import {
   type ExecutorName,
 } from "../shared/settings";
 
+export type ExecutorReadiness = DshReadinessStatus;
+export type ExecutorReadinessReason = DshReadinessReason;
+
 export interface ExecutorCapability {
   name: ExecutorName;
   available: boolean;
   path: string | null;
   version: string | null;
   is_default: boolean;
+  readiness?: ExecutorReadiness;
+  readiness_reason?: ExecutorReadinessReason | null;
+  native_open_supported?: boolean;
 }
 
 export interface EnvironmentCapabilities {
@@ -44,6 +56,7 @@ export interface EnvironmentCapabilities {
   dsh: boolean;
   agy?: boolean;
   agentapi: boolean;
+  dsh_tui_available?: boolean;
   /**
    * Detailed executor status. Optional so injected probes in tests / embedding
    * hosts can supply the booleans-only shape.
@@ -238,6 +251,7 @@ function buildCapabilities(
   env: Record<string, string | undefined>,
   platform: NodeJS.Platform,
   homeDir: string,
+  dshTuiAvailable: boolean,
 ): EnvironmentCapabilities {
   const byName = new Map(statuses.map((status) => [status.name, status]));
   return {
@@ -246,6 +260,7 @@ function buildCapabilities(
     dsh: byName.get("dsh")?.available === true,
     agy: byName.get("agy")?.available === true,
     agentapi: hasAgentapi(env, platform, homeDir),
+    dsh_tui_available: dshTuiAvailable,
     executors: statuses.map((status) => ({ ...status })),
   };
 }
@@ -261,6 +276,10 @@ function cacheKey(
     executableEnvValue(env, "BRAWN_DSH_BIN"),
     executableEnvValue(env, "DSH_BIN"),
     executableEnvValue(env, "BRAWN_AGY_BIN"),
+    executableEnvValue(env, "BRAWN_DSH_PATCH"),
+    executableEnvValue(env, "BRAWN_DSH_PROFILE"),
+    executableEnvValue(env, "DSH_HOME"),
+    executableEnvValue(env, "DEEPSEEK_API_KEY") ? "1" : "0",
   ].join("\u0000");
   return `${platform}\u0000${homeDir}\u0000${pathValue}\u0000${overrides}\u0000${defaultExecutor}`;
 }
@@ -328,8 +347,10 @@ export function probeEnvironmentCapabilities(
   if (cached) {
     return cached;
   }
+  const dshTuiAvailable = hasDshTuiProfile({ env, platform, homeDir });
   const statuses: ExecutorCapability[] = executorSpecs(env, platform, homeDir).map(
     (spec) => {
+      const nativeOpenSupported = spec.name === "dsh" ? dshTuiAvailable : true;
       if (!spec.path) {
         return {
           name: spec.name,
@@ -337,6 +358,7 @@ export function probeEnvironmentCapabilities(
           path: null,
           version: null,
           is_default: spec.name === defaultExecutor,
+          native_open_supported: nativeOpenSupported,
         };
       }
       const probe = probeVersionSync(spec.path, env);
@@ -344,16 +366,27 @@ export function probeEnvironmentCapabilities(
       // shim, not a usable executor: marking it available would prevent the
       // smart default from falling through to a working CLI.
       const available = probe.ok;
+      const readiness =
+        spec.name === "dsh" && available
+          ? inspectDshReadiness({ env, platform, homeDir })
+          : null;
       return {
         name: spec.name,
         available,
         path: spec.path,
         version: probe.version,
         is_default: spec.name === defaultExecutor,
+        ...(readiness
+          ? {
+              readiness: readiness.status,
+              readiness_reason: readiness.reason,
+            }
+          : {}),
+        native_open_supported: nativeOpenSupported,
       };
     },
   );
-  const value = buildCapabilities(statuses, env, platform, homeDir);
+  const value = buildCapabilities(statuses, env, platform, homeDir, dshTuiAvailable);
   storeValue(cache, key, value, options);
   return cloneCapabilities(value);
 }
@@ -383,8 +416,10 @@ export async function probeEnvironmentCapabilitiesAsync(
   if (cached) {
     return cached;
   }
+  const dshTuiAvailable = hasDshTuiProfile({ env, platform, homeDir });
   const statuses = await Promise.all(
     executorSpecs(env, platform, homeDir).map(async (spec) => {
+      const nativeOpenSupported = spec.name === "dsh" ? dshTuiAvailable : true;
       if (!spec.path) {
         return {
           name: spec.name,
@@ -392,19 +427,32 @@ export async function probeEnvironmentCapabilitiesAsync(
           path: null,
           version: null,
           is_default: spec.name === defaultExecutor,
+          native_open_supported: nativeOpenSupported,
         } satisfies ExecutorCapability;
       }
       const probe = await probeVersionAsync(spec.path, env);
+      const available = probe.ok;
+      const readiness =
+        spec.name === "dsh" && available
+          ? inspectDshReadiness({ env, platform, homeDir })
+          : null;
       return {
         name: spec.name,
-        available: probe.ok,
+        available,
         path: spec.path,
         version: probe.version,
         is_default: spec.name === defaultExecutor,
+        ...(readiness
+          ? {
+              readiness: readiness.status,
+              readiness_reason: readiness.reason,
+            }
+          : {}),
+        native_open_supported: nativeOpenSupported,
       } satisfies ExecutorCapability;
     }),
   );
-  const value = buildCapabilities(statuses, env, platform, homeDir);
+  const value = buildCapabilities(statuses, env, platform, homeDir, dshTuiAvailable);
   storeValue(cache, key, value, options);
   return cloneCapabilities(value);
 }

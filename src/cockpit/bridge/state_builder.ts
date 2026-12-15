@@ -5,6 +5,7 @@ import {
   probeEnvironmentCapabilities,
   type EnvironmentCapabilities,
 } from "../../jobs/capabilities";
+import { hasDshTuiProfile } from "../../jobs/dsh";
 import type { JobManager } from "../../jobs/jobs";
 import { ALL_PROJECTS_ROOT } from "../../jobs/types";
 import { getBackendBuildInfo } from "../../shared/build_info";
@@ -301,12 +302,18 @@ export function buildCockpitState(
         pluginRoot: jobManager.pluginRoot,
         env: jobManager.environment(),
       });
+  const env = jobManager.environment();
+  const dshTuiAvailable =
+    typeof rawCapabilities.dsh_tui_available === "boolean"
+      ? rawCapabilities.dsh_tui_available
+      : hasDshTuiProfile({ env });
   const dashboardCapabilities: EnvironmentCapabilities = {
     dsh: rawCapabilities.dsh === true,
     claude: rawCapabilities.claude === true,
     codex: rawCapabilities.codex === true,
     agy: rawCapabilities.agy === true,
     agentapi: rawCapabilities.agentapi === true,
+    dsh_tui_available: dshTuiAvailable,
     ...(Array.isArray(rawCapabilities.executors)
       ? { executors: rawCapabilities.executors }
       : {}),
@@ -429,6 +436,7 @@ export function buildCockpitState(
     pulse,
     attention,
     brain,
+    { dshTuiAvailable },
   );
   let hasAnyJobs = allJobs.length > 0;
   if (!hasAnyJobs && typeof jobManager.loadAllMetas === "function") {
@@ -442,7 +450,6 @@ export function buildCockpitState(
     hasAnyJobs = hasAnyHistoricalJobs(jobManager.stateDir);
   }
   const onboardingState = readOnboardingState(jobManager.stateDir);
-  const env = jobManager.environment();
   const legacyGeminiron = detectLegacyGeminiron({
     homeDir: env.HOME || env.USERPROFILE || undefined,
     stateDir: jobManager.stateDir,

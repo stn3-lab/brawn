@@ -67,6 +67,8 @@ export type {
   CockpitUsageSummary,
   CockpitUsageSummaryWire,
   Dict,
+  ExecutorReadiness,
+  ExecutorReadinessReason,
   FailureCode,
   FailureDiagnostics,
 } from "../../../shared/contracts/cockpit";

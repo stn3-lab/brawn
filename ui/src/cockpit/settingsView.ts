@@ -302,7 +302,7 @@ export function renderAutoOpenPanelSection(settings: CockpitUiSettings): string 
 export function renderAgentsSection(state: CockpitState): string {
   const executorLockedBy = state.settings.envOverrides?.defaultExecutor;
   const disabledSet = new Set<string>(state.settings.disabledExecutors ?? []);
-  const executors = state.executors.length > 0
+  const executors: CockpitState["executors"] = state.executors.length > 0
     ? state.executors
     : (["dsh", "claude", "codex", "agy"] as const).map((name) => ({
         name,
@@ -315,26 +315,53 @@ export function renderAgentsSection(state: CockpitState): string {
     .map((executor) => {
       const isDisabled = disabledSet.has(executor.name);
       const isEnabled = !isDisabled;
+      const needsSetup =
+        executor.available &&
+        isEnabled &&
+        executor.readiness === "needs_setup";
       const defaulted = executor.name === state.settings.defaultExecutor && isEnabled;
       const label = executor.name === "dsh" ? "DSH" : executor.name === "claude" ? "Claude Code" : executor.name === "codex" ? "Codex" : executor.name === "agy" ? "Antigravity CLI" : executor.name;
-      const badgeClass = isDisabled ? " is-disabled" : executor.available ? " is-ok" : " is-muted";
+      const dotClass =
+        executor.available && isEnabled
+          ? needsSetup
+            ? " is-warn"
+            : " is-on"
+          : "";
+      const badgeClass = isDisabled
+        ? " is-disabled"
+        : needsSetup
+          ? " is-warn"
+          : executor.available
+            ? " is-ok"
+            : " is-muted";
       const badgeText = isDisabled
         ? t("settings.agents.disabled")
-        : executor.available
-          ? t("settings.agents.available")
-          : t("settings.agents.unavailable");
+        : needsSetup
+          ? t("settings.agents.needsSetup")
+          : executor.available
+            ? t("settings.agents.available")
+            : t("settings.agents.unavailable");
+      const setupReason = executor.readinessReason ?? "missing_api_key";
+      const setupHint = needsSetup
+        ? setupReason === "desktop_account_only"
+          ? t("settings.agents.hint.desktopAccountOnly")
+          : t("settings.agents.hint.missingApiKey")
+        : "";
       const action = defaulted
         ? `<span class="gi-agent-default is-active" data-executor-active="${escapeHtml(executor.name)}" title="${escapeHtml(t("settings.agents.defaultActive"))}" aria-label="${escapeHtml(t("settings.agents.defaultActive"))}">${escapeHtml(t("settings.agents.defaultActive"))}</span>`
         : `<button class="gi-agent-default is-action" type="button" data-executor="${escapeHtml(executor.name)}" ${executor.available && isEnabled && !executorLockedBy ? "" : "disabled"} aria-pressed="false">${escapeHtml(t("settings.agents.setDefault"))}</button>`;
       const toggle = `<button class="gi-switch${isEnabled ? " is-on" : ""}" type="button" role="switch" aria-checked="${isEnabled}" data-executor-toggle="${escapeHtml(executor.name)}" aria-label="${escapeHtml(t("settings.agents.toggleAria", { name: label }))}"><span></span></button>`;
-      return `<div class="gi-agent-row${executor.available ? "" : " is-missing"}${isDisabled ? " is-disabled" : ""}" data-executor-row="${escapeHtml(executor.name)}">
-        <span class="gi-agent-dot${executor.available && isEnabled ? " is-on" : ""}" aria-hidden="true"></span>
+      const rowHtml = `<div class="gi-agent-row${executor.available ? "" : " is-missing"}${isDisabled ? " is-disabled" : ""}${needsSetup ? " is-needs-setup" : ""}" data-executor-row="${escapeHtml(executor.name)}">
+        <span class="gi-agent-dot${dotClass}" aria-hidden="true"></span>
         <span class="gi-agent-name">${escapeHtml(label)}</span>
         <span class="gi-badge${badgeClass}">${escapeHtml(badgeText)}</span>
         <span class="gi-agent-version mono">${executor.version ? `${escapeHtml(t("settings.agents.version"))} ${escapeHtml(executor.version)}` : ""}</span>
         ${action}
         ${toggle}
       </div>`;
+      return setupHint
+        ? `${rowHtml}<p class="gi-agent-setup-hint" data-executor-setup-hint="${escapeHtml(executor.name)}" data-readiness-reason="${escapeHtml(setupReason)}">${escapeHtml(setupHint)}</p>`
+        : rowHtml;
     })
     .join("");
   const availableExecutors = executors.filter((executor) => executor.available);

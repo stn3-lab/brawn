@@ -75,3 +75,56 @@ test("settings update tolerates a flat settings response as well", async () => {
   assert.equal(result.settings.delegationGranularity, "fine");
   assert.equal(result.settings.contextWarnPct, 70);
 });
+
+test("openTaskNative maps raw launch_target tokens to human-readable app names in toasts", async () => {
+  const notices: string[] = [];
+  const responses = [
+    {
+      ok: true,
+      launched: true,
+      mode: "open",
+      executor: "dsh",
+      session_id: "s1",
+      cwd: "/tmp/repo",
+      worktree_fallback: false,
+      command: "dsh --profile headless --session-id s1",
+      launch_target: "deepseek_harness_app",
+    },
+    {
+      ok: true,
+      launched: true,
+      mode: "open",
+      executor: "claude",
+      session_id: "s2",
+      cwd: "/tmp/repo",
+      worktree_fallback: false,
+      command: "claude --resume s2",
+      launch_target: "terminal",
+    },
+    {
+      ok: true,
+      launched: true,
+      mode: "open",
+      executor: "codex",
+      session_id: "s3",
+      cwd: "/tmp/repo",
+      worktree_fallback: false,
+      command: "codex resume s3",
+      launch_target: "iterm2",
+    },
+  ];
+  const adapter = new HttpCockpitAdapter({
+    ...hostWith({
+      openTaskNative: async () => responses.shift(),
+    }),
+    notify: (msg) => notices.push(msg),
+  });
+  await adapter.openTaskNative("j1", "open");
+  await adapter.openTaskNative("j2", "open");
+  await adapter.openTaskNative("j3", "open");
+  assert.equal(notices.length, 3);
+  assert.match(notices[0], /DeepSeek Harness/);
+  assert.doesNotMatch(notices[0], /deepseek_harness_app/);
+  assert.match(notices[1], /Terminal/);
+  assert.match(notices[2], /iTerm2/);
+});

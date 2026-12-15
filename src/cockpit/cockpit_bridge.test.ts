@@ -357,11 +357,18 @@ test("cockpit capabilities reflect the selected host environment", () => {
     const manager = new jobs.JobManager(fixture.state, {
       pluginRoot: fixture.plugins,
       now: () => NOW_SEC,
-      env: {},
+      env: { HOME: fixture.base, USERPROFILE: fixture.base },
       probeCapabilities: () => ({ dsh: true, claude: true, codex: false, agentapi: true }),
     });
     const state = buildCockpitState(manager, fixture.monitor);
-    assert.deepEqual(state.capabilities, { dsh: true, claude: true, codex: false, agy: false, agentapi: true });
+    assert.deepEqual(state.capabilities, {
+      dsh: true,
+      claude: true,
+      codex: false,
+      agy: false,
+      agentapi: true,
+      dsh_tui_available: false,
+    });
     assert.deepEqual(manager.getDashboardState().capabilities, {
       dsh: true,
       claude: true,

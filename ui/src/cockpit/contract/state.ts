@@ -248,6 +248,27 @@ export function normalizeCockpitState(raw: unknown): CockpitState {
     agy: hasCapabilities ? bool(pick(capabilitiesRaw, "agy")) : false,
     agentapi: hasCapabilities ? bool(pick(capabilitiesRaw, "agentapi")) : true,
   };
+  const rawDshTui = pick(capabilitiesRaw, "dsh_tui_available", "dshTuiAvailable");
+  const dshTuiAvailable =
+    typeof rawDshTui === "boolean"
+      ? rawDshTui
+      : executors.find((entry) => entry.name === "dsh")?.nativeOpenSupported;
+  if (typeof dshTuiAvailable === "boolean") {
+    for (const executor of executors) {
+      if (executor.name === "dsh" && executor.nativeOpenSupported === undefined) {
+        executor.nativeOpenSupported = dshTuiAvailable;
+      }
+    }
+    for (const node of nodes) {
+      if (
+        node.id !== "brain" &&
+        node.vendor === "dsh" &&
+        node.nativeOpenSupported === undefined
+      ) {
+        node.nativeOpenSupported = dshTuiAvailable;
+      }
+    }
+  }
 
   return {
     lifecycle,

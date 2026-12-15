@@ -64,7 +64,7 @@ Install the Brawn Antigravity plugin on this machine.
 **Install or upgrade (macOS / Linux)**
 
 ```bash
-VERSION=v0.2.2-beta
+VERSION=v0.2.3-beta
 BASE="https://github.com/stn3-lab/brawn/releases/download/${VERSION}"
 ARCHIVE="brawn-${VERSION}.tar.gz"
 curl -fLO "${BASE}/${ARCHIVE}" && curl -fLO "${BASE}/SHA256SUMS.txt"
@@ -76,7 +76,7 @@ tar -xzf "${ARCHIVE}" -C ~/.gemini/config/plugins/brawn
 **Install or upgrade (Windows PowerShell)**
 
 ```powershell
-$Version = "v0.2.2-beta"
+$Version = "v0.2.3-beta"
 $Base = "https://github.com/stn3-lab/brawn/releases/download/$Version"
 $Archive = "brawn-$Version.zip"
 Invoke-WebRequest -Uri "$Base/$Archive" -OutFile $Archive

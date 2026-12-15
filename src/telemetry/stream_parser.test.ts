@@ -862,7 +862,7 @@ test("extractDshProfileModel discovers Windows cordis configs under USERPROFILE,
   }
 });
 
-test("extractDshProfileModel falls back from empty headless profile to desktop profile", () => {
+test("extractDshProfileModel never inherits desktop deepseek-account into headless profile", () => {
   const home = tmpDir();
   try {
     const headlessDir = path.join(home, ".dsh", "profiles", "headless");
@@ -875,25 +875,19 @@ test("extractDshProfileModel falls back from empty headless profile to desktop p
       "- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: deepseek-reasoner\n",
       "utf8",
     );
-
-    // Falls back to desktop/cordis.yml when headless is empty.
-    assert.equal(
-      extractDshProfileModel({ homeDir: home, env: { HOME: home } }),
-      "deepseek-reasoner",
-    );
-
-    // desktop/cordis.patch.yml wins over desktop/cordis.yml.
     fs.writeFileSync(
       path.join(desktopDir, "cordis.patch.yml"),
       "- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: deepseek-flash\n    reasoningEffort: high\n",
       "utf8",
     );
+
+    // Empty headless profile must NOT inherit desktop's deepseek-account model.
     assert.equal(
       extractDshProfileModel({ homeDir: home, env: { HOME: home } }),
-      "deepseek-flash",
+      null,
     );
 
-    // Non-headless profiles do NOT inherit from desktop.
+    // Non-headless profiles also do NOT inherit from desktop.
     assert.equal(
       extractDshProfileModel({
         homeDir: home,
@@ -902,7 +896,7 @@ test("extractDshProfileModel falls back from empty headless profile to desktop p
       null,
     );
 
-    // Explicit headless agent-default-model still takes precedence over desktop.
+    // Explicit headless agent-default-model resolves cleanly.
     fs.writeFileSync(
       path.join(headlessDir, "cordis.patch.yml"),
       "- id: agent-default-model\n  config:\n    provider: magpie\n    model: auto/deepseek-v4.1-flash\n",

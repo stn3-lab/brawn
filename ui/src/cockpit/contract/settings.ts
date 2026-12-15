@@ -7,7 +7,7 @@
 
 import { arr, bool, clamp, clampContextThresholds, firstText, normalizeGranularity, num, pick, rec, str } from "./schemas";
 import type { Json } from "./schemas";
-import type { CockpitBrain, CockpitBrainHealthSummary, CockpitBrainState, CockpitContext, CockpitEnvOverrides, CockpitExecutorStatus, CockpitLifecycle, CockpitUiSettings, ExecutorName } from "./types";
+import type { CockpitBrain, CockpitBrainHealthSummary, CockpitBrainState, CockpitContext, CockpitEnvOverrides, CockpitExecutorStatus, CockpitLifecycle, CockpitUiSettings, ExecutorName, ExecutorReadiness, ExecutorReadinessReason } from "./types";
 
 type DshEffort = "inherit" | "low" | "high" | "max";
 type SidebarTitleStyle = "emoji" | "symbols";
@@ -353,6 +353,20 @@ export function normalizeBrain(
   };
 }
 
+function normalizeReadiness(value: unknown): ExecutorReadiness | undefined {
+  const raw = str(value).toLowerCase();
+  return raw === "ready" || raw === "needs_setup" ? raw : undefined;
+}
+
+function normalizeReadinessReason(value: unknown): ExecutorReadinessReason | null | undefined {
+  if (value === null) return null;
+  const raw = str(value).toLowerCase();
+  if (raw === "desktop_account_only" || raw === "missing_api_key") {
+    return raw;
+  }
+  return undefined;
+}
+
 export function normalizeExecutorStatuses(value: unknown, defaultExecutor: string): CockpitExecutorStatus[] {
   const fallback = defaultExecutor || "dsh";
   return arr(value)
@@ -360,6 +374,11 @@ export function normalizeExecutorStatuses(value: unknown, defaultExecutor: strin
       const executor = rec(entry);
       const name = firstText(pick(executor, "name", "executor", "id")).toLowerCase();
       if (!name) return null;
+      const readiness = normalizeReadiness(pick(executor, "readiness"));
+      const readinessReason = normalizeReadinessReason(
+        pick(executor, "readiness_reason", "readinessReason"),
+      );
+      const rawNativeOpen = pick(executor, "native_open_supported", "nativeOpenSupported");
       return {
         name,
         available: bool(pick(executor, "available", "ok", "found")),
@@ -368,6 +387,9 @@ export function normalizeExecutorStatuses(value: unknown, defaultExecutor: strin
         isDefault:
           bool(pick(executor, "is_default", "isDefault", "default")) ||
           (name === fallback && !arr(value).some((candidate) => bool(pick(rec(candidate), "is_default", "isDefault", "default")))),
+        ...(readiness !== undefined ? { readiness } : {}),
+        ...(readinessReason !== undefined ? { readinessReason } : {}),
+        ...(typeof rawNativeOpen === "boolean" ? { nativeOpenSupported: rawNativeOpen } : {}),
       };
     })
     .filter((executor): executor is CockpitExecutorStatus => executor !== null);

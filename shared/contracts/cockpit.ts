@@ -177,6 +177,7 @@ export interface CockpitTopologyNodeWire extends FailureDiagnostics {
   summary_excerpt: string;
   elapsed_sec: number;
   session_id?: string | null;
+  native_open_supported?: boolean;
   effective_cwd: string | null;
   project_root: string | null;
   attention: CockpitAttentionWire;
@@ -388,12 +389,16 @@ export interface CockpitJobWire {
   [key: string]: any;
 }
 
+export type ExecutorReadiness = "ready" | "needs_setup";
+export type ExecutorReadinessReason = "desktop_account_only" | "missing_api_key";
+
 export interface CockpitCapabilitiesWire {
   dsh: boolean;
   claude: boolean;
   codex: boolean;
   agy?: boolean;
   agentapi: boolean;
+  dsh_tui_available?: boolean;
   executors?: CockpitExecutorWire[];
 }
 
@@ -403,6 +408,9 @@ export interface CockpitExecutorWire {
   path: string | null;
   version: string | null;
   is_default: boolean;
+  readiness?: ExecutorReadiness;
+  readiness_reason?: ExecutorReadinessReason | null;
+  native_open_supported?: boolean;
 }
 
 /** Compile-time build metadata exposed by the backend to the panel. */

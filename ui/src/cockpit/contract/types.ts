@@ -15,6 +15,8 @@ import type {
   CockpitLifecycle,
   CockpitSessionSource,
   ExecutorName,
+  ExecutorReadiness,
+  ExecutorReadinessReason,
 } from "../../../../shared/contracts/cockpit";
 import type { OrbModel } from "../../orbFamily";
 import type { OrbState } from "../../orbs";
@@ -36,6 +38,8 @@ export type {
   CockpitLifecycle,
   CockpitSessionSource,
   ExecutorName,
+  ExecutorReadiness,
+  ExecutorReadinessReason,
   FailureCode,
   FailureDiagnostics,
 } from "../../../../shared/contracts/cockpit";
@@ -158,6 +162,9 @@ export interface CockpitExecutorStatus {
   path: string;
   version: string;
   isDefault: boolean;
+  readiness?: ExecutorReadiness;
+  readinessReason?: ExecutorReadinessReason | null;
+  nativeOpenSupported?: boolean;
 }
 
 export interface CockpitComparisonMain {
@@ -246,6 +253,8 @@ export interface CockpitAttempt extends CockpitFailureDiagnostics {
   cacheHit: number | null;
   /** Native executor session id used for resume/open-native. */
   sessionId?: string;
+  /** False when native open/copy is unusable for this task (e.g. headless-only dsh). */
+  nativeOpenSupported?: boolean;
 }
 
 export interface CockpitNode extends CockpitFailureDiagnostics {
@@ -293,6 +302,8 @@ export interface CockpitNode extends CockpitFailureDiagnostics {
   batchId: string;
   /** Native executor session id used for resume/open-native. */
   sessionId?: string;
+  /** False when native open/copy is unusable for this task (e.g. headless-only dsh). */
+  nativeOpenSupported?: boolean;
 }
 
 export interface CockpitEdge {
@@ -488,6 +499,7 @@ export interface CockpitCapabilities {
   codex: boolean;
   agy?: boolean;
   agentapi: boolean;
+  dshTuiAvailable?: boolean;
 }
 
 /** Baked-in build identity for the backend and the panel bundle. */

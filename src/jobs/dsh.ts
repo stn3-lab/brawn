@@ -266,6 +266,14 @@ export interface DshProfileReadOptions {
   platform?: NodeJS.Platform;
 }
 
+export type DshReadinessStatus = "ready" | "needs_setup";
+export type DshReadinessReason = "desktop_account_only" | "missing_api_key";
+
+export interface DshReadinessResult {
+  status: DshReadinessStatus;
+  reason: DshReadinessReason | null;
+}
+
 function unquoteDshYamlScalar(raw: string): string {
   const text = raw.trim();
   if (!text || text.startsWith("#")) return "";
@@ -575,6 +583,169 @@ export function readDshProfileAgentDefaultModel(
   return null;
 }
 
+/** True when a `dsh` `tui` profile directory exists under any resolved DSH home. */
+export function hasDshTuiProfile(
+  options: DshProfileReadOptions & {
+    existsSync?: (target: string) => boolean;
+  } = {},
+): boolean {
+  const exists = options.existsSync ?? fs.existsSync;
+  for (const dshHome of resolveDshHomeDirs(options)) {
+    try {
+      if (exists(path.join(dshHome, "profiles", "tui"))) {
+        return true;
+      }
+    } catch {
+      // ignore inaccessible candidates
+    }
+  }
+  return false;
+}
+
+function isNonEmptyCredentialScalar(raw: string): boolean {
+  const text = raw.trim();
+  if (!text || text.startsWith("#")) return false;
+  if (text === "{}" || text === "[]") return false;
+  const unquoted = unquoteDshYamlScalar(text);
+  if (!unquoted) return false;
+  const lower = unquoted.toLowerCase();
+  if (lower === "null" || lower === "~") return false;
+  return true;
+}
+
+/**
+ * Inspect ONLY provider key names and non-empty presence inside a bounded
+ * `.credentials.yaml` file. Never retains, logs, or returns any secret value.
+ */
+function inspectDshCredentialsKeys(yamlText: string): {
+  hasNonAccountProvider: boolean;
+  hasDeepseekAccount: boolean;
+} {
+  let hasNonAccountProvider = false;
+  let hasDeepseekAccount = false;
+
+  let currentProvider: string | null = null;
+  let currentNonEmpty = false;
+
+  const flush = (): void => {
+    if (currentProvider && currentNonEmpty) {
+      if (currentProvider.toLowerCase() === "deepseek-account") {
+        hasDeepseekAccount = true;
+      } else {
+        hasNonAccountProvider = true;
+      }
+    }
+    currentProvider = null;
+    currentNonEmpty = false;
+  };
+
+  for (const rawLine of yamlText.split(/\r?\n/)) {
+    const trimmed = rawLine.trimStart();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = rawLine.length - trimmed.length;
+
+    if (indent === 0) {
+      flush();
+      const topMatch = /^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:(.*)$/.exec(
+        trimmed,
+      );
+      if (!topMatch) continue;
+      const key = (topMatch[1] ?? topMatch[2] ?? topMatch[3] ?? "").trim();
+      if (!key) continue;
+      currentProvider = key;
+      currentNonEmpty = isNonEmptyCredentialScalar(topMatch[4] ?? "");
+      continue;
+    }
+
+    if (!currentProvider || currentNonEmpty) continue;
+    const nestedKv = /^(?:"[^"]+"|'[^']+'|[A-Za-z0-9_.-]+)\s*:(.*)$/.exec(trimmed);
+    if (nestedKv) {
+      if (isNonEmptyCredentialScalar(nestedKv[1] ?? "")) {
+        currentNonEmpty = true;
+      }
+      continue;
+    }
+    const listItem = /^-\s+(.*)$/.exec(trimmed);
+    if (listItem && isNonEmptyCredentialScalar(listItem[1] ?? "")) {
+      currentNonEmpty = true;
+    }
+  }
+  flush();
+
+  return { hasNonAccountProvider, hasDeepseekAccount };
+}
+
+function isDeepseekAccountProvider(provider: string | null | undefined): boolean {
+  return typeof provider === "string" && provider.trim().toLowerCase() === "deepseek-account";
+}
+
+/**
+ * Lightweight, zero-network, zero-secret-value readiness check for `dsh`
+ * headless execution. Reads at most 128 KB per config/credentials file and
+ * never returns or logs credential values.
+ */
+export function inspectDshReadiness(
+  options: DshProfileReadOptions = {},
+): DshReadinessResult {
+  const env = options.env ?? (process.env as Record<string, string | undefined>);
+
+  if (resolveDshPatch({ env })) {
+    return { status: "ready", reason: null };
+  }
+  if (lookupWindowsEnv(env, "DEEPSEEK_API_KEY").trim()) {
+    return { status: "ready", reason: null };
+  }
+
+  const profile = resolveDshProfile({ env });
+  const profileConfig = readDshProfileAgentDefaultModel(profile, options);
+  if (profileConfig && !isDeepseekAccountProvider(profileConfig.provider)) {
+    return { status: "ready", reason: null };
+  }
+
+  let sawDeepseekAccount = isDeepseekAccountProvider(profileConfig?.provider);
+  const dshHomes = resolveDshHomeDirs(options);
+  for (const dshHome of dshHomes) {
+    const credCandidates = [path.join(dshHome, ".credentials.yaml")];
+    if (profile && profile !== "desktop") {
+      credCandidates.push(path.join(dshHome, "profiles", profile, ".credentials.yaml"));
+    }
+    for (const candidate of credCandidates) {
+      const text = readBoundedDshProfileFile(candidate);
+      if (!text) continue;
+      const inspected = inspectDshCredentialsKeys(text);
+      if (inspected.hasNonAccountProvider) {
+        return { status: "ready", reason: null };
+      }
+      if (inspected.hasDeepseekAccount) {
+        sawDeepseekAccount = true;
+      }
+    }
+  }
+
+  if (!sawDeepseekAccount) {
+    const desktopConfig = readDshProfileAgentDefaultModel("desktop", options);
+    if (isDeepseekAccountProvider(desktopConfig?.provider)) {
+      sawDeepseekAccount = true;
+    }
+  }
+  if (!sawDeepseekAccount) {
+    for (const dshHome of dshHomes) {
+      const desktopCreds = readBoundedDshProfileFile(
+        path.join(dshHome, "profiles", "desktop", ".credentials.yaml"),
+      );
+      if (desktopCreds && inspectDshCredentialsKeys(desktopCreds).hasDeepseekAccount) {
+        sawDeepseekAccount = true;
+        break;
+      }
+    }
+  }
+
+  return {
+    status: "needs_setup",
+    reason: sawDeepseekAccount ? "desktop_account_only" : "missing_api_key",
+  };
+}
+
 interface DshAgentPatchOptions {
   provider?: string | null;
   model?: string | null;
@@ -768,7 +939,7 @@ function extractErrorMessage(value: unknown, depth = 0): string | null {
   if (!obj) {
     return null;
   }
-  for (const key of ["message", "detail", "text", "error"] as const) {
+  for (const key of ["message", "detail", "text", "error", "code"] as const) {
     const found = extractErrorMessage(obj[key], depth + 1);
     if (found) {
       return found;
@@ -780,14 +951,14 @@ function extractErrorMessage(value: unknown, depth = 0): string | null {
 function eventErrorDetail(event: Dict): string | null {
   const reason = asDict(event.reason);
   if (reason) {
-    for (const key of ["message", "error", "detail"] as const) {
+    for (const key of ["message", "error", "detail", "code"] as const) {
       const found = extractErrorMessage(reason[key]);
       if (found) {
         return found;
       }
     }
   }
-  for (const key of ["error", "message"] as const) {
+  for (const key of ["error", "message", "code"] as const) {
     const found = extractErrorMessage(event[key]);
     if (found) {
       return found;

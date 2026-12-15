@@ -709,6 +709,61 @@ test("capability forceRefresh clears cached Windows Registry PATH and rediscover
   }
 });
 
+test("capability probe reports dsh readiness and dsh_tui_available while keeping capabilities.dsh true", () => {
+  const base = tmp();
+  const home = path.join(base, "home");
+  const bin = path.join(base, "bin");
+  try {
+    makeDshExecutable(path.join(bin, "dsh"));
+    const desktopDir = path.join(home, ".dsh", "profiles", "desktop");
+    fs.mkdirSync(desktopDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(desktopDir, "cordis.patch.yml"),
+      "- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: deepseek-flash\n",
+      "utf8",
+    );
+    const cache = new Map();
+    const baseEnv = testEnv({
+      PATH: bin,
+      HOME: home,
+      BRAWN_DISABLE_PATH_FALLBACKS: "1",
+    });
+
+    const desktopOnly = probeEnvironmentCapabilities({
+      env: baseEnv,
+      platform: process.platform,
+      homeDir: home,
+      cache,
+      forceRefresh: true,
+    });
+    assert.equal(desktopOnly.dsh, true);
+    assert.equal(desktopOnly.dsh_tui_available, false);
+    const dshEntry = desktopOnly.executors?.find((item) => item.name === "dsh");
+    assert.equal(dshEntry?.available, true);
+    assert.equal(dshEntry?.readiness, "needs_setup");
+    assert.equal(dshEntry?.readiness_reason, "desktop_account_only");
+    assert.equal(dshEntry?.native_open_supported, false);
+
+    // Providing DEEPSEEK_API_KEY and a tui profile flips readiness and dsh_tui_available.
+    fs.mkdirSync(path.join(home, ".dsh", "profiles", "tui"), { recursive: true });
+    const readyProbe = probeEnvironmentCapabilities({
+      env: { ...baseEnv, DEEPSEEK_API_KEY: "sk-test-ready" },
+      platform: process.platform,
+      homeDir: home,
+      cache,
+      forceRefresh: true,
+    });
+    assert.equal(readyProbe.dsh, true);
+    assert.equal(readyProbe.dsh_tui_available, true);
+    const dshReady = readyProbe.executors?.find((item) => item.name === "dsh");
+    assert.equal(dshReady?.readiness, "ready");
+    assert.equal(dshReady?.readiness_reason, null);
+    assert.equal(dshReady?.native_open_supported, true);
+  } finally {
+    cleanup(base);
+  }
+});
+
 // ---------------------------------------------------------------------------
 // Main vs subagent token comparison
 // ---------------------------------------------------------------------------

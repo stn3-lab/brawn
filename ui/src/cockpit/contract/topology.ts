@@ -506,6 +506,12 @@ export function readTopologyNodes(value: unknown, jobs: readonly JobView[], life
         endedAt: stamp(pick(node, "ended_at", "endedAt", "finished_at", "finishedAt")) ?? source?.finishedAt ?? null,
         batchId: firstText(pick(node, "batch_id", "batchId"), source?.batchId ?? ""),
         sessionId: isBrainNode ? "" : firstText(pick(node, "session_id", "sessionId"), source?.sessionId),
+        ...(typeof pick(node, "native_open_supported", "nativeOpenSupported") === "boolean"
+          ? {
+              nativeOpenSupported:
+                pick(node, "native_open_supported", "nativeOpenSupported") === true,
+            }
+          : {}),
         ...readFailureDiagnostics(node, source),
       };
     })

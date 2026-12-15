@@ -33,64 +33,16 @@ function buildCommand(
   const cmd = [dshBin, "--profile", profile];
 
   const extraPatch = dsh.resolveDshPatch({ env });
-  let patchProvider: string | null = null;
-  let patchModel: string | null =
+  const patchModel: string | null =
     options.model && options.model.trim() ? options.model.trim() : null;
-  let patchReasoningEffort: string | null = options.reasoningEffort ?? null;
-  const hasExplicitEffort =
-    typeof patchReasoningEffort === "string" &&
-    patchReasoningEffort.trim().length > 0 &&
-    patchReasoningEffort.trim().toLowerCase() !== "inherit";
-
-  const hasDshHomeContext =
-    options.env === undefined ||
-    options.env === process.env ||
-    dsh.hasDshHomeEnv(env);
-
-  if (profile === "headless" && !extraPatch && hasDshHomeContext) {
-    const headlessConfig = dsh.readDshProfileAgentDefaultModel("headless", {
-      env,
-    });
-    if (!headlessConfig) {
-      const desktopConfig = dsh.readDshProfileAgentDefaultModel("desktop", {
-        env,
-      });
-      if (desktopConfig) {
-        if (!patchModel) {
-          patchProvider = desktopConfig.provider;
-          patchModel = desktopConfig.model;
-          if (!hasExplicitEffort && desktopConfig.reasoningEffort) {
-            patchReasoningEffort = desktopConfig.reasoningEffort;
-          }
-        } else {
-          const parsed = dsh.parseDshModel(patchModel);
-          if (parsed && !parsed.provider && desktopConfig.provider) {
-            patchModel = `${desktopConfig.provider}::${parsed.model}`;
-          }
-        }
-      }
-    }
-  }
-
-  const effectiveModel =
-    patchProvider && patchModel && !patchModel.includes("::")
-      ? `${patchProvider}::${patchModel}`
-      : patchModel;
+  const patchReasoningEffort: string | null = options.reasoningEffort ?? null;
 
   if (
-    effectiveModel ||
-    patchProvider ||
+    patchModel ||
     (patchReasoningEffort && patchReasoningEffort !== "inherit")
   ) {
     const patchPath = path.join(path.dirname(options.lastMsgPath), "dsh-model-patch.yml");
-    if (
-      dsh.writeDshModelPatch(
-        patchPath,
-        effectiveModel,
-        patchReasoningEffort,
-        effectiveModel ? null : patchProvider,
-      )
-    ) {
+    if (dsh.writeDshModelPatch(patchPath, patchModel, patchReasoningEffort)) {
       cmd.push("--patch", patchPath);
     }
   }

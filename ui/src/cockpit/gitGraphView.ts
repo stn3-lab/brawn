@@ -7,7 +7,7 @@
  */
 
 import { escapeHtml } from "../format";
-import { getLanguage, t } from "../i18n";
+import { formatNativeLaunchTarget, getLanguage, t } from "../i18n";
 import { modelDisplayName } from "../orbFamily";
 import { failureBannerMarkup, resolutionNoteMarkup } from "./failureDiagnostics";
 import type {
@@ -286,10 +286,34 @@ function nativeExecutorLabel(vendor: string, subtitle?: string): string {
   }
 }
 
+export { formatNativeLaunchTarget };
+
+function isNativeOpenSupported(
+  node: CockpitNode,
+  state: CockpitState | null,
+): boolean {
+  if (typeof node.nativeOpenSupported === "boolean") {
+    return node.nativeOpenSupported;
+  }
+  if (node.vendor.trim().toLowerCase() === "dsh") {
+    if (typeof state?.capabilities?.dshTuiAvailable === "boolean") {
+      return state.capabilities.dshTuiAvailable;
+    }
+    const dshExecutor = state?.executors?.find(
+      (entry) => entry.name.trim().toLowerCase() === "dsh",
+    );
+    if (typeof dshExecutor?.nativeOpenSupported === "boolean") {
+      return dshExecutor.nativeOpenSupported;
+    }
+  }
+  return true;
+}
+
 function accordionActionsMarkup(
   node: CockpitNode,
   armedCancelJobId: string | null,
   busyActions: ReadonlySet<string>,
+  nativeOpenSupported = true,
 ): string {
   if (node.id === "brain" || !node.jobId) return "";
   const actions: string[] = [];
@@ -306,7 +330,7 @@ function accordionActionsMarkup(
     actions.push(
       `<button class="gi-btn is-danger gi-graph-cancel-btn${isArmed ? " is-armed" : ""}" type="button" data-graph-cancel="${escapeHtml(node.jobId)}"${isBusy ? " disabled" : ""}>${escapeHtml(label)}</button>`,
     );
-  } else if ((node.sessionId ?? "").trim()) {
+  } else if (nativeOpenSupported && (node.sessionId ?? "").trim()) {
     const execLabel = nativeExecutorLabel(node.vendor, node.subtitle);
     const openLabel = t("graph.openInExecutor", { executor: execLabel });
     const copyLabel = t("native.copyCommand");
@@ -338,6 +362,7 @@ function accordionMarkup(
   filesOpen: boolean,
   armedCancelJobId: string | null = null,
   busyActions: ReadonlySet<string> = new Set(),
+  nativeOpenSupported = true,
 ): string {
   const add = diffTotals(node.files);
   const failureMarkup = node.attention.resolved
@@ -350,7 +375,7 @@ function accordionMarkup(
     <div class="gi-graph-section-title">${escapeHtml(t("graph.files"))} <span class="mono">+${add.add} -${add.del}</span></div>
     ${filesToggleMarkup(node, filesOpen)}
     ${filesOpen ? filesMarkup(node) : ""}
-    ${accordionActionsMarkup(node, armedCancelJobId, busyActions)}
+    ${accordionActionsMarkup(node, armedCancelJobId, busyActions, nativeOpenSupported)}
   </div>`;
 }
 
@@ -678,7 +703,7 @@ export class GitGraphView {
           ${node.attemptCount > 1 ? `<span class="gi-graph-retry mono" title="${escapeHtml(t("graph.runsTitle", { n: node.attemptCount }))}">${escapeHtml(t("graph.runs", { n: node.attemptCount }))}</span>` : ""}
         </span>
       </button>
-      ${accordionMarkup(shown, view.index, isOpen, this.filesOpen.has(node.id), this.armedCancelJobId, this.busyActions)}
+      ${accordionMarkup(shown, view.index, isOpen, this.filesOpen.has(node.id), this.armedCancelJobId, this.busyActions, isNativeOpenSupported(shown, this.state))}
     </div>`;
   }
 

@@ -88,6 +88,8 @@ export type {
   CockpitUsageBucket,
   CockpitUsageWindow,
   ExecutorName,
+  ExecutorReadiness,
+  ExecutorReadinessReason,
 } from "./contract/types";
 
 export {
