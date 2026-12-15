@@ -1,253 +1,51 @@
-// Unified persisted settings for the Brawn backend.
-//
-// User choices live in `<stateDir>/config.json` so the MCP server, context
-// monitor, cockpit bridge, hook guard, and notifier all observe one source of
-// truth. Unknown keys (`cockpit_api`, user annotations, …) are preserved and
-// every write is atomic (sibling temp file + rename).
-//
-// Environment variables remain *read overrides*: `BRAWN_GRANULARITY`,
-// `BRAWN_DEFAULT_EXECUTOR`, `BRAWN_STRICT_DELEGATE`, … win for a
-// process, while `config.json` keeps the user's persisted choice for the next
-// run.
+// Environment-override resolvers, normalization, patch validation, and atomic
+// read/update/reset operations for unified settings.
 
-import * as fs from "node:fs";
-import * as path from "node:path";
-
-import type {
-  ExecutorName,
-  SidebarTitleStyle,
-} from "../../shared/contracts/cockpit";
-import { PLUGIN_ROOT } from "./constants";
-import { atomicWriteJson, safeRealpath, withFileLock } from "./utils";
-
-type Dict = Record<string, unknown>;
-
-export const EXECUTOR_NAMES = ["dsh", "claude", "codex", "agy"] as const satisfies readonly ExecutorName[];
-export type { ExecutorName };
-
-export const GRANULARITIES = ["coarse", "balanced", "fine"] as const;
-export type DelegationGranularity = (typeof GRANULARITIES)[number];
-
-export const LANGUAGES = ["auto", "zh", "en"] as const;
-export type Language = (typeof LANGUAGES)[number];
-
-/** Prefix style for sidebar conversation titles (`emoji` or pure Unicode `symbols`). */
-export const SIDEBAR_TITLE_STYLES = ["emoji", "symbols"] as const satisfies readonly SidebarTitleStyle[];
-export type { SidebarTitleStyle };
-
-/**
- * How a normal completion is surfaced after the user sent an interjection
- * (a newer message) while the job was running.
- *
- * `auto_after_grace` keeps the completion in the inbox but returns it to the
- * brain automatically once the conversation has been continuously idle for
- * `interjected_wake_grace_sec` seconds. `manual` preserves the old strict
- * click-to-report behaviour.
- */
-export const INTERJECTED_WAKE_MODES = ["auto_after_grace", "manual"] as const;
-export type InterjectedWakeMode = (typeof INTERJECTED_WAKE_MODES)[number];
-
-/**
- * `dsh` reasoning effort. `inherit` means "do not emit an override", so the
- * profile/model's own default stays in force (zero silent quality change).
- */
-export const DSH_REASONING_EFFORTS = ["inherit", "low", "high", "max"] as const;
-export type DshReasoningEffort = (typeof DSH_REASONING_EFFORTS)[number];
-
-/**
- * Whether Brawn orchestration starts paused per session (`opt_in`, default)
- * or active for every conversation (`always_on`).
- */
-export const SESSION_ACTIVATION_MODES = ["opt_in", "always_on"] as const;
-export type SessionActivationMode = (typeof SESSION_ACTIVATION_MODES)[number];
-
-/**
- * Names the environment variable that currently wins for a control. The UI
- * disables that control (and explains why) instead of accepting a click that
- * the next read would immediately revert.
- */
-export interface SettingsEnvOverrides {
-  delegation_granularity?: "BRAWN_GRANULARITY";
-  default_executor?: "BRAWN_DEFAULT_EXECUTOR";
-  strict_delegate?: "BRAWN_STRICT_DELEGATE";
-  poll_guard_enabled?: "BRAWN_POLL_GUARD_DISABLE";
-  sidebar_title_status?: "BRAWN_SIDEBAR_TITLE_STATUS";
-  sidebar_title_style?: "BRAWN_SIDEBAR_TITLE_STYLE";
-  dsh_reasoning_effort?: "BRAWN_DSH_REASONING_EFFORT";
-  dsh_explorer_reasoning_effort?: "BRAWN_DSH_EXPLORER_REASONING_EFFORT";
-  auto_open_panel?: "BRAWN_AUTO_OPEN_PANEL";
-  session_activation_mode?: "BRAWN_SESSION_ACTIVATION_MODE";
-  update_check_enabled?: "BRAWN_UPDATE_CHECK";
-}
-
-export interface UnifiedSettings {
-  delegation_granularity: DelegationGranularity;
-  default_executor: ExecutorName;
-  /** Local agents disabled by the user (hard-enforced end-to-end). */
-  disabled_executors: ExecutorName[];
-  /** Hook guard: deny direct AGY code edits while delegating (default true). */
-  strict_delegate: boolean;
-  /** Hook guard: block raw-log reads and poll loops (default true). */
-  poll_guard_enabled: boolean;
-  context_warn_pct: number;
-  context_critical_pct: number;
-  ttl_warning_enabled: boolean;
-  ttl_warning_minutes: number;
-  language: Language;
-  developer_tools_enabled: boolean;
-  /** Prefix managed conversation titles with live job status (default on). */
-  sidebar_title_status: boolean;
-  /** Prefix style for sidebar status indicators (`emoji` or `symbols`). */
-  sidebar_title_style: SidebarTitleStyle;
-  /** Interjected completion policy (Plan A by default). */
-  interjected_wake_mode: InterjectedWakeMode;
-  /** Quiet grace window in seconds before an interjected completion returns. */
-  interjected_wake_grace_sec: number;
-  /** Terminal jobs kept on disk (newest-first) before retention prunes. */
-  retention_max_jobs: number;
-  /** Terminal jobs older than this many days are pruned. */
-  retention_max_days: number;
-  /** `dsh` reasoning effort for all roles; `inherit` keeps the model default. */
-  dsh_reasoning_effort: DshReasoningEffort;
-  /** `dsh` explorer effort; `inherit` falls back to `dsh_reasoning_effort`. */
-  dsh_explorer_reasoning_effort: DshReasoningEffort;
-  /**
-   * Surface the cockpit automatically once per conversation: a one-click
-   * sidecar pill on the first task dispatch in Antigravity Sidecar mode, or a
-   * single local browser tab in standalone mode.
-   */
-  auto_open_panel: boolean;
-  /** Session activation policy: `opt_in` (default standby) or `always_on`. */
-  session_activation_mode: SessionActivationMode;
-  /** Automatic GitHub release update checks for manual installs (default true). */
-  update_check_enabled: boolean;
-  env_overrides: SettingsEnvOverrides;
-}
-
-export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
-  delegation_granularity: "balanced",
-  default_executor: "dsh",
-  disabled_executors: [],
-  strict_delegate: true,
-  poll_guard_enabled: true,
-  context_warn_pct: 60,
-  context_critical_pct: 80,
-  ttl_warning_enabled: true,
-  ttl_warning_minutes: 5,
-  language: "auto",
-  developer_tools_enabled: false,
-  sidebar_title_status: true,
-  sidebar_title_style: "emoji",
-  interjected_wake_mode: "auto_after_grace",
-  interjected_wake_grace_sec: 15,
-  retention_max_jobs: 120,
-  retention_max_days: 14,
-  dsh_reasoning_effort: "inherit",
-  dsh_explorer_reasoning_effort: "inherit",
-  auto_open_panel: true,
-  session_activation_mode: "opt_in",
-  update_check_enabled: true,
-  env_overrides: {},
-};
-
-export const SETTINGS_LIMITS = {
-  context_warn_pct: [30, 90] as const,
-  context_critical_pct: [40, 98] as const,
-  ttl_warning_minutes: [1, 30] as const,
-  interjected_wake_grace_sec: [0, 300] as const,
-  retention_max_jobs: [1, 10_000] as const,
-  retention_max_days: [1, 3_650] as const,
-};
-
-export interface SettingsReadOptions {
-  env?: Record<string, string | undefined>;
-  /** Plugin-level `config.json` fallback for the two original keys. */
-  pluginRoot?: string;
-}
-
-export interface SettingsWriteOptions extends SettingsReadOptions {
-  /** Currently installed/available executors for default_executor auto-failover. */
-  availableExecutors?: ReadonlySet<ExecutorName> | readonly ExecutorName[];
-}
-
-const EXECUTOR_SET = new Set<string>(EXECUTOR_NAMES);
-const GRANULARITY_SET = new Set<string>(GRANULARITIES);
-const LANGUAGE_SET = new Set<string>(LANGUAGES);
-const SIDEBAR_TITLE_STYLE_SET = new Set<string>(SIDEBAR_TITLE_STYLES);
-const INTERJECTED_WAKE_MODE_SET = new Set<string>(INTERJECTED_WAKE_MODES);
-const DSH_REASONING_EFFORT_SET = new Set<string>(DSH_REASONING_EFFORTS);
-const SESSION_ACTIVATION_MODE_SET = new Set<string>(SESSION_ACTIVATION_MODES);
-
-/** Corrupt-file and malformed-env warnings are emitted once per signature. */
-const REPORTED_WARNINGS = new Set<string>();
-
-function reportWarning(signature: string, message: string): void {
-  if (REPORTED_WARNINGS.has(signature)) return;
-  // Bound the dedupe set so a long-lived process cannot grow it forever.
-  if (REPORTED_WARNINGS.size > 128) REPORTED_WARNINGS.clear();
-  REPORTED_WARNINGS.add(signature);
-  try {
-    console.error(`[brawn] ${message}`);
-  } catch {
-    // Diagnostics must never throw (tests replace console.error).
-  }
-}
-
-function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+import { PLUGIN_ROOT } from "../constants";
+import {
+  readConfig,
+  readPluginConfig,
+  reportWarning,
+  withConfigLock,
+  writeConfigAtomic,
+} from "./io";
+import {
+  DEFAULT_UNIFIED_SETTINGS,
+  DSH_REASONING_EFFORTS,
+  DSH_REASONING_EFFORT_SET,
+  ENV_LOCKED_KEYS,
+  EXECUTOR_NAMES,
+  EXECUTOR_SET,
+  GRANULARITIES,
+  GRANULARITY_SET,
+  INTERJECTED_WAKE_MODES,
+  INTERJECTED_WAKE_MODE_SET,
+  LANGUAGES,
+  LANGUAGE_SET,
+  SESSION_ACTIVATION_MODES,
+  SESSION_ACTIVATION_MODE_SET,
+  SETTINGS_LIMITS,
+  SIDEBAR_TITLE_STYLES,
+  SIDEBAR_TITLE_STYLE_SET,
+  UNIFIED_KEYS,
+  isDict,
+  type DelegationGranularity,
+  type Dict,
+  type DshReasoningEffort,
+  type ExecutorName,
+  type InterjectedWakeMode,
+  type Language,
+  type SessionActivationMode,
+  type SettingsEnvOverrides,
+  type SettingsPatch,
+  type SettingsReadOptions,
+  type SettingsWriteOptions,
+  type SidebarTitleStyle,
+  type UnifiedSettings,
+} from "./types";
 
 function clampInt(value: number, minimum: number, maximum: number): number {
   return Math.max(minimum, Math.min(maximum, Math.trunc(value)));
-}
-
-function readJsonObject(target: string): Dict {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(target, "utf8");
-  } catch (error) {
-    // A missing config file is the normal first-run state, not corruption.
-    if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-      reportWarning(
-        `read:${target}:${(error as Error)?.message ?? ""}`,
-        `could not read ${target}: ${(error as Error)?.message ?? String(error)}; using safe defaults`,
-      );
-    }
-    return {};
-  }
-  try {
-    const parsed = JSON.parse(raw);
-    if (!isDict(parsed)) {
-      reportWarning(
-        `shape:${target}:${raw.length}`,
-        `${target} must contain a JSON object; using safe defaults`,
-      );
-      return {};
-    }
-    return parsed;
-  } catch (error) {
-    let stamp = "";
-    try {
-      const stat = fs.statSync(target);
-      stamp = `${stat.mtimeMs}:${stat.size}`;
-    } catch {
-      stamp = String(raw.length);
-    }
-    reportWarning(
-      `parse:${target}:${stamp}`,
-      `${target} is not valid JSON (${(error as Error)?.message ?? String(error)}); using safe defaults`,
-    );
-    return {};
-  }
-}
-
-export function configPath(stateDir: string): string {
-  return path.join(stateDir, "config.json");
-}
-
-/** Read the persisted state config without mutating or normalizing it. */
-export function readConfig(stateDir: string): Dict {
-  return readJsonObject(configPath(stateDir));
 }
 
 export function normalizeExecutor(value: unknown): ExecutorName | null {
@@ -397,17 +195,6 @@ export function normalizeBooleanSetting(value: unknown): boolean | null {
   if (TRUTHY_ENV.has(normalized)) return true;
   if (FALSY_ENV.has(normalized)) return false;
   return null;
-}
-
-function readPluginConfig(pluginRoot: string | undefined): Dict {
-  if (!pluginRoot) {
-    return {};
-  }
-  try {
-    return readJsonObject(safeRealpath(path.join(pluginRoot, "config.json")));
-  } catch {
-    return {};
-  }
 }
 
 /**
@@ -846,70 +633,6 @@ export function readUnifiedSettings(
   };
 }
 
-export interface SettingsPatch {
-  delegation_granularity?: unknown;
-  default_executor?: unknown;
-  disabled_executors?: unknown;
-  strict_delegate?: unknown;
-  poll_guard_enabled?: unknown;
-  context_warn_pct?: unknown;
-  context_critical_pct?: unknown;
-  ttl_warning_enabled?: unknown;
-  ttl_warning_minutes?: unknown;
-  language?: unknown;
-  developer_tools_enabled?: unknown;
-  sidebar_title_status?: unknown;
-  sidebar_title_style?: unknown;
-  interjected_wake_mode?: unknown;
-  interjected_wake_grace_sec?: unknown;
-  retention_max_jobs?: unknown;
-  retention_max_days?: unknown;
-  dsh_reasoning_effort?: unknown;
-  dsh_explorer_reasoning_effort?: unknown;
-  auto_open_panel?: unknown;
-  session_activation_mode?: unknown;
-  update_check_enabled?: unknown;
-}
-
-const UNIFIED_KEYS = new Set([
-  "delegation_granularity",
-  "default_executor",
-  "disabled_executors",
-  "strict_delegate",
-  "poll_guard_enabled",
-  "context_warn_pct",
-  "context_critical_pct",
-  "ttl_warning_enabled",
-  "ttl_warning_minutes",
-  "language",
-  "developer_tools_enabled",
-  "sidebar_title_status",
-  "sidebar_title_style",
-  "interjected_wake_mode",
-  "interjected_wake_grace_sec",
-  "retention_max_jobs",
-  "retention_max_days",
-  "dsh_reasoning_effort",
-  "dsh_explorer_reasoning_effort",
-  "auto_open_panel",
-  "session_activation_mode",
-  "update_check_enabled",
-]);
-
-const ENV_LOCKED_KEYS: Record<string, keyof SettingsEnvOverrides> = {
-  delegation_granularity: "delegation_granularity",
-  default_executor: "default_executor",
-  strict_delegate: "strict_delegate",
-  poll_guard_enabled: "poll_guard_enabled",
-  sidebar_title_status: "sidebar_title_status",
-  sidebar_title_style: "sidebar_title_style",
-  dsh_reasoning_effort: "dsh_reasoning_effort",
-  dsh_explorer_reasoning_effort: "dsh_explorer_reasoning_effort",
-  auto_open_panel: "auto_open_panel",
-  session_activation_mode: "session_activation_mode",
-  update_check_enabled: "update_check_enabled",
-};
-
 export function isUnifiedSettingsKey(key: string): boolean {
   return UNIFIED_KEYS.has(key);
 }
@@ -941,7 +664,12 @@ function requireBoolean(value: unknown, key: string): boolean {
   return value;
 }
 
-function requireIntegerInRange(value: unknown, key: string, minimum: number, maximum: number): number {
+function requireIntegerInRange(
+  value: unknown,
+  key: string,
+  minimum: number,
+  maximum: number,
+): number {
   const number = requireNumber(value, key);
   if (!Number.isInteger(number)) {
     throw new Error(`${key} must be an integer.`);
@@ -1176,7 +904,7 @@ export function updateUnifiedSettings(
 ): UnifiedSettings {
   // Hold an inter-process lock for the entire read → validate → write cycle so
   // two panels cannot clobber each other's unrelated config keys.
-  return withFileLock(configPath(stateDir), () => {
+  return withConfigLock(stateDir, () => {
     const current = readUnifiedSettings(stateDir, options);
     const validated = validateSettingsPatch(patch, current);
     const env = options.env ?? process.env;
@@ -1215,8 +943,7 @@ export function updateUnifiedSettings(
     }
     if (Object.keys(validated).length > 0) {
       const existing = readConfig(stateDir);
-      fs.mkdirSync(stateDir, { recursive: true });
-      atomicWriteJson(configPath(stateDir), { ...existing, ...validated });
+      writeConfigAtomic(stateDir, { ...existing, ...validated });
     }
     return readUnifiedSettings(stateDir, options);
   });
@@ -1233,7 +960,7 @@ export function resetUnifiedSettings(
   stateDir: string,
   options: SettingsReadOptions = {},
 ): UnifiedSettings {
-  return withFileLock(configPath(stateDir), () => {
+  return withConfigLock(stateDir, () => {
     const existing = readConfig(stateDir);
     const overrides = settingsEnvOverrides(options.env ?? process.env);
     const next: Dict = { ...existing };
@@ -1247,8 +974,7 @@ export function resetUnifiedSettings(
       const defaultVal = (DEFAULT_UNIFIED_SETTINGS as unknown as Dict)[key];
       next[key] = Array.isArray(defaultVal) ? [...defaultVal] : defaultVal;
     }
-    fs.mkdirSync(stateDir, { recursive: true });
-    atomicWriteJson(configPath(stateDir), next);
+    writeConfigAtomic(stateDir, next);
     return readUnifiedSettings(stateDir, options);
   });
 }

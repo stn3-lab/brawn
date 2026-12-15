@@ -88,6 +88,22 @@ export {
   resolveAgentProfile,
   type AgentProfile,
 } from "./profiles";
+export {
+  DEFAULT_EXECUTOR_PRICING,
+  analyzeDelegationBenchmark,
+  classifyParetoFrontier,
+  estimateJobCostUsd,
+  percentile,
+  type DelegationBenchmarkOptions,
+  type DelegationBenchmarkReport,
+  type DelegationBenchmarkTotals,
+  type DelegationStrategySummary,
+  type GranularityCurvePoint,
+  type ParetoClassification,
+  type ParetoPoint,
+  type ParetoStatus,
+  type TokenPricingRates,
+} from "./delegation_benchmark";
 export { JobManager } from "./manager";
 
 import * as dsh from "./dsh";

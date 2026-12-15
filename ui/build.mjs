@@ -70,19 +70,19 @@ const sidePanel = await build({
 });
 
 const javascript = sidePanel.outputFiles.map((file) => file.text).join("\n");
-const stylesheet = await readFile(path.join(root, "src", "styles.css"), "utf8");
-const cockpitStylesheet = await readFile(path.join(root, "src", "cockpit", "cockpit.css"), "utf8");
+const stylesheetPath = path.join(root, "src", "styles.css");
+const cockpitStylesheetPath = path.join(root, "src", "cockpit", "cockpit.css");
 // Telemetry now lives on the Cockpit's Brain Orb.
 // The trajectory ledger and statistics table are only mounted inside the side
 // panel, but their styles ship in the same single-file bundle.
-const trajectoryStylesheet = await readFile(path.join(root, "src", "trajectory.css"), "utf8");
+const trajectoryStylesheetPath = path.join(root, "src", "debug", "trajectory.css");
 
-// Minify CSS through esbuild so the single-file side-panel bundle keeps headroom under
-// the performance budget as the cockpit grows.
-async function minifyCss(text) {
+// Bundle & minify CSS through esbuild so the single-file side-panel bundle
+// resolves local `@import` sheets and keeps headroom under the performance budget.
+async function minifyCss(text, resolveDir = root) {
   const result = await build({
-    stdin: { contents: text, loader: "css", resolveDir: root },
-    bundle: false,
+    stdin: { contents: text, loader: "css", resolveDir },
+    bundle: true,
     minify: true,
     write: false,
     legalComments: "none",
@@ -93,10 +93,13 @@ async function minifyCss(text) {
 // Minify every inlined sheet separately so `--analyze` can report the real
 // per-file byte cost, then concatenate exactly what the document ships.
 const inlineCssSheets = await Promise.all([
-  ["styles.css", stylesheet],
-  ["cockpit/cockpit.css", cockpitStylesheet],
-  ["trajectory.css", trajectoryStylesheet],
-].map(async ([name, source]) => ({ name, minified: await minifyCss(source) })));
+  ["styles.css", stylesheetPath],
+  ["cockpit/cockpit.css", cockpitStylesheetPath],
+  ["debug/trajectory.css", trajectoryStylesheetPath],
+].map(async ([name, sheetPath]) => {
+  const source = await readFile(sheetPath, "utf8");
+  return { name, minified: await minifyCss(source, path.dirname(sheetPath)) };
+}));
 
 const minifiedStyles = inlineCssSheets.map((sheet) => sheet.minified).join("\n");
 

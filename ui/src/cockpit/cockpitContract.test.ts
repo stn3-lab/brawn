@@ -552,7 +552,12 @@ test("M4 scorecard fallback never mixes subagent cache into the brain row", () =
 
 
 function read(relative: string): string {
-  return fs.readFileSync(path.join(process.cwd(), relative), "utf8");
+  const full = path.join(process.cwd(), relative);
+  const content = fs.readFileSync(full, "utf8");
+  if (!relative.endsWith(".css")) return content;
+  return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
+    fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
+  );
 }
 
 test("run badges and attempt pills are localized (2 runs / 2 轮)", () => {
@@ -974,7 +979,9 @@ test("#7 the standalone Context card is gone; telemetry lives on the Brain Orb",
   assert.match(topo, /data-context-badge/);
   assert.match(topo, /data-context-ttl/);
   assert.match(topo, /contextPopoverHtml/);
-  const i18n = fs.readFileSync(path.join(process.cwd(), "ui/src/i18n.ts"), "utf8");
+  const i18n =
+    fs.readFileSync(path.join(process.cwd(), "ui/src/i18n/zh.ts"), "utf8") +
+    fs.readFileSync(path.join(process.cwd(), "ui/src/i18n/en.ts"), "utf8");
   assert.match(i18n, /上下文已过预警线/);
   assert.match(i18n, /\/compact/);
 });
@@ -1157,7 +1164,9 @@ test("#9 context health color follows usage only and reuses one icon", () => {
 test("#9 review copy only says 跨审 when cross_reviewed is true", () => {
   const topo = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/miniTopo.ts"), "utf8");
   assert.match(topo, /node\.review\.crossReviewed \?/);
-  const i18n = fs.readFileSync(path.join(process.cwd(), "ui/src/i18n.ts"), "utf8");
+  const i18n =
+    fs.readFileSync(path.join(process.cwd(), "ui/src/i18n/zh.ts"), "utf8") +
+    fs.readFileSync(path.join(process.cwd(), "ui/src/i18n/en.ts"), "utf8");
   assert.match(i18n, /"status\.crossApproved": "跨审通过"/);
   assert.match(i18n, /"status\.crossRejected": "跨审打回"/);
   const contract = fs.readFileSync(path.join(process.cwd(), "ui/src/cockpit/cockpitContract.ts"), "utf8");

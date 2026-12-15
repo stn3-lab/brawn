@@ -36,7 +36,12 @@ afterEach(() => {
 });
 
 function read(relative: string): string {
-  return fs.readFileSync(path.join(process.cwd(), relative), "utf8");
+  const full = path.join(process.cwd(), relative);
+  const content = fs.readFileSync(full, "utf8");
+  if (!relative.endsWith(".css")) return content;
+  return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
+    fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
+  );
 }
 
 /**

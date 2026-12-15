@@ -17,8 +17,8 @@ import { computeStarMapLayout } from "./cockpit/topoLayout";
 import { pendingCapsuleMarkup } from "./cockpit/miniTopo";
 import { GitGraphView } from "./cockpit/gitGraphView";
 import { setLanguage } from "./i18n";
-import { TrajectoryView } from "./trajectoryView";
-import { StatsView } from "./statsView";
+import { TrajectoryView } from "./debug/trajectoryView";
+import { StatsView } from "./debug/statsView";
 
 async function loadFixture(scenario = "complex_swarm") {
   const mod = await import(pathToFileURL(path.resolve("ui/dev/fixtures.mjs")).href);

@@ -14,9 +14,9 @@ import type {
   TelemetrySource,
   UiMode,
 } from "./cockpit/httpClient";
-import { StatsView } from "./statsView";
+import { StatsView } from "./debug/statsView";
 import { onLanguageChange, t } from "./i18n";
-import { TrajectoryView } from "./trajectoryView";
+import { TrajectoryView } from "./debug/trajectoryView";
 import { SIDE_SETTINGS_ICON } from "./sidePanelIcons";
 
 export type InspectorTab = "overview" | "files" | "logs";

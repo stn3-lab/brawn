@@ -1,8 +1,8 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 
-import { installMiniDom, flush, MiniElement } from "../../tests/helpers/miniDom";
-import type { TelemetrySource } from "./cockpit/httpClient";
+import { installMiniDom, flush, MiniElement } from "../../../tests/helpers/miniDom";
+import type { TelemetrySource } from "../cockpit/httpClient";
 import { TrajectoryView } from "./trajectoryView";
 
 function samplePayload(): Record<string, unknown> {

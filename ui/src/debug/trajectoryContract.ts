@@ -12,9 +12,9 @@ import type {
   TrajectoryTurn,
   TrajectoryTurnStat,
   TrajectoryUsage,
-} from "../../shared/contracts/trajectory";
+} from "../../../shared/contracts/trajectory";
 
-export type * from "../../shared/contracts/trajectory";
+export type * from "../../../shared/contracts/trajectory";
 
 export const TRAJECTORY_SURFACE = "trajectory";
 export const TRAJECTORY_STEP_SURFACE = "trajectory_step";

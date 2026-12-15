@@ -9,10 +9,10 @@
  * only a degraded fallback.
  */
 
-import type { TelemetrySource, TelemetryRequest } from "./cockpit/httpClient";
-import { escapeHtml, formatCount, formatPercent, formatTokens } from "./format";
-import { executorBadge } from "./executorRegistry";
-import { onLanguageChange, t } from "./i18n";
+import type { TelemetrySource, TelemetryRequest } from "../cockpit/httpClient";
+import { escapeHtml, formatCount, formatPercent, formatTokens } from "../format";
+import { executorBadge } from "../executorRegistry";
+import { onLanguageChange, t } from "../i18n";
 import {
   emptyTrajectoryPayload,
   normalizeTrajectoryPayload,

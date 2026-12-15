@@ -1,0 +1,947 @@
+/* ---------------- Pending Action Capsule (inside the Star Map) ---------------- */
+
+/*
+ * The capsule is a normal-flow HUD strip below the orb canvas, not an absolute
+ * overlay: it can never cover the Brain/subagent orbs, even at 360px. The
+ * dropdown expands in-flow and pushes the footer down instead of covering it.
+ */
+.gi-star-pending-host {
+  position: relative;
+  width: 100%;
+  margin-top: 7px;
+}
+
+.gi-star-pending-host[hidden] {
+  display: none;
+}
+
+.gi-star-pending {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 1px solid color-mix(in srgb, #f0b44d 50%, var(--gi-p3-border-soft));
+  border-radius: 10px;
+  background:
+    linear-gradient(180deg, color-mix(in srgb, #f0b44d 10%, var(--gi-p3-surface)), var(--gi-p3-surface));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, #f0b44d 8%, transparent),
+    0 4px 12px rgba(0, 0, 0, 0.16);
+  /* Nothing inside a 320px capsule may paint outside its rounded border. */
+  overflow: hidden;
+  animation: gi-pending-glow 2.6s ease-in-out infinite;
+}
+
+/*
+ * Single item: a strict two-row layout. Row 1 = bell + summary + ×,
+ * row 2 = task title + Report. The copy column truncates with an ellipsis and
+ * the buttons never shrink, so text can never slide under a button even at
+ * 320px. The strict two-row layout keeps the non-wrapping summary from
+ * colliding with the Report pill at ~325px.
+ */
+.gi-star-pending-single {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+}
+
+.gi-star-pending-single-head,
+.gi-star-pending-single-body {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gi-star-pending-single .gi-star-pending-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gi-star-pending-single .gi-star-pending-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gi-star-pending-single .gi-star-pending-dismiss,
+.gi-star-pending-single .gi-star-pending-report {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.gi-star-pending-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+
+.gi-star-pending-summary {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--gi-p3-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.gi-star-pending-pulse {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: color-mix(in srgb, #f0b44d 18%, transparent);
+  color: #f0b44d;
+  font-size: var(--gi-text-xs);
+  line-height: 1;
+  filter: drop-shadow(0 0 5px color-mix(in srgb, #f0b44d 65%, transparent));
+  animation: gi-pending-pulse 1.5s ease-in-out infinite;
+}
+
+.gi-star-pending-copy {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.gi-star-pending-title {
+  min-width: 0;
+  overflow: hidden;
+  color: #e8b45d;
+  font-size: var(--gi-text-xs);
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gi-star-pending-name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--gi-p3-text);
+  font-size: var(--gi-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gi-star-pending-chevron {
+  flex: none;
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-xs);
+}
+
+.gi-star-pending-dismiss {
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid color-mix(in srgb, #f0b44d 38%, var(--gi-p3-border-soft));
+  border-radius: 999px;
+  background: transparent;
+  color: var(--gi-p3-muted);
+  font: inherit;
+  font-size: var(--gi-text-sm);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.gi-star-pending-dismiss:hover,
+.gi-star-pending-dismiss:focus-visible {
+  border-color: #f0b44d;
+  color: var(--gi-p3-text);
+  outline: none;
+}
+
+.gi-star-pending-list {
+  display: flex;
+  max-height: 180px;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px dashed color-mix(in srgb, #f0b44d 30%, var(--gi-p3-border-soft));
+  overflow: auto;
+}
+
+.gi-star-pending-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gi-star-pending-item-title {
+  flex: 1 1 auto;
+  overflow: hidden;
+  color: var(--gi-p3-text);
+  font-size: var(--gi-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gi-star-pending-item-actions {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.gi-star-pending-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 5px;
+  padding-top: 3px;
+}
+
+.gi-star-pending button[disabled] {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+/* The capsule clips overflow, so keep keyboard focus rings inside its border. */
+.gi-star-pending-single .gi-star-pending-report:focus-visible,
+.gi-star-pending-single .gi-star-pending-dismiss:focus-visible,
+.gi-star-pending-summary:focus-visible,
+.gi-star-pending-foot .gi-btn:focus-visible,
+.gi-star-pending-item-actions .gi-btn:focus-visible {
+  outline: 1.5px solid var(--gi-p3-accent, #8ab4f8);
+  outline-offset: -2px;
+}
+
+/* Distinct pulsing amber notification halo/dot for matching orbs & gems. */
+.gi-star-node.has-pending::after,
+.gi-star-gem.has-pending::after {
+  content: "";
+  position: absolute;
+  z-index: 6;
+  top: -3px;
+  right: -3px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #f0b44d;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, #f0b44d 28%, transparent),
+    0 0 10px color-mix(in srgb, #f0b44d 85%, transparent);
+  animation: gi-pending-pulse 1.5s ease-in-out infinite;
+  pointer-events: none;
+}
+
+.gi-pop-pending {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 5px 0;
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, #f0b44d 12%, transparent);
+  color: #e8b45d;
+  font-size: var(--gi-text-xs);
+}
+
+.gi-pop-pending-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f0b44d;
+  box-shadow: 0 0 7px color-mix(in srgb, #f0b44d 80%, transparent);
+  animation: gi-pending-pulse 1.5s ease-in-out infinite;
+}
+
+@keyframes gi-pending-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.22); opacity: 0.65; }
+}
+
+@keyframes gi-pending-glow {
+  0%, 100% { box-shadow: 0 0 0 1px color-mix(in srgb, #f0b44d 8%, transparent), 0 4px 12px rgba(0, 0, 0, 0.16); }
+  50% { box-shadow: 0 0 0 1px color-mix(in srgb, #f0b44d 28%, transparent), 0 4px 16px color-mix(in srgb, #f0b44d 14%, transparent); }
+}
+
+
+/* ---------------- Star Map ---------------- */
+
+.gi-star-map {
+  position: relative;
+  width: 100%;
+}
+
+.gi-star-canvas {
+  position: relative;
+  width: 100%;
+  min-height: 164px;
+  overflow: visible;
+  border: 1px solid var(--gi-p3-border-soft);
+  border-radius: 12px;
+  background:
+    radial-gradient(circle at 50% 4%, color-mix(in srgb, var(--gi-p3-accent) 5%, transparent), transparent 44%),
+    var(--gi-p3-surface);
+  box-sizing: border-box;
+  transition: height 260ms var(--gi-ease);
+}
+
+.gi-star-canvas.is-idle {
+  background:
+    radial-gradient(circle at 50% 38%, color-mix(in srgb, var(--gi-p3-accent) 4%, transparent), transparent 56%),
+    var(--gi-p3-surface);
+}
+
+.gi-star-canvas:focus-visible {
+  outline: 1px solid var(--gi-p3-accent);
+  outline-offset: -2px;
+}
+
+.gi-star-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.gi-star-tether {
+  fill: none;
+  stroke: color-mix(in srgb, var(--gi-p3-text) 16%, transparent);
+  stroke-width: 0.9;
+  stroke-dasharray: 2.5 3.5;
+}
+
+.gi-star-tether.is-active {
+  stroke: color-mix(in srgb, var(--gi-p3-accent) 42%, transparent);
+}
+
+.gi-star-tether.is-alert {
+  stroke: color-mix(in srgb, #f59e0b 50%, transparent);
+  stroke-dasharray: none;
+}
+
+.gi-star-tether.is-settled {
+  stroke: color-mix(in srgb, var(--gi-p3-text) 9%, transparent);
+}
+
+/* Upstream linkage is preserved: primary→primary curves and settled lineage. */
+.gi-star-tether.is-dependency {
+  stroke: color-mix(in srgb, var(--gi-p3-accent) 42%, transparent);
+  stroke-width: 1.05;
+  stroke-dasharray: none;
+}
+
+.gi-star-tether.is-lineage {
+  stroke: color-mix(in srgb, var(--gi-p3-text) 24%, transparent);
+  stroke-width: 0.85;
+  stroke-dasharray: 2 3;
+}
+
+/* Brain → promoted settled ancestor: calm, continuous lineage stroke. */
+.gi-star-tether.is-brain-bridge {
+  stroke: color-mix(in srgb, var(--gi-p3-text) 30%, transparent);
+  stroke-width: 1;
+  stroke-dasharray: 2 2.5;
+}
+
+.gi-star-tether.is-highlight {
+  stroke: color-mix(in srgb, var(--gi-p3-accent) 88%, transparent);
+  stroke-width: 1.5;
+  opacity: 1;
+}
+
+/* Standby: the sleeping Brain Orb hangs off still-running subagents with a
+   low-contrast dashed tether so the orbs stay visibly alive. */
+[data-brain-orchestration="standby"] .gi-star-tether[data-edge-from="brain"] {
+  stroke-dasharray: 4 4;
+  opacity: 0.42;
+}
+
+.gi-star-tether.is-dimmed {
+  opacity: 0.22;
+}
+
+
+/* Sleek interactive strip: label left, “open graph ›” right. */
+.gi-star-settled-bar {
+  position: absolute;
+  right: 14px;
+  left: 14px;
+  top: var(--settled-header-y, 0);
+  z-index: 3;
+  display: flex;
+  height: 22px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 7px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--gi-p3-muted);
+  font: inherit;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease, color 140ms ease;
+}
+
+.gi-star-settled-bar:hover,
+.gi-star-settled-bar:focus-visible {
+  border-color: color-mix(in srgb, var(--gi-p3-accent) 34%, transparent);
+  background: color-mix(in srgb, var(--gi-p3-accent) 7%, transparent);
+  color: var(--gi-p3-text);
+  outline: none;
+}
+
+.gi-star-settled-label {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 8px;
+  color: inherit;
+  font-size: var(--gi-text-sm);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.gi-star-settled-label::after {
+  height: 1px;
+  flex: 1 1 auto;
+  min-width: 18px;
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, var(--gi-p3-text) 13%, transparent),
+    transparent
+  );
+  content: "";
+}
+
+.gi-star-settled-hint {
+  flex: none;
+  color: color-mix(in srgb, var(--gi-p3-text) 48%, transparent);
+  font-size: var(--gi-text-xs);
+  white-space: nowrap;
+}
+
+.gi-star-settled-bar:hover .gi-star-settled-hint {
+  color: var(--gi-p3-accent);
+}
+
+
+/* ---------------- floating detail popover ---------------- */
+
+.gi-star-popover {
+  position: absolute;
+  z-index: 40;
+  width: min(280px, calc(100% - 16px));
+  max-height: 320px;
+  padding: 9px 10px;
+  overflow: auto;
+  border: 1px solid var(--gi-p3-border);
+  border-radius: 11px;
+  background: var(--gi-p3-surface-raised);
+  box-shadow: var(--gi-shadow-pop);
+  color: var(--gi-p3-text);
+  font-size: var(--gi-text-xs);
+  line-height: 1.4;
+}
+
+.gi-star-popover[data-pop-id="brain"] {
+  pointer-events: none;
+}
+
+.gi-pop-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 5px;
+}
+
+.gi-pop-head strong {
+  min-width: 0;
+  font-size: var(--gi-text-lg);
+  line-height: 1.3;
+}
+
+.gi-pop-relations {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 5px;
+}
+
+.gi-pop-rel-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.gi-pop-rel {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 5px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--gi-p3-text) 4%, transparent);
+  color: var(--gi-p3-text);
+  font: inherit;
+  font-size: var(--gi-text-xs);
+  text-align: left;
+}
+
+.gi-pop-rel:hover {
+  border-color: color-mix(in srgb, var(--gi-p3-accent) 26%, transparent);
+}
+
+.gi-pop-rel em {
+  flex: none;
+  color: var(--gi-p3-muted);
+  font-style: normal;
+}
+
+.gi-pop-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 6px;
+}
+
+.gi-pop-tags .gi-pill,
+.gi-pop-review {
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--gi-p3-text) 7%, transparent);
+  font-size: var(--gi-text-xs);
+}
+
+.gi-pop-review.is-approved {
+  color: var(--gi-emerald, #34d399);
+}
+
+.gi-pop-review.is-rejected {
+  color: #e05555;
+}
+
+.gi-pop-executor {
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-xs);
+}
+
+.gi-pop-kv-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  margin: 4px 0 6px;
+}
+
+.gi-pop-kv {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-xs);
+}
+
+.gi-pop-kv > span {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow-wrap: anywhere;
+}
+
+.gi-pop-kv strong {
+  flex: 0 0 auto;
+  color: var(--gi-p3-text);
+  font-weight: 560;
+  white-space: nowrap;
+}
+
+.gi-pop-section-title {
+  margin: 5px 0 3px;
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-sm);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.gi-pop-summary {
+  display: -webkit-box;
+  overflow: hidden;
+  color: var(--gi-p3-text);
+  font-size: var(--gi-text-xs);
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+
+.gi-pop-buckets {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.gi-pop-bucket {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 6px;
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-xs);
+}
+
+.gi-pop-bucket-bar {
+  grid-column: 1 / -1;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--gi-p3-track);
+}
+
+.gi-pop-bucket-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--gi-p3-accent);
+}
+
+.gi-pop-recommend {
+  margin-top: 6px;
+  padding: 5px 6px;
+  border-radius: 7px;
+  background: color-mix(in srgb, #e0a84f 12%, transparent);
+  color: #d8a04a;
+  font-size: var(--gi-text-xs);
+}
+
+.gi-pop-recommend.is-critical {
+  background: color-mix(in srgb, #e05555 14%, transparent);
+  color: #e47a7a;
+}
+
+.gi-pop-attempts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  margin: 5px 0;
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-xs);
+}
+
+.gi-pop-attempt {
+  padding: 0 5px;
+  border: 1px solid var(--gi-p3-border-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-xs);
+  cursor: pointer;
+}
+
+.gi-pop-attempt.is-active {
+  border-color: var(--gi-p3-accent);
+  color: var(--gi-p3-text);
+}
+
+.gi-graph-file {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--gi-p3-muted);
+  font: inherit;
+  font-size: var(--gi-text-xs);
+  text-align: left;
+  cursor: pointer;
+}
+
+.gi-graph-file:hover {
+  background: color-mix(in srgb, var(--gi-p3-text) 7%, transparent);
+  color: var(--gi-p3-text);
+}
+
+.gi-graph-fpath {
+  overflow: hidden;
+  flex: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.diff-add {
+  color: var(--gi-emerald, #34d399);
+}
+
+.diff-del {
+  color: #e07a7a;
+}
+
+.gi-graph-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.gi-graph-split-btn {
+  display: inline-flex;
+  align-items: stretch;
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.gi-graph-split-btn .gi-graph-native-open {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+  border-right-width: 0;
+}
+
+.gi-graph-split-btn .gi-graph-native-copy {
+  padding: 0 6px;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  color: var(--gi-p3-muted);
+}
+
+.gi-graph-split-btn .gi-graph-native-copy:hover:not(:disabled) {
+  color: var(--gi-p3-text);
+}
+
+.gi-graph-copy-icon {
+  display: block;
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.gi-graph-dismiss-btn {
+  color: var(--gi-p3-muted);
+}
+
+.gi-pop-empty,
+.gi-graph-muted {
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-xs);
+}
+
+
+.gi-pop-files-summary {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--gi-p3-border-soft);
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-xs);
+}
+
+.gi-pop-attempts em {
+  color: var(--gi-p3-text);
+  font-style: normal;
+}
+
+.gi-pop-ttl.is-alert {
+  color: #d8a04a;
+}
+
+
+/* ------------------------- interjected auto-return ---------------------- */
+
+.gi-star-pending-actions {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.gi-star-pending .gi-star-pending-actions .gi-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.gi-star-pending-status {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gi-star-pending .gi-star-pending-hold {
+  color: var(--gi-p3-muted);
+}
+
+.gi-star-pending.is-counting_down .gi-star-pending-title,
+.gi-star-pending.is-waiting_idle .gi-star-pending-title {
+  font-variant-numeric: tabular-nums;
+}
+
+
+.gi-star-pending-live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+
+/* ---------------- Star Map onboarding & legacy notice ---------------- */
+
+.gi-star-onboarding-host {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 12px 10px;
+}
+
+.gi-star-onboarding-host[hidden] {
+  display: none;
+}
+
+.gi-onboarding-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--gi-border);
+  border-radius: 10px;
+  background: var(--gi-surface-raised);
+  color: var(--gi-ink);
+}
+
+.gi-onboarding-card.is-no-agents {
+  border-color: color-mix(in srgb, var(--gi-amber) 36%, var(--gi-border));
+}
+
+.gi-onboarding-title {
+  color: var(--gi-ink);
+  font-size: var(--gi-text-sm);
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.gi-onboarding-guide {
+  margin: 0;
+  color: var(--gi-ink-soft);
+  font-size: var(--gi-text-xs);
+  line-height: 1.45;
+}
+
+.gi-onboarding-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
+.gi-onboarding-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--gi-border);
+  border-radius: 999px;
+  background: var(--gi-surface-control);
+  color: var(--gi-ink);
+  font-size: var(--gi-text-xs);
+  line-height: 1.35;
+}
+
+.gi-onboarding-chip.is-default {
+  border-color: color-mix(in srgb, var(--gi-accent) 42%, var(--gi-border));
+}
+
+.gi-onboarding-chip.is-unavailable {
+  color: var(--gi-ink-faint);
+}
+
+.gi-onboarding-default {
+  color: var(--gi-accent);
+  font-style: normal;
+}
+
+.gi-onboarding-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.gi-onboarding-btn {
+  font-size: var(--gi-text-xs);
+}
+
+.gi-onboarding-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid color-mix(in srgb, var(--gi-amber) 34%, var(--gi-border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--gi-amber) 8%, var(--gi-surface-raised));
+  color: var(--gi-ink-soft);
+  font-size: var(--gi-text-xs);
+  line-height: 1.4;
+}
+
+.gi-onboarding-banner-text {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.gi-onboarding-banner-close {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--gi-ink-faint);
+  font-size: var(--gi-text-sm);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.gi-onboarding-banner-close:hover,
+.gi-onboarding-banner-close:focus-visible {
+  background: var(--gi-pill-hover);
+  color: var(--gi-ink);
+  outline: none;
+}

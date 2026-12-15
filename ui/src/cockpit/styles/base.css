@@ -1,0 +1,667 @@
+/* ============================================================
+   Brawn Cockpit · shared styles for the drawer and embedded modes.
+   Host Antigravity theme tokens come from public CSS custom properties
+   (`--color-background-*`, `--color-text-*`, …) with neutral charcoal/light fallbacks.
+   Nothing here prefixes a global selector, so it is Shadow-DOM safe.
+   ============================================================ */
+
+.gi-cockpit {
+  --gi-canvas: var(--color-background-primary, #18181b);
+  --gi-pill: var(--color-background-secondary, #1f2023);
+  --gi-pill-hover: var(--color-background-tertiary, #27282c);
+  --gi-surface-raised: var(--color-background-secondary, #1f2023);
+  --gi-surface-overlay: var(--color-background-elevated, #222327);
+  --gi-surface-control: var(--color-background-tertiary, #27282c);
+  --gi-border: var(--color-border-primary, rgba(255, 255, 255, 0.08));
+  --gi-border-strong: var(--color-border-secondary, rgba(255, 255, 255, 0.14));
+  --gi-dot: color-mix(in srgb, var(--color-text-primary, #eceef2) 5%, transparent);
+  --gi-ink: var(--color-text-primary, #eceef2);
+  --gi-ink-soft: var(--color-text-secondary, #9ea3ae);
+  --gi-ink-faint: var(--color-text-tertiary, #717682);
+  --gi-line: var(--color-border-secondary, rgba(255, 255, 255, 0.08));
+  --gi-reserve: color-mix(in srgb, var(--color-text-primary, #eceef2) 11%, transparent);
+  --gi-accent: #8ab4f8;
+  --gi-accent-solid: #3b82f6;
+  --gi-amber: #f59e0b;
+  --gi-crimson: #ef4444;
+  --gi-emerald: #10a37f;
+  --gi-terracotta: #d97757;
+  --gi-sky: #38bdf8;
+  --gi-g1: #2979ff;
+  --gi-g2: #ff3b30;
+  --gi-g3: #ffd400;
+  --gi-g4: #1ed760;
+  --gi-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  --gi-font: var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif);
+  --gi-ease: cubic-bezier(0.22, 0.61, 0.24, 1);
+  /* 14px body baseline, 15px section titles, 12.5px secondary, 12px chips. */
+  --gi-text-md: var(--font-text-md-size, 14px);
+  --gi-text-lg: var(--font-text-lg-size, 15px);
+  --gi-text-sm: var(--font-text-sm-size, 12.5px);
+  --gi-text-xs: clamp(11.5px, var(--font-text-sm-size, 12px), 12.5px);
+  --gi-text-build: 11px;
+  --gi-shadow-drawer: 0 -8px 24px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--gi-border-strong);
+  --gi-shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--gi-border-strong);
+
+  color: var(--gi-ink);
+  font-family: var(--gi-font);
+  font-size: var(--gi-text-md);
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+.gi-cockpit[data-theme="light"],
+:root[data-theme="light"] .gi-cockpit:not([data-theme="dark"]) {
+  color-scheme: light;
+  --gi-canvas: var(--color-background-primary, #ffffff);
+  --gi-pill: var(--color-background-secondary, #f6f7f9);
+  --gi-pill-hover: var(--color-background-tertiary, #eceef2);
+  --gi-surface-raised: var(--color-background-secondary, #f6f7f9);
+  --gi-surface-overlay: var(--color-background-elevated, #ffffff);
+  --gi-surface-control: var(--color-background-tertiary, #eceef2);
+  --gi-border: var(--color-border-primary, rgba(15, 23, 42, 0.08));
+  --gi-border-strong: var(--color-border-secondary, rgba(15, 23, 42, 0.14));
+  --gi-dot: color-mix(in srgb, var(--color-text-primary, #18181b) 5%, transparent);
+  --gi-ink: var(--color-text-primary, #18181b);
+  --gi-ink-soft: var(--color-text-secondary, #52525b);
+  --gi-ink-faint: var(--color-text-tertiary, #71717a);
+  --gi-line: var(--color-border-secondary, rgba(15, 23, 42, 0.08));
+  --gi-reserve: color-mix(in srgb, var(--color-text-primary, #18181b) 13%, transparent);
+  /* Darkened status tokens keep 4.5:1+ contrast on light host surfaces. */
+  --gi-accent: #1a73e8;
+  --gi-accent-solid: #1a73e8;
+  --gi-amber: #b45309;
+  --gi-crimson: #dc2626;
+  --gi-emerald: #047857;
+  --gi-terracotta: #b45309;
+  --gi-sky: #0369a1;
+  --gi-shadow-drawer: 0 -6px 20px rgba(15, 23, 42, 0.08), 0 0 0 1px var(--gi-border-strong);
+  --gi-shadow-pop: 0 6px 20px rgba(15, 23, 42, 0.08), 0 0 0 1px var(--gi-border-strong);
+}
+
+.gi-cockpit .gi-light {
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: light) {
+  .gi-cockpit:not([data-theme="dark"]):not([data-theme="light"]) {
+    --gi-canvas: var(--color-background-primary, #ffffff);
+    --gi-pill: var(--color-background-secondary, #f6f7f9);
+    --gi-pill-hover: var(--color-background-tertiary, #eceef2);
+    --gi-surface-raised: var(--color-background-secondary, #f6f7f9);
+    --gi-surface-overlay: var(--color-background-elevated, #ffffff);
+    --gi-surface-control: var(--color-background-tertiary, #eceef2);
+    --gi-border: var(--color-border-primary, rgba(15, 23, 42, 0.08));
+    --gi-border-strong: var(--color-border-secondary, rgba(15, 23, 42, 0.14));
+    --gi-dot: color-mix(in srgb, var(--color-text-primary, #18181b) 5%, transparent);
+    --gi-ink: var(--color-text-primary, #18181b);
+    --gi-ink-soft: var(--color-text-secondary, #52525b);
+    --gi-ink-faint: var(--color-text-tertiary, #71717a);
+    --gi-line: var(--color-border-secondary, rgba(15, 23, 42, 0.08));
+    --gi-reserve: color-mix(in srgb, var(--color-text-primary, #18181b) 13%, transparent);
+    --gi-accent: #1a73e8;
+    --gi-accent-solid: #1a73e8;
+    --gi-amber: #b45309;
+    --gi-crimson: #dc2626;
+    --gi-emerald: #047857;
+    --gi-terracotta: #b45309;
+    --gi-sky: #0369a1;
+    --gi-shadow-drawer: 0 -6px 20px rgba(15, 23, 42, 0.08), 0 0 0 1px var(--gi-border-strong);
+    --gi-shadow-pop: 0 6px 20px rgba(15, 23, 42, 0.08), 0 0 0 1px var(--gi-border-strong);
+  }
+}
+
+.gi-cockpit[data-theme="dark"],
+:root[data-theme="dark"] .gi-cockpit:not([data-theme="light"]) {
+  color-scheme: dark;
+  --gi-canvas: var(--color-background-primary, #18181b);
+  --gi-pill: var(--color-background-secondary, #1f2023);
+  --gi-pill-hover: var(--color-background-tertiary, #27282c);
+  --gi-surface-raised: var(--color-background-secondary, #1f2023);
+  --gi-surface-overlay: var(--color-background-elevated, #222327);
+  --gi-surface-control: var(--color-background-tertiary, #27282c);
+  --gi-border: var(--color-border-primary, rgba(255, 255, 255, 0.08));
+  --gi-border-strong: var(--color-border-secondary, rgba(255, 255, 255, 0.14));
+  --gi-dot: color-mix(in srgb, var(--color-text-primary, #eceef2) 5%, transparent);
+  --gi-ink: var(--color-text-primary, #eceef2);
+  --gi-ink-soft: var(--color-text-secondary, #9ea3ae);
+  --gi-ink-faint: var(--color-text-tertiary, #717682);
+  --gi-line: var(--color-border-secondary, rgba(255, 255, 255, 0.08));
+  --gi-reserve: color-mix(in srgb, var(--color-text-primary, #eceef2) 11%, transparent);
+  --gi-accent: #8ab4f8;
+  --gi-accent-solid: #3b82f6;
+  --gi-shadow-drawer: 0 -8px 24px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--gi-border-strong);
+  --gi-shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--gi-border-strong);
+}
+
+.gi-cockpit *,
+.gi-cockpit *::before,
+.gi-cockpit *::after {
+  box-sizing: border-box;
+}
+
+.gi-cockpit [hidden] {
+  display: none !important;
+}
+
+/* Keep the element reset weaker than component classes: `.gi-btn`,
+   `.gi-settings-back`, `.gi-switch`, `.gi-seg-btn` and `.gi-star-settled-bar`
+   must be able to supply their own border/background/padding. */
+:where(.gi-cockpit) button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  background: none;
+  border: 0;
+  padding: 0;
+}
+
+.gi-cockpit code,
+.gi-cockpit .mono {
+  font-family: var(--gi-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.gi-dock {
+  position: relative;
+}
+
+.gi-pill {
+  height: 26px;
+  min-width: 0;
+  padding: 0 9px;
+  border: 1px solid var(--gi-border);
+  border-radius: 999px;
+  background: var(--gi-pill);
+  color: var(--gi-ink-soft);
+  font-size: var(--gi-text-xs);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  transition: background 140ms var(--gi-ease), border-color 140ms var(--gi-ease), color 140ms var(--gi-ease), opacity 160ms var(--gi-ease);
+}
+
+.gi-cockpit.is-embedded .gi-pill {
+  border-color: color-mix(in srgb, var(--gi-ink) 16%, transparent);
+  background: color-mix(in srgb, var(--gi-pill) 88%, var(--gi-surface-raised));
+}
+
+.gi-pill.is-run { color: var(--gi-sky); border-color: color-mix(in srgb, var(--gi-sky) 34%, transparent); background: color-mix(in srgb, var(--gi-sky) 8%, transparent); }
+.gi-pill.is-pass { color: var(--gi-emerald); border-color: color-mix(in srgb, var(--gi-emerald) 34%, transparent); background: color-mix(in srgb, var(--gi-emerald) 8%, transparent); }
+.gi-pill.is-warn { color: var(--gi-amber); border-color: color-mix(in srgb, var(--gi-amber) 36%, transparent); background: color-mix(in srgb, var(--gi-amber) 8%, transparent); }
+.gi-pill.is-fail { color: var(--gi-crimson); border-color: color-mix(in srgb, var(--gi-crimson) 38%, transparent); background: color-mix(in srgb, var(--gi-crimson) 8%, transparent); }
+.gi-pill.is-verify { color: var(--gi-accent); border-color: color-mix(in srgb, var(--gi-accent) 36%, transparent); background: color-mix(in srgb, var(--gi-accent) 9%, transparent); }
+
+/* ---------------------------------------------------------- *
+ * Embedded shell
+ * ---------------------------------------------------------- */
+
+.gi-cockpit.is-embedded {
+  display: block;
+  border: 0;
+}
+
+.gi-embedded-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  overflow: visible;
+}
+
+.gi-page {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 0 4px;
+}
+
+.gi-page-topo {
+  min-width: 0;
+}
+
+/* ---------------------------------------------------------- *
+ * Shared buttons & unified top fixed toast
+ * ---------------------------------------------------------- */
+
+.gi-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--gi-border-strong);
+  border-radius: 6px;
+  background: var(--gi-surface-control);
+  color: var(--gi-ink);
+  font-size: var(--gi-text-xs);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  transition: background 130ms var(--gi-ease), border-color 130ms var(--gi-ease), color 130ms var(--gi-ease);
+}
+
+.gi-btn:hover:not(:disabled) {
+  background: var(--gi-pill-hover);
+}
+
+.gi-btn:disabled {
+  opacity: 0.55;
+  cursor: progress;
+}
+
+.gi-btn.is-armed {
+  border-color: color-mix(in srgb, var(--gi-crimson) 60%, transparent);
+  background: color-mix(in srgb, var(--gi-crimson) 16%, transparent);
+  color: var(--gi-crimson);
+}
+
+.gi-btn.quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--gi-ink-soft);
+}
+
+.gi-btn.quiet:hover:not(:disabled) {
+  background: var(--gi-pill);
+  color: var(--gi-ink);
+}
+
+.gi-btn.is-danger {
+  border-color: color-mix(in srgb, var(--gi-amber) 38%, transparent);
+  color: var(--gi-amber);
+}
+
+.gi-btn.is-primary {
+  border-color: color-mix(in srgb, var(--gi-emerald) 38%, transparent);
+  background: color-mix(in srgb, var(--gi-emerald) 10%, transparent);
+  color: var(--gi-emerald);
+}
+
+/* Single unified top-level fixed toast: strictly above Settings (z-index 120). */
+.gi-toast {
+  position: fixed;
+  top: 10px;
+  left: 50%;
+  z-index: 200;
+  max-width: min(360px, calc(100vw - 24px));
+  padding: 7px 12px;
+  border: 1px solid var(--gi-border-strong, var(--pill-border-strong, rgba(255, 255, 255, 0.14)));
+  border-radius: 9px;
+  background: var(--gi-surface-overlay, var(--surface-overlay, #222327));
+  color: var(--gi-ink, var(--ink, #eceef2));
+  font-size: var(--gi-text-xs);
+  line-height: 1.4;
+  text-align: center;
+  box-shadow: var(--gi-shadow-pop, 0 8px 24px rgba(0, 0, 0, 0.28));
+  transform: translateX(-50%);
+  pointer-events: none;
+  animation: gi-toast-in 150ms var(--gi-ease, cubic-bezier(0.22, 0.61, 0.24, 1));
+}
+
+.gi-toast[data-kind="success"] {
+  border-color: color-mix(in srgb, var(--gi-emerald, var(--emerald, #10a37f)) 42%, transparent);
+}
+
+.gi-toast[data-kind="danger"] {
+  border-color: color-mix(in srgb, var(--gi-crimson, var(--crimson, #ef4444)) 46%, transparent);
+  color: color-mix(in srgb, var(--gi-crimson, var(--crimson, #ef4444)) 82%, var(--gi-ink, var(--ink, #ededf0)));
+}
+
+/* ---------------------------------------------------------- *
+ * Keyframes & reduced motion
+ * ---------------------------------------------------------- */
+
+@keyframes gi-rise {
+  from { opacity: 0; transform: translateY(8px) scale(0.992); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes gi-toast-in {
+  from { opacity: 0; transform: translate(-50%, -6px) scale(0.98); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gi-cockpit *,
+  .gi-cockpit *::before,
+  .gi-cockpit *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+  }
+}
+
+/* ==================================================================
+ * Dual-bar scorecard, Star Map, Execution Graph, Settings
+ * ================================================================== */
+
+.gi-cockpit {
+  --gi-p3-surface: var(--color-background-secondary, var(--gi-pill, #1f2023));
+  --gi-p3-surface-raised: var(--color-background-elevated, var(--color-background-tertiary, var(--gi-surface-control, #27282c)));
+  --gi-p3-text: var(--color-text-primary, var(--gi-ink, #eceef2));
+  --gi-p3-muted: var(--color-text-secondary, var(--gi-ink-soft, #9ea3ae));
+  --gi-p3-border: var(--color-border-primary, var(--gi-border-strong, rgba(255, 255, 255, 0.14)));
+  --gi-p3-border-soft: var(--color-border-secondary, var(--gi-border, rgba(255, 255, 255, 0.08)));
+  --gi-p3-accent: var(--color-accent, var(--gi-accent, #8ab4f8));
+  --gi-p3-track: color-mix(in srgb, var(--gi-p3-text) 9%, transparent);
+  position: relative;
+}
+
+.gi-cockpit.is-embedded .side-cockpit,
+.gi-cockpit.is-embedded .gi-page {
+  padding: 0;
+}
+
+.gi-cockpit.is-embedded .gi-embedded-shell {
+  display: block;
+  min-height: 0;
+}
+
+.gi-cockpit.is-embedded .gi-page {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+
+/* ------------------------------------------------------------------ *
+ * Header session switcher
+ * ------------------------------------------------------------------ */
+
+.gi-session-popover {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(280px, calc(100vw - 24px));
+  padding: 5px;
+  border: 1px solid var(--gi-border-strong);
+  border-radius: 10px;
+  background: var(--gi-surface-overlay, var(--surface-overlay, #222327));
+  box-shadow: var(--gi-shadow-pop);
+  color: var(--ink);
+  font-size: var(--gi-text-sm);
+}
+
+.gi-session-option {
+  display: flex;
+  width: 100%;
+  min-height: 28px;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.gi-session-option:hover,
+.gi-session-option:focus-visible {
+  background: color-mix(in srgb, var(--ink) 9%, transparent);
+  outline: none;
+}
+
+.gi-session-option.is-active {
+  color: var(--gi-accent, #8ab4f8);
+}
+
+.gi-session-option-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gi-session-badge {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--ink-soft, var(--ink));
+  font-size: var(--gi-text-xs);
+}
+
+.gi-session-project {
+  flex: none;
+  max-width: 82px;
+  overflow: hidden;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  border-radius: 999px;
+  color: var(--ink-faint);
+  font-size: var(--gi-text-xs);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  opacity: 0.82;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gi-session-check {
+  flex: none;
+  width: 12px;
+  text-align: center;
+}
+
+.gi-session-divider {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--gi-border);
+}
+
+.gi-session-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+}
+
+.gi-session-dot.is-running {
+  background: var(--gi-sky, #38bdf8);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--gi-sky, #38bdf8) 22%, transparent);
+}
+
+.gi-session-dot.is-alert {
+  background: var(--gi-crimson, #ef4444);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--gi-crimson, #ef4444) 22%, transparent);
+}
+
+.gi-session-heading-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px 2px 0;
+}
+
+.gi-session-filter {
+  flex: none;
+  padding: 1px 7px;
+  border: 1px solid var(--gi-border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink-faint);
+  font: inherit;
+  font-size: var(--gi-text-xs);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 130ms ease, color 130ms ease, background 130ms ease;
+}
+
+.gi-session-filter:hover {
+  border-color: var(--gi-border-strong);
+  color: var(--ink);
+}
+
+.gi-session-filter.is-active {
+  border-color: color-mix(in srgb, var(--gi-accent, #8ab4f8) 50%, transparent);
+  background: color-mix(in srgb, var(--gi-accent, #8ab4f8) 12%, transparent);
+  color: var(--gi-accent, #8ab4f8);
+}
+
+.gi-session-heading {
+  padding: 3px 7px;
+  color: var(--ink-faint);
+  font-size: var(--gi-text-xs);
+  letter-spacing: 0.02em;
+}
+
+.gi-session-empty {
+  padding: 4px 7px 6px;
+  color: var(--ink-faint);
+  font-size: var(--gi-text-xs);
+}
+
+.side-loading {
+  padding: 18px 14px;
+  color: var(--ink-faint);
+  font-size: var(--gi-text-sm);
+}
+
+.side-loading[hidden] {
+  display: none;
+}
+
+/* ---------------- Manual `+` open: waiting to bind ---------------- */
+
+.gi-unbound {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 320px;
+  margin: 4px 0 8px;
+  padding: 28px 22px;
+  text-align: center;
+  border: 1px dashed var(--gi-p3-border-soft);
+  border-radius: 12px;
+  background:
+    radial-gradient(circle at 50% 0%, color-mix(in srgb, var(--gi-p3-accent) 5%, transparent), transparent 52%),
+    var(--gi-p3-surface);
+  box-sizing: border-box;
+}
+
+.gi-unbound-pulse {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  margin-bottom: 2px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--gi-p3-accent) 14%, transparent);
+}
+
+.gi-unbound-pulse span {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--gi-p3-accent);
+  animation: gi-unbound-breathe 2.4s ease-in-out infinite;
+}
+
+@keyframes gi-unbound-breathe {
+  0%, 100% { opacity: 0.45; transform: scale(0.72); }
+  50% { opacity: 1; transform: scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gi-unbound-pulse span { animation: none; opacity: 0.9; }
+}
+
+.gi-unbound-title {
+  margin: 0;
+  font-size: var(--gi-text-lg);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--gi-p3-text);
+}
+
+.gi-unbound-body {
+  max-width: 34ch;
+  margin: 0;
+  font-size: var(--gi-text-sm);
+  line-height: 1.6;
+  color: var(--gi-p3-muted);
+}
+
+.gi-unbound-listening {
+  margin: 0;
+  font-size: var(--gi-text-xs);
+  letter-spacing: 0.04em;
+  color: color-mix(in srgb, var(--gi-p3-muted) 78%, transparent);
+}
+
+.gi-unbound-pick {
+  margin-top: 8px;
+  font-size: var(--gi-text-xs);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--gi-p3-muted);
+}
+
+.gi-unbound-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-width: 340px;
+}
+
+.gi-unbound-session {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--gi-p3-border-soft);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--gi-p3-surface) 82%, transparent);
+  color: var(--gi-p3-text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.gi-unbound-session:hover,
+.gi-unbound-session:focus-visible {
+  border-color: color-mix(in srgb, var(--gi-p3-accent) 55%, transparent);
+  background: color-mix(in srgb, var(--gi-p3-accent) 8%, transparent);
+  outline: none;
+}
+
+.gi-unbound-session-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--gi-text-sm);
+}
+
+.gi-unbound-session-project,
+.gi-unbound-session-count {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: var(--gi-text-xs);
+  color: var(--gi-p3-muted);
+  background: color-mix(in srgb, var(--gi-p3-text) 7%, transparent);
+}
+
+/* An unbound panel paints ONLY the bind card: no stale scorecard/graph chrome. */
+.gi-cockpit.is-unbound .gi-scorecard-slot,
+.gi-cockpit.is-unbound .gi-inline-graph {
+  display: none;
+}

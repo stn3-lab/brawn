@@ -762,7 +762,7 @@ test("developer views and settings render with zero leftover Chinese in EN mode"
     // (all copy goes through t()); a language switch can then translate the
     // entire panel. Matchers/comments are irrelevant to rendered text, so the
     // files are required to be fully CJK-free.
-    for (const relative of ["ui/src/trajectoryView.ts", "ui/src/statsView.ts"]) {
+    for (const relative of ["ui/src/debug/trajectoryView.ts", "ui/src/debug/statsView.ts"]) {
       const source = fs.readFileSync(path.join(ROOT, relative), "utf8");
       assert.doesNotMatch(source, /[\u4e00-\u9fff]/u, `${relative} has hardcoded Chinese`);
     }
@@ -804,7 +804,7 @@ test("developer views and settings render with zero leftover Chinese in EN mode"
     assert.doesNotMatch(visibleCockpit, /[\u4e00-\u9fff]/u, "Cockpit copy leaked Chinese in EN mode");
 
     // Every static `t("...")` key used by those views exists in both dictionaries.
-    for (const relative of ["ui/src/trajectoryView.ts", "ui/src/statsView.ts"]) {
+    for (const relative of ["ui/src/debug/trajectoryView.ts", "ui/src/debug/statsView.ts"]) {
       const source = fs.readFileSync(path.join(ROOT, relative), "utf8");
       for (const match of source.matchAll(/(?<![A-Za-z0-9_.])t\("([^"$]+)"/g)) {
         const key = match[1];
@@ -1493,7 +1493,12 @@ test("every Settings control dispatches its own payload inside an ancestor data-
     assert.match(host.innerHTML, /data-language="en">English</);
     assert.doesNotMatch(host.innerHTML, /Follow system/);
     // Guard rows keep explicit vertical spacing.
-    const css = fs.readFileSync(path.join(ROOT, "ui/src/cockpit/cockpit.css"), "utf8");
+    const cssPath = path.join(ROOT, "ui/src/cockpit/cockpit.css");
+    const css = fs
+      .readFileSync(cssPath, "utf8")
+      .replace(/@import\s+["']([^"']+)["'];/g, (_, rel: string) =>
+        fs.readFileSync(path.resolve(path.dirname(cssPath), rel), "utf8"),
+      );
     assert.match(css, /\.gi-settings-guards\s*\{[^}]*gap:\s*10px/);
 
     // 6. Two-step Reset.

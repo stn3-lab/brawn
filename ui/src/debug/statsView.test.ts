@@ -1,12 +1,12 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 
-import { installMiniDom, flush } from "../../tests/helpers/miniDom";
+import { installMiniDom, flush } from "../../../tests/helpers/miniDom";
 import {
   HttpDaemonClient,
   type TelemetryRequest,
   type TelemetrySource,
-} from "./cockpit/httpClient";
+} from "../cockpit/httpClient";
 import { StatsView } from "./statsView";
 
 test("StatsView renders metrics from /api/stats envelope and loads step detail on row click", async () => {

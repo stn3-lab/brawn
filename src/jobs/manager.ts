@@ -96,6 +96,11 @@ import {
   type DiskUsageSummary,
   type RetentionReport,
 } from "./retention";
+import {
+  analyzeDelegationBenchmark,
+  type DelegationBenchmarkOptions,
+  type DelegationBenchmarkReport,
+} from "./delegation_benchmark";
 import { buildCliCommand } from "./executors/registry";
 import { getDashboardState as buildDashboardState } from "./dashboard";
 import { dashboardJob } from "./projection";
@@ -1073,5 +1078,12 @@ export class JobManager implements JobManagerHost {
 
   list_jobs_for_monitor(): Dict[] {
     return this.listJobsForMonitor();
+  }
+
+  /** Empirical Quality × Cost × Latency Pareto summary across persisted jobs. */
+  summarizeDelegationBenchmark(
+    options: DelegationBenchmarkOptions = {},
+  ): DelegationBenchmarkReport {
+    return analyzeDelegationBenchmark(this.loadAllMetas(), options);
   }
 }

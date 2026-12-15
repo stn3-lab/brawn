@@ -8,7 +8,7 @@ import { pathToFileURL } from "node:url";
 import { JobManager } from "../../src/jobs/jobs";
 import { CockpitHarness } from "../helpers/cockpitHarness";
 import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
-import { normalizeTrajectoryPayload } from "../../ui/src/trajectoryContract";
+import { normalizeTrajectoryPayload } from "../../ui/src/debug/trajectoryContract";
 
 /// <reference lib="dom" />
 

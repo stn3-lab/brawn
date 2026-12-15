@@ -305,7 +305,12 @@ test("orb labels are counted in bounds and never overlap at 420px / 760px", () =
 
 
 function read(relative: string): string {
-  return fs.readFileSync(path.join(process.cwd(), relative), "utf8");
+  const full = path.join(process.cwd(), relative);
+  const content = fs.readFileSync(full, "utf8");
+  if (!relative.endsWith(".css")) return content;
+  return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
+    fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
+  );
 }
 
 /** Minimal CockpitNode-like task: settled unless a live/attention status wins. */
@@ -937,7 +942,12 @@ function layoutAt(width: number): StarMapLayout {
 }
 
 function read(relative: string): string {
-  return fs.readFileSync(path.join(process.cwd(), relative), "utf8");
+  const full = path.join(process.cwd(), relative);
+  const content = fs.readFileSync(full, "utf8");
+  if (!relative.endsWith(".css")) return content;
+  return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
+    fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
+  );
 }
 
 /**

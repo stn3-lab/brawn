@@ -8,10 +8,10 @@
  * floods the main session context.
  */
 
-import type { TelemetrySource, TelemetryRequest } from "./cockpit/httpClient";
-import { escapeHtml } from "./format";
-import { onLanguageChange, t } from "./i18n";
-import { executorBadge } from "./executorRegistry";
+import type { TelemetrySource, TelemetryRequest } from "../cockpit/httpClient";
+import { escapeHtml } from "../format";
+import { onLanguageChange, t } from "../i18n";
+import { executorBadge } from "../executorRegistry";
 import {
   TRAJECTORY_DEFAULT_LIMIT,
   emptyTrajectoryPayload,

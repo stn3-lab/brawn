@@ -23,7 +23,7 @@ import { buildCockpitState } from "../../src/cockpit/cockpit_bridge";
 import { ContextMonitor } from "../../src/cockpit/context_monitor";
 import { JobManager } from "../../src/jobs/jobs";
 import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
-import { normalizeTrajectoryPayload } from "../../ui/src/trajectoryContract";
+import { normalizeTrajectoryPayload } from "../../ui/src/debug/trajectoryContract";
 import type { CockpitStateWire } from "./cockpit";
 import type { ContextMonitorPayload } from "./monitor";
 import type { TrajectoryPayload } from "./trajectory";
