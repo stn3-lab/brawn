@@ -27,6 +27,7 @@ import {
   classifyDshEvents,
   scanDshResult,
 } from "./dsh";
+import { dshAdapter } from "./executors/dsh";
 import { inferOutcomeFromLog } from "../telemetry/outcome";
 import {
   MODEL_SCAN_BYTES,
@@ -214,6 +215,40 @@ test("classifyDshEvents separates semantic failures from recovered tool errors",
     { type: "final", reason: { kind: "completed" }, text: "second" },
   ]);
   assert.equal(sticky.failed, true);
+
+  // Failed final includes readable error detail from prior error event, reason.message, or event.error.
+  const withPriorError = classifyDshEvents([
+    { type: "session", sessionId: "err-1" },
+    { type: "error", message: "API key invalid\ncheck profile" },
+    { type: "final", reason: { kind: "error" }, text: "" },
+  ]);
+  assert.equal(withPriorError.failed, true);
+  assert.equal(withPriorError.failureReason, "final:error: API key invalid check profile");
+  assert.equal(withPriorError.summary, "API key invalid\ncheck profile");
+
+  const withReasonMessage = classifyDshEvents([
+    { type: "session", sessionId: "err-2" },
+    { type: "final", reason: { kind: "error", message: "HTTP 401 Unauthorized" } },
+  ]);
+  assert.equal(withReasonMessage.failed, true);
+  assert.equal(withReasonMessage.failureReason, "final:error: HTTP 401 Unauthorized");
+  assert.equal(withReasonMessage.summary, "HTTP 401 Unauthorized");
+
+  const withEventError = classifyDshEvents([
+    { type: "session", sessionId: "err-3" },
+    { type: "final", is_error: true, error: { message: "Provider 503 overloaded" } },
+  ]);
+  assert.equal(withEventError.failed, true);
+  assert.equal(withEventError.failureReason, "final:is_error: Provider 503 overloaded");
+
+  const longError = "E".repeat(400);
+  const boundedError = classifyDshEvents([
+    { type: "error", text: longError },
+    { type: "final", reason: { kind: "error" } },
+  ]);
+  assert.equal(boundedError.failed, true);
+  assert.match(String(boundedError.failureReason), /^final:error: E+\.\.\.$/);
+  assert.ok(String(boundedError.failureReason).length <= "final:error: ".length + 240);
 });
 
 test("scanDshResult reads bounded head and tail on multi-MB logs", () => {
@@ -306,5 +341,225 @@ test("resolveDshBin discovers Windows DeepSeek Harness bundle candidates after P
     }),
     onPath,
   );
+});
+
+test("readDshProfileAgentDefaultModel reads only non-secret agent-default-model within 128KB", () => {
+  const home = tmpDir("brawn-dsh-profile-");
+  try {
+    const desktopDir = path.join(home, ".dsh", "profiles", "desktop");
+    const headlessDir = path.join(home, ".dsh", "profiles", "headless");
+    fs.mkdirSync(desktopDir, { recursive: true });
+    fs.mkdirSync(headlessDir, { recursive: true });
+
+    fs.writeFileSync(path.join(headlessDir, "cordis.patch.yml"), "[]\n", "utf8");
+    fs.writeFileSync(
+      path.join(desktopDir, ".credentials.yaml"),
+      "deepseek-account:\n  token: super-secret-token\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(desktopDir, "cordis.patch.yml"),
+      [
+        "- id: llm-pi-ai",
+        "  config:",
+        "    apiKey: sk-must-never-be-read",
+        "- id: agent-default-model",
+        "  config:",
+        "    provider: deepseek-account",
+        "    model: deepseek-flash",
+        "    reasoningEffort: high",
+        "    apiKey: sk-must-be-ignored",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    assert.equal(
+      dsh.readDshProfileAgentDefaultModel("headless", { homeDir: home, env: { HOME: home } }),
+      null,
+    );
+    assert.deepEqual(
+      dsh.readDshProfileAgentDefaultModel("desktop", { homeDir: home, env: { HOME: home } }),
+      {
+        provider: "deepseek-account",
+        model: "deepseek-flash",
+        reasoningEffort: "high",
+      },
+    );
+
+    // Oversized (>128KB) files are skipped safely.
+    const hugeDir = path.join(home, ".dsh", "profiles", "huge");
+    fs.mkdirSync(hugeDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(hugeDir, "cordis.patch.yml"),
+      `- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: deepseek-flash\n# ${"x".repeat(130 * 1024)}\n`,
+      "utf8",
+    );
+    assert.equal(
+      dsh.readDshProfileAgentDefaultModel("huge", { homeDir: home, env: { HOME: home } }),
+      null,
+    );
+  } finally {
+    cleanup(home);
+  }
+});
+
+test("dshAdapter.buildCommand auto-inherits desktop account config when headless is empty", () => {
+  const root = tmpDir("brawn-dsh-inherit-");
+  try {
+    const home = path.join(root, "home");
+    const desktopDir = path.join(home, ".dsh", "profiles", "desktop");
+    const headlessDir = path.join(home, ".dsh", "profiles", "headless");
+    fs.mkdirSync(desktopDir, { recursive: true });
+    fs.mkdirSync(headlessDir, { recursive: true });
+    fs.writeFileSync(path.join(headlessDir, "cordis.patch.yml"), "[]\n", "utf8");
+    fs.writeFileSync(
+      path.join(desktopDir, "cordis.patch.yml"),
+      [
+        "- id: agent-default-model",
+        "  config:",
+        "    provider: deepseek-account",
+        "    model: deepseek-flash",
+        "    reasoningEffort: high",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
+    const baseEnv = { HOME: home, BRAWN_DSH_BIN: process.execPath };
+
+    // 1. Omitted model & inherit effort -> inherits provider, model, and reasoningEffort from desktop.
+    const job1 = path.join(root, "job1");
+    fs.mkdirSync(job1, { recursive: true });
+    const [cmd1] = dshAdapter.buildCommand({
+      prompt: "task 1",
+      effectiveCwd: job1,
+      mode: "read_only",
+      lastMsgPath: path.join(job1, "last_message.md"),
+      env: baseEnv,
+      reasoningEffort: "inherit",
+    });
+    const patch1Idx = cmd1.indexOf("--patch");
+    assert.ok(patch1Idx > 0);
+    assert.equal(
+      fs.readFileSync(cmd1[patch1Idx + 1], "utf8"),
+      [
+        "- id: agent-default-model",
+        "  config:",
+        '    provider: "deepseek-account"',
+        '    model: "deepseek-flash"',
+        '    reasoningEffort: "high"',
+        "",
+      ].join("\n"),
+    );
+
+    // 2. Omitted model + explicit effort -> preserves explicit effort over desktop's high.
+    const job2 = path.join(root, "job2");
+    fs.mkdirSync(job2, { recursive: true });
+    const [cmd2] = dshAdapter.buildCommand({
+      prompt: "task 2",
+      effectiveCwd: job2,
+      mode: "read_only",
+      lastMsgPath: path.join(job2, "last_message.md"),
+      env: baseEnv,
+      reasoningEffort: "low",
+    });
+    const patch2Idx = cmd2.indexOf("--patch");
+    assert.ok(patch2Idx > 0);
+    assert.equal(
+      fs.readFileSync(cmd2[patch2Idx + 1], "utf8"),
+      [
+        "- id: agent-default-model",
+        "  config:",
+        '    provider: "deepseek-account"',
+        '    model: "deepseek-flash"',
+        '    reasoningEffort: "low"',
+        "",
+      ].join("\n"),
+    );
+
+    // 3. Bare model without provider:: preserves desktop.provider.
+    const job3 = path.join(root, "job3");
+    fs.mkdirSync(job3, { recursive: true });
+    const [cmd3] = dshAdapter.buildCommand({
+      prompt: "task 3",
+      effectiveCwd: job3,
+      mode: "read_only",
+      lastMsgPath: path.join(job3, "last_message.md"),
+      env: baseEnv,
+      model: "deepseek-reasoner",
+      reasoningEffort: "inherit",
+    });
+    const patch3Idx = cmd3.indexOf("--patch");
+    assert.ok(patch3Idx > 0);
+    assert.equal(
+      fs.readFileSync(cmd3[patch3Idx + 1], "utf8"),
+      [
+        "- id: agent-default-model",
+        "  config:",
+        '    provider: "deepseek-account"',
+        '    model: "deepseek-reasoner"',
+        "",
+      ].join("\n"),
+    );
+
+    // 4. Explicit provider::model keeps its own provider.
+    const job4 = path.join(root, "job4");
+    fs.mkdirSync(job4, { recursive: true });
+    const [cmd4] = dshAdapter.buildCommand({
+      prompt: "task 4",
+      effectiveCwd: job4,
+      mode: "read_only",
+      lastMsgPath: path.join(job4, "last_message.md"),
+      env: baseEnv,
+      model: "magpie::auto/deepseek-v4.1-flash",
+    });
+    const patch4Idx = cmd4.indexOf("--patch");
+    assert.ok(patch4Idx > 0);
+    assert.equal(
+      fs.readFileSync(cmd4[patch4Idx + 1], "utf8"),
+      [
+        "- id: agent-default-model",
+        "  config:",
+        '    provider: "magpie"',
+        '    model: "auto/deepseek-v4.1-flash"',
+        "",
+      ].join("\n"),
+    );
+
+    // 5. BRAWN_DSH_PATCH disables desktop auto-inheritance.
+    const job5 = path.join(root, "job5");
+    fs.mkdirSync(job5, { recursive: true });
+    const [cmd5] = dshAdapter.buildCommand({
+      prompt: "task 5",
+      effectiveCwd: job5,
+      mode: "read_only",
+      lastMsgPath: path.join(job5, "last_message.md"),
+      env: { ...baseEnv, BRAWN_DSH_PATCH: "/tmp/custom-patch.yml" },
+    });
+    assert.equal(cmd5.filter((arg) => arg === "--patch").length, 1);
+    assert.equal(cmd5[cmd5.indexOf("--patch") + 1], "/tmp/custom-patch.yml");
+    assert.equal(fs.existsSync(path.join(job5, "dsh-model-patch.yml")), false);
+
+    // 6. Configured headless profile is NEVER overridden by desktop.
+    fs.writeFileSync(
+      path.join(headlessDir, "cordis.patch.yml"),
+      "- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: deepseek-chat\n",
+      "utf8",
+    );
+    const job6 = path.join(root, "job6");
+    fs.mkdirSync(job6, { recursive: true });
+    const [cmd6] = dshAdapter.buildCommand({
+      prompt: "task 6",
+      effectiveCwd: job6,
+      mode: "read_only",
+      lastMsgPath: path.join(job6, "last_message.md"),
+      env: baseEnv,
+    });
+    assert.equal(cmd6.includes("--patch"), false);
+    assert.equal(fs.existsSync(path.join(job6, "dsh-model-patch.yml")), false);
+  } finally {
+    cleanup(root);
+  }
 });
 })();

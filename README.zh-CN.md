@@ -52,7 +52,7 @@ Antigravity 并面向多宿主工具演进，让最强模型专注产品与架�
 **安装或升级（macOS / Linux）**
 
 ```bash
-VERSION=v0.2.1-beta
+VERSION=v0.2.2-beta
 BASE="https://github.com/stn3-lab/brawn/releases/download/${VERSION}"
 ARCHIVE="brawn-${VERSION}.tar.gz"
 curl -fLO "${BASE}/${ARCHIVE}" && curl -fLO "${BASE}/SHA256SUMS.txt"
@@ -64,7 +64,7 @@ tar -xzf "${ARCHIVE}" -C ~/.gemini/config/plugins/brawn
 **安装或升级（Windows PowerShell）**
 
 ```powershell
-$Version = "v0.2.1-beta"
+$Version = "v0.2.2-beta"
 $Base = "https://github.com/stn3-lab/brawn/releases/download/$Version"
 $Archive = "brawn-$Version.zip"
 Invoke-WebRequest -Uri "$Base/$Archive" -OutFile $Archive
@@ -101,6 +101,7 @@ rm -rf ~/.gemini/config/plugins/brawn ~/.gemini/antigravity/plugin_data/brawn
 - **跨引擎独立审查：** “让 Claude 或 agy 帮我审查刚才 dsh 改的代码。”
 - **实时查看进度：** 打开无边框 **Brawn** Sidecar 侧边栏，一览任务进度、代码改动与 **Context & Usage**，并可在设置中逐个启用/停用本地 Agent（`dsh`、`claude`、`codex`、`agy`）。
 - **随时暂停：** 输入 `/brawn off` 或在星图上两步点击**主脑球**确认暂停，触发软排空——正在运行的子代理会平稳收尾且不再自动插话，主对话立即切回原生 Antigravity 模式。
+- **免重复确认：** 在 Antigravity 的 Auto 或 Request Review 预设下，将 `mcp(brawn_brawn_bridge/*)` 加入 Antigravity 的 Allow 列表即可跳过重复 MCP 确认，无需切换到 Turbo。
 
 > **本地运行说明：** Brawn 通过本机 stdio MCP 与本地 Sidecar 守护进程运行，仅适用于本地 Antigravity 工作区，不支持云端 Remote Agents。
 

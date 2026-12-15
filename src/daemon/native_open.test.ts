@@ -6,8 +6,10 @@ import * as path from "node:path";
 
 import {
   escapeAppleScriptString,
+  formatNativeCommand,
   NativeOpenError,
   openTaskNative,
+  powershellQuote,
   shellQuote,
   type NativeLaunchRequest,
 } from "./native_open";
@@ -238,4 +240,186 @@ test("openTaskNative safely quotes shell args and launches via execFile on macOS
   assert.equal(requests.length, 1);
   assert.equal(requests[0].file, "osascript");
   assert.match(requests[0].args[1], /tell application "iTerm"/);
+});
+
+test("formatNativeCommand emits PowerShell-safe & call operator on win32 and POSIX quoting elsewhere", () => {
+  const winDsh =
+    "C:\\Users\\san-x\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.CMD";
+  assert.equal(
+    formatNativeCommand(
+      [winDsh, "--profile", "headless", "--session-id", "sess-42"],
+      "win32",
+    ),
+    `& '${winDsh}' --profile headless --session-id sess-42`,
+  );
+
+  // Bare command name needs no call operator.
+  assert.equal(
+    formatNativeCommand(["dsh", "tui", "--resume", "sess-42"], "win32"),
+    "dsh tui --resume sess-42",
+  );
+
+  // Single quotes are doubled and PowerShell metacharacters stay inside verbatim quotes.
+  assert.equal(
+    powershellQuote(`sess'$(whoami)";$env:SECRET`),
+    `'sess''$(whoami)";$env:SECRET'`,
+  );
+  assert.equal(
+    formatNativeCommand(
+      ["C:\\Users\\O'Brien\\bin\\claude.cmd", "--resume", `s'1;$(calc)`],
+      "win32",
+    ),
+    `& 'C:\\Users\\O''Brien\\bin\\claude.cmd' --resume 's''1;$(calc)'`,
+  );
+
+  // POSIX platforms keep POSIX single-quote escaping without `& `.
+  assert.equal(
+    formatNativeCommand(
+      ["/Applications/DeepSeek Harness.app/Contents/Resources/dsh", "--session-id", "sess-42"],
+      "darwin",
+    ),
+    `'/Applications/DeepSeek Harness.app/Contents/Resources/dsh' --session-id sess-42`,
+  );
+});
+
+test("openTaskNative launches DeepSeek Harness.exe and PowerShell sessions on win32", async () => {
+  const winEnv = {
+    USERPROFILE: "C:\\Users\\san-x",
+    LOCALAPPDATA: "C:\\Users\\san-x\\AppData\\Local",
+    ProgramFiles: "C:\\Program Files",
+    BRAWN_DISABLE_PATH_FALLBACKS: "1",
+  };
+  const winDshBin =
+    "C:\\Users\\san-x\\AppData\\Local\\Programs\\DeepSeek Harness\\resources\\runtime\\cli\\bin\\dsh.CMD";
+  const localAppExe =
+    "C:\\Users\\san-x\\AppData\\Local\\Programs\\DeepSeek Harness\\DeepSeek Harness.exe";
+  const programFilesExe =
+    "C:\\Program Files\\DeepSeek Harness\\DeepSeek Harness.exe";
+
+  // 1. Desktop app found under %LOCALAPPDATA%\Programs\DeepSeek Harness\DeepSeek Harness.exe
+  const execCalls: Array<{ file: string; args: readonly string[] }> = [];
+  const execFileImpl = (
+    file: string,
+    args: readonly string[],
+    _options: { timeout?: number; windowsHide?: boolean },
+    callback: (error: Error | null, stdout: string, stderr: string) => void,
+  ) => {
+    execCalls.push({ file, args });
+    callback(null, "", "");
+  };
+
+  const dshDesktop = await openTaskNative(
+    {
+      executor: "dsh",
+      status: "completed",
+      session_id: "dsh-win-1",
+      project_root: "C:\\Users\\san-x\\repo",
+    },
+    {
+      mode: "open",
+      platform: "win32",
+      env: winEnv,
+      homeDir: "C:\\Users\\san-x",
+      hasDshTuiProfile: () => false,
+      resolveBin: () => winDshBin,
+      existsSync: (target) => target === localAppExe,
+      execFileImpl,
+    },
+  );
+  assert.equal(dshDesktop.ok, true);
+  assert.equal(dshDesktop.launched, true);
+  assert.equal(dshDesktop.launch_target, "deepseek_harness_app");
+  assert.equal(
+    dshDesktop.command,
+    `& '${winDshBin}' --profile headless --session-id dsh-win-1`,
+  );
+  assert.equal(execCalls.length, 1);
+  assert.equal(execCalls[0].file, "powershell.exe");
+  assert.ok(
+    execCalls[0].args[3].includes(`Start-Process -FilePath '${localAppExe}'`),
+  );
+
+  // 2. Falls back to %ProgramFiles%\DeepSeek Harness\DeepSeek Harness.exe
+  const dshProgramFiles = await openTaskNative(
+    {
+      executor: "dsh",
+      status: "completed",
+      session_id: "dsh-win-2",
+      project_root: "C:\\Users\\san-x\\repo",
+    },
+    {
+      mode: "open",
+      platform: "win32",
+      env: winEnv,
+      homeDir: "C:\\Users\\san-x",
+      hasDshTuiProfile: () => false,
+      resolveBin: () => winDshBin,
+      existsSync: (target) => target === programFilesExe,
+      execFileImpl,
+    },
+  );
+  assert.equal(dshProgramFiles.launched, true);
+  assert.equal(dshProgramFiles.launch_target, "deepseek_harness_app");
+  assert.ok(
+    execCalls[1].args[3].includes(`Start-Process -FilePath '${programFilesExe}'`),
+  );
+
+  // 3. When desktop exe is missing, falls back cleanly to copyable PowerShell command
+  const dshMissing = await openTaskNative(
+    {
+      executor: "dsh",
+      status: "completed",
+      session_id: "dsh-win-3",
+      project_root: "C:\\Users\\san-x\\repo",
+    },
+    {
+      mode: "open",
+      platform: "win32",
+      env: winEnv,
+      homeDir: "C:\\Users\\san-x",
+      hasDshTuiProfile: () => false,
+      resolveBin: () => winDshBin,
+      existsSync: () => false,
+      execFileImpl,
+    },
+  );
+  assert.equal(dshMissing.launched, false);
+  assert.equal(dshMissing.launch_target, "command");
+  assert.equal(execCalls.length, 2);
+
+  // 4. CLI session launches PowerShell with Set-Location -LiteralPath and safely quoted command
+  const trickyCwd = `C:\\Users\\O'Brien\\my "repo" [1]`;
+  const trickySession = `sess'$(whoami)";echo pwn`;
+  const cliResult = await openTaskNative(
+    {
+      executor: "claude",
+      status: "completed",
+      session_id: trickySession,
+      cwd: trickyCwd,
+    },
+    {
+      mode: "open",
+      platform: "win32",
+      env: winEnv,
+      homeDir: "C:\\Users\\san-x",
+      resolveBin: () => "C:\\Program Files\\Claude\\claude.cmd",
+      execFileImpl,
+    },
+  );
+  assert.equal(cliResult.launched, true);
+  assert.equal(cliResult.launch_target, "terminal");
+  assert.equal(
+    cliResult.command,
+    `& 'C:\\Program Files\\Claude\\claude.cmd' --resume 'sess''$(whoami)";echo pwn'`,
+  );
+  assert.equal(execCalls.length, 3);
+  assert.equal(execCalls[2].file, "powershell.exe");
+  const startCmd = execCalls[2].args[3];
+  const encodedMatch = /'-EncodedCommand', '([A-Za-z0-9+/=]+)'/.exec(startCmd);
+  assert.ok(encodedMatch, `expected -EncodedCommand in: ${startCmd}`);
+  const decoded = Buffer.from(encodedMatch[1], "base64").toString("utf16le");
+  assert.equal(
+    decoded,
+    `Set-Location -LiteralPath 'C:\\Users\\O''Brien\\my "repo" [1]'; ${cliResult.command}`,
+  );
 });

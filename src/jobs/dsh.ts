@@ -20,6 +20,7 @@ import {
 import {
   PRIVATE_FILE_MODE,
   applyPrivateFileMode,
+  expandHomePath,
   safeRealpath,
 } from "../shared/utils";
 import { normalizeDshReasoningEffort } from "../shared/settings";
@@ -251,7 +252,331 @@ function yamlDoubleQuote(value: string): string {
   return JSON.stringify(value);
 }
 
+const DSH_PROFILE_CONFIG_MAX_BYTES = 128 * 1024;
+
+export interface DshProfileModelConfig {
+  provider: string | null;
+  model: string | null;
+  reasoningEffort: string | null;
+}
+
+export interface DshProfileReadOptions {
+  env?: Record<string, string | undefined>;
+  homeDir?: string | null;
+  platform?: NodeJS.Platform;
+}
+
+function unquoteDshYamlScalar(raw: string): string {
+  const text = raw.trim();
+  if (!text || text.startsWith("#")) return "";
+  if (text.startsWith('"')) {
+    let escaped = false;
+    for (let i = 1; i < text.length; i += 1) {
+      const ch = text[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        const quoted = text.slice(0, i + 1);
+        try {
+          const parsed = JSON.parse(quoted);
+          return typeof parsed === "string" ? parsed.trim() : "";
+        } catch {
+          return text.slice(1, i).trim();
+        }
+      }
+    }
+    return text.slice(1).trim();
+  }
+  if (text.startsWith("'")) {
+    let out = "";
+    for (let i = 1; i < text.length; i += 1) {
+      if (text[i] === "'") {
+        if (text[i + 1] === "'") {
+          out += "'";
+          i += 1;
+          continue;
+        }
+        return out.trim();
+      }
+      out += text[i];
+    }
+    return out.trim();
+  }
+  const commentIdx = text.search(/\s+#/);
+  const bare = commentIdx >= 0 ? text.slice(0, commentIdx) : text;
+  return bare.trim();
+}
+
+/**
+ * Parse ONLY the non-secret `agent-default-model` block (`provider`, `model`,
+ * `reasoningEffort`) from a Cordis YAML config/patch text. All other entries
+ * and fields (such as API keys or tokens) are ignored.
+ */
+export function parseDshAgentDefaultModelConfig(
+  yamlText: string,
+): DshProfileModelConfig | null {
+  let resolvedProvider: string | null = null;
+  let resolvedModel: string | null = null;
+  let resolvedEffort: string | null = null;
+
+  let curItemIndent = -1;
+  let curIsAgentDefault = false;
+  let curConfigIndent: number | null = null;
+  let curConfigChildIndent: number | null = null;
+  let curProvider: string | null = null;
+  let curModel: string | null = null;
+  let curEffort: string | null = null;
+
+  const flush = (): void => {
+    if (curIsAgentDefault) {
+      if (curProvider) resolvedProvider = curProvider;
+      if (curModel) resolvedModel = curModel;
+      if (curEffort) resolvedEffort = curEffort;
+    }
+    curItemIndent = -1;
+    curIsAgentDefault = false;
+    curConfigIndent = null;
+    curConfigChildIndent = null;
+    curProvider = null;
+    curModel = null;
+    curEffort = null;
+  };
+
+  const applyItemKey = (key: string, rest: string, keyIndent: number): void => {
+    if (key === "id") {
+      if (unquoteDshYamlScalar(rest) === "agent-default-model") {
+        curIsAgentDefault = true;
+      }
+      return;
+    }
+    if (key === "config") {
+      const scalar = unquoteDshYamlScalar(rest);
+      if (!scalar) {
+        curConfigIndent = keyIndent;
+        curConfigChildIndent = null;
+      }
+    }
+  };
+
+  for (const rawLine of yamlText.split(/\r?\n/)) {
+    const trimmed = rawLine.trimStart();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = rawLine.length - trimmed.length;
+
+    const itemMatch = /^-\s*(.*)$/.exec(trimmed);
+    if (itemMatch) {
+      flush();
+      curItemIndent = indent;
+      const afterDash = itemMatch[1] ?? "";
+      const inlineKey = /^([A-Za-z0-9_-]+)\s*:(.*)$/.exec(afterDash);
+      if (inlineKey) {
+        const keyIndent = indent + (trimmed.length - afterDash.length);
+        applyItemKey(inlineKey[1], inlineKey[2] ?? "", keyIndent);
+      }
+      continue;
+    }
+
+    if (curItemIndent < 0) continue;
+    if (indent <= curItemIndent) {
+      flush();
+      continue;
+    }
+
+    if (curConfigIndent !== null && indent <= curConfigIndent) {
+      curConfigIndent = null;
+      curConfigChildIndent = null;
+    }
+
+    const kv = /^([A-Za-z0-9_-]+)\s*:(.*)$/.exec(trimmed);
+    if (!kv) continue;
+    const key = kv[1];
+    const rest = kv[2] ?? "";
+
+    if (curConfigIndent === null) {
+      applyItemKey(key, rest, indent);
+      continue;
+    }
+
+    if (curConfigChildIndent === null) {
+      curConfigChildIndent = indent;
+    }
+    if (indent !== curConfigChildIndent) {
+      continue;
+    }
+    if (key === "model") {
+      const value = unquoteDshYamlScalar(rest);
+      if (value) curModel = value;
+    } else if (key === "provider") {
+      const value = unquoteDshYamlScalar(rest);
+      if (value) curProvider = value;
+    } else if (key === "reasoningEffort") {
+      const value = unquoteDshYamlScalar(rest);
+      if (value) curEffort = value;
+    }
+  }
+  flush();
+
+  if (!resolvedProvider && !resolvedModel && !resolvedEffort) {
+    return null;
+  }
+  return {
+    provider: resolvedProvider,
+    model: resolvedModel,
+    reasoningEffort: resolvedEffort,
+  };
+}
+
+function readBoundedDshProfileFile(filePath: string): string | null {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const stat = fs.fstatSync(fd);
+    if (
+      !stat.isFile() ||
+      stat.size === 0 ||
+      stat.size > DSH_PROFILE_CONFIG_MAX_BYTES
+    ) {
+      return null;
+    }
+    const buffer = Buffer.alloc(stat.size);
+    let offset = 0;
+    while (offset < stat.size) {
+      const read = fs.readSync(fd, buffer, offset, stat.size - offset, offset);
+      if (read <= 0) break;
+      offset += read;
+    }
+    return buffer.subarray(0, offset).toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/** True when `env` explicitly supplies a home or DSH home location. */
+export function hasDshHomeEnv(
+  env: Record<string, string | undefined>,
+): boolean {
+  return Boolean(
+    lookupWindowsEnv(
+      env,
+      "DSH_HOME",
+      "HOME",
+      "USERPROFILE",
+      "APPDATA",
+      "LOCALAPPDATA",
+    ).trim(),
+  );
+}
+
+/** Resolve candidate `dsh` home directories in precedence order. */
+export function resolveDshHomeDirs(
+  options: DshProfileReadOptions = {},
+): string[] {
+  const env = options.env ?? (process.env as Record<string, string | undefined>);
+  const platform = options.platform ?? process.platform;
+  const homeDir =
+    (options.homeDir && options.homeDir.trim()) ||
+    (typeof env.HOME === "string" && env.HOME.trim()) ||
+    lookupWindowsEnv(env, "USERPROFILE").trim() ||
+    os.homedir();
+
+  const homes: string[] = [];
+  const pushUnique = (dir: string): void => {
+    const trimmed = dir.trim();
+    if (!trimmed) return;
+    const resolved = path.resolve(expandHomePath(trimmed, homeDir));
+    if (!homes.includes(resolved)) {
+      homes.push(resolved);
+    }
+  };
+
+  const envDshHome = lookupWindowsEnv(env, "DSH_HOME").trim();
+  if (envDshHome) {
+    pushUnique(envDshHome);
+    return homes;
+  }
+
+  if (homeDir) {
+    pushUnique(path.join(homeDir, ".dsh"));
+  }
+  const userProfile = lookupWindowsEnv(env, "USERPROFILE").trim();
+  if (userProfile) {
+    pushUnique(path.join(userProfile, ".dsh"));
+  }
+  const windowsHome =
+    (options.homeDir && options.homeDir.trim()) || userProfile || homeDir;
+  const appData =
+    lookupWindowsEnv(env, "APPDATA").trim() ||
+    (platform === "win32" && windowsHome
+      ? path.join(windowsHome, "AppData", "Roaming")
+      : "");
+  const localAppData =
+    lookupWindowsEnv(env, "LOCALAPPDATA").trim() ||
+    (platform === "win32" && windowsHome
+      ? path.join(windowsHome, "AppData", "Local")
+      : "");
+  if (appData) {
+    pushUnique(path.join(appData, "DeepSeek Harness"));
+  }
+  if (localAppData) {
+    pushUnique(path.join(localAppData, "DeepSeek Harness"));
+  }
+  return homes;
+}
+
+/**
+ * Bounded (<=128 KB) reader for ONLY the non-secret `agent-default-model` block
+ * (`provider`, `model`, `reasoningEffort`) in a `dsh` profile's `cordis.yml` /
+ * `cordis.patch.yml`. Never reads `.credentials.yaml` or any secret fields.
+ */
+export function readDshProfileAgentDefaultModel(
+  profile: string,
+  options: DshProfileReadOptions = {},
+): DshProfileModelConfig | null {
+  const cleanProfile = profile.trim();
+  if (
+    !cleanProfile ||
+    cleanProfile.includes("/") ||
+    cleanProfile.includes("\\") ||
+    cleanProfile.includes("..")
+  ) {
+    return null;
+  }
+
+  for (const dshHome of resolveDshHomeDirs(options)) {
+    const profileDir = path.join(dshHome, "profiles", cleanProfile);
+    const baseText = readBoundedDshProfileFile(path.join(profileDir, "cordis.yml"));
+    const patchText = readBoundedDshProfileFile(
+      path.join(profileDir, "cordis.patch.yml"),
+    );
+    const base = baseText ? parseDshAgentDefaultModelConfig(baseText) : null;
+    const patch = patchText ? parseDshAgentDefaultModelConfig(patchText) : null;
+    if (base || patch) {
+      return {
+        provider: patch?.provider ?? base?.provider ?? null,
+        model: patch?.model ?? base?.model ?? null,
+        reasoningEffort: patch?.reasoningEffort ?? base?.reasoningEffort ?? null,
+      };
+    }
+  }
+  return null;
+}
+
 interface DshAgentPatchOptions {
+  provider?: string | null;
   model?: string | null;
   /** `dsh` 0.2.2-rc.5 exposes `reasoningEffort` on `agent-default-model`. */
   reasoningEffort?: string | null;
@@ -266,15 +591,18 @@ interface DshAgentPatchOptions {
 export function buildDshAgentPatch(options: DshAgentPatchOptions): string | null {
   const model = options.model && options.model.trim() ? options.model : null;
   const parsed = model ? parseDshModel(model) : null;
+  const fallbackProvider =
+    options.provider && options.provider.trim() ? options.provider.trim() : null;
+  const provider = parsed?.provider ?? fallbackProvider;
   const effort = normalizeDshReasoningEffort(options.reasoningEffort);
   const effortLevel =
     effort && effort !== "inherit" ? effort : null;
-  if (!parsed && !effortLevel) {
+  if (!provider && !parsed && !effortLevel) {
     return null;
   }
   const lines = ["- id: agent-default-model", "  config:"];
-  if (parsed?.provider) {
-    lines.push(`    provider: ${yamlDoubleQuote(parsed.provider)}`);
+  if (provider) {
+    lines.push(`    provider: ${yamlDoubleQuote(provider)}`);
   }
   if (parsed) {
     lines.push(`    model: ${yamlDoubleQuote(parsed.model)}`);
@@ -287,14 +615,15 @@ export function buildDshAgentPatch(options: DshAgentPatchOptions): string | null
 
 /**
  * Write `<jobDir>/dsh-model-patch.yml` (or the requested path).
- * Returns null when there is no model or effort override to apply.
+ * Returns null when there is no model, provider, or effort override to apply.
  */
 export function writeDshModelPatch(
   outputPath: string,
   model?: string | null,
   reasoningEffort?: string | null,
+  provider?: string | null,
 ): string | null {
-  const patch = buildDshAgentPatch({ model, reasoningEffort });
+  const patch = buildDshAgentPatch({ provider, model, reasoningEffort });
   if (patch === null) {
     return null;
   }
@@ -406,9 +735,65 @@ function asDict(value: unknown): Dict | null {
     : null;
 }
 
+const MAX_FAILURE_DETAIL_CHARS = 240;
+
 function eventText(event: Dict): string | null {
   const text = event.text ?? event.result;
   return typeof text === "string" && text.trim() ? text : null;
+}
+
+function boundedFailureDetail(
+  value: string,
+  maxLength = MAX_FAILURE_DETAIL_CHARS,
+): string {
+  const cleaned = value.replace(/\s+/g, " ").trim();
+  if (!cleaned) {
+    return "";
+  }
+  if (cleaned.length <= maxLength) {
+    return cleaned;
+  }
+  return `${cleaned.slice(0, Math.max(1, maxLength - 3)).trimEnd()}...`;
+}
+
+function extractErrorMessage(value: unknown, depth = 0): string | null {
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    return trimmed || null;
+  }
+  if (depth >= 2) {
+    return null;
+  }
+  const obj = asDict(value);
+  if (!obj) {
+    return null;
+  }
+  for (const key of ["message", "detail", "text", "error"] as const) {
+    const found = extractErrorMessage(obj[key], depth + 1);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
+}
+
+function eventErrorDetail(event: Dict): string | null {
+  const reason = asDict(event.reason);
+  if (reason) {
+    for (const key of ["message", "error", "detail"] as const) {
+      const found = extractErrorMessage(reason[key]);
+      if (found) {
+        return found;
+      }
+    }
+  }
+  for (const key of ["error", "message"] as const) {
+    const found = extractErrorMessage(event[key]);
+    if (found) {
+      return found;
+    }
+  }
+  return null;
 }
 
 function reasonKind(value: unknown): string | null {
@@ -499,6 +884,7 @@ export function classifyDshEvents(events: Dict[]): DshResult {
   let fatalTopLevelError = false;
   let anyFinalFailed = false;
   let finalFailureReason: string | null = null;
+  let finalErrorDetail = "";
   let cleanFinalCompleted = false;
   let lastTurnEndFailed = false;
   let lastTurnEndReason: string | null = null;
@@ -522,7 +908,7 @@ export function classifyDshEvents(events: Dict[]): DshResult {
       if (event.fatal === true) {
         fatalTopLevelError = true;
       }
-      const text = eventText(event);
+      const text = eventText(event) ?? eventErrorDetail(event);
       if (text) {
         errorText = text;
       }
@@ -531,7 +917,16 @@ export function classifyDshEvents(events: Dict[]): DshResult {
     if (type === "status" && event.phase === "turn_end") {
       const kind = reasonKind(event.reason);
       lastTurnEndFailed = !isCompletedKind(kind);
-      lastTurnEndReason = lastTurnEndFailed ? `turn_end:${kind ?? "error"}` : null;
+      const detail = lastTurnEndFailed ? eventErrorDetail(event) : null;
+      if (detail) {
+        errorText = detail;
+      }
+      const bounded = detail ? boundedFailureDetail(detail) : "";
+      lastTurnEndReason = lastTurnEndFailed
+        ? bounded
+          ? `turn_end:${kind ?? "error"}: ${bounded}`
+          : `turn_end:${kind ?? "error"}`
+        : null;
       continue;
     }
     if (type === "final") {
@@ -542,6 +937,10 @@ export function classifyDshEvents(events: Dict[]): DshResult {
         anyFinalFailed = true;
         const label = event.is_error === true ? "is_error" : kind ?? "error";
         finalFailureReason = `final:${label}`;
+        const detail = eventErrorDetail(event);
+        if (detail) {
+          finalErrorDetail = detail;
+        }
       }
       const text = eventText(event);
       if (text) {
@@ -568,7 +967,7 @@ export function classifyDshEvents(events: Dict[]): DshResult {
   }
 
   if (!summary) {
-    summary = lastText || errorText;
+    summary = lastText || errorText || finalErrorDetail;
   }
 
   let failed = false;
@@ -578,17 +977,23 @@ export function classifyDshEvents(events: Dict[]): DshResult {
     failureReason = reviewFailure;
   } else if (anyFinalFailed) {
     failed = true;
-    failureReason = finalFailureReason;
+    const detail = boundedFailureDetail(finalErrorDetail || errorText);
+    failureReason =
+      detail && finalFailureReason
+        ? `${finalFailureReason}: ${detail}`
+        : finalFailureReason;
   } else if (fatalTopLevelError) {
     failed = true;
-    failureReason = errorText ? `error:${errorText}` : "error";
+    const detail = boundedFailureDetail(errorText);
+    failureReason = detail ? `error:${detail}` : "error";
   } else if (lastTurnEndFailed) {
     failed = true;
     failureReason = lastTurnEndReason;
   } else if (sawTopLevelError && !cleanFinalCompleted) {
     // A transient top-level error without a clean completed recovery.
     failed = true;
-    failureReason = errorText ? `error:${errorText}` : "error";
+    const detail = boundedFailureDetail(errorText);
+    failureReason = detail ? `error:${detail}` : "error";
   } else if (sawRecoverableDenial && !cleanFinalCompleted) {
     // A permission denial is only fatal when the run never ended cleanly.
     failed = true;

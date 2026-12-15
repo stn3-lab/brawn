@@ -1,7 +1,7 @@
 {
   "name": "brawn",
   "displayName": "Brawn",
-  "version": "0.2.1-beta",
+  "version": "0.2.2-beta",
   "description": "An orchestration layer for Antigravity that delegates execution to the local coding agents you already have, powered by any LLM.",
   "author": {
     "name": "stn3-lab",

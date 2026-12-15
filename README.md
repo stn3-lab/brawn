@@ -64,7 +64,7 @@ Install the Brawn Antigravity plugin on this machine.
 **Install or upgrade (macOS / Linux)**
 
 ```bash
-VERSION=v0.2.1-beta
+VERSION=v0.2.2-beta
 BASE="https://github.com/stn3-lab/brawn/releases/download/${VERSION}"
 ARCHIVE="brawn-${VERSION}.tar.gz"
 curl -fLO "${BASE}/${ARCHIVE}" && curl -fLO "${BASE}/SHA256SUMS.txt"
@@ -76,7 +76,7 @@ tar -xzf "${ARCHIVE}" -C ~/.gemini/config/plugins/brawn
 **Install or upgrade (Windows PowerShell)**
 
 ```powershell
-$Version = "v0.2.1-beta"
+$Version = "v0.2.2-beta"
 $Base = "https://github.com/stn3-lab/brawn/releases/download/$Version"
 $Archive = "brawn-$Version.zip"
 Invoke-WebRequest -Uri "$Base/$Archive" -OutFile $Archive
@@ -118,6 +118,9 @@ Brawn stays on standby in new conversations until you activate it:
 - **Pause anytime:** Type `/brawn off` or click the **Brain Orb** twice (two-step on-orb
   confirmation) to pause orchestration with a soft drain — running subagents finish cleanly without
   auto-interjecting while you return to native Antigravity mode.
+- **Skip repeated MCP prompts:** Under Antigravity's Auto or Request Review preset, add
+  `mcp(brawn_brawn_bridge/*)` to Antigravity's Allow list to avoid repeated confirmations without
+  switching to Turbo.
 
 > **Local-only runtime:** Brawn runs locally via stdio MCP and a local Sidecar daemon, so it works in
 > local Antigravity workspaces and is not supported on cloud Remote Agents.

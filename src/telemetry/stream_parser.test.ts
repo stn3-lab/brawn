@@ -861,3 +861,58 @@ test("extractDshProfileModel discovers Windows cordis configs under USERPROFILE,
     cleanup(root);
   }
 });
+
+test("extractDshProfileModel falls back from empty headless profile to desktop profile", () => {
+  const home = tmpDir();
+  try {
+    const headlessDir = path.join(home, ".dsh", "profiles", "headless");
+    const desktopDir = path.join(home, ".dsh", "profiles", "desktop");
+    fs.mkdirSync(headlessDir, { recursive: true });
+    fs.mkdirSync(desktopDir, { recursive: true });
+    fs.writeFileSync(path.join(headlessDir, "cordis.patch.yml"), "[]\n", "utf8");
+    fs.writeFileSync(
+      path.join(desktopDir, "cordis.yml"),
+      "- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: deepseek-reasoner\n",
+      "utf8",
+    );
+
+    // Falls back to desktop/cordis.yml when headless is empty.
+    assert.equal(
+      extractDshProfileModel({ homeDir: home, env: { HOME: home } }),
+      "deepseek-reasoner",
+    );
+
+    // desktop/cordis.patch.yml wins over desktop/cordis.yml.
+    fs.writeFileSync(
+      path.join(desktopDir, "cordis.patch.yml"),
+      "- id: agent-default-model\n  config:\n    provider: deepseek-account\n    model: deepseek-flash\n    reasoningEffort: high\n",
+      "utf8",
+    );
+    assert.equal(
+      extractDshProfileModel({ homeDir: home, env: { HOME: home } }),
+      "deepseek-flash",
+    );
+
+    // Non-headless profiles do NOT inherit from desktop.
+    assert.equal(
+      extractDshProfileModel({
+        homeDir: home,
+        env: { HOME: home, BRAWN_DSH_PROFILE: "custom" },
+      }),
+      null,
+    );
+
+    // Explicit headless agent-default-model still takes precedence over desktop.
+    fs.writeFileSync(
+      path.join(headlessDir, "cordis.patch.yml"),
+      "- id: agent-default-model\n  config:\n    provider: magpie\n    model: auto/deepseek-v4.1-flash\n",
+      "utf8",
+    );
+    assert.equal(
+      extractDshProfileModel({ homeDir: home, env: { HOME: home } }),
+      "deepseek-v4.1-flash",
+    );
+  } finally {
+    cleanup(home);
+  }
+});

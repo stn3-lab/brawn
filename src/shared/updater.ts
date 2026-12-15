@@ -94,7 +94,16 @@ export interface UpdateCheckOptions extends DetectInstallSourceOptions {
   releaseApiUrl?: string;
 }
 
-export interface SelfUpgradeOptions extends UpdateCheckOptions {}
+export interface SelfUpgradeFsOps {
+  renameSync?: (oldPath: string, newPath: string) => void;
+  writeFileSync?: (filePath: string, data: Buffer) => void;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+export interface SelfUpgradeOptions extends UpdateCheckOptions {
+  /** Injectable filesystem/timer seams for deterministic unit tests. */
+  fsOps?: SelfUpgradeFsOps;
+}
 
 export type SelfUpgradeResult =
   | { ok: true; version: string; requires_reload: true }
@@ -1083,9 +1092,296 @@ function assertSafePluginTarget(pluginRoot: string, stateDir: string): string {
 // Self-upgrade & Marketplace migration
 // ---------------------------------------------------------------------------
 
+const LEGACY_UPGRADE_DIR_RE = /^\.brawn-(?:upgrade|backup)-.+$/;
+const RETRYABLE_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
+const RENAME_FALLBACK_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES", "EXDEV"]);
+const OVERLAY_WRITE_MAX_ATTEMPTS = 5;
+const OVERLAY_RETRY_DELAYS_MS = [50, 75, 100, 125, 150];
+
+function getErrorCode(error: unknown): string | null {
+  if (error && typeof error === "object" && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === "string" ? code : null;
+  }
+  return null;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+function bestEffortRm(targetPath: string): void {
+  try {
+    if (fs.existsSync(targetPath)) {
+      fs.rmSync(targetPath, { recursive: true, force: true });
+    }
+  } catch {
+    // Ignore cleanup errors (e.g. locked dirs on Windows).
+  }
+}
+
+function bestEffortRmdirIfEmpty(dirPath: string): void {
+  try {
+    if (fs.existsSync(dirPath) && fs.readdirSync(dirPath).length === 0) {
+      fs.rmdirSync(dirPath);
+    }
+  } catch {
+    // Ignore non-empty or concurrent directory cleanup failures.
+  }
+}
+
+function copyDirRecursive(srcDir: string, destDir: string): void {
+  fs.mkdirSync(destDir, { recursive: true });
+  const entries = fs.readdirSync(srcDir, { withFileTypes: true });
+  for (const entry of entries) {
+    const srcPath = path.join(srcDir, entry.name);
+    const destPath = path.join(destDir, entry.name);
+    if (entry.isDirectory()) {
+      copyDirRecursive(srcPath, destPath);
+    } else if (entry.isFile()) {
+      fs.copyFileSync(srcPath, destPath);
+    } else if (entry.isSymbolicLink()) {
+      try {
+        fs.symlinkSync(fs.readlinkSync(srcPath), destPath);
+      } catch {
+        // Best-effort symlink copy.
+      }
+    }
+  }
+}
+
+function collectRelativeFiles(rootDir: string): string[] {
+  const results: string[] = [];
+  const walk = (dir: string, prefix: string): void => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        walk(full, rel);
+      } else if (entry.isFile() || entry.isSymbolicLink()) {
+        results.push(rel);
+      }
+    }
+  };
+  walk(rootDir, "");
+  return results;
+}
+
+function orderFilesForCrashSafeOverlay(files: string[]): string[] {
+  const nonManifest: string[] = [];
+  const manifests: string[] = [];
+  for (const rel of files) {
+    if (rel.toLowerCase() === "plugin.json") {
+      manifests.push(rel);
+    } else {
+      nonManifest.push(rel);
+    }
+  }
+  nonManifest.sort((a, b) => a.localeCompare(b));
+  manifests.sort((a, b) => a.localeCompare(b));
+  return [...nonManifest, ...manifests];
+}
+
+function pruneEmptySubdirs(rootDir: string): void {
+  const walk = (dir: string, isRoot: boolean): boolean => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    let hasRemaining = false;
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        const childRemoved = walk(full, false);
+        if (!childRemoved) hasRemaining = true;
+      } else {
+        hasRemaining = true;
+      }
+    }
+    if (!isRoot && !hasRemaining) {
+      try {
+        fs.rmdirSync(dir);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    return !hasRemaining;
+  };
+  walk(rootDir, true);
+}
+
+async function writeFileWithRetry(
+  destPath: string,
+  content: Buffer,
+  writeFileSyncFn: (filePath: string, data: Buffer) => void,
+  sleepFn: (ms: number) => Promise<void>,
+): Promise<void> {
+  for (let attempt = 0; attempt < OVERLAY_WRITE_MAX_ATTEMPTS; attempt += 1) {
+    try {
+      writeFileSyncFn(destPath, content);
+      return;
+    } catch (error) {
+      const code = getErrorCode(error);
+      const isLast = attempt >= OVERLAY_WRITE_MAX_ATTEMPTS - 1;
+      if (!code || !RETRYABLE_FS_CODES.has(code) || isLast) {
+        throw error;
+      }
+      const delayMs =
+        OVERLAY_RETRY_DELAYS_MS[attempt] ??
+        OVERLAY_RETRY_DELAYS_MS[OVERLAY_RETRY_DELAYS_MS.length - 1];
+      await sleepFn(delayMs);
+    }
+  }
+}
+
+async function overlayStagedRelease(params: {
+  stagedDir: string;
+  safeRoot: string;
+  backupDir: string;
+  hadExisting: boolean;
+  platform: NodeJS.Platform;
+  writeFileSyncFn: (filePath: string, data: Buffer) => void;
+  sleepFn: (ms: number) => Promise<void>;
+}): Promise<void> {
+  const {
+    stagedDir,
+    safeRoot,
+    backupDir,
+    hadExisting,
+    platform,
+    writeFileSyncFn,
+    sleepFn,
+  } = params;
+
+  const existingFiles = hadExisting ? collectRelativeFiles(safeRoot) : [];
+  if (hadExisting) {
+    copyDirRecursive(safeRoot, backupDir);
+  }
+
+  const orderedStaged = orderFilesForCrashSafeOverlay(collectRelativeFiles(stagedDir));
+  const normalizeKey = (rel: string): string =>
+    platform === "win32" ? rel.toLowerCase() : rel;
+  const existingSet = new Set(existingFiles.map(normalizeKey));
+  const stagedSet = new Set(orderedStaged.map(normalizeKey));
+  const writtenFiles: string[] = [];
+
+  try {
+    fs.mkdirSync(safeRoot, { recursive: true });
+    for (const rel of orderedStaged) {
+      const srcPath = path.join(stagedDir, rel);
+      const destPath = path.join(safeRoot, rel);
+      fs.mkdirSync(path.dirname(destPath), { recursive: true });
+      try {
+        if (fs.existsSync(destPath) && fs.lstatSync(destPath).isDirectory()) {
+          fs.rmSync(destPath, { recursive: true, force: true });
+        }
+      } catch {
+        // Proceed to write attempt; retry loop will report if blocked.
+      }
+      const content = fs.readFileSync(srcPath);
+      await writeFileWithRetry(destPath, content, writeFileSyncFn, sleepFn);
+      if (platform !== "win32") {
+        try {
+          fs.chmodSync(destPath, fs.statSync(srcPath).mode);
+        } catch {
+          // Best-effort mode preservation.
+        }
+      }
+      writtenFiles.push(rel);
+    }
+  } catch (overlayError) {
+    // Roll back: remove newly added files not in the backup, then restore backup
+    // files in crash-safe order (plugin.json last).
+    for (const rel of writtenFiles) {
+      if (!existingSet.has(normalizeKey(rel))) {
+        bestEffortRm(path.join(safeRoot, rel));
+      }
+    }
+    if (hadExisting && fs.existsSync(backupDir)) {
+      const orderedBackup = orderFilesForCrashSafeOverlay(collectRelativeFiles(backupDir));
+      for (const rel of orderedBackup) {
+        const srcPath = path.join(backupDir, rel);
+        const destPath = path.join(safeRoot, rel);
+        try {
+          fs.mkdirSync(path.dirname(destPath), { recursive: true });
+          const content = fs.readFileSync(srcPath);
+          await writeFileWithRetry(destPath, content, writeFileSyncFn, sleepFn);
+        } catch {
+          // Best-effort per-file rollback so remaining files still restore.
+        }
+      }
+    }
+    pruneEmptySubdirs(safeRoot);
+    throw overlayError;
+  }
+
+  // Best-effort prune obsolete files from the previous release.
+  for (const oldRel of existingFiles) {
+    if (!stagedSet.has(normalizeKey(oldRel))) {
+      try {
+        fs.rmSync(path.join(safeRoot, oldRel), { force: true });
+      } catch {
+        // Ignore EBUSY/EPERM on locked files/directories.
+      }
+    }
+  }
+  pruneEmptySubdirs(safeRoot);
+}
+
 /**
- * Download, SHA-256 verify, extract, validate, and atomically swap a manual
- * GitHub installation of Brawn. Never touches `plugin_data/brawn`.
+ * Best-effort self-heal cleanup of legacy `.brawn-upgrade-*` / `.brawn-backup-*`
+ * sibling directories left inside `path.dirname(pluginRoot)` by older releases
+ * (e.g. `v0.2.0-beta`). Never removes `pluginRoot` itself or unrelated plugins.
+ */
+export function cleanupLegacyUpgradeDirs(
+  pluginRoot: string = PLUGIN_ROOT,
+): string[] {
+  const removed: string[] = [];
+  try {
+    const resolvedRoot = path.resolve(pluginRoot);
+    const parentDir = path.dirname(resolvedRoot);
+    if (!parentDir || parentDir === resolvedRoot || !fs.existsSync(parentDir)) {
+      return removed;
+    }
+    const selfName = path.basename(resolvedRoot);
+    const entries = fs.readdirSync(parentDir, { withFileTypes: true });
+    for (const entry of entries) {
+      if (!LEGACY_UPGRADE_DIR_RE.test(entry.name)) continue;
+      if (entry.name === selfName) continue;
+      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+      const target = path.join(parentDir, entry.name);
+      try {
+        fs.rmSync(target, { recursive: true, force: true });
+        if (!fs.existsSync(target)) {
+          removed.push(entry.name);
+        }
+      } catch {
+        // Ignore locked directories (EBUSY/EPERM/EACCES); best-effort self-heal.
+      }
+    }
+  } catch {
+    // Best-effort cleanup must never throw.
+  }
+  return removed;
+}
+
+/**
+ * Download, SHA-256 verify, extract, validate, and safely apply a manual
+ * GitHub installation of Brawn. Stages and backs up strictly inside
+ * `options.stateDir` (never inside `path.dirname(pluginRoot)`) and never
+ * touches `plugin_data/brawn` user data.
  */
 export async function performSelfUpgrade(
   options: SelfUpgradeOptions,
@@ -1108,6 +1404,10 @@ export async function performSelfUpgrade(
       error: error instanceof Error ? error.message : String(error),
     };
   }
+
+  // Self-heal any broken legacy `.brawn-upgrade-*` / `.brawn-backup-*` sibling
+  // directories in `plugins/` left by older releases.
+  cleanupLegacyUpgradeDirs(safeRoot);
 
   let cache = readUpdateCache(options.stateDir);
   const platform = options.platform ?? process.platform;
@@ -1187,15 +1487,24 @@ export async function performSelfUpgrade(
     };
   }
 
-  // Extract into a sibling temp directory so rename is atomic on the same volume.
+  // Stage and back up strictly under `options.stateDir` (NEVER inside
+  // `path.dirname(safeRoot)` where Antigravity watches every directory).
   const parentDir = path.dirname(safeRoot);
   fs.mkdirSync(parentDir, { recursive: true });
-  const stamp = `${process.pid}-${Date.now()}`;
-  const tempDir = path.join(parentDir, `.brawn-upgrade-${stamp}`);
-  const backupDir = path.join(parentDir, `.brawn-backup-${stamp}`);
+  const stagingRoot = path.join(options.stateDir, ".upgrade-staging");
+  const backupRoot = path.join(options.stateDir, ".upgrade-backup");
+  const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const tempDir = path.join(stagingRoot, stamp);
+  const backupDir = path.join(backupRoot, stamp);
+
+  const renameSyncFn = options.fsOps?.renameSync ?? ((a, b) => fs.renameSync(a, b));
+  const writeFileSyncFn =
+    options.fsOps?.writeFileSync ?? ((p, data) => fs.writeFileSync(p, data));
+  const sleepFn = options.fsOps?.sleep ?? defaultSleep;
 
   try {
     fs.mkdirSync(tempDir, { recursive: true });
+    fs.mkdirSync(backupRoot, { recursive: true });
     if (platform === "win32" || expectedFilename.toLowerCase().endsWith(".zip")) {
       extractZipToDir(archiveBuffer, tempDir);
     } else {
@@ -1217,28 +1526,53 @@ export async function performSelfUpgrade(
     const installedVersion = normalizeVersion(String(manifest.version)) ?? String(manifest.version);
 
     const hadExisting = fs.existsSync(safeRoot);
-    if (hadExisting) {
-      fs.renameSync(safeRoot, backupDir);
-    }
-    try {
-      fs.renameSync(tempDir, safeRoot);
-    } catch (swapError) {
-      if (hadExisting && fs.existsSync(backupDir) && !fs.existsSync(safeRoot)) {
-        try {
-          fs.renameSync(backupDir, safeRoot);
-        } catch {
-          // best-effort rollback
+    let needsOverlay = platform === "win32";
+
+    if (!needsOverlay) {
+      // On POSIX, attempt an atomic rename swap using staging/backup under stateDir,
+      // automatically falling back to crash-safe in-place overlay on EXDEV/EPERM/EBUSY/EACCES.
+      let movedExistingToBackup = false;
+      try {
+        if (hadExisting) {
+          renameSyncFn(safeRoot, backupDir);
+          movedExistingToBackup = true;
+        }
+        renameSyncFn(tempDir, safeRoot);
+      } catch (swapError) {
+        const code = getErrorCode(swapError);
+        const canFallback = code !== null && RENAME_FALLBACK_FS_CODES.has(code);
+        if (movedExistingToBackup && fs.existsSync(backupDir) && !fs.existsSync(safeRoot)) {
+          try {
+            renameSyncFn(backupDir, safeRoot);
+            movedExistingToBackup = false;
+          } catch {
+            // Best-effort copy rollback if moving backup back also fails.
+            try {
+              copyDirRecursive(backupDir, safeRoot);
+            } catch {
+              // Ignore secondary rollback failure; original error will be thrown.
+            }
+            throw swapError;
+          }
+        }
+        if (canFallback && !movedExistingToBackup) {
+          needsOverlay = true;
+        } else {
+          throw swapError;
         }
       }
-      throw swapError;
     }
 
-    if (fs.existsSync(backupDir)) {
-      try {
-        fs.rmSync(backupDir, { recursive: true, force: true });
-      } catch {
-        // Backup cleanup is best-effort.
-      }
+    if (needsOverlay) {
+      await overlayStagedRelease({
+        stagedDir: tempDir,
+        safeRoot,
+        backupDir,
+        hadExisting,
+        platform,
+        writeFileSyncFn,
+        sleepFn,
+      });
     }
 
     return {
@@ -1247,17 +1581,15 @@ export async function performSelfUpgrade(
       requires_reload: true,
     };
   } catch (error) {
-    try {
-      if (fs.existsSync(tempDir)) {
-        fs.rmSync(tempDir, { recursive: true, force: true });
-      }
-    } catch {
-      // ignore cleanup failure
-    }
     return {
       ok: false,
       error: error instanceof Error ? error.message : String(error),
     };
+  } finally {
+    bestEffortRm(tempDir);
+    bestEffortRm(backupDir);
+    bestEffortRmdirIfEmpty(stagingRoot);
+    bestEffortRmdirIfEmpty(backupRoot);
   }
 }
 

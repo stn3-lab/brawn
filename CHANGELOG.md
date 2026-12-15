@@ -6,6 +6,30 @@ All notable changes to Brawn are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.2-beta] - 2026-12-15
+
+### Added
+
+- DeepSeek Harness Desktop account auto-inheritance: automatically inherit non-secret
+  `agent-default-model` (`provider`, `model`, `reasoningEffort`) from `desktop/cordis.patch.yml`
+  when `headless` is unconfigured, with immediate resolved model display.
+- README Auto-mode `mcp(brawn_brawn_bridge/*)` allowlist tip in `README.md` and `README.zh-CN.md`.
+
+### Changed
+
+- Crash-safe self-upgrade staging and backup now stay strictly under `plugin_data/brawn` (never
+  inside `plugins/`), using an in-place file overlay (`dist/*` first, `plugin.json` last, transient
+  lock retries, and rollback on failure) on Windows and on `EPERM`/`EBUSY`, plus startup self-heal
+  cleanup for legacy `.brawn-upgrade-*` directories.
+- Readable `dsh` failure details surfaced on `final:error`.
+
+### Fixed
+
+- Windows automatic completion wake delivery: unwrap `agentapi.bat` and invoke
+  `language_server.exe agentapi` directly without `cmd.exe` quoting corruption (fixes
+  `spawn agentapi ENOENT`).
+- Windows PowerShell native-open `& ` call-operator quoting and terminal/app launch.
+
 ## [0.2.1-beta] - 2026-12-15
 
 ### Added
@@ -65,6 +89,7 @@ First public beta of the cross-platform Brawn plugin.
   preventing accidental deletion when `BRAWN_PLUGIN_DIR` points at an unrelated folder.
 - Node 20 test runs skip `node:sqlite`-dependent cases instead of crashing during module import.
 
-[Unreleased]: https://github.com/stn3-lab/brawn/compare/v0.2.1-beta...HEAD
+[Unreleased]: https://github.com/stn3-lab/brawn/compare/v0.2.2-beta...HEAD
+[0.2.2-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.1-beta...v0.2.2-beta
 [0.2.1-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.0-beta...v0.2.1-beta
 [0.2.0-beta]: https://github.com/stn3-lab/brawn/releases/tag/v0.2.0-beta

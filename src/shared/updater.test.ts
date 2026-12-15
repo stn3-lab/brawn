@@ -12,6 +12,7 @@ import {
   NORMAL_CHECK_INTERVAL_SEC,
   assertAllowedUrl,
   checkForUpdate,
+  cleanupLegacyUpgradeDirs,
   compareSemver,
   detectInstallSource,
   dismissUpdateVersion,
@@ -70,6 +71,65 @@ function buildTarGz(files: Record<string, string | Buffer>): Buffer {
   }
   chunks.push(Buffer.alloc(1024, 0));
   return gzipSync(Buffer.concat(chunks));
+}
+
+function buildZip(files: Record<string, string | Buffer>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let offset = 0;
+  let entryCount = 0;
+
+  for (const [name, raw] of Object.entries(files)) {
+    const nameBuf = Buffer.from(name, "utf8");
+    const data = Buffer.isBuffer(raw) ? raw : Buffer.from(raw, "utf8");
+
+    const local = Buffer.alloc(30 + nameBuf.length);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0, 6);
+    local.writeUInt16LE(0, 8); // store (method 0)
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(nameBuf.length, 26);
+    local.writeUInt16LE(0, 28);
+    nameBuf.copy(local, 30);
+
+    const central = Buffer.alloc(46 + nameBuf.length);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0, 8);
+    central.writeUInt16LE(0, 10); // store (method 0)
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(nameBuf.length, 28);
+    central.writeUInt16LE(0, 30);
+    central.writeUInt16LE(0, 32);
+    central.writeUInt32LE(offset, 42);
+    nameBuf.copy(central, 46);
+
+    localParts.push(local, data);
+    centralParts.push(central);
+    offset += local.length + data.length;
+    entryCount += 1;
+  }
+
+  const centralBuf = Buffer.concat(centralParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entryCount, 8);
+  eocd.writeUInt16LE(entryCount, 10);
+  eocd.writeUInt32LE(centralBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralBuf, eocd]);
+}
+
+function makeFsError(code: string, message = code): NodeJS.ErrnoException {
+  const err = new Error(message) as NodeJS.ErrnoException;
+  err.code = code;
+  return err;
 }
 
 function jsonResponse(payload: unknown, status = 200): Response {
@@ -462,6 +522,338 @@ test("performSelfUpgrade enforces strict HTTPS allowlist, SHA-256 verification, 
     );
     assert.equal(fs.existsSync(path.join(pluginRoot, "old.txt")), false);
     assert.equal(fs.existsSync(path.join(stateDir, "config.json")), true);
+    assert.deepEqual(fs.readdirSync(path.dirname(pluginRoot)), ["brawn"]);
+    assert.equal(fs.existsSync(path.join(stateDir, ".upgrade-staging")), false);
+    assert.equal(fs.existsSync(path.join(stateDir, ".upgrade-backup")), false);
+  } finally {
+    cleanup(base);
+  }
+});
+
+test("performSelfUpgrade on win32 and on POSIX rename EPERM uses crash-safe in-place overlay and never pollutes plugins/", async () => {
+  const base = tmp();
+  try {
+    // --- Part 1: Windows (platform: "win32") with ZIP archive + transient EBUSY retry ---
+    const winStateDir = path.join(base, "win", "plugin_data", "brawn");
+    const winPluginsDir = path.join(base, "win", "plugins");
+    const winPluginRoot = path.join(winPluginsDir, "brawn");
+    fs.mkdirSync(winStateDir, { recursive: true });
+    fs.mkdirSync(path.join(winPluginRoot, "dist"), { recursive: true });
+    fs.mkdirSync(path.join(winPluginRoot, "obsolete"), { recursive: true });
+    fs.writeFileSync(path.join(winStateDir, "config.json"), JSON.stringify({ language: "zh" }), "utf8");
+    fs.writeFileSync(
+      path.join(winPluginRoot, "plugin.json"),
+      JSON.stringify({ name: "brawn", version: "0.2.0-beta" }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(winPluginRoot, "dist", "daemon.mjs"), "// old daemon\n", "utf8");
+    fs.writeFileSync(path.join(winPluginRoot, "old.txt"), "stale", "utf8");
+    fs.writeFileSync(path.join(winPluginRoot, "obsolete", "nested.txt"), "stale-nested", "utf8");
+
+    const zipArchive = buildZip({
+      "plugin.json": JSON.stringify({ name: "brawn", version: "0.2.1" }),
+      "README.md": "# Brawn 0.2.1\n",
+      "dist/daemon.mjs": "// upgraded win daemon\n",
+      "sidecars/panel.html": "<h1>upgraded</h1>\n",
+    });
+    const zipSha = createHash("sha256").update(zipArchive).digest("hex");
+    const zipUrl = "https://github.com/stn3-lab/brawn/releases/download/v0.2.1/brawn-v0.2.1.zip";
+    const sumsUrl = "https://github.com/stn3-lab/brawn/releases/download/v0.2.1/SHA256SUMS.txt";
+
+    writeUpdateCache(winStateDir, {
+      checked_at: 1_700_000_000,
+      latest_version: "0.2.1",
+      release_url: "https://github.com/stn3-lab/brawn/releases/tag/v0.2.1",
+      summary: "Windows overlay test",
+      urgency: "normal",
+      min_version: null,
+      published_at: null,
+      marketplace_id: null,
+      marketplace_url: null,
+      assets: {
+        tar_gz_url: null,
+        zip_url: zipUrl,
+        sha256sums_url: sumsUrl,
+        manifest_url: null,
+      },
+      dismissed_version: null,
+      announced_critical_version: null,
+    });
+
+    const writeOrder: string[] = [];
+    const sleepCalls: number[] = [];
+    let renameCalls = 0;
+    let daemonBusyCount = 0;
+
+    const winRes = await performSelfUpgrade({
+      stateDir: winStateDir,
+      pluginRoot: winPluginRoot,
+      currentVersion: "0.2.0-beta",
+      platform: "win32",
+      homeDir: base,
+      env: {},
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url === sumsUrl) return new Response(`${zipSha}  brawn-v0.2.1.zip\n`, { status: 200 });
+        if (url === zipUrl) return new Response(new Uint8Array(zipArchive), { status: 200 });
+        return new Response("not found", { status: 404 });
+      },
+      fsOps: {
+        renameSync: () => {
+          renameCalls += 1;
+          throw makeFsError("EPERM", "Windows dir lock");
+        },
+        writeFileSync: (filePath, data) => {
+          assert.deepEqual(fs.readdirSync(winPluginsDir), ["brawn"]);
+          const rel = path.relative(winPluginRoot, filePath).replace(/\\/g, "/");
+          if (rel === "dist/daemon.mjs" && daemonBusyCount < 2) {
+            daemonBusyCount += 1;
+            throw makeFsError("EBUSY", "transient file lock");
+          }
+          writeOrder.push(rel);
+          fs.writeFileSync(filePath, data);
+        },
+        sleep: async (ms) => {
+          sleepCalls.push(ms);
+        },
+      },
+    });
+
+    assert.deepEqual(winRes, { ok: true, version: "0.2.1", requires_reload: true });
+    assert.equal(renameCalls, 0);
+    assert.equal(daemonBusyCount, 2);
+    assert.equal(sleepCalls.length, 2);
+    assert.equal(writeOrder[writeOrder.length - 1], "plugin.json");
+    assert.ok(writeOrder.indexOf("dist/daemon.mjs") < writeOrder.indexOf("plugin.json"));
+    assert.ok(writeOrder.indexOf("README.md") < writeOrder.indexOf("plugin.json"));
+    assert.ok(writeOrder.indexOf("sidecars/panel.html") < writeOrder.indexOf("plugin.json"));
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(winPluginRoot, "plugin.json"), "utf8")).version,
+      "0.2.1",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(winPluginRoot, "dist", "daemon.mjs"), "utf8"),
+      "// upgraded win daemon\n",
+    );
+    assert.equal(fs.existsSync(path.join(winPluginRoot, "old.txt")), false);
+    assert.equal(fs.existsSync(path.join(winPluginRoot, "obsolete")), false);
+    assert.equal(fs.existsSync(path.join(winStateDir, "config.json")), true);
+    assert.deepEqual(fs.readdirSync(winPluginsDir), ["brawn"]);
+    assert.equal(fs.existsSync(path.join(winStateDir, ".upgrade-staging")), false);
+    assert.equal(fs.existsSync(path.join(winStateDir, ".upgrade-backup")), false);
+
+    // --- Part 2: POSIX simulated EPERM on renameSync falls back to overlay cleanly ---
+    const posixStateDir = path.join(base, "posix", "plugin_data", "brawn");
+    const posixPluginsDir = path.join(base, "posix", "plugins");
+    const posixPluginRoot = path.join(posixPluginsDir, "brawn");
+    fs.mkdirSync(posixStateDir, { recursive: true });
+    fs.mkdirSync(posixPluginRoot, { recursive: true });
+    fs.writeFileSync(path.join(posixStateDir, "config.json"), JSON.stringify({ language: "en" }), "utf8");
+    fs.writeFileSync(
+      path.join(posixPluginRoot, "plugin.json"),
+      JSON.stringify({ name: "brawn", version: "0.2.0-beta" }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(posixPluginRoot, "stale.txt"), "remove-me", "utf8");
+
+    const tarArchive = buildTarGz({
+      "plugin.json": JSON.stringify({ name: "brawn", version: "0.2.1" }),
+      "dist/daemon.mjs": "// posix fallback daemon\n",
+    });
+    const tarSha = createHash("sha256").update(tarArchive).digest("hex");
+    const tarUrl = "https://github.com/stn3-lab/brawn/releases/download/v0.2.1/brawn-v0.2.1.tar.gz";
+
+    writeUpdateCache(posixStateDir, {
+      checked_at: 1_700_000_000,
+      latest_version: "0.2.1",
+      release_url: "https://github.com/stn3-lab/brawn/releases/tag/v0.2.1",
+      summary: "POSIX EPERM fallback test",
+      urgency: "normal",
+      min_version: null,
+      published_at: null,
+      marketplace_id: null,
+      marketplace_url: null,
+      assets: {
+        tar_gz_url: tarUrl,
+        zip_url: null,
+        sha256sums_url: sumsUrl,
+        manifest_url: null,
+      },
+      dismissed_version: null,
+      announced_critical_version: null,
+    });
+
+    const posixWriteOrder: string[] = [];
+    let posixRenameAttempts = 0;
+
+    const posixRes = await performSelfUpgrade({
+      stateDir: posixStateDir,
+      pluginRoot: posixPluginRoot,
+      currentVersion: "0.2.0-beta",
+      platform: "darwin",
+      homeDir: base,
+      env: {},
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url === sumsUrl) return new Response(`${tarSha}  brawn-v0.2.1.tar.gz\n`, { status: 200 });
+        if (url === tarUrl) return new Response(new Uint8Array(tarArchive), { status: 200 });
+        return new Response("not found", { status: 404 });
+      },
+      fsOps: {
+        renameSync: () => {
+          posixRenameAttempts += 1;
+          assert.deepEqual(fs.readdirSync(posixPluginsDir), ["brawn"]);
+          throw makeFsError("EPERM", "simulated EPERM on rename");
+        },
+        writeFileSync: (filePath, data) => {
+          assert.deepEqual(fs.readdirSync(posixPluginsDir), ["brawn"]);
+          posixWriteOrder.push(path.relative(posixPluginRoot, filePath).replace(/\\/g, "/"));
+          fs.writeFileSync(filePath, data);
+        },
+        sleep: async () => {},
+      },
+    });
+
+    assert.deepEqual(posixRes, { ok: true, version: "0.2.1", requires_reload: true });
+    assert.equal(posixRenameAttempts, 1);
+    assert.deepEqual(posixWriteOrder, ["dist/daemon.mjs", "plugin.json"]);
+    assert.equal(fs.existsSync(path.join(posixPluginRoot, "stale.txt")), false);
+    assert.equal(fs.existsSync(path.join(posixStateDir, "config.json")), true);
+    assert.deepEqual(fs.readdirSync(posixPluginsDir), ["brawn"]);
+  } finally {
+    cleanup(base);
+  }
+});
+
+test("performSelfUpgrade rolls back cleanly on mid-overlay write failure without polluting plugins/", async () => {
+  const base = tmp();
+  try {
+    const stateDir = path.join(base, "plugin_data", "brawn");
+    const pluginsDir = path.join(base, "plugins");
+    const pluginRoot = path.join(pluginsDir, "brawn");
+    fs.mkdirSync(stateDir, { recursive: true });
+    fs.mkdirSync(path.join(pluginRoot, "dist"), { recursive: true });
+    fs.writeFileSync(path.join(stateDir, "config.json"), JSON.stringify({ language: "zh" }), "utf8");
+    fs.writeFileSync(
+      path.join(pluginRoot, "plugin.json"),
+      JSON.stringify({ name: "brawn", version: "0.2.0-beta" }),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(pluginRoot, "dist", "daemon.mjs"), "// old daemon 0.2.0-beta\n", "utf8");
+    fs.writeFileSync(path.join(pluginRoot, "keep-old.txt"), "still-here", "utf8");
+
+    const zipArchive = buildZip({
+      "plugin.json": JSON.stringify({ name: "brawn", version: "0.2.1" }),
+      "dist/daemon.mjs": "// new daemon 0.2.1\n",
+      "new-only/added.txt": "brand-new\n",
+      "sidecars/panel.html": "<h1>fail here</h1>\n",
+    });
+    const zipSha = createHash("sha256").update(zipArchive).digest("hex");
+    const zipUrl = "https://github.com/stn3-lab/brawn/releases/download/v0.2.1/brawn-v0.2.1.zip";
+    const sumsUrl = "https://github.com/stn3-lab/brawn/releases/download/v0.2.1/SHA256SUMS.txt";
+
+    writeUpdateCache(stateDir, {
+      checked_at: 1_700_000_000,
+      latest_version: "0.2.1",
+      release_url: "https://github.com/stn3-lab/brawn/releases/tag/v0.2.1",
+      summary: "Rollback test",
+      urgency: "normal",
+      min_version: null,
+      published_at: null,
+      marketplace_id: null,
+      marketplace_url: null,
+      assets: {
+        tar_gz_url: null,
+        zip_url: zipUrl,
+        sha256sums_url: sumsUrl,
+        manifest_url: null,
+      },
+      dismissed_version: null,
+      announced_critical_version: null,
+    });
+
+    const rollbackWrites: string[] = [];
+    let failedTriggered = false;
+
+    const result = await performSelfUpgrade({
+      stateDir,
+      pluginRoot,
+      currentVersion: "0.2.0-beta",
+      platform: "win32",
+      homeDir: base,
+      env: {},
+      fetchImpl: async (input) => {
+        const url = String(input);
+        if (url === sumsUrl) return new Response(`${zipSha}  brawn-v0.2.1.zip\n`, { status: 200 });
+        if (url === zipUrl) return new Response(new Uint8Array(zipArchive), { status: 200 });
+        return new Response("not found", { status: 404 });
+      },
+      fsOps: {
+        writeFileSync: (filePath, data) => {
+          // Strict invariant: plugins/ never gets any temp or backup dirs even during failure & rollback.
+          assert.deepEqual(fs.readdirSync(pluginsDir), ["brawn"]);
+          const rel = path.relative(pluginRoot, filePath).replace(/\\/g, "/");
+          if (rel === "sidecars/panel.html") {
+            failedTriggered = true;
+            throw makeFsError("EPERM", "persistent write lock on sidecars/panel.html");
+          }
+          if (failedTriggered) {
+            rollbackWrites.push(rel);
+          }
+          fs.writeFileSync(filePath, data);
+        },
+        sleep: async () => {},
+      },
+    });
+
+    assert.equal(result.ok, false);
+    assert.match(result.error, /persistent write lock/);
+    // Rollback wrote plugin.json strictly last and restored previous version cleanly.
+    assert.equal(rollbackWrites[rollbackWrites.length - 1], "plugin.json");
+    assert.equal(
+      JSON.parse(fs.readFileSync(path.join(pluginRoot, "plugin.json"), "utf8")).version,
+      "0.2.0-beta",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(pluginRoot, "dist", "daemon.mjs"), "utf8"),
+      "// old daemon 0.2.0-beta\n",
+    );
+    assert.equal(fs.existsSync(path.join(pluginRoot, "keep-old.txt")), true);
+    assert.equal(fs.existsSync(path.join(pluginRoot, "new-only", "added.txt")), false);
+    assert.equal(fs.existsSync(path.join(pluginRoot, "new-only")), false);
+    assert.equal(fs.existsSync(path.join(stateDir, "config.json")), true);
+    assert.deepEqual(fs.readdirSync(pluginsDir), ["brawn"]);
+    assert.equal(fs.existsSync(path.join(stateDir, ".upgrade-staging")), false);
+    assert.equal(fs.existsSync(path.join(stateDir, ".upgrade-backup")), false);
+  } finally {
+    cleanup(base);
+  }
+});
+
+test("cleanupLegacyUpgradeDirs sweeps .brawn-upgrade-* and .brawn-backup-* without touching unrelated sibling plugins", () => {
+  const base = tmp();
+  try {
+    const pluginsDir = path.join(base, "plugins");
+    const pluginRoot = path.join(pluginsDir, "brawn");
+    const legacyUpgrade = path.join(pluginsDir, ".brawn-upgrade-1234-1700000000");
+    const legacyBackup = path.join(pluginsDir, ".brawn-backup-1234-1700000000");
+    const otherPlugin = path.join(pluginsDir, "other-plugin");
+    const otherHidden = path.join(pluginsDir, ".other-hidden-plugin");
+
+    for (const dir of [pluginRoot, legacyUpgrade, legacyBackup, otherPlugin, otherHidden]) {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: path.basename(dir) }), "utf8");
+    }
+
+    const removed = cleanupLegacyUpgradeDirs(pluginRoot);
+    assert.deepEqual(
+      [...removed].sort(),
+      [".brawn-backup-1234-1700000000", ".brawn-upgrade-1234-1700000000"],
+    );
+    assert.deepEqual(
+      fs.readdirSync(pluginsDir).sort(),
+      [".other-hidden-plugin", "brawn", "other-plugin"],
+    );
   } finally {
     cleanup(base);
   }

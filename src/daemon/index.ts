@@ -19,6 +19,7 @@ import { normalizeBooleanSetting } from "../shared/settings";
 import {
   CRITICAL_CHECK_INTERVAL_SEC,
   checkForUpdate,
+  cleanupLegacyUpgradeDirs,
   isTestEnvironment,
 } from "../shared/updater";
 import type { DaemonUpdaterHooks } from "./routes";
@@ -278,6 +279,11 @@ export async function startDaemon(
   }
   const manager =
     options.manager ?? new JobManager(ensuredStateDir, { env });
+  try {
+    cleanupLegacyUpgradeDirs(options.updater?.pluginRoot ?? manager.pluginRoot);
+  } catch {
+    // Best-effort self-heal of legacy upgrade dirs must never block startup.
+  }
   const monitor =
     options.monitor ?? new ContextMonitor({ stateDir: manager.stateDir, jobManager: manager });
   manager.setCockpitStateBuilder((cockpitOptions) =>

@@ -13,6 +13,7 @@ import { findExecutable } from "../jobs/capabilities";
 import { resolveDshBin } from "../jobs/dsh";
 import { resolveAgyBin } from "../jobs/executors/agy";
 import { ACTIVE_TASK_STATUSES } from "../jobs/status";
+import { lookupWindowsEnv, pathFallbacksEnabled } from "../shared/executable";
 
 export type NativeOpenMode = "open" | "command";
 export type NativeOpenExecutor = "claude" | "codex" | "agy" | "dsh";
@@ -96,6 +97,126 @@ export function shellQuote(value: string): string {
     return value;
   }
   return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+function powershellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "''")}'`;
+}
+
+/** PowerShell single-quote escaping so copyable commands never expand metacharacters. */
+export function powershellQuote(value: string): string {
+  if (/^[A-Za-z0-9_.-]+$/.test(value)) {
+    return value;
+  }
+  return powershellSingleQuote(value);
+}
+
+/**
+ * Format an argv list into a copyable shell command for the target platform.
+ *
+ * PowerShell treats a quoted executable path like `'C:\...\dsh.CMD' --profile ...`
+ * as a string literal (ParserError: UnexpectedToken) unless prefixed with `& `.
+ */
+export function formatNativeCommand(
+  argv: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (argv.length === 0) {
+    return "";
+  }
+  if (platform !== "win32") {
+    return argv.map(shellQuote).join(" ");
+  }
+  const quoted = argv.map(powershellQuote);
+  const head = argv[0];
+  const needsCallOp =
+    quoted[0] !== head || /[\s\\/]/.test(head) || !/^[A-Za-z0-9_.-]+$/.test(head);
+  return needsCallOp ? `& ${quoted.join(" ")}` : quoted.join(" ");
+}
+
+/** Candidate Windows desktop executable locations for DeepSeek Harness. */
+export function windowsDshDesktopCandidates(
+  env: Record<string, string | undefined> = process.env,
+  homeDir = os.homedir(),
+): string[] {
+  const windowsHome =
+    lookupWindowsEnv(env, "USERPROFILE") || homeDir || os.homedir();
+  const localAppData =
+    lookupWindowsEnv(env, "LOCALAPPDATA") ||
+    (windowsHome ? path.win32.join(windowsHome, "AppData", "Local") : "");
+  const allowHostDefaults = pathFallbacksEnabled(env);
+  const programFiles =
+    lookupWindowsEnv(env, "ProgramFiles") ||
+    (allowHostDefaults ? "C:\\Program Files" : "");
+  const programFilesX86 =
+    lookupWindowsEnv(env, "ProgramFiles(x86)") ||
+    (allowHostDefaults ? "C:\\Program Files (x86)" : "");
+
+  const candidates: string[] = [];
+  const seen = new Set<string>();
+  const push = (candidate: string): void => {
+    const trimmed = candidate.trim();
+    if (!trimmed) {
+      return;
+    }
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      candidates.push(trimmed);
+    }
+  };
+
+  if (localAppData) {
+    push(
+      path.win32.join(
+        localAppData,
+        "Programs",
+        "DeepSeek Harness",
+        "DeepSeek Harness.exe",
+      ),
+    );
+  }
+  if (programFiles) {
+    push(
+      path.win32.join(
+        programFiles,
+        "DeepSeek Harness",
+        "DeepSeek Harness.exe",
+      ),
+    );
+  }
+  if (programFilesX86) {
+    push(
+      path.win32.join(
+        programFilesX86,
+        "DeepSeek Harness",
+        "DeepSeek Harness.exe",
+      ),
+    );
+  }
+  return candidates;
+}
+
+function buildWindowsTerminalLaunchArgs(cwd: string, command: string): string[] {
+  const script = cwd
+    ? `Set-Location -LiteralPath ${powershellSingleQuote(cwd)}; ${command}`
+    : command;
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  return [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `Start-Process -FilePath 'powershell.exe' -WindowStyle Normal -ErrorAction Stop -ArgumentList @('-NoExit', '-EncodedCommand', '${encoded}')`,
+  ];
+}
+
+function buildWindowsDesktopLaunchArgs(appExe: string): string[] {
+  return [
+    "-NoProfile",
+    "-NonInteractive",
+    "-Command",
+    `Start-Process -FilePath ${powershellSingleQuote(appExe)} -WindowStyle Normal -ErrorAction Stop`,
+  ];
 }
 
 /** Escape backslashes, double quotes, and line breaks for an AppleScript string literal. */
@@ -298,7 +419,14 @@ export async function openTaskNative(
     executor === "dsh"
       ? options.hasDshTuiProfile
         ? options.hasDshTuiProfile()
-        : existsSync(path.join(homeDir, ".dsh", "profiles", "tui"))
+        : existsSync(
+            (platform === "win32" ? path.win32 : path).join(
+              homeDir,
+              ".dsh",
+              "profiles",
+              "tui",
+            ),
+          )
       : false;
   const terminalApp = options.terminalApp ?? defaultTerminalApp(env);
 
@@ -310,7 +438,7 @@ export async function openTaskNative(
     platform,
     terminalApp,
   );
-  const command = built.argv.map(shellQuote).join(" ");
+  const command = formatNativeCommand(built.argv, platform);
 
   if (mode === "command") {
     return {
@@ -343,6 +471,19 @@ export async function openTaskNative(
         cwd,
         command,
       };
+    } else if (platform === "win32") {
+      const appExe = windowsDshDesktopCandidates(env, homeDir).find((candidate) =>
+        existsSync(candidate),
+      );
+      if (appExe) {
+        launchRequest = {
+          target: "deepseek_harness_app",
+          file: "powershell.exe",
+          args: buildWindowsDesktopLaunchArgs(appExe),
+          cwd,
+          command,
+        };
+      }
     }
   } else if (platform === "darwin") {
     const script = buildMacTerminalAppleScript(terminalApp, cwd, command);
@@ -353,18 +494,26 @@ export async function openTaskNative(
       cwd,
       command,
     };
+  } else if (platform === "win32") {
+    launchRequest = {
+      target: "terminal",
+      file: "powershell.exe",
+      args: buildWindowsTerminalLaunchArgs(cwd, command),
+      cwd,
+      command,
+    };
   }
 
   let launched = false;
-  let launchTarget: NativeLaunchTarget = built.launchTarget;
+  let launchTarget: NativeLaunchTarget = launchRequest
+    ? launchRequest.target
+    : "command";
   if (launchRequest !== null) {
     try {
       launched = (await launcher(launchRequest)) === true;
     } catch {
       launched = false;
     }
-  } else {
-    launchTarget = "command";
   }
 
   return {

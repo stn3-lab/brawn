@@ -10,6 +10,7 @@ import * as dsh from "../jobs/dsh";
 import * as wake from "./wake_anchor";
 import * as server from "../../tests/helpers/cockpitHarness";
 import { spawn } from "node:child_process";
+import { EventEmitter } from "node:events";
 
 
 /// <reference lib="dom" />
@@ -908,4 +909,174 @@ test("buildNotification includes concise failure-closure reminder for failed and
   const snap = notifier.readJobSnapshot(jobDir);
   assert.equal(snap?.review_status, "changes_requested");
   assert.match(notifier.buildNotification([snap!]), /cancel_task/);
+});
+
+test("resolveAgentapiInvocation unwraps Windows agentapi.bat to language_server.exe without cmd.exe", () => {
+  const home = "C:\\Users\\alice";
+  const batPath = `${home}\\.gemini\\antigravity\\bin\\agentapi.bat`;
+  const lsExe = `${home}\\AppData\\Local\\Programs\\antigravity\\resources\\bin\\language_server.exe`;
+  const env = {
+    USERPROFILE: home,
+    LOCALAPPDATA: `${home}\\AppData\\Local`,
+    ProgramFiles: "C:\\Program Files",
+    BRAWN_DISABLE_PATH_FALLBACKS: "1",
+  };
+  const multiLineMsg = '[Brawn] 「修复 Windows 唤醒」完成\nline 2 with "quotes" & | %PATH%';
+  const args = ["send-message", "conv-1", multiLineMsg];
+
+  const unwrapped = notifier.resolveAgentapiInvocation(args, {
+    platform: "win32",
+    env,
+    existsSync: (target) => target === batPath || target === lsExe,
+    readFileSync: (target) => {
+      assert.equal(target, batPath);
+      return `@echo off\r\n"${lsExe}" agentapi %*\r\n`;
+    },
+  });
+  assert.deepEqual(unwrapped, {
+    command: lsExe,
+    args: ["agentapi", ...args],
+    shell: false,
+    windowsVerbatimArguments: false,
+  });
+
+  // Unquoted language_server.exe in agentapi.cmd also unwraps directly.
+  const cmdPath = `${home}\\.gemini\\antigravity\\bin\\agentapi.cmd`;
+  const unquotedLs = "C:\\antigravity\\resources\\bin\\language_server.exe";
+  const unwrappedCmd = notifier.resolveAgentapiInvocation(args, {
+    platform: "win32",
+    env,
+    existsSync: (target) => target === cmdPath || target === unquotedLs,
+    readFileSync: () => `@echo off\n${unquotedLs} agentapi %*\n`,
+  });
+  assert.deepEqual(unwrappedCmd, {
+    command: unquotedLs,
+    args: ["agentapi", ...args],
+    shell: false,
+    windowsVerbatimArguments: false,
+  });
+
+  // Unwrappable batch wrapper falls back to resolveSpawnCommand (cmd.exe).
+  const fallback = notifier.resolveAgentapiInvocation(
+    ["send-message", "conv-1", "single-line"],
+    {
+      platform: "win32",
+      env: { ...env, ComSpec: "C:\\Windows\\System32\\cmd.exe" },
+      existsSync: (target) => target === batPath,
+      readFileSync: () => "@echo off\r\necho custom wrapper %*\r\n",
+    },
+  );
+  assert.equal(fallback.command, "C:\\Windows\\System32\\cmd.exe");
+  assert.equal(fallback.shell, false);
+  assert.equal(fallback.windowsVerbatimArguments, true);
+  assert.deepEqual(fallback.args.slice(0, 3), ["/d", "/s", "/c"]);
+});
+
+test("resolveAgentapiInvocation probes Windows install dirs, PATH, and preserves POSIX behavior", () => {
+  const home = "C:\\Users\\alice";
+  const localLs = `${home}\\AppData\\Local\\Programs\\antigravity\\resources\\bin\\language_server.exe`;
+  const pfLs = "C:\\Program Files\\antigravity\\resources\\bin\\language_server.exe";
+  const pathExe = "C:\\Tools\\agentapi.exe";
+  const baseEnv = {
+    USERPROFILE: home,
+    LOCALAPPDATA: `${home}\\AppData\\Local`,
+    ProgramFiles: "C:\\Program Files",
+    PATH: "C:\\Tools",
+    BRAWN_DISABLE_PATH_FALLBACKS: "1",
+  };
+  const args = ["send-message", "conv-2", "hi"];
+
+  assert.deepEqual(
+    notifier.resolveAgentapiInvocation(args, {
+      platform: "win32",
+      env: baseEnv,
+      existsSync: (target) => target === localLs,
+    }),
+    {
+      command: localLs,
+      args: ["agentapi", ...args],
+      shell: false,
+      windowsVerbatimArguments: false,
+    },
+  );
+
+  assert.deepEqual(
+    notifier.resolveAgentapiInvocation(args, {
+      platform: "win32",
+      env: baseEnv,
+      existsSync: (target) => target === pfLs,
+    }),
+    {
+      command: pfLs,
+      args: ["agentapi", ...args],
+      shell: false,
+      windowsVerbatimArguments: false,
+    },
+  );
+
+  assert.deepEqual(
+    notifier.resolveAgentapiInvocation(args, {
+      platform: "win32",
+      env: baseEnv,
+      existsSync: (target) => target === pathExe,
+    }),
+    {
+      command: pathExe,
+      args,
+      shell: false,
+      windowsVerbatimArguments: false,
+    },
+  );
+
+  // POSIX checks ~/.gemini/antigravity/bin/agentapi then falls back to bare "agentapi".
+  const posixBin = "/home/alice/.gemini/antigravity/bin/agentapi";
+  assert.deepEqual(
+    notifier.resolveAgentapiInvocation(args, {
+      platform: "linux",
+      homeDir: "/home/alice",
+      existsSync: (target) => target === posixBin,
+    }),
+    { command: posixBin, args, shell: false },
+  );
+  assert.deepEqual(
+    notifier.resolveAgentapiInvocation(args, {
+      platform: "darwin",
+      homeDir: "/home/alice",
+      existsSync: () => false,
+    }),
+    { command: "agentapi", args, shell: false },
+  );
+});
+
+test("sendWake passes windowsHide: true and unwrapped language_server.exe on win32", async () => {
+  const home = "C:\\Users\\alice";
+  const batPath = `${home}\\.gemini\\antigravity\\bin\\agentapi.bat`;
+  const lsExe = `${home}\\AppData\\Local\\Programs\\antigravity\\resources\\bin\\language_server.exe`;
+  const captured: Array<{ command: string; args: readonly string[]; options: Record<string, any> }> = [];
+  const fake = new EventEmitter() as Record<string, any>;
+  fake.stdout = new EventEmitter();
+  fake.stderr = new EventEmitter();
+  fake.kill = () => undefined;
+
+  const result = await notifier.sendWake("conv-win", "line1\nline2 & 中文", {
+    platform: "win32",
+    homeDir: home,
+    env: { USERPROFILE: home, LOCALAPPDATA: `${home}\\AppData\\Local` },
+    hub: { httpPort: 57334, csrfToken: "win-csrf-token" },
+    existsSync: (target) => target === batPath || target === lsExe,
+    readFileSync: () => `@echo off\r\n"${lsExe}" agentapi %*\r\n`,
+    spawnImpl: ((command: string, args: readonly string[], options: Record<string, any>) => {
+      captured.push({ command, args, options });
+      process.nextTick(() => fake.emit("close", 0));
+      return fake;
+    }) as any,
+  });
+
+  assert.equal(result.ok, true);
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].command, lsExe);
+  assert.deepEqual(captured[0].args, ["agentapi", "send-message", "conv-win", "line1\nline2 & 中文"]);
+  assert.equal(captured[0].options.shell, false);
+  assert.equal(captured[0].options.windowsHide, true);
+  assert.equal(captured[0].options.windowsVerbatimArguments, false);
 });
