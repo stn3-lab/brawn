@@ -57,7 +57,7 @@ test("openTaskNative builds expected commands for claude, codex, agy, and dsh (t
 
   const claude = await openTaskNative(
     { ...baseMeta, executor: "claude" },
-    { mode: "command", resolveBin: () => "/usr/local/bin/claude" },
+    { mode: "command", platform: "darwin", resolveBin: () => "/usr/local/bin/claude" },
   );
   assert.deepEqual(claude, {
     ok: true,
@@ -73,13 +73,13 @@ test("openTaskNative builds expected commands for claude, codex, agy, and dsh (t
 
   const codex = await openTaskNative(
     { ...baseMeta, executor: "codex" },
-    { mode: "command", resolveBin: () => "codex" },
+    { mode: "command", platform: "darwin", resolveBin: () => "codex" },
   );
   assert.equal(codex.command, "codex resume sess-42");
 
   const agy = await openTaskNative(
     { ...baseMeta, executor: "agy" },
-    { mode: "command", resolveBin: () => "agy" },
+    { mode: "command", platform: "darwin", resolveBin: () => "agy" },
   );
   assert.equal(agy.command, "agy --conversation sess-42");
 
@@ -87,6 +87,7 @@ test("openTaskNative builds expected commands for claude, codex, agy, and dsh (t
     { ...baseMeta, executor: "dsh" },
     {
       mode: "command",
+      platform: "darwin",
       resolveBin: () => "/opt/bin/dsh",
       hasDshTuiProfile: () => true,
     },
