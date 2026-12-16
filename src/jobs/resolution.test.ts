@@ -95,7 +95,7 @@ test("resume_task auto-resolves a failed parent and clears its red badge", async
       origin_conversation_id: "conv-resume",
       effective_cwd: root,
     });
-    const resumed = manager.resumeTask({ jobId: parent.job_id, prompt: "try again" });
+    const resumed = await manager.resumeTask({ jobId: parent.job_id, prompt: "try again" });
     const latestParent = manager.loadMeta(parent.job_id);
     assert.equal(latestParent.status, "failed", "status history is preserved");
     assert.equal(latestParent.resolution.kind, "resumed");
@@ -136,7 +136,7 @@ test("dispatch_task supersedes only scoped terminal failures and links by_task_i
       project_root: root,
     });
 
-    const dispatched = manager.dispatchTask({
+    const dispatched = await manager.dispatchTask({
       executor: "codex",
       prompt: "replacement",
       cwd: root,
@@ -169,7 +169,7 @@ test("dispatch_task supersedes only scoped terminal failures and links by_task_i
   }
 });
 
-test("cancel_task dismisses an already-failed task with a reason", () => {
+test("cancel_task dismisses an already-failed task with a reason", async () => {
   const stateDir = tmp();
   try {
     const manager = managerFor(stateDir);
@@ -178,7 +178,7 @@ test("cancel_task dismisses an already-failed task with a reason", () => {
       status: "timed_out",
       origin_conversation_id: "conv-dismiss",
     });
-    const result = manager.manageJob("cancel", failed.job_id, 20, {
+    const result = await manager.manageJob("cancel", failed.job_id, 20, {
       reason: "superseded by a manual fix",
     });
     assert.equal(result.resolved, true);
@@ -213,7 +213,7 @@ test("resume preserves an authoritative parent origin instead of a body redirect
       origin_conversation_id: "conv-authoritative",
       effective_cwd: root,
     });
-    const resumed = manager.resumeTask({
+    const resumed = await manager.resumeTask({
       jobId: parent.job_id,
       prompt: "continue",
       originConversationId: "conv-hijack",
@@ -225,7 +225,7 @@ test("resume preserves an authoritative parent origin instead of a body redirect
   }
 });
 
-test("explicit resolve is idempotent and preserves resumed/superseded provenance", () => {
+test("explicit resolve is idempotent and preserves resumed/superseded provenance", async () => {
   const stateDir = tmp();
   try {
     const manager = managerFor(stateDir);
@@ -239,7 +239,7 @@ test("explicit resolve is idempotent and preserves resumed/superseded provenance
       byTaskId: "child-task",
     });
     manager.saveMeta(failed);
-    const result = manager.manageJob("resolve", failed.job_id, 20, { reason: "late" });
+    const result = await manager.manageJob("resolve", failed.job_id, 20, { reason: "late" });
     assert.equal(result.already_resolved, true);
     assert.equal(result.resolution.kind, "resumed");
     assert.equal(result.resolution.by_task_id, "child-task");
@@ -252,7 +252,7 @@ test("explicit resolve is idempotent and preserves resumed/superseded provenance
   }
 });
 
-test("manager clamps oversized dismiss reasons and treats abnormal statuses as failures", () => {
+test("manager clamps oversized dismiss reasons and treats abnormal statuses as failures", async () => {
   const stateDir = tmp();
   try {
     const manager = managerFor(stateDir);
@@ -261,7 +261,7 @@ test("manager clamps oversized dismiss reasons and treats abnormal statuses as f
       status: "loop_guard",
       origin_conversation_id: "conv-abnormal",
     });
-    const result = manager.manageJob("cancel", failed.job_id, 20, {
+    const result = await manager.manageJob("cancel", failed.job_id, 20, {
       reason: "x".repeat(600),
     });
     assert.equal(result.resolution.kind, "dismissed");

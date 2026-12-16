@@ -11,6 +11,7 @@ import type {
   CapabilityProbeOptions,
   EnvironmentCapabilities,
 } from "./capability_types";
+import type { PanelConversationScope } from "../shared/panel_session";
 import type { UnifiedSettings } from "../shared/settings";
 import type { LsIdentity, OriginLs } from "../adapters/agy/ls_hub";
 import { TERMINAL_FAILURE_STATUSES } from "./status";
@@ -136,7 +137,9 @@ export interface JobManagerOptions {
   /** Environment used for state/granularity resolution and merged into children. */
   env?: Record<string, string | undefined>;
   /** Injectable capability probe for tests or embedding hosts. */
-  probeCapabilities?: (options?: CapabilityProbeOptions) => EnvironmentCapabilities;
+  probeCapabilities?: (
+    options?: CapabilityProbeOptions,
+  ) => EnvironmentCapabilities | Promise<EnvironmentCapabilities>;
   /** Disables all state directory / metadata writes (used by read-only workbenches). */
   readOnly?: boolean;
   /** Antigravity data root used to sample conversation wake anchors. */
@@ -252,11 +255,17 @@ export interface DashboardOptions {
   project_root?: string | null;
   /** `session` scopes to every task from one conversation across batches. */
   scope?: "session" | "project" | null;
+  /** Explicit discriminated conversation scope (`auto` | `unbound` | `session`). */
+  conversationScope?: PanelConversationScope | null;
+  /** Explicitly paint the unbound panel state without falling back to historical sessions. */
+  unbound?: boolean;
   conversationId?: string | null;
   conversation_id?: string | null;
   /** Conversation title resolved by the cockpit's context monitor. */
   conversationTitle?: string | null;
   conversation_title?: string | null;
+  /** Pre-probed capabilities supplied by async callers (e.g. Daemon HTTP routes). */
+  capabilities?: EnvironmentCapabilities | null;
 }
 
 export interface AppJobActionOptions {
@@ -333,7 +342,9 @@ export interface JobManagerHost {
   readonly clock: () => number;
   readonly cliBuilder: CliCommandBuilder;
   readonly usesDefaultCliBuilder: boolean;
-  readonly capabilityProbe: (options?: CapabilityProbeOptions) => EnvironmentCapabilities;
+  readonly capabilityProbe: (
+    options?: CapabilityProbeOptions,
+  ) => EnvironmentCapabilities | Promise<EnvironmentCapabilities>;
   readonly env: Record<string, string | undefined>;
   readonly readOnly: boolean;
   readonly loopCheckIntervalSec: number;
@@ -344,7 +355,8 @@ export interface JobManagerHost {
   cockpitStateBuilder: ((options: Dict) => Dict) | null;
 
   now(): number;
-  capabilities(): EnvironmentCapabilities;
+  capabilities(): Promise<EnvironmentCapabilities>;
+  cachedCapabilities(): EnvironmentCapabilities;
   currentConversationId(): string | null;
   resolveDispatchOriginConversationId(
     perCallConversationId?: string | null,
@@ -393,7 +405,7 @@ export interface JobManagerHost {
   terminateProcessGroup(child: ChildProcess): Promise<void>;
   persistOutputHeartbeat(jobId: string): void;
 
-  dispatchTask(options: DispatchTaskOptions): Dict;
+  dispatchTask(options: DispatchTaskOptions): Promise<Dict>;
   waitOrPoll(
     jobIds: string[],
     waitSeconds?: number,
@@ -405,19 +417,19 @@ export interface JobManagerHost {
     batchIdArg?: string | null,
     projectRootArg?: string | null,
   ): Dict;
-  getTaskDetails(jobId: string, options?: TaskDetailsOptions): Dict;
-  appJobAction(options: AppJobActionOptions): Dict;
-  mergeWorktree(jobId: string, cleanup?: boolean): Dict;
+  getTaskDetails(jobId: string, options?: TaskDetailsOptions): Promise<Dict>;
+  appJobAction(options: AppJobActionOptions): Promise<Dict>;
+  mergeWorktree(jobId: string, cleanup?: boolean): Promise<Dict>;
   manageJob(
     action: string,
     jobId?: string | null,
     limit?: number,
     options?: { reason?: string | null },
-  ): Dict;
+  ): Promise<Dict>;
   listJobsForMonitor(): Dict[];
 
   /** Run one retention/cleanup pass; `immediate` ignores the orphan grace. */
-  runRetentionSweep?(options?: { immediate?: boolean }): RetentionReport;
+  runRetentionSweep?(options?: { immediate?: boolean }): Promise<RetentionReport>;
   /** Fast disk usage summary used by the environment doctor. */
-  storageSummary?(): DiskUsageSummary;
+  storageSummary?(): Promise<DiskUsageSummary>;
 }

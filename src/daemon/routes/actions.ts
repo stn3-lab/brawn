@@ -3,7 +3,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { probeEnvironmentCapabilitiesAsync } from "../../jobs/capabilities";
+import { probeEnvironmentCapabilities } from "../../jobs/capabilities";
 import { isTerminalFailureStatus } from "../../jobs/resolution";
 import { statusText } from "../../jobs/status";
 import { SERVER_VERSION } from "../../shared/constants";
@@ -63,7 +63,7 @@ export async function handleActions(ctx: RouteContext, action: string): Promise<
   const { manager } = deps;
 
   if (action === "probe-executors") {
-    const capabilities = await probeEnvironmentCapabilitiesAsync({
+    const capabilities = await probeEnvironmentCapabilities({
       forceRefresh: body.force_refresh !== false,
       env: manager.environment(),
       stateDir: manager.stateDir,
@@ -188,7 +188,7 @@ export async function handleActions(ctx: RouteContext, action: string): Promise<
     if (body.confirm_cleanup !== true && body.confirm !== true) {
       throw new HttpError(400, "cleanup-storage requires confirm_cleanup: true");
     }
-    const result = manager.appJobAction({
+    const result = await manager.appJobAction({
       action: "cleanup_storage",
       confirmCleanup: true,
       limit: numberFrom(body.limit, 40),
@@ -349,11 +349,11 @@ export async function handleActions(ctx: RouteContext, action: string): Promise<
     const target = findTask(manager, jobId);
     try {
       if (target !== null && isTerminalFailureStatus(target.status)) {
-        manager.manageJob("cancel", jobId, 20, {
+        await manager.manageJob("cancel", jobId, 20, {
           reason: boundedReason(body.reason) || "dismissed in cockpit",
         });
       } else {
-        manager.manageJob("resolve", jobId, 20, {
+        await manager.manageJob("resolve", jobId, 20, {
           reason: boundedReason(body.reason) || "dismissed in cockpit",
         });
       }
@@ -485,7 +485,7 @@ export async function handleShutdown(ctx: RouteContext): Promise<void> {
       const jobId = asString(meta.job_id);
       if (!jobId) continue;
       try {
-        deps.manager.manageJob("cancel", jobId);
+        await deps.manager.manageJob("cancel", jobId);
         canceled.push(jobId);
       } catch {
         // A record that vanished between the scan and cancellation is done.

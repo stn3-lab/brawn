@@ -1,5 +1,6 @@
 // Conversation selection rules shared by snapshots and trajectory payloads.
 
+import type { PanelConversationScope } from "../../shared/panel_session";
 import { Dict } from "./types";
 import { projectMatches } from "./helpers";
 
@@ -11,18 +12,28 @@ import { projectMatches } from "./helpers";
  */
 export function selectActive(
   conversations: Dict[],
-  conversationId: string | null,
+  conversationScope: string | PanelConversationScope | null,
   projectRoot: string | null,
   now: Date,
 ): Dict | null {
+  if (conversationScope !== null && typeof conversationScope === "object") {
+    if (conversationScope.mode === "unbound") {
+      // An unbound panel must never silently fall back to another window's
+      // historical or newest transcript.
+      return null;
+    }
+    const targetId =
+      conversationScope.mode === "session"
+        ? conversationScope.conversationId
+        : null;
+    return selectActive(conversations, targetId, projectRoot, now);
+  }
   const requestedId =
-    conversationId && conversationId !== "auto" && conversationId !== "__auto__"
-      ? conversationId
+    conversationScope && conversationScope !== "auto" && conversationScope !== "__auto__"
+      ? conversationScope
       : null;
-  // An explicit id is authoritative, including the no-match sentinel used by
-  // an unbound panel. If it does not name a real conversation, return null;
-  // NEVER fall through to another conversation (that silently leaked another
-  // window's newest transcript into an unbound panel).
+  // An explicit id is authoritative. If it does not name a real conversation,
+  // return null; NEVER fall through to another conversation.
   if (requestedId) {
     return conversations.find((conversation) => conversation.id === requestedId) ?? null;
   }

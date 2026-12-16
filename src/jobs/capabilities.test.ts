@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { clearCapabilityCache, findExecutable, probeEnvironmentCapabilities, probeEnvironmentCapabilitiesAsync } from "./capabilities";
+import { clearCapabilityCache, findExecutable, probeEnvironmentCapabilities } from "./capabilities";
 import { agyFallbackDirs, resolveAgyBin } from "./executors/agy";
 import { setWindowsRegistryPathReader } from "../shared/executable";
 import * as jobs from "./jobs";
@@ -101,7 +101,7 @@ test("findExecutable ignores non-executable files", () => {
   }
 });
 
-test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly", () => {
+test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly", async () => {
   const dir = tmp();
   const home = path.join(dir, "home");
   const bin = path.join(dir, "bin");
@@ -113,7 +113,7 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
     const claude = makeExecutable(path.join(bin, "claude"));
     makeExecutable(path.join(home, ".gemini", "antigravity", "bin", "agentapi"));
     const env = testEnv({ PATH: bin, HOME: home, BRAWN_DISABLE_PATH_FALLBACKS: "1" });
-    const first = probeEnvironmentCapabilities({
+    const first = await probeEnvironmentCapabilities({
       env,
       platform: process.platform,
       homeDir: home,
@@ -135,7 +135,7 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
     assert.equal(firstDsh?.is_default, true);
 
     fs.rmSync(claude);
-    const cached = probeEnvironmentCapabilities({
+    const cached = await probeEnvironmentCapabilities({
       env,
       platform: process.platform,
       homeDir: home,
@@ -148,7 +148,7 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
     assert.equal(cached.claude, true);
 
     now += 501;
-    const refreshed = probeEnvironmentCapabilities({
+    const refreshed = await probeEnvironmentCapabilities({
       env,
       platform: process.platform,
       homeDir: home,
@@ -164,7 +164,7 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
   }
 });
 
-test("missing executor dispatch fails before creating job state", () => {
+test("missing executor dispatch fails before creating job state", async () => {
   const dir = tmp();
   const state = path.join(dir, "state");
   const project = path.join(dir, "project");
@@ -175,7 +175,7 @@ test("missing executor dispatch fails before creating job state", () => {
     const manager = new JobManager(state, {
       env: { PATH: emptyPath, HOME: dir, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
     });
-    assert.throws(
+    await assert.rejects(
       () => manager.dispatchTask({ executor: "codex", prompt: "fix", cwd: project }),
       (error: unknown) => {
         const message = error instanceof Error ? error.message : String(error);
@@ -250,7 +250,7 @@ test("dsh profile defaults to headless and accepts a trimmed override", () => {
   assert.equal(resolveDshProfile({ env: { BRAWN_DSH_PROFILE: "  tui " } }), "tui");
 });
 
-test("capability cache invalidates when the dsh override changes", () => {
+test("capability cache invalidates when the dsh override changes", async () => {
   clearCapabilityCache();
   const dir = tmp();
   try {
@@ -258,7 +258,7 @@ test("capability cache invalidates when the dsh override changes", () => {
     const dshBin = makeDshExecutable(path.join(bin, "dsh"));
     const cache = new Map<string, { at: number; value: { claude: boolean; codex: boolean; dsh: boolean; agentapi: boolean } }>();
     const base = testEnv({ PATH: bin, HOME: dir, BRAWN_DISABLE_PATH_FALLBACKS: "1" });
-    const first = probeEnvironmentCapabilities({
+    const first = await probeEnvironmentCapabilities({
       env: { ...base, BRAWN_DSH_BIN: dshBin },
       platform: process.platform,
       homeDir: dir,
@@ -268,7 +268,7 @@ test("capability cache invalidates when the dsh override changes", () => {
     });
     assert.equal(first.dsh, true);
 
-    const second = probeEnvironmentCapabilities({
+    const second = await probeEnvironmentCapabilities({
       env: { ...base, BRAWN_DSH_BIN: path.join(dir, "missing-dsh") },
       platform: process.platform,
       homeDir: dir,
@@ -282,11 +282,11 @@ test("capability cache invalidates when the dsh override changes", () => {
   }
 });
 
-test("capability probe requires dsh --version to succeed", () => {
+test("capability probe requires dsh --version to succeed", async () => {
   const dir = tmp();
   try {
     const bin = makeExecutable(path.join(dir, "broken-dsh"), undefined, 7);
-    const capabilities = probeEnvironmentCapabilities({
+    const capabilities = await probeEnvironmentCapabilities({
       env: testEnv({ PATH: "", HOME: dir, BRAWN_DSH_BIN: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" }),
       platform: process.platform,
       homeDir: dir,
@@ -311,26 +311,16 @@ test("capability probe marks claude/codex unavailable when --version fails", asy
       HOME: dir,
       BRAWN_DISABLE_PATH_FALLBACKS: "1",
     });
-    const sync = probeEnvironmentCapabilities({
+    const probe = await probeEnvironmentCapabilities({
       env,
       platform: process.platform,
       homeDir: dir,
       cache: new Map(),
       forceRefresh: true,
     });
-    assert.equal(sync.claude, false);
-    assert.equal(sync.codex, false);
-    assert.ok(sync.executors?.every((item) => item.available === false));
-
-    const asyncProbe = await probeEnvironmentCapabilitiesAsync({
-      env,
-      platform: process.platform,
-      homeDir: dir,
-      cache: new Map(),
-      forceRefresh: true,
-    });
-    assert.equal(asyncProbe.claude, false);
-    assert.equal(asyncProbe.codex, false);
+    assert.equal(probe.claude, false);
+    assert.equal(probe.codex, false);
+    assert.ok(probe.executors?.every((item) => item.available === false));
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -375,7 +365,7 @@ test("dsh missing CLI error is actionable and distinct", () => {
   assert.match(message, /BRAWN_DSH_BIN/);
 });
 
-test("omitted executor with no installed CLI reports every option", () => {
+test("omitted executor with no installed CLI reports every option", async () => {
   const dir = tmp();
   const project = path.join(dir, "project");
   const emptyPath = path.join(dir, "empty-path");
@@ -391,7 +381,7 @@ test("omitted executor with no installed CLI reports every option", () => {
       },
       pluginRoot: path.join(dir, "plugin"),
     });
-    assert.throws(
+    await assert.rejects(
       () => manager.dispatchTask({ prompt: "fix", cwd: project }),
       /none of the supported executor CLIs/i,
     );
@@ -556,7 +546,7 @@ test("executor probe reports all three CLIs with paths, versions and default", a
       forceRefresh: true,
     };
 
-    const probe = probeEnvironmentCapabilities(options);
+    const probe = await probeEnvironmentCapabilities(options);
     assert.equal(probe.executors?.length, 4);
     const byName = Object.fromEntries((probe.executors ?? []).map((item) => [item.name, item]));
     assert.equal(byName.dsh.available, true);
@@ -569,27 +559,20 @@ test("executor probe reports all three CLIs with paths, versions and default", a
 
     // The short cache survives a deleted executable; forceRefresh notices it.
     fs.rmSync(claudeBin);
-    const cached = probeEnvironmentCapabilities({ ...options, forceRefresh: false });
+    const cached = await probeEnvironmentCapabilities({ ...options, forceRefresh: false });
     assert.equal(cached.claude, true);
-    const refreshed = probeEnvironmentCapabilities({ ...options, forceRefresh: true });
+    const refreshed = await probeEnvironmentCapabilities({ ...options, forceRefresh: true });
     assert.equal(refreshed.claude, false);
     assert.equal(refreshed.dsh, true);
-
-    const asyncProbe = await probeEnvironmentCapabilitiesAsync({
-      ...options,
-      forceRefresh: true,
-    });
-    assert.equal(asyncProbe.executors?.length, 4);
-    assert.equal(asyncProbe.codex, true);
   } finally {
     cleanup(base);
   }
 });
 
-test("executor probe never throws when every CLI is missing", () => {
+test("executor probe never throws when every CLI is missing", async () => {
   const base = tmp();
   try {
-    const probe = probeEnvironmentCapabilities({
+    const probe = await probeEnvironmentCapabilities({
       env: { PATH: "", HOME: base, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
       platform: "linux",
       homeDir: base,
@@ -676,7 +659,7 @@ test("capability forceRefresh clears cached Windows Registry PATH and rediscover
       USERPROFILE: home,
       LOCALAPPDATA: path.join(home, "AppData", "Local"),
     };
-    const before = probeEnvironmentCapabilities({
+    const before = await probeEnvironmentCapabilities({
       env,
       platform: "win32",
       homeDir: home,
@@ -688,7 +671,7 @@ test("capability forceRefresh clears cached Windows Registry PATH and rediscover
 
     // Simulate installing a CLI into a new dir written to HKCU\Environment\Path.
     userRegPath = bin;
-    const cached = probeEnvironmentCapabilities({
+    const cached = await probeEnvironmentCapabilities({
       env,
       platform: "win32",
       homeDir: home,
@@ -699,7 +682,7 @@ test("capability forceRefresh clears cached Windows Registry PATH and rediscover
     assert.equal(regReads, 1);
 
     // forceRefresh (Recheck) clears the Windows Registry PATH cache and re-reads.
-    await probeEnvironmentCapabilitiesAsync({
+    await probeEnvironmentCapabilities({
       env,
       platform: "win32",
       homeDir: home,
@@ -714,7 +697,7 @@ test("capability forceRefresh clears cached Windows Registry PATH and rediscover
   }
 });
 
-test("capability probe reports dsh readiness and dsh_tui_available while keeping capabilities.dsh true", () => {
+test("capability probe reports dsh readiness and dsh_tui_available while keeping capabilities.dsh true", async () => {
   const base = tmp();
   const home = path.join(base, "home");
   const bin = path.join(base, "bin");
@@ -734,7 +717,7 @@ test("capability probe reports dsh readiness and dsh_tui_available while keeping
       BRAWN_DISABLE_PATH_FALLBACKS: "1",
     });
 
-    const desktopOnly = probeEnvironmentCapabilities({
+    const desktopOnly = await probeEnvironmentCapabilities({
       env: baseEnv,
       platform: process.platform,
       homeDir: home,
@@ -751,7 +734,7 @@ test("capability probe reports dsh readiness and dsh_tui_available while keeping
 
     // Providing DEEPSEEK_API_KEY and a tui profile flips readiness and dsh_tui_available.
     fs.mkdirSync(path.join(home, ".dsh", "profiles", "tui"), { recursive: true });
-    const readyProbe = probeEnvironmentCapabilities({
+    const readyProbe = await probeEnvironmentCapabilities({
       env: { ...baseEnv, DEEPSEEK_API_KEY: "sk-test-ready" },
       platform: process.platform,
       homeDir: home,

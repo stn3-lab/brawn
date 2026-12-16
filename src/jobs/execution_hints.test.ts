@@ -121,7 +121,7 @@ test("dispatch writes the role hint prefix and resolves the explorer effort", as
         return [[process.execPath, "-e", "process.exit(0)"], null];
       },
     });
-    const job = manager.dispatchTask({
+    const job = await manager.dispatchTask({
       executor: "dsh",
       prompt: "Implement the parser.",
       cwd: project,
@@ -135,7 +135,7 @@ test("dispatch writes the role hint prefix and resolves the explorer effort", as
     assert.equal(fs.readFileSync(promptFile, "utf8"), capturedPrompt);
     await manager.waitOrPoll([job.job_id], 5);
 
-    const overrideJob = manager.dispatchTask({
+    const overrideJob = await manager.dispatchTask({
       executor: "codex",
       prompt: "Quick targeted fix.",
       cwd: project,

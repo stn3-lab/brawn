@@ -60,7 +60,7 @@ function initRepo(root: string): string {
   return repo;
 }
 
-test("incremental diff excludes pre-existing WIP and includes untracked files", () => {
+test("incremental diff excludes pre-existing WIP and includes untracked files", async () => {
   const root = tmp();
   try {
     const repo = initRepo(root);
@@ -69,7 +69,7 @@ test("incremental diff excludes pre-existing WIP and includes untracked files", 
     fs.writeFileSync(path.join(repo, "scratch-preexisting.txt"), "old\n", "utf8");
     const indexBefore = fs.readFileSync(path.join(repo, ".git", "index"));
 
-    const baseline = git_ops.captureWorkspaceTree(repo);
+    const baseline = await git_ops.captureWorkspaceTree(repo);
     assert.ok(baseline, "baseline tree should be captured");
 
     // The real index must be byte-for-byte untouched by the snapshot.
@@ -79,7 +79,7 @@ test("incremental diff excludes pre-existing WIP and includes untracked files", 
     fs.writeFileSync(path.join(repo, "app.txt"), "v1\nv2\nv3\n", "utf8");
     fs.writeFileSync(path.join(repo, "new-task-file.txt"), "alpha\nbeta\n", "utf8");
 
-    const summary = git_ops.getIncrementalDiffSummary(repo, baseline);
+    const summary = await git_ops.getIncrementalDiffSummary(repo, baseline);
     assert.ok(summary);
     const changed = new Set(summary.changed_files);
     assert.ok(changed.has("app.txt"));
@@ -106,19 +106,19 @@ test("incremental diff excludes pre-existing WIP and includes untracked files", 
   }
 });
 
-test("incremental diff reports deletions and folds renames to the new path", () => {
+test("incremental diff reports deletions and folds renames to the new path", async () => {
   const root = tmp();
   try {
     const repo = initRepo(root);
     fs.writeFileSync(path.join(repo, "old-name.txt"), "one\ntwo\nthree\n", "utf8");
     git(repo, "add", "old-name.txt");
     git(repo, "commit", "-m", "add rename candidate");
-    const baseline = git_ops.captureWorkspaceTree(repo);
+    const baseline = await git_ops.captureWorkspaceTree(repo);
     assert.ok(baseline);
 
     fs.renameSync(path.join(repo, "old-name.txt"), path.join(repo, "new-name.txt"));
     fs.rmSync(path.join(repo, "wip.txt"));
-    const summary = git_ops.getIncrementalDiffSummary(repo, baseline);
+    const summary = await git_ops.getIncrementalDiffSummary(repo, baseline);
     assert.ok(summary);
     const changed = new Set(summary.changed_files);
     assert.ok(changed.has("new-name.txt"));
@@ -151,7 +151,7 @@ test("job final_diff_summary freezes only the task's incremental changes", async
         null,
       ],
     });
-    const job = manager.dispatchTask({
+    const job = await manager.dispatchTask({
       executor: "codex",
       prompt: "write a file",
       cwd: repo,
@@ -204,7 +204,7 @@ test("resume inherits the chain root's workspace baseline", async () => {
     const manager = new jobs.JobManager(stateDir, {
       buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
     });
-    const first = manager.dispatchTask({
+    const first = await manager.dispatchTask({
       executor: "codex",
       prompt: "first",
       cwd: repo,
@@ -220,7 +220,7 @@ test("resume inherits the chain root's workspace baseline", async () => {
     firstMeta.session_id = "session-root";
     manager.saveMeta(firstMeta);
 
-    const resumed = manager.resumeTask(first.job_id, "continue");
+    const resumed = await manager.resumeTask(first.job_id, "continue");
     const resumedMeta = manager.loadMeta(resumed.job_id);
     assert.equal(resumedMeta.workspace_baseline?.tree, baseline);
     await manager.waitOrPoll([resumed.job_id], 10, 25);
@@ -236,7 +236,7 @@ test("resume inherits the parent's deduplicated depends_on", async () => {
     const manager = new jobs.JobManager(stateDir, {
       buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
     });
-    const first = manager.dispatchTask({
+    const first = await manager.dispatchTask({
       executor: "codex",
       prompt: "review",
       cwd: root,
@@ -249,7 +249,7 @@ test("resume inherits the parent's deduplicated depends_on", async () => {
     firstMeta.session_id = "session-review";
     manager.saveMeta(firstMeta);
 
-    const resumed = manager.resumeTask(first.job_id, "re-review");
+    const resumed = await manager.resumeTask(first.job_id, "re-review");
     const resumedMeta = manager.loadMeta(resumed.job_id);
     assert.deepEqual(resumedMeta.depends_on, ["worker-a", "worker-b"]);
     await manager.waitOrPoll([resumed.job_id], 10, 25);
@@ -498,9 +498,9 @@ test("a reviewer may still be resolved explicitly via depends_on or manage_job(r
     assert.equal(explicitEntry.resolved_by, "downstream");
 
     // Brain verdict path still works too.
-    const payload = fixture.manager.manageJob("resolve", "review-explicit", 20, {
+    const payload = (await fixture.manager.manageJob("resolve", "review-explicit", 20, {
       reason: "re-reviewed",
-    }) as Dict;
+    })) as Dict;
     assert.equal(payload.resolved, true);
     assert.equal(attention(fixture).get("review-explicit")!.resolved_by, "brain");
   } finally {
@@ -617,9 +617,9 @@ test("manage_job(resolve) persists the brain verdict and clears attention", asyn
     const before = attention(fixture).get("write-fail")!;
     assert.equal(before.active, true);
 
-    const result = fixture.manager.manageJob("resolve", "write-fail", 20, {
+    const result = (await fixture.manager.manageJob("resolve", "write-fail", 20, {
       reason: "superseded by the new executor contract",
-    }) as Dict;
+    })) as Dict;
     assert.equal(result.resolved, true);
     assert.equal(result.resolved_by_brain, true);
     assert.equal(result.resolved_reason, "superseded by the new executor contract");
@@ -658,7 +658,7 @@ test("manage_job(resolve) refuses a running or already-completed job", async () 
     seedJob(fixture, { job_id: "live", status: "running", finished_at: null, exit_code: null });
     seedJob(fixture, { job_id: "done", status: "completed" });
     for (const jobId of ["live", "done"]) {
-      assert.throws(
+      await assert.rejects(
         () => fixture.manager.manageJob("resolve", jobId),
         /only failed, timed_out, interrupted, or canceled jobs/,
         `${jobId} must be refused`,
@@ -786,7 +786,7 @@ async function waitForFile(filePath: string, timeoutMs = 3000): Promise<void> {
 // B1: explicit session scope must never be downgraded by project/batch hints
 // ---------------------------------------------------------------------------
 
-test("M9 non-ASCII paths are not C-quoted in status or diff output", () => {
+test("M9 non-ASCII paths are not C-quoted in status or diff output", async () => {
   const root = tmp();
   try {
     const repo = initRepo(root);
@@ -798,7 +798,7 @@ test("M9 non-ASCII paths are not C-quoted in status or diff output", () => {
     git(repo, "commit", "-m", "add chinese path");
     fs.writeFileSync(filePath, "第一行\n第二行\n", "utf8");
 
-    const summary = git_ops.getDiffSummary(repo, true);
+    const summary = await git_ops.getDiffSummary(repo, true);
     assert.ok(summary.is_git_repo);
     assert.ok(
       summary.changed_files.some((line) => line.includes(gitRelative)),
@@ -837,7 +837,7 @@ test("M10 terminal includeDiff uses the frozen baseline..end_tree range", async 
         null,
       ],
     });
-    const job = manager.dispatchTask({
+    const job = await manager.dispatchTask({
       executor: "codex",
       prompt: "write a file",
       cwd: repo,
@@ -855,7 +855,7 @@ test("M10 terminal includeDiff uses the frozen baseline..end_tree range", async 
     fs.writeFileSync(path.join(repo, "task-output.txt"), "task line\npost-completion\n", "utf8");
     fs.writeFileSync(path.join(repo, "after-finish.txt"), "late\n", "utf8");
 
-    const details = manager.getTaskDetails(job.job_id, {
+    const details = await manager.getTaskDetails(job.job_id, {
       includeDiff: true,
       diffMaxLines: 1000,
     });
@@ -866,7 +866,7 @@ test("M10 terminal includeDiff uses the frozen baseline..end_tree range", async 
     assert.equal(details.git?.end_tree, frozen.end_tree);
 
     // The range helper itself also ignores the live workspace.
-    const frozenRange = git_ops.getTreeRangeDiffSummary(
+    const frozenRange = await git_ops.getTreeRangeDiffSummary(
       repo,
       frozen.baseline_tree,
       frozen.end_tree,
@@ -899,7 +899,7 @@ test("getTaskDetails keeps default inline diff envelope under 9.5KB while preser
         return [[process.execPath, "-e", script], null];
       },
     });
-    const job = manager.dispatchTask({
+    const job = await manager.dispatchTask({
       executor: "codex",
       prompt: "expand big.txt",
       cwd: repo,
@@ -911,7 +911,7 @@ test("getTaskDetails keeps default inline diff envelope under 9.5KB while preser
     const meta = manager.loadMeta(job.job_id);
     fs.writeFileSync(meta.last_msg_path, "Summary ".repeat(450), "utf8");
 
-    const details = manager.getTaskDetails(job.job_id, {
+    const details = await manager.getTaskDetails(job.job_id, {
       includeDiff: true,
       diffMaxLines: 250,
     });
@@ -927,7 +927,7 @@ test("getTaskDetails keeps default inline diff envelope under 9.5KB while preser
       "verification command must be retained in top 6 commands",
     );
 
-    const expanded = manager.getTaskDetails(job.job_id, {
+    const expanded = await manager.getTaskDetails(job.job_id, {
       includeDiff: true,
       diffMaxLines: 500,
     });
@@ -954,7 +954,7 @@ test("getTaskDetails surfaces deterministic executed commands from stdout JSONL"
         return [[process.execPath, "-e", script], null];
       },
     });
-    const job = manager.dispatchTask({
+    const job = await manager.dispatchTask({
       executor: "codex",
       prompt: "run tests",
       cwd: repo,
@@ -962,7 +962,7 @@ test("getTaskDetails surfaces deterministic executed commands from stdout JSONL"
     });
     await manager.waitOrPoll([job.job_id], 10, 25);
 
-    const details = manager.getTaskDetails(job.job_id);
+    const details = await manager.getTaskDetails(job.job_id);
     assert.deepEqual(details.commands, [
       {
         command: "npm test",

@@ -4,6 +4,9 @@
 // the cockpit panel cannot drift. This file is intentionally re-export-only
 // apart from the backend call options, which are not part of the wire payload.
 
+import type { EnvironmentCapabilities } from "../../jobs/capability_types";
+import type { PanelConversationScope } from "../../shared/panel_session";
+
 export type {
   Brain,
   BrainActivitySource,
@@ -98,6 +101,10 @@ export interface BuildCockpitStateOptions {
    * normally omit it: no conversation id already means unbound.
    */
   unbound?: boolean;
+  /** Explicit discriminated conversation scope (`auto` | `unbound` | `session`). */
+  conversationScope?: PanelConversationScope | null;
+  /** Pre-probed capabilities supplied by async callers (e.g. Daemon HTTP routes). */
+  capabilities?: EnvironmentCapabilities | null;
   /**
    * Test/embedding hook: resolve the pids holding a conversation's presence
    * lock. Production uses the real `presence/<id>.lock` probe.

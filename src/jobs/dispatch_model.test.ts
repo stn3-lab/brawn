@@ -37,7 +37,7 @@ test("codex dispatch persists the config model without pinning it on the CLI", a
     const manager = managerFor(stateDir, codexHome, (model) => {
       cliModel = model;
     });
-    const job = manager.dispatchTask({ executor: "codex", prompt: "do it", cwd: repo });
+    const job = await manager.dispatchTask({ executor: "codex", prompt: "do it", cwd: repo });
     const meta = manager.loadMeta(job.job_id);
     assert.equal(meta.model, "auto/deepseek-v4.1-flash");
     assert.equal(meta.model_from_config, true);
@@ -65,7 +65,7 @@ test("an explicit codex model still wins and reaches the CLI", async () => {
     const manager = managerFor(stateDir, codexHome, (model) => {
       cliModel = model;
     });
-    const job = manager.dispatchTask({
+    const job = await manager.dispatchTask({
       executor: "codex",
       prompt: "do it",
       cwd: repo,
@@ -89,7 +89,7 @@ test("a codex config without a model leaves the provider unknown", async () => {
     fs.writeFileSync(path.join(codexHome, "config.toml"), 'model_provider = "magpie"\n', "utf8");
     const repo = initRepo(root);
     const manager = managerFor(stateDir, codexHome, () => {});
-    const job = manager.dispatchTask({ executor: "codex", prompt: "do it", cwd: repo });
+    const job = await manager.dispatchTask({ executor: "codex", prompt: "do it", cwd: repo });
     assert.equal(manager.loadMeta(job.job_id).model, null);
     const dashboard = manager.getDashboardState({ projectRoot: repo, selectedJobId: job.job_id });
     const row = dashboard.jobs.find((item: Record<string, unknown>) => item.job_id === job.job_id);
@@ -113,7 +113,7 @@ test("resume re-reads a config-derived model instead of pinning the old one", as
     const manager = managerFor(stateDir, codexHome, (model) => {
       cliModels.push(model);
     });
-    const first = manager.dispatchTask({ executor: "codex", prompt: "first", cwd: repo });
+    const first = await manager.dispatchTask({ executor: "codex", prompt: "first", cwd: repo });
     await manager.waitOrPoll([first.job_id], 10, 25);
     const firstMeta = manager.loadMeta(first.job_id);
     assert.equal(firstMeta.model, "config-model-a");
@@ -122,7 +122,7 @@ test("resume re-reads a config-derived model instead of pinning the old one", as
     manager.saveMeta(firstMeta);
 
     fs.writeFileSync(path.join(codexHome, "config.toml"), 'model = "config-model-b"\n', "utf8");
-    const resumed = manager.resumeTask(first.job_id, "continue");
+    const resumed = await manager.resumeTask(first.job_id, "continue");
     const resumedMeta = manager.loadMeta(resumed.job_id);
     assert.equal(resumedMeta.model, "config-model-b");
     assert.equal(resumedMeta.model_from_config, true);
@@ -145,7 +145,7 @@ test("resume preserves an explicit model as -m", async () => {
     const manager = managerFor(stateDir, codexHome, (model) => {
       cliModels.push(model);
     });
-    const first = manager.dispatchTask({
+    const first = await manager.dispatchTask({
       executor: "codex",
       prompt: "first",
       cwd: repo,
@@ -156,7 +156,7 @@ test("resume preserves an explicit model as -m", async () => {
     firstMeta.session_id = "session-explicit";
     manager.saveMeta(firstMeta);
 
-    const resumed = manager.resumeTask(first.job_id, "continue");
+    const resumed = await manager.resumeTask(first.job_id, "continue");
     const resumedMeta = manager.loadMeta(resumed.job_id);
     assert.equal(resumedMeta.model, "gpt-5-codex");
     assert.equal(resumedMeta.model_from_config, false);
@@ -177,7 +177,7 @@ test("config resolution inherits CODEX_HOME through childEnv for a partial host 
     const repo = initRepo(root);
     await withEnvAsync({ CODEX_HOME: codexHome }, async () => {
       const manager = managerFor(stateDir, codexHome, () => {}, { PATH: process.env.PATH });
-      const job = manager.dispatchTask({ executor: "codex", prompt: "do it", cwd: repo });
+      const job = await manager.dispatchTask({ executor: "codex", prompt: "do it", cwd: repo });
       assert.equal(manager.loadMeta(job.job_id).model, "inherited-model");
       await manager.waitOrPoll([job.job_id], 10, 25);
     });
@@ -218,7 +218,7 @@ test("agy subagent resolves and persists default model from antigravity-cli tran
       probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agy: true, agentapi: true }),
       buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
     });
-    const job = manager.dispatchTask({ executor: "agy", prompt: "do work", cwd: repo });
+    const job = await manager.dispatchTask({ executor: "agy", prompt: "do work", cwd: repo });
     await manager.waitOrPoll([job.job_id], 10, 25);
 
     // Simulate agy stream-json init/result without a `model` field.
@@ -281,7 +281,7 @@ test("dsh resolves and persists resolved_model and model_provider from cordis.pa
     });
 
     // 1. Default dsh job without stream model resolves & persists from cordis.patch.yml.
-    const defaultJob = manager.dispatchTask({ executor: "dsh", prompt: "do work", cwd: repo });
+    const defaultJob = await manager.dispatchTask({ executor: "dsh", prompt: "do work", cwd: repo });
     await manager.waitOrPoll([defaultJob.job_id], 10, 25);
     assert.equal(manager.loadMeta(defaultJob.job_id).resolved_model, "deepseek-v4.1-flash");
 
@@ -297,7 +297,7 @@ test("dsh resolves and persists resolved_model and model_provider from cordis.pa
     assert.equal(manager.loadMeta(defaultJob.job_id).resolved_model, "deepseek-v4.1-flash");
 
     // 2. Explicit model override takes precedence over profile config.
-    const explicitJob = manager.dispatchTask({
+    const explicitJob = await manager.dispatchTask({
       executor: "dsh",
       prompt: "override",
       cwd: repo,

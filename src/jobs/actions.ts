@@ -5,7 +5,6 @@
 import * as fs from "node:fs";
 
 import * as git_ops from "./git_ops";
-import { applyWorktreeToRepoAsync, removeWorktreeAsync } from "./git_ops_async";
 import * as stream_parser from "../telemetry/stream_parser";
 import * as telemetry from "../telemetry/telemetry";
 import { dismissAttention } from "../wake/attention";
@@ -39,8 +38,10 @@ import {
   truncateText,
 } from "./text";
 import {
+  FINISHED_DIFF_TTL_MS,
+  RUNNING_DIFF_TTL_MS,
+  cachedDiffSummaryForMeta,
   diffSummaryForMeta,
-  diffSummaryForMetaAsync,
   resolvedTelemetry,
   withPersistedDiffEvidence,
   withPersistedReview,
@@ -84,7 +85,10 @@ function buildCockpitOrDashboardState(
   }
 }
 
-export function appJobAction(host: JobManagerHost, options: AppJobActionOptions): Dict {
+export async function appJobAction(
+  host: JobManagerHost,
+  options: AppJobActionOptions,
+): Promise<Dict> {
   const surface = options.surface === "inline" ? "inline" : "side_panel";
   const action = options.action;
   const jobIdOpt = options.jobId ?? options.job_id ?? null;
@@ -125,7 +129,7 @@ export function appJobAction(host: JobManagerHost, options: AppJobActionOptions)
       };
     }
     try {
-      const report = host.runRetentionSweep?.({ immediate: true }) ?? {
+      const report = (await host.runRetentionSweep?.({ immediate: true })) ?? {
         removedJobs: 0,
         removedWorktrees: 0,
         reclaimedBytes: 0,
@@ -143,7 +147,7 @@ export function appJobAction(host: JobManagerHost, options: AppJobActionOptions)
       // The cached doctor is stale after deleting disk state. Keep the current
       // snapshot object for the immediate response, overwrite its storage with
       // the just-measured totals, then invalidate so the next poll rebuilds.
-      const usage = host.storageSummary?.();
+      const usage = await host.storageSummary?.();
       const freshStorage = usage
         ? {
             total_bytes: usage.totalBytes,
@@ -244,7 +248,7 @@ export function appJobAction(host: JobManagerHost, options: AppJobActionOptions)
   }
 
   if (action === "probe_executors") {
-    const capabilities = probeEnvironmentCapabilities({
+    const capabilities = await probeEnvironmentCapabilities({
       env: host.env,
       stateDir: host.stateDir,
       pluginRoot: host.pluginRoot,
@@ -340,14 +344,14 @@ export function appJobAction(host: JobManagerHost, options: AppJobActionOptions)
   let result: Dict;
   let summary: Dict;
   if (action === "cancel") {
-    result = manageJob(host, "cancel", jobIdOpt);
+    result = await manageJob(host, "cancel", jobIdOpt);
     summary = { action, job_id: jobIdOpt, status: result.status };
   } else if (action === "cleanup_worktree") {
-    result = manageJob(host, "cleanup_worktree", jobIdOpt);
+    result = await manageJob(host, "cleanup_worktree", jobIdOpt);
     summary = { action, job_id: jobIdOpt, cleaned: Boolean(result.cleaned) };
   } else if (action === "merge_worktree") {
     const cleanup = options.cleanup ?? false;
-    result = mergeWorktree(host, jobIdOpt, cleanup);
+    result = await mergeWorktree(host, jobIdOpt, cleanup);
     summary = {
       action,
       job_id: jobIdOpt,
@@ -355,7 +359,7 @@ export function appJobAction(host: JobManagerHost, options: AppJobActionOptions)
       cleanup,
     };
   } else if (action === "get_details") {
-    result = getTaskDetails(host, jobIdOpt, {
+    result = await getTaskDetails(host, jobIdOpt, {
       includeDiff: options.includeDiff ?? options.include_diff ?? true,
       diffMaxLines: options.diffMaxLines ?? options.diff_max_lines ?? 250,
       logTailLines: options.logTailLines ?? options.log_tail_lines ?? 80,
@@ -533,23 +537,29 @@ function assembleTaskDetails(
   return details;
 }
 
-export function getTaskDetails(
+/**
+ * Pure synchronous task details builder for dashboard `selected_details`
+ * (uses frozen/cached diff evidence, never spawns git subprocesses).
+ */
+export function buildCachedTaskDetails(
   host: JobManagerHost,
   jobId: string,
   options: TaskDetailsOptions = {},
 ): Dict {
-  const parsed = parseTaskDetailsOptions(options);
+  const parsed = parseTaskDetailsOptions({ ...options, includeDiff: false });
   const meta = host.loadMeta(jobId);
   const status = String(meta.status ?? "");
-  const diffInfo = needsDiffScope(meta) ? diffSummaryForMeta(meta, status) : null;
-  const gitInfo = parsed.includeDiff
-    ? diffSummaryForMeta(meta, status, true, parsed.diffMaxLines)
+  const diffInfo = needsDiffScope(meta)
+    ? cachedDiffSummaryForMeta(
+        meta,
+        status,
+        status === "running" ? RUNNING_DIFF_TTL_MS : FINISHED_DIFF_TTL_MS,
+      )
     : null;
-  return assembleTaskDetails(host, jobId, meta, parsed, diffInfo, gitInfo);
+  return assembleTaskDetails(host, jobId, meta, parsed, diffInfo, null);
 }
 
-/** Non-blocking variant of `getTaskDetails` backed by `git_ops_async`. */
-export async function getTaskDetailsAsync(
+export async function getTaskDetails(
   host: JobManagerHost,
   jobId: string,
   options: TaskDetailsOptions = {},
@@ -558,9 +568,9 @@ export async function getTaskDetailsAsync(
   const meta = host.loadMeta(jobId);
   const status = String(meta.status ?? "");
   const [diffInfo, gitInfo] = await Promise.all([
-    needsDiffScope(meta) ? diffSummaryForMetaAsync(meta, status) : Promise.resolve(null),
+    needsDiffScope(meta) ? diffSummaryForMeta(meta, status) : Promise.resolve(null),
     parsed.includeDiff
-      ? diffSummaryForMetaAsync(meta, status, true, parsed.diffMaxLines)
+      ? diffSummaryForMeta(meta, status, true, parsed.diffMaxLines)
       : Promise.resolve(null),
   ]);
   return assembleTaskDetails(host, jobId, meta, parsed, diffInfo, gitInfo);
@@ -637,35 +647,26 @@ function recordCleanedWorktreeStatus(host: JobManagerHost, jobId: string, result
   return result;
 }
 
-export function mergeWorktree(host: JobManagerHost, jobId: string, cleanup = false): Dict {
-  const { wtRoot, repoRoot, branch, baseCommit } = resolveWorktreeForMerge(host, jobId);
-  const result = git_ops.applyWorktreeToRepo(wtRoot, repoRoot, baseCommit) as Dict;
-  if (result.applied && cleanup) {
-    result.cleanup = git_ops.removeWorktree(repoRoot, wtRoot, branch) as Dict;
-  }
-  return recordMergedWorktreeStatus(host, jobId, result, cleanup);
-}
-
-export async function mergeWorktreeAsync(
+export async function mergeWorktree(
   host: JobManagerHost,
   jobId: string,
   cleanup = false,
 ): Promise<Dict> {
   const { wtRoot, repoRoot, branch, baseCommit } = resolveWorktreeForMerge(host, jobId);
-  const result = (await applyWorktreeToRepoAsync(wtRoot, repoRoot, baseCommit)) as Dict;
+  const result = (await git_ops.applyWorktreeToRepo(wtRoot, repoRoot, baseCommit)) as Dict;
   if (result.applied && cleanup) {
-    result.cleanup = (await removeWorktreeAsync(repoRoot, wtRoot, branch)) as Dict;
+    result.cleanup = (await git_ops.removeWorktree(repoRoot, wtRoot, branch)) as Dict;
   }
   return recordMergedWorktreeStatus(host, jobId, result, cleanup);
 }
 
-export function manageJob(
+export async function manageJob(
   host: JobManagerHost,
   action: string,
   jobId?: string | null,
   limit = 20,
   options: { reason?: string | null } = {},
-): Dict {
+): Promise<Dict> {
   if (action === "list") {
     const byId = new Map<string, Dict>();
     const order = new Map<string, number>();
@@ -764,7 +765,7 @@ export function manageJob(
       return resolved.earlyResult;
     }
     const { repoRoot, wtRoot, branch } = resolved.target;
-    const result = git_ops.removeWorktree(repoRoot, wtRoot, branch) as Dict;
+    const result = (await git_ops.removeWorktree(repoRoot, wtRoot, branch)) as Dict;
     return recordCleanedWorktreeStatus(host, jobId, result);
   }
 
@@ -816,30 +817,6 @@ export function manageJob(
   throw new Error(
     `Invalid action '${action}'. Expected 'list', 'cancel', 'cleanup_worktree', or 'resolve'.`,
   );
-}
-
-/** Non-blocking variant of `manageJob` using `removeWorktreeAsync` for worktree cleanup. */
-export async function manageJobAsync(
-  host: JobManagerHost,
-  action: string,
-  jobId?: string | null,
-  limit = 20,
-  options: { reason?: string | null } = {},
-): Promise<Dict> {
-  if (action !== "cleanup_worktree") {
-    return manageJob(host, action, jobId, limit, options);
-  }
-  if (!jobId) {
-    throw new Error(`job_id is required for action '${action}'.`);
-  }
-  const meta = host.loadMeta(jobId);
-  const resolved = resolveWorktreeForCleanup(meta, jobId);
-  if ("earlyResult" in resolved) {
-    return resolved.earlyResult;
-  }
-  const { repoRoot, wtRoot, branch } = resolved.target;
-  const result = (await removeWorktreeAsync(repoRoot, wtRoot, branch)) as Dict;
-  return recordCleanedWorktreeStatus(host, jobId, result);
 }
 
 // ---------------------------------------------------------------------------
@@ -925,7 +902,7 @@ export async function waitOrPoll(
         item.summary_truncated = true;
       }
 
-      const diffInfo = diffSummaryForMeta(meta, String(meta.status ?? ""));
+      const diffInfo = await diffSummaryForMeta(meta, String(meta.status ?? ""));
       if (diffInfo.is_git_repo) {
         item.changed_files = diffInfo.changed_files ?? [];
         item.changed_files_count = diffInfo.changed_files_total ?? item.changed_files.length;

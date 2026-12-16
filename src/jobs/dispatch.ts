@@ -10,7 +10,6 @@ import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 
 import * as git_ops from "./git_ops";
-import * as git_ops_async from "./git_ops_async";
 import { pruneStalePendingCompletions } from "../wake/pending_completions";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
 import { readWakeAnchor, type WakeAnchor } from "../adapters/agy/wake_anchor";
@@ -74,8 +73,8 @@ import { resolveCodexConfigModel } from "./executors/codex_config";
 import { formatProfilePrompt, resolveAgentProfile } from "./profiles";
 
 /** Executors whose adapter reports them as installed in this environment. */
-function availableExecutors(host: JobManagerHost): Set<string> {
-  const capabilities = host.capabilities();
+async function availableExecutors(host: JobManagerHost): Promise<Set<string>> {
+  const capabilities = await host.capabilities();
   const available = new Set<string>();
   for (const name of EXECUTOR_NAMES) {
     const adapter = getExecutorAdapter(name);
@@ -178,27 +177,12 @@ export function dispatchTaskWithArgs(
   promptArg?: string,
   cwdArg?: string,
   optionsArg?: Partial<Omit<DispatchTaskOptions, "executor" | "prompt" | "cwd">>,
-): Dict {
-  const opts: DispatchTaskOptions =
-    typeof arg === "string"
-      ? { ...(optionsArg ?? {}), executor: arg, prompt: promptArg ?? "", cwd: cwdArg ?? "" }
-      : arg;
-  return dispatchTask(host, opts);
-}
-
-/** Async variant normalizing both supported `dispatchTaskAsync` call shapes. */
-export function dispatchTaskAsyncWithArgs(
-  host: JobManagerHost,
-  arg: DispatchTaskOptions | string,
-  promptArg?: string,
-  cwdArg?: string,
-  optionsArg?: Partial<Omit<DispatchTaskOptions, "executor" | "prompt" | "cwd">>,
 ): Promise<Dict> {
   const opts: DispatchTaskOptions =
     typeof arg === "string"
       ? { ...(optionsArg ?? {}), executor: arg, prompt: promptArg ?? "", cwd: cwdArg ?? "" }
       : arg;
-  return dispatchTaskAsync(host, opts);
+  return dispatchTask(host, opts);
 }
 
 interface PreparedDispatch {
@@ -248,7 +232,10 @@ interface BuiltDispatch {
   stdinText: string | null;
 }
 
-function prepareDispatch(host: JobManagerHost, opts: DispatchTaskOptions): PreparedDispatch {
+async function prepareDispatch(
+  host: JobManagerHost,
+  opts: DispatchTaskOptions,
+): Promise<PreparedDispatch> {
   const requestedProfileId =
     typeof opts.profile === "string" && opts.profile.trim()
       ? opts.profile.trim()
@@ -299,7 +286,7 @@ function prepareDispatch(host: JobManagerHost, opts: DispatchTaskOptions): Prepa
       ? "acp"
       : requestedExecutor ?? resolveDefaultExecutor(host.pluginRoot, host.stateDir, host.env);
   let executorFallback: { requested: string; selected: string } | null = null;
-  const available = host.usesDefaultCliBuilder ? availableExecutors(host) : null;
+  const available = host.usesDefaultCliBuilder ? await availableExecutors(host) : null;
   const isUsable = (name: string): boolean =>
     !disabledExecutors.has(name) && (available === null || available.has(name));
   if (acpAdapter === null && requestedExecutor === undefined && !isUsable(executor)) {
@@ -383,7 +370,7 @@ function prepareDispatch(host: JobManagerHost, opts: DispatchTaskOptions): Prepa
 
   const baseCwd = validateCwd(opts.cwd);
   if (acpAdapter !== null) {
-    if (host.usesDefaultCliBuilder && !acpAdapter.isAvailable(host.capabilities())) {
+    if (host.usesDefaultCliBuilder && !acpAdapter.isAvailable(await host.capabilities())) {
       throw new Error(acpAdapter.missingMessage());
     }
   } else if (available !== null && !available.has(executor)) {
@@ -760,49 +747,19 @@ function commitAndSpawnDispatch(
   return resp;
 }
 
-export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): Dict {
-  const prep = prepareDispatch(host, opts);
-  const { jobId, baseCwd } = prep;
-  let worktreeInfo: Dict | null = null;
-  let effectiveCwd = baseCwd;
-  if (prep.useWorktree && !prep.resumeSessionId) {
-    const branchName = `brawn/${jobId}`;
-    const wtRoot = path.join(host.worktreesDir, jobId);
-    worktreeInfo = git_ops.createWorktree(baseCwd, wtRoot, branchName, host.env) as Dict;
-    effectiveCwd = String(worktreeInfo.effective_cwd);
-  }
-  const isGit = git_ops.isGitRepo(effectiveCwd);
-  const built = buildDispatchCommandAndFiles(host, prep, worktreeInfo, effectiveCwd, isGit);
-
-  // Capture the pre-task workspace exactly once. A resume inherits the chain
-  // root's baseline so the whole retry chain diffs against "before the first
-  // attempt", not against each attempt. Worktrees are isolated from HEAD and
-  // do not need (or want) a main-workspace snapshot.
-  let workspaceBaseline: WorkspaceBaseline | null =
-    opts.workspaceBaseline ?? opts.workspace_baseline ?? null;
-  if (!workspaceBaseline && !worktreeInfo) {
-    const tree = git_ops.captureWorkspaceTree(effectiveCwd);
-    if (tree) {
-      workspaceBaseline = { tree, captured_at: host.clock() };
-    }
-  }
-
-  return commitAndSpawnDispatch(host, prep, built, worktreeInfo, effectiveCwd, workspaceBaseline);
-}
-
 /** Non-blocking dispatch using async worktree creation and workspace tree capture. */
-export async function dispatchTaskAsync(
+export async function dispatchTask(
   host: JobManagerHost,
   opts: DispatchTaskOptions,
 ): Promise<Dict> {
-  const prep = prepareDispatch(host, opts);
+  const prep = await prepareDispatch(host, opts);
   const { jobId, baseCwd } = prep;
   let worktreeInfo: Dict | null = null;
   let effectiveCwd = baseCwd;
   if (prep.useWorktree && !prep.resumeSessionId) {
     const branchName = `brawn/${jobId}`;
     const wtRoot = path.join(host.worktreesDir, jobId);
-    worktreeInfo = (await git_ops_async.createWorktreeAsync(
+    worktreeInfo = (await git_ops.createWorktree(
       baseCwd,
       wtRoot,
       branchName,
@@ -812,13 +769,17 @@ export async function dispatchTaskAsync(
   }
   const isGit = worktreeInfo
     ? true
-    : (await git_ops_async.getRepoRootAsync(effectiveCwd)) !== null;
+    : (await git_ops.getRepoRoot(effectiveCwd)) !== null;
   const built = buildDispatchCommandAndFiles(host, prep, worktreeInfo, effectiveCwd, isGit);
 
+  // Capture the pre-task workspace exactly once. A resume inherits the chain
+  // root's baseline so the whole retry chain diffs against "before the first
+  // attempt", not against each attempt. Worktrees are isolated from HEAD and
+  // do not need (or want) a main-workspace snapshot.
   let workspaceBaseline: WorkspaceBaseline | null =
     opts.workspaceBaseline ?? opts.workspace_baseline ?? null;
   if (!workspaceBaseline && !worktreeInfo) {
-    const tree = await git_ops_async.captureWorkspaceTreeAsync(effectiveCwd);
+    const tree = await git_ops.captureWorkspaceTree(effectiveCwd);
     if (tree) {
       workspaceBaseline = { tree, captured_at: host.clock() };
     }
@@ -833,26 +794,12 @@ export function resumeTaskWithArgs(
   arg: ResumeTaskOptions | string,
   promptArg?: string,
   optionsArg?: Partial<Omit<ResumeTaskOptions, "jobId" | "prompt">>,
-): Dict {
-  const opts: ResumeTaskOptions =
-    typeof arg === "string"
-      ? { ...(optionsArg ?? {}), jobId: arg, prompt: promptArg ?? "" }
-      : arg;
-  return resumeTask(host, opts);
-}
-
-/** Async variant normalizing both supported `resumeTaskAsync` call shapes. */
-export function resumeTaskAsyncWithArgs(
-  host: JobManagerHost,
-  arg: ResumeTaskOptions | string,
-  promptArg?: string,
-  optionsArg?: Partial<Omit<ResumeTaskOptions, "jobId" | "prompt">>,
 ): Promise<Dict> {
   const opts: ResumeTaskOptions =
     typeof arg === "string"
       ? { ...(optionsArg ?? {}), jobId: arg, prompt: promptArg ?? "" }
       : arg;
-  return resumeTaskAsync(host, opts);
+  return resumeTask(host, opts);
 }
 
 function prepareResume(
@@ -1004,19 +951,12 @@ function finalizeResumeParent(host: JobManagerHost, jobId: string, result: Dict)
   return result;
 }
 
-export function resumeTask(host: JobManagerHost, opts: ResumeTaskOptions): Dict {
-  const { jobId, dispatchOpts } = prepareResume(host, opts);
-  const result = dispatchTask(host, dispatchOpts);
-  return finalizeResumeParent(host, jobId, result);
-}
-
-/** Non-blocking resume calling `dispatchTaskAsync`. */
-export async function resumeTaskAsync(
+export async function resumeTask(
   host: JobManagerHost,
   opts: ResumeTaskOptions,
 ): Promise<Dict> {
   const { jobId, dispatchOpts } = prepareResume(host, opts);
-  const result = await dispatchTaskAsync(host, dispatchOpts);
+  const result = await dispatchTask(host, dispatchOpts);
   return finalizeResumeParent(host, jobId, result);
 }
 

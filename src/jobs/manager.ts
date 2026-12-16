@@ -11,6 +11,7 @@ import * as path from "node:path";
 import type { ChildProcess } from "node:child_process";
 
 import {
+  getCachedEnvironmentCapabilities,
   probeEnvironmentCapabilities,
   type CapabilityProbeOptions,
   type EnvironmentCapabilities,
@@ -88,9 +89,7 @@ import {
   terminateProcessGroup,
 } from "./runner";
 import {
-  dispatchTaskAsyncWithArgs,
   dispatchTaskWithArgs,
-  resumeTaskAsyncWithArgs,
   resumeTaskWithArgs,
 } from "./dispatch";
 import {
@@ -98,7 +97,6 @@ import {
   inspectStorage,
   resolveRetentionPolicy,
   runRetention,
-  runRetentionAsync,
   type DiskUsageSummary,
   type RetentionReport,
 } from "./retention";
@@ -113,11 +111,8 @@ import { dashboardJob } from "./projection";
 import {
   appJobAction as runAppJobAction,
   getTaskDetails as readTaskDetails,
-  getTaskDetailsAsync as readTaskDetailsAsync,
   manageJob as runManageJob,
-  manageJobAsync as runManageJobAsync,
   mergeWorktree as applyWorktreeMerge,
-  mergeWorktreeAsync as applyWorktreeMergeAsync,
   waitOrPoll,
 } from "./actions";
 
@@ -147,7 +142,11 @@ export class JobManager implements JobManagerHost {
   readonly clock: () => number;
   readonly cliBuilder: CliCommandBuilder;
   readonly usesDefaultCliBuilder: boolean;
-  readonly capabilityProbe: (options?: CapabilityProbeOptions) => EnvironmentCapabilities;
+  readonly capabilityProbe: (
+    options?: CapabilityProbeOptions,
+  ) => EnvironmentCapabilities | Promise<EnvironmentCapabilities>;
+  private readonly usesCustomCapabilityProbe: boolean;
+  private lastCapabilities: EnvironmentCapabilities | null = null;
   readonly env: Record<string, string | undefined>;
   readonly readOnly: boolean;
   readonly loopCheckIntervalSec: number;
@@ -182,6 +181,7 @@ export class JobManager implements JobManagerHost {
     this.cliBuilder =
       options.buildCliCommand ?? options.build_cli_command ?? buildCliCommand;
     this.usesDefaultCliBuilder = !(options.buildCliCommand ?? options.build_cli_command);
+    this.usesCustomCapabilityProbe = typeof options.probeCapabilities === "function";
     this.capabilityProbe = options.probeCapabilities ?? probeEnvironmentCapabilities;
     this.env = options.env ?? (process.env as Record<string, string | undefined>);
     this.readOnly = Boolean(options.readOnly);
@@ -206,18 +206,51 @@ export class JobManager implements JobManagerHost {
   }
 
   /** Best-effort external CLI availability for the dashboard and dispatch. */
-  capabilities(): EnvironmentCapabilities {
+  async capabilities(): Promise<EnvironmentCapabilities> {
     const defaultExecutor: string | null = resolveDefaultExecutorSafe(
       this.pluginRoot,
       this.stateDir,
       this.env,
     );
-    return this.capabilityProbe({
+    const resolved = await this.capabilityProbe({
       env: this.env,
       stateDir: this.stateDir,
       pluginRoot: this.pluginRoot,
       defaultExecutor,
     });
+    this.lastCapabilities = resolved;
+    return resolved;
+  }
+
+  /**
+   * Synchronous cache/default view of capabilities (never spawns subprocesses).
+   * Used by synchronous dashboard projections and settings writes; custom sync
+   * test probes are honored directly.
+   */
+  cachedCapabilities(): EnvironmentCapabilities {
+    const defaultExecutor: string | null = resolveDefaultExecutorSafe(
+      this.pluginRoot,
+      this.stateDir,
+      this.env,
+    );
+    const probeOptions: CapabilityProbeOptions = {
+      env: this.env,
+      stateDir: this.stateDir,
+      pluginRoot: this.pluginRoot,
+      defaultExecutor,
+    };
+    if (this.usesCustomCapabilityProbe) {
+      const maybeSync = this.capabilityProbe(probeOptions);
+      if (
+        maybeSync !== null &&
+        typeof maybeSync === "object" &&
+        typeof (maybeSync as PromiseLike<unknown>).then !== "function"
+      ) {
+        this.lastCapabilities = maybeSync as EnvironmentCapabilities;
+        return this.lastCapabilities;
+      }
+    }
+    return this.lastCapabilities ?? getCachedEnvironmentCapabilities(probeOptions);
   }
 
   /**
@@ -644,7 +677,7 @@ export class JobManager implements JobManagerHost {
     let availableExecutors: ExecutorName[] | undefined;
     if ("disabled_executors" in patch) {
       try {
-        const caps = this.capabilities() as unknown as Record<string, unknown>;
+        const caps = this.cachedCapabilities() as unknown as Record<string, unknown>;
         availableExecutors = EXECUTOR_NAMES.filter((name) => caps[name] === true);
       } catch {
         availableExecutors = undefined;
@@ -774,36 +807,20 @@ export class JobManager implements JobManagerHost {
 
   // -- dispatch ------------------------------------------------------------
 
-  dispatchTask(options: DispatchTaskOptions): Dict;
+  dispatchTask(options: DispatchTaskOptions): Promise<Dict>;
   dispatchTask(
-    executor: string,
-    prompt: string,
-    cwd: string,
-    options?: Partial<Omit<DispatchTaskOptions, "executor" | "prompt" | "cwd">>,
-  ): Dict;
-  dispatchTask(
-    arg: DispatchTaskOptions | string,
-    promptArg?: string,
-    cwdArg?: string,
-    optionsArg?: Partial<Omit<DispatchTaskOptions, "executor" | "prompt" | "cwd">>,
-  ): Dict {
-    return dispatchTaskWithArgs(this, arg, promptArg, cwdArg, optionsArg);
-  }
-
-  dispatchTaskAsync(options: DispatchTaskOptions): Promise<Dict>;
-  dispatchTaskAsync(
     executor: string,
     prompt: string,
     cwd: string,
     options?: Partial<Omit<DispatchTaskOptions, "executor" | "prompt" | "cwd">>,
   ): Promise<Dict>;
-  dispatchTaskAsync(
+  dispatchTask(
     arg: DispatchTaskOptions | string,
     promptArg?: string,
     cwdArg?: string,
     optionsArg?: Partial<Omit<DispatchTaskOptions, "executor" | "prompt" | "cwd">>,
   ): Promise<Dict> {
-    return dispatchTaskAsyncWithArgs(this, arg, promptArg, cwdArg, optionsArg);
+    return dispatchTaskWithArgs(this, arg, promptArg, cwdArg, optionsArg);
   }
 
   // -- polling -------------------------------------------------------------
@@ -818,32 +835,18 @@ export class JobManager implements JobManagerHost {
 
   // -- resume --------------------------------------------------------------
 
-  resumeTask(options: ResumeTaskOptions): Dict;
+  resumeTask(options: ResumeTaskOptions): Promise<Dict>;
   resumeTask(
-    jobId: string,
-    prompt: string,
-    options?: Partial<Omit<ResumeTaskOptions, "jobId" | "prompt">>,
-  ): Dict;
-  resumeTask(
-    arg: ResumeTaskOptions | string,
-    promptArg?: string,
-    optionsArg?: Partial<Omit<ResumeTaskOptions, "jobId" | "prompt">>,
-  ): Dict {
-    return resumeTaskWithArgs(this, arg, promptArg, optionsArg);
-  }
-
-  resumeTaskAsync(options: ResumeTaskOptions): Promise<Dict>;
-  resumeTaskAsync(
     jobId: string,
     prompt: string,
     options?: Partial<Omit<ResumeTaskOptions, "jobId" | "prompt">>,
   ): Promise<Dict>;
-  resumeTaskAsync(
+  resumeTask(
     arg: ResumeTaskOptions | string,
     promptArg?: string,
     optionsArg?: Partial<Omit<ResumeTaskOptions, "jobId" | "prompt">>,
   ): Promise<Dict> {
-    return resumeTaskAsyncWithArgs(this, arg, promptArg, optionsArg);
+    return resumeTaskWithArgs(this, arg, promptArg, optionsArg);
   }
 
   // -- meta loading / chain info ------------------------------------------
@@ -877,7 +880,7 @@ export class JobManager implements JobManagerHost {
     return buildDashboardState(this, options, selectedJobIdArg, batchIdArg, projectRootArg);
   }
 
-  appJobAction(options: AppJobActionOptions): Dict {
+  appJobAction(options: AppJobActionOptions): Promise<Dict> {
     return runAppJobAction(this, options);
   }
 
@@ -893,22 +896,13 @@ export class JobManager implements JobManagerHost {
     }
   }
 
-  getTaskDetails(jobId: string, options: TaskDetailsOptions = {}): Dict {
+  getTaskDetails(jobId: string, options: TaskDetailsOptions = {}): Promise<Dict> {
     this.acknowledgePendingJob(jobId);
     return readTaskDetails(this, jobId, options);
   }
 
-  getTaskDetailsAsync(jobId: string, options: TaskDetailsOptions = {}): Promise<Dict> {
-    this.acknowledgePendingJob(jobId);
-    return readTaskDetailsAsync(this, jobId, options);
-  }
-
-  mergeWorktree(jobId: string, cleanup = false): Dict {
+  mergeWorktree(jobId: string, cleanup = false): Promise<Dict> {
     return applyWorktreeMerge(this, jobId, cleanup);
-  }
-
-  mergeWorktreeAsync(jobId: string, cleanup = false): Promise<Dict> {
-    return applyWorktreeMergeAsync(this, jobId, cleanup);
   }
 
   manageJob(
@@ -916,17 +910,8 @@ export class JobManager implements JobManagerHost {
     jobId?: string | null,
     limit = 20,
     options: { reason?: string | null } = {},
-  ): Dict {
-    return runManageJob(this, action, jobId, limit, options);
-  }
-
-  manageJobAsync(
-    action: string,
-    jobId?: string | null,
-    limit = 20,
-    options: { reason?: string | null } = {},
   ): Promise<Dict> {
-    return runManageJobAsync(this, action, jobId, limit, options);
+    return runManageJob(this, action, jobId, limit, options);
   }
 
   // -- retention -----------------------------------------------------------
@@ -938,7 +923,7 @@ export class JobManager implements JobManagerHost {
    * grace window but still never touches running jobs or unmerged worktrees
    * that belong to a live job.
    */
-  runRetentionSweep(options: { immediate?: boolean } = {}): RetentionReport {
+  async runRetentionSweep(options: { immediate?: boolean } = {}): Promise<RetentionReport> {
     if (this.readOnly) {
       return {
         removedJobs: 0,
@@ -963,34 +948,8 @@ export class JobManager implements JobManagerHost {
     });
   }
 
-  /** Non-blocking variant of `runRetentionSweep` using `removeWorktreeAsync`. */
-  async runRetentionSweepAsync(options: { immediate?: boolean } = {}): Promise<RetentionReport> {
-    if (this.readOnly) {
-      return {
-        removedJobs: 0,
-        removedWorktrees: 0,
-        reclaimedBytes: 0,
-        removedJobIds: [],
-        removedWorktreeIds: [],
-        skippedWorktrees: [],
-        errors: ["JobManager is in read-only mode."],
-      };
-    }
-    const metas = this.loadAllMetas();
-    const policy = resolveRetentionPolicy(this.getSettings(), this.env);
-    this.lastRetentionSweepAt = this.now();
-    return runRetentionAsync({
-      jobsDir: this.jobsDir,
-      worktreesDir: this.worktreesDir,
-      metas,
-      nowSec: this.now(),
-      policy,
-      immediate: options.immediate === true,
-    });
-  }
-
   /** Throttled, never-throwing automatic sweep (at most once per hour). */
-  maybeAutoRetentionSweep(): RetentionReport | null {
+  async maybeAutoRetentionSweep(): Promise<RetentionReport | null> {
     if (this.readOnly) {
       return null;
     }
@@ -1002,26 +961,7 @@ export class JobManager implements JobManagerHost {
       return null;
     }
     try {
-      return this.runRetentionSweep({ immediate: false });
-    } catch {
-      return null;
-    }
-  }
-
-  /** Async throttled, never-throwing automatic sweep for background timers. */
-  async maybeAutoRetentionSweepAsync(): Promise<RetentionReport | null> {
-    if (this.readOnly) {
-      return null;
-    }
-    const now = this.now();
-    if (
-      this.lastRetentionSweepAt !== 0 &&
-      now - this.lastRetentionSweepAt < RETENTION_SWEEP_INTERVAL_SEC
-    ) {
-      return null;
-    }
-    try {
-      return await this.runRetentionSweepAsync({ immediate: false });
+      return await this.runRetentionSweep({ immediate: false });
     } catch {
       return null;
     }
@@ -1037,7 +977,7 @@ export class JobManager implements JobManagerHost {
     }
     const tick = (): void => {
       try {
-        void this.maybeAutoRetentionSweepAsync().catch(() => {
+        void this.maybeAutoRetentionSweep().catch(() => {
           // Retention must never take down the host.
         });
       } catch {
@@ -1058,7 +998,7 @@ export class JobManager implements JobManagerHost {
   }
 
   /** Fast disk usage summary used by the environment doctor. */
-  storageSummary(): DiskUsageSummary {
+  storageSummary(): Promise<DiskUsageSummary> {
     return inspectStorage({
       jobsDir: this.jobsDir,
       worktreesDir: this.worktreesDir,

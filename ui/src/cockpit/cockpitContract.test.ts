@@ -672,12 +672,12 @@ function initRepo(): string {
  * #2 per-file diff stats
  * ------------------------------------------------------------------ */
 
-test("#2 git diff summary exposes per-file numstat additions/deletions", () => {
+test("#2 git diff summary exposes per-file numstat additions/deletions", async () => {
   const repo = initRepo();
   try {
     fs.writeFileSync(path.join(repo, "tracked.txt"), "one\ntwo\nthree\n", "utf8");
     fs.writeFileSync(path.join(repo, "fresh.txt"), "a\nb\n", "utf8");
-    const summary = getDiffSummary(repo, false);
+    const summary = await getDiffSummary(repo, false);
     const stats = new Map((summary.changed_file_stats ?? []).map((entry) => [entry.path, entry]));
     assert.deepEqual(stats.get("tracked.txt"), { path: "tracked.txt", additions: 2, deletions: 0 });
     assert.deepEqual(stats.get("fresh.txt"), { path: "fresh.txt", additions: 2, deletions: 0 });
@@ -921,7 +921,7 @@ function makeJob(manager: JobManager, jobId: string, meta: Record<string, unknow
   });
 }
 
-test("#8 get_task_details omits logs by default and caps them when requested", () => {
+test("#8 get_task_details omits logs by default and caps them when requested", async () => {
   const stateDir = tmp();
   try {
     const manager = new JobManager(stateDir);
@@ -929,13 +929,13 @@ test("#8 get_task_details omits logs by default and caps them when requested", (
     const lines = Array.from({ length: 40 }, (_, index) => `{"event":${index},"payload":"${huge}"}`);
     makeJob(manager, "big-log", { status: "completed", exit_code: 0 }, lines.join("\n") + "\n");
 
-    const compact = manager.getTaskDetails("big-log");
+    const compact = await manager.getTaskDetails("big-log");
     assert.equal(compact.stdout_tail, "");
     assert.equal(compact.stderr_tail, "");
     const compactBytes = Buffer.byteLength(JSON.stringify(compact), "utf8");
     assert.ok(compactBytes < 6_000, `default payload should stay compact, got ${compactBytes} bytes`);
 
-    const withLogs = manager.getTaskDetails("big-log", { includeLogs: true });
+    const withLogs = await manager.getTaskDetails("big-log", { includeLogs: true });
     assert.ok(withLogs.stdout_tail.length > 0);
     assert.equal(withLogs.stdout_tail_truncated, true);
     assert.ok(Buffer.byteLength(withLogs.stdout_tail, "utf8") <= 8 * 1024 + 64);
@@ -944,7 +944,7 @@ test("#8 get_task_details omits logs by default and caps them when requested", (
     }
 
     // Explicit log_tail_lines also opts in.
-    const explicit = manager.getTaskDetails("big-log", { logTailLines: 3 });
+    const explicit = await manager.getTaskDetails("big-log", { logTailLines: 3 });
     assert.ok(String(explicit.stdout_tail).length > 0);
     assert.ok(Buffer.byteLength(String(explicit.stdout_tail), "utf8") <= 8 * 1024 + 64);
   } finally {
@@ -952,17 +952,17 @@ test("#8 get_task_details omits logs by default and caps them when requested", (
   }
 });
 
-test("#8 stderr hint only appears by default for failed jobs", () => {
+test("#8 stderr hint only appears by default for failed jobs", async () => {
   const stateDir = tmp();
   try {
     const manager = new JobManager(stateDir);
     makeJob(manager, "ok", { status: "completed", exit_code: 0 }, "out\n", "codex_core::tools::router: error=unsupported call: update_plan\n");
     makeJob(manager, "bad", { status: "failed", exit_code: 1 }, "out\n", "real failure\n");
 
-    const ok = manager.getTaskDetails("ok");
+    const ok = await manager.getTaskDetails("ok");
     assert.equal(ok.stderr_tail, "");
 
-    const bad = manager.getTaskDetails("bad");
+    const bad = await manager.getTaskDetails("bad");
     assert.equal(bad.stdout_tail, "");
     assert.match(String(bad.stderr_tail), /real failure/);
   } finally {

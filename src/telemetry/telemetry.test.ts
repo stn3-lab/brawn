@@ -624,7 +624,7 @@ test("circuit breaker terminates job", async () => {
       buildCliCommand: () => [[process.execPath, "-e", script], null],
       loopCheckIntervalSec: 0.05,
     });
-    const job = manager.dispatchTask({
+    const job = await manager.dispatchTask({
       executor: "codex",
       prompt: "spin",
       cwd: projectDir,
@@ -666,7 +666,7 @@ test("max turns guard", async () => {
       buildCliCommand: () => [[process.execPath, "-e", script], null],
       loopCheckIntervalSec: 0.05,
     });
-    const job = manager.dispatchTask({
+    const job = await manager.dispatchTask({
       executor: "codex",
       prompt: "spin turns",
       cwd: projectDir,
@@ -691,7 +691,7 @@ test("dispatch persists limits and resume inherits", async () => {
     const manager = new jobs.JobManager(stateDir, {
       buildCliCommand: () => [[process.execPath, "-e", ""], null],
     });
-    const first = manager.dispatchTask({
+    const first = await manager.dispatchTask({
       executor: "codex",
       prompt: "x",
       cwd: projectDir,
@@ -707,7 +707,7 @@ test("dispatch persists limits and resume inherits", async () => {
     assert.deepEqual(meta.allowed_paths, ["server"]);
     meta.session_id = "sess";
     manager.saveMeta(meta);
-    const second = manager.resumeTask({ jobId: first.job_id, prompt: "continue" });
+    const second = await manager.resumeTask({ jobId: first.job_id, prompt: "continue" });
     const resumed = manager.loadMeta(second.job_id);
     assert.equal(resumed.max_consecutive_errors, 7);
     assert.equal(resumed.max_turns, 30);
@@ -904,7 +904,7 @@ test("rollup totals and hotspot", () => {
   assert.equal(health.hotspot_reason, "loop_guard");
 });
 
-test("every job exposes telemetry loop and verification", () => {
+test("every job exposes telemetry loop and verification", async () => {
   const stateDir = tmpDir();
   try {
     const manager = new jobs.JobManager(stateDir);
@@ -917,7 +917,7 @@ test("every job exposes telemetry loop and verification", () => {
     for (const key of ["telemetry", "loop_health", "loop_warning_reason", "verification"]) {
       assert.ok(key in state.selected_details, `missing ${key} in selected details`);
     }
-    const details = manager.getTaskDetails("j-one");
+    const details = await manager.getTaskDetails("j-one");
     for (const key of ["telemetry", "loop_health", "loop_warning_reason", "verification"]) {
       assert.ok(key in details, `missing ${key} in task details`);
     }
@@ -926,7 +926,7 @@ test("every job exposes telemetry loop and verification", () => {
   }
 });
 
-test("legacy meta.json with gate_status/checks loads without errors", () => {
+test("legacy meta.json with gate_status/checks loads without errors", async () => {
   // A persisted meta.json may carry a full verification block with a forced gate
   // verdict and a per-check checklist. Those keys are not surfaced, but reading
   // such a file must keep working (and must never crash the dashboard).
@@ -985,7 +985,7 @@ test("legacy meta.json with gate_status/checks loads without errors", () => {
     assert.equal("checks" in row.verification, false);
     assert.ok(row.telemetry && typeof row.telemetry === "object");
 
-    const details = manager.getTaskDetails("legacy-gate");
+    const details = await manager.getTaskDetails("legacy-gate");
     assert.equal(details.job_id, "legacy-gate");
     assert.equal(details.status, "completed");
     assert.deepEqual(details.verification.diff_scope, legacyShape.diff_scope);
@@ -1078,12 +1078,12 @@ test("clean completed job is not a hotspot", () => {
 
 
 
-test("app job action echoes surface", () => {
+test("app job action echoes surface", async () => {
   const stateDir = tmpDir();
   try {
     const manager = new jobs.JobManager(stateDir);
     writeJobWithMeta(manager, { job_id: "s-2" });
-    const result = manager.appJobAction({
+    const result = await manager.appJobAction({
       action: "get_details",
       jobId: "s-2",
       surface: "side_panel",

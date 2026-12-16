@@ -1,7 +1,9 @@
 // Cockpit state and delegation benchmark read endpoints.
 
 import { buildCockpitState } from "../../cockpit/cockpit_bridge";
+import { probeEnvironmentCapabilities } from "../../jobs/capabilities";
 import { ALL_PROJECTS_ROOT } from "../../jobs/types";
+import type { PanelConversationScope } from "../../shared/panel_session";
 import {
   asString,
   conversationIdFrom,
@@ -23,17 +25,38 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
   const project = asString(url.searchParams.get("project_root"));
   const unbound =
     !requested && (url.searchParams.get("unbound") === "true" || !project);
+  const conversationScope: PanelConversationScope = unbound
+    ? { mode: "unbound" }
+    : requested
+      ? { mode: "session", conversationId: requested }
+      : { mode: "auto" };
   const options: Dict = {
     projectRoot: unbound ? ALL_PROJECTS_ROOT : project || null,
     batchId: asString(url.searchParams.get("batch_id")) || null,
     window: asString(url.searchParams.get("window")) || null,
     conversationId: requested || null,
+    conversationScope,
     scope:
       asString(url.searchParams.get("scope")) || (unbound ? "session" : null),
     limit: numberFrom(url.searchParams.get("limit"), 40),
     selectedJobId: asString(url.searchParams.get("selected_job_id")) || null,
     unbound,
   };
+  if (!deps.cockpitStateBuilder) {
+    try {
+      options.capabilities =
+        typeof deps.manager.capabilities === "function"
+          ? await deps.manager.capabilities()
+          : await probeEnvironmentCapabilities({
+              env: deps.manager.environment?.() ?? process.env,
+              stateDir: deps.manager.stateDir,
+              pluginRoot: deps.manager.pluginRoot,
+              defaultExecutor: deps.manager.getDefaultExecutor?.() ?? "dsh",
+            });
+    } catch {
+      // Best-effort: buildCockpitState falls back to cached/default capabilities.
+    }
+  }
   if (!unbound && requested) {
     try {
       const brain = await deps.adapter.getBrainState(requested);

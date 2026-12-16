@@ -16,11 +16,17 @@ function isDict(value: unknown): value is Dict {
 }
 
 /**
- * Sentinel conversation id used to scope a manually opened panel that has no
- * owner yet. It can never collide with a real id (`normalizeConversationId`
- * rejects a leading underscore) and it matches no job.
+ * Explicit conversation scope for dashboard, cockpit, and context-monitor reads.
+ *
+ * - `{ mode: "auto" }`: resolve the active/latest conversation (project-aware).
+ * - `{ mode: "unbound" }`: manually opened panel with no bound owner yet; never
+ *   silently falls back to a historical conversation.
+ * - `{ mode: "session"; conversationId: string }`: pinned to one conversation id.
  */
-export const UNBOUND_CONVERSATION_SENTINEL = "__unbound__";
+export type PanelConversationScope =
+  | { mode: "auto" }
+  | { mode: "unbound" }
+  | { mode: "session"; conversationId: string };
 
 /* ------------------------------------------------------------------ *
  * Wake-in-flight marker

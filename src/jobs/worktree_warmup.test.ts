@@ -6,11 +6,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { createWorktree, removeWorktree } from "./git_ops";
-import { removeWorktreeAsync } from "./git_ops_async";
 import {
   DEFAULT_WARMUP_DEP_DIRS,
   warmupWorktree,
-  warmupWorktreeAsync,
 } from "./worktree_warmup";
 
 const DIR_LINK_TYPE = process.platform === "win32" ? "junction" : "dir";
@@ -27,7 +25,7 @@ function initTestRepo(dir: string): void {
 }
 
 describe("worktree_warmup", () => {
-  test("copies gitignored .env files and warms gitignored node_modules without dirtying git status", () => {
+  test("copies gitignored .env files and warms gitignored node_modules without dirtying git status", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-warmup-"));
     try {
       const repo = path.join(root, "repo");
@@ -38,7 +36,7 @@ describe("worktree_warmup", () => {
       fs.mkdirSync(path.join(repo, "node_modules", "pkg"), { recursive: true });
       fs.writeFileSync(path.join(repo, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
 
-      const created = createWorktree(repo, wt, "brawn/warmup-1", {
+      const created = await createWorktree(repo, wt, "brawn/warmup-1", {
         BRAWN_WORKTREE_WARMUP_ALLOW_SYMLINK: "1",
       });
       const report = created.warmup;
@@ -64,13 +62,13 @@ describe("worktree_warmup", () => {
       }).trim();
       assert.equal(status, "");
 
-      removeWorktree(repo, created.worktree_root, created.branch);
+      await removeWorktree(repo, created.worktree_root, created.branch);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
-  test("skips tracked files and respects BRAWN_WORKTREE_WARMUP=0 opt-out", () => {
+  test("skips tracked files and respects BRAWN_WORKTREE_WARMUP=0 opt-out", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-warmup-optout-"));
     try {
       const repo = path.join(root, "repo");
@@ -81,17 +79,17 @@ describe("worktree_warmup", () => {
       // Not gitignored: must never be copied even if listed.
       fs.writeFileSync(path.join(repo, ".env.unignored"), "NOPE=1\n");
 
-      const created = createWorktree(repo, wt, "brawn/warmup-2", {
+      const created = await createWorktree(repo, wt, "brawn/warmup-2", {
         BRAWN_WORKTREE_WARMUP: "0",
       });
       assert.equal(created.warmup?.enabled, false);
-      const disabled = warmupWorktree(repo, created.worktree_root, {
+      const disabled = await warmupWorktree(repo, created.worktree_root, {
         env: { BRAWN_WORKTREE_WARMUP: "0" },
       });
       assert.equal(disabled.enabled, false);
       assert.deepEqual(disabled.copied_env_files, []);
 
-      const unignored = warmupWorktree(repo, created.worktree_root, {
+      const unignored = await warmupWorktree(repo, created.worktree_root, {
         env: {},
         envFiles: [".env.unignored"],
         depDirs: [],
@@ -99,7 +97,7 @@ describe("worktree_warmup", () => {
       assert.deepEqual(unignored.copied_env_files, []);
       assert.equal(fs.existsSync(path.join(created.worktree_root, ".env.unignored")), false);
 
-      removeWorktree(repo, created.worktree_root, created.branch);
+      await removeWorktree(repo, created.worktree_root, created.branch);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -112,8 +110,7 @@ describe("worktree_warmup", () => {
     try {
       const repo = path.join(root, "repo");
       const outside = path.join(root, "outside");
-      const wt1 = path.join(root, "wt", "job-mono-sync");
-      const wt2 = path.join(root, "wt", "job-mono-async");
+      const wt1 = path.join(root, "wt", "job-mono-1");
       initTestRepo(repo);
       fs.writeFileSync(
         path.join(repo, ".gitignore"),
@@ -154,10 +151,10 @@ describe("worktree_warmup", () => {
       execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/mono-1", wt1, "HEAD"], {
         cwd: repo,
       });
-      const syncReport = warmupWorktree(repo, wt1, {
+      const report = await warmupWorktree(repo, wt1, {
         env: { BRAWN_WORKTREE_WARMUP_ALLOW_SYMLINK: "1" },
       });
-      assert.deepEqual(syncReport.warmed_dirs, ["backend/.venv", "frontend/node_modules"]);
+      assert.deepEqual(report.warmed_dirs, ["backend/.venv", "frontend/node_modules"]);
       assert.equal(
         fs.readFileSync(path.join(wt1, "frontend", "node_modules", "react", "index.js"), "utf8"),
         "module.exports = 'react';\n",
@@ -166,14 +163,6 @@ describe("worktree_warmup", () => {
       assert.equal(fs.existsSync(path.join(wt1, "tracked-pkg", "node_modules")), false);
       assert.equal(fs.existsSync(path.join(wt1, "escaped", "node_modules")), false);
       assert.equal(fs.existsSync(path.join(wt1, "frontend", ".venv")), false);
-
-      execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/mono-2", wt2, "HEAD"], {
-        cwd: repo,
-      });
-      const asyncReport = await warmupWorktreeAsync(repo, wt2, {
-        env: { BRAWN_WORKTREE_WARMUP_ALLOW_SYMLINK: "1" },
-      });
-      assert.deepEqual(asyncReport.warmed_dirs, ["backend/.venv", "frontend/node_modules"]);
 
       // Cap at 12 auto-discovered dirs when many child packages exist.
       for (let i = 1; i <= 15; i += 1) {
@@ -185,14 +174,13 @@ describe("worktree_warmup", () => {
       execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/mono-cap", wtCap, "HEAD"], {
         cwd: repo,
       });
-      const capReport = warmupWorktree(repo, wtCap, {
+      const capReport = await warmupWorktree(repo, wtCap, {
         env: { BRAWN_WORKTREE_WARMUP_ALLOW_SYMLINK: "1" },
       });
       assert.equal(capReport.warmed_dirs.length, 12);
 
-      removeWorktree(repo, wt1, "brawn/mono-1");
-      removeWorktree(repo, wt2, "brawn/mono-2");
-      removeWorktree(repo, wtCap, "brawn/mono-cap");
+      await removeWorktree(repo, wt1, "brawn/mono-1");
+      await removeWorktree(repo, wtCap, "brawn/mono-cap");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -203,7 +191,6 @@ describe("worktree_warmup", () => {
     try {
       const repo = path.join(root, "repo");
       const wt1 = path.join(root, "wt", "job-env-1");
-      const wt2 = path.join(root, "wt", "job-env-2");
       initTestRepo(repo);
       fs.writeFileSync(
         path.join(repo, ".gitignore"),
@@ -231,22 +218,15 @@ describe("worktree_warmup", () => {
       execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/env-1", wt1, "HEAD"], {
         cwd: repo,
       });
-      const syncReport = warmupWorktree(repo, wt1, { env });
-      assert.deepEqual(syncReport.warmed_dirs, ["apps/web/node_modules", "services/api/.venv"]);
+      const report = await warmupWorktree(repo, wt1, { env });
+      assert.deepEqual(report.warmed_dirs, ["apps/web/node_modules", "services/api/.venv"]);
       assert.equal(
         fs.readFileSync(path.join(wt1, "apps", "web", "node_modules", "next", "index.js"), "utf8"),
         "module.exports = 'next';\n",
       );
       assert.equal(fs.existsSync(path.join(wt1, "frontend", "node_modules")), false);
 
-      execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/env-2", wt2, "HEAD"], {
-        cwd: repo,
-      });
-      const asyncReport = await warmupWorktreeAsync(repo, wt2, { env });
-      assert.deepEqual(asyncReport.warmed_dirs, ["apps/web/node_modules", "services/api/.venv"]);
-
-      removeWorktree(repo, wt1, "brawn/env-1");
-      removeWorktree(repo, wt2, "brawn/env-2");
+      await removeWorktree(repo, wt1, "brawn/env-1");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -258,7 +238,6 @@ describe("worktree_warmup", () => {
       const repo = path.join(root, "repo");
       const wtSafe = path.join(root, "wt", "job-safe");
       const wtLinked = path.join(root, "wt", "job-linked");
-      const wtAsync = path.join(root, "wt", "job-async");
       initTestRepo(repo);
 
       fs.writeFileSync(path.join(repo, ".env"), "LOCAL=1\n");
@@ -270,7 +249,7 @@ describe("worktree_warmup", () => {
       execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/safe-1", wtSafe, "HEAD"], {
         cwd: repo,
       });
-      const skipped = warmupWorktree(repo, wtSafe, { env: {}, platform: "win32" });
+      const skipped = await warmupWorktree(repo, wtSafe, { env: {}, platform: "win32" });
       assert.deepEqual(skipped.copied_env_files, [".env"]);
       assert.deepEqual(skipped.warmed_dirs, []);
       assert.equal(skipped.strategy, "none");
@@ -284,7 +263,7 @@ describe("worktree_warmup", () => {
       execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/linked-1", wtLinked, "HEAD"], {
         cwd: repo,
       });
-      const linked = warmupWorktree(repo, wtLinked, {
+      const linked = await warmupWorktree(repo, wtLinked, {
         env: { BRAWN_WORKTREE_WARMUP_ALLOW_SYMLINK: "1" },
         platform: process.platform === "win32" ? "win32" : "freebsd",
       });
@@ -292,23 +271,12 @@ describe("worktree_warmup", () => {
       assert.ok(linked.strategy === "symlink" || linked.strategy === "junction");
       assert.ok(linked.warnings.some((w) => /affect the main repo/.test(w)));
 
-      const removedSync = removeWorktree(repo, wtLinked, "brawn/linked-1");
-      assert.equal(removedSync.cleaned, true);
+      const removed = await removeWorktree(repo, wtLinked, "brawn/linked-1");
+      assert.equal(removed.cleaned, true);
       assert.equal(fs.existsSync(wtLinked), false);
       assert.equal(fs.readFileSync(sentinel, "utf8"), "module.exports = 'main-repo';\n");
 
-      // 3. Async warmup + removeWorktreeAsync also preserves main repo node_modules.
-      execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/async-1", wtAsync, "HEAD"], {
-        cwd: repo,
-      });
-      await warmupWorktreeAsync(repo, wtAsync, {
-        env: { BRAWN_WORKTREE_WARMUP_ALLOW_SYMLINK: "1" },
-      });
-      const removedAsync = await removeWorktreeAsync(repo, wtAsync, "brawn/async-1");
-      assert.equal(removedAsync.cleaned, true);
-      assert.equal(fs.readFileSync(sentinel, "utf8"), "module.exports = 'main-repo';\n");
-
-      removeWorktree(repo, wtSafe, "brawn/safe-1");
+      await removeWorktree(repo, wtSafe, "brawn/safe-1");
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

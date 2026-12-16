@@ -21,10 +21,7 @@ import {
   withFileLock,
   __testReclaimStaleLock,
 } from "./utils";
-import {
-  probeEnvironmentCapabilities,
-  probeEnvironmentCapabilitiesAsync,
-} from "../jobs/capabilities";
+import { probeEnvironmentCapabilities } from "../jobs/capabilities";
 import {
   attentionForJobs,
   buildCockpitState,

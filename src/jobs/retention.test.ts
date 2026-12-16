@@ -13,7 +13,6 @@ import {
   inspectStorage,
   resolveRetentionPolicy,
   runRetention,
-  runRetentionAsync,
 } from "./retention";
 
 const DAY = 24 * 60 * 60;
@@ -121,7 +120,7 @@ test("retention policy defaults to 120 jobs / 14 days and honors env overrides",
   assert.equal(fromEnv.maxDays, 2);
 });
 
-test("old isolated worktrees and their job metadata survive automatic and immediate cleanup", () => {
+test("old isolated worktrees and their job metadata survive automatic and immediate cleanup", async () => {
   const root = tempDir();
   try {
     const stateDir = path.join(root, "state");
@@ -147,7 +146,7 @@ test("old isolated worktrees and their job metadata survive automatic and immedi
       },
     });
 
-    const automatic = manager.maybeAutoRetentionSweep();
+    const automatic = await manager.maybeAutoRetentionSweep();
     assert.ok(automatic);
     assert.equal(automatic?.removedWorktrees, 0);
     assert.equal(automatic?.removedJobs, 0);
@@ -156,7 +155,7 @@ test("old isolated worktrees and their job metadata survive automatic and immedi
     assert.equal(fs.existsSync(path.join(jobDir, "meta.json")), true);
     assert.notEqual(gitBranch(repo, branch), "", "the unmerged branch must survive");
 
-    const manual = manager.appJobAction({
+    const manual = await manager.appJobAction({
       action: "cleanup_storage",
       confirm_cleanup: true,
       limit: 10,
@@ -181,7 +180,7 @@ function gitBranch(repo: string, branch: string): string {
   return String(result.stdout ?? "").trim();
 }
 
-test("retention preserves active jobs and prunes old/excess terminal jobs", () => {
+test("retention preserves active jobs and prunes old/excess terminal jobs", async () => {
   const root = tempDir();
   try {
     const jobsDir = path.join(root, "jobs");
@@ -218,7 +217,7 @@ test("retention preserves active jobs and prunes old/excess terminal jobs", () =
       finished_at: now - 30 * DAY,
     });
 
-    const report = runRetention({
+    const report = await runRetention({
       jobsDir,
       worktreesDir,
       nowSec: now,
@@ -239,7 +238,7 @@ test("retention preserves active jobs and prunes old/excess terminal jobs", () =
   }
 });
 
-test("terminal jobs with a live pid are never pruned", () => {
+test("terminal jobs with a live pid are never pruned", async () => {
   const root = tempDir();
   try {
     const jobsDir = path.join(root, "jobs");
@@ -257,7 +256,7 @@ test("terminal jobs with a live pid are never pruned", () => {
       worktree_status: "merged",
       worktree: { worktree_root: aliveWorktree, repo_root: path.join(root, "repo") },
     });
-    const report = runRetention({
+    const report = await runRetention({
       jobsDir,
       worktreesDir,
       nowSec: now,
@@ -274,7 +273,7 @@ test("terminal jobs with a live pid are never pruned", () => {
   }
 });
 
-test("orphan cleanup removes safe worktrees but preserves dirty/unmerged missing owners", () => {
+test("orphan cleanup removes safe worktrees but preserves dirty/unmerged missing owners", async () => {
   const root = tempDir();
   try {
     const jobsDir = path.join(root, "jobs");
@@ -316,7 +315,7 @@ test("orphan cleanup removes safe worktrees but preserves dirty/unmerged missing
       worktree: { worktree_root: oldWorktree, repo_root: path.join(root, "repo") },
     });
 
-    const automatic = runRetention({
+    const automatic = await runRetention({
       jobsDir,
       worktreesDir,
       nowSec: now,
@@ -338,7 +337,7 @@ test("orphan cleanup removes safe worktrees but preserves dirty/unmerged missing
       ["dirty-missing", "unmerged-missing"],
     );
 
-    const immediate = runRetention({
+    const immediate = await runRetention({
       jobsDir,
       worktreesDir,
       nowSec: now,
@@ -356,7 +355,7 @@ test("orphan cleanup removes safe worktrees but preserves dirty/unmerged missing
   }
 });
 
-test("job pruning trusts the directory entry name, never meta.job_id", () => {
+test("job pruning trusts the directory entry name, never meta.job_id", async () => {
   const root = tempDir();
   try {
     const jobsDir = path.join(root, "jobs");
@@ -374,7 +373,7 @@ test("job pruning trusts the directory entry name, never meta.job_id", () => {
       status: "running",
       created_at: now - 1 * DAY,
     });
-    const report = runRetention({
+    const report = await runRetention({
       jobsDir,
       worktreesDir,
       nowSec: now,
@@ -388,7 +387,7 @@ test("job pruning trusts the directory entry name, never meta.job_id", () => {
   }
 });
 
-test("storage inspection reports bounded sizes, terminal counts and orphan candidates", () => {
+test("storage inspection reports bounded sizes, terminal counts and orphan candidates", async () => {
   const root = tempDir();
   try {
     const jobsDir = path.join(root, "jobs");
@@ -408,7 +407,7 @@ test("storage inspection reports bounded sizes, terminal counts and orphan candi
       worktree: { worktree_root: merged, repo_root: path.join(root, "repo") },
     });
 
-    const summary = inspectStorage({ jobsDir, worktreesDir, nowSec: now });
+    const summary = await inspectStorage({ jobsDir, worktreesDir, nowSec: now });
     assert.equal(summary.terminalJobCount, 2);
     assert.equal(summary.orphanWorktreeCount, 1);
     assert.ok(summary.jobsDirBytes > 0);
@@ -419,7 +418,7 @@ test("storage inspection reports bounded sizes, terminal counts and orphan candi
   }
 });
 
-test("JobManager auto retention is throttled and applies env policy", () => {
+test("JobManager auto retention is throttled and applies env policy", async () => {
   const root = tempDir();
   try {
     const stateDir = path.join(root, "state");
@@ -443,18 +442,18 @@ test("JobManager auto retention is throttled and applies env policy", () => {
       created_at: now - 1 * 60 * 60,
       finished_at: now - 1 * 60 * 60,
     });
-    const first = manager.maybeAutoRetentionSweep();
+    const first = await manager.maybeAutoRetentionSweep();
     assert.ok(first);
     assert.equal(first?.removedJobs, 1);
     assert.equal(fs.existsSync(path.join(manager.jobsDir, "old-terminal")), false);
     assert.equal(fs.existsSync(path.join(manager.jobsDir, "fresh-terminal")), true);
-    assert.equal(manager.maybeAutoRetentionSweep(), null, "the sweep is throttled for an hour");
+    assert.equal(await manager.maybeAutoRetentionSweep(), null, "the sweep is throttled for an hour");
   } finally {
     removeDir(root);
   }
 });
 
-test("cleanup_storage requires confirmation and reports fresh storage", () => {
+test("cleanup_storage requires confirmation and reports fresh storage", async () => {
   const root = tempDir();
   try {
     const stateDir = path.join(root, "state");
@@ -473,12 +472,12 @@ test("cleanup_storage requires confirmation and reports fresh storage", () => {
       finished_at: now - 3 * DAY,
     }, 2048);
 
-    const rejected = manager.appJobAction({ action: "cleanup_storage", limit: 10 });
+    const rejected = await manager.appJobAction({ action: "cleanup_storage", limit: 10 });
     assert.equal(rejected.ok, false);
     assert.match(String(rejected.error), /confirm_cleanup/);
     assert.equal(fs.existsSync(path.join(manager.jobsDir, "cleanup-old")), true);
 
-    const result = manager.appJobAction({
+    const result = await manager.appJobAction({
       action: "cleanup_storage",
       confirm_cleanup: true,
       limit: 10,
@@ -517,7 +516,7 @@ test.skipIf(process.platform === "win32")(
       assert.equal(fs.statSync(manager.jobsDir).mode & 0o777, 0o700);
       assert.equal(fs.statSync(manager.worktreesDir).mode & 0o777, 0o700);
 
-      const job = manager.dispatchTask({
+      const job = await manager.dispatchTask({
         executor: "dsh",
         prompt: "permission probe",
         cwd: project,
@@ -540,7 +539,7 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
-test("runRetentionAsync and JobManager.runRetentionSweepAsync remove safe worktrees non-blockingly while preserving dirty/unmerged ones", async () => {
+test("runRetention and JobManager.runRetentionSweep remove safe worktrees non-blockingly while preserving dirty/unmerged ones", async () => {
   const root = tempDir();
   try {
     const stateDir = path.join(root, "state");
@@ -565,7 +564,7 @@ test("runRetentionAsync and JobManager.runRetentionSweepAsync remove safe worktr
       finished_at: now - 3 * DAY,
     });
 
-    const report = await manager.runRetentionSweepAsync({ immediate: false });
+    const report = await manager.runRetentionSweep({ immediate: false });
     assert.equal(report.removedWorktrees, 1);
     assert.deepEqual(report.removedWorktreeIds, ["clean-async"]);
     assert.deepEqual(report.skippedWorktrees, ["dirty-async"]);
@@ -574,8 +573,8 @@ test("runRetentionAsync and JobManager.runRetentionSweepAsync remove safe worktr
     assert.equal(fs.existsSync(cleanMissing.wt), false);
     assert.equal(fs.existsSync(dirtyMissing.wt), true);
 
-    // Direct runRetentionAsync call also preserves dirty worktrees cleanly.
-    const second = await runRetentionAsync({
+    // Direct runRetention call also preserves dirty worktrees cleanly.
+    const second = await runRetention({
       jobsDir: manager.jobsDir,
       worktreesDir: manager.worktreesDir,
       nowSec: now,

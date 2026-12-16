@@ -270,19 +270,19 @@ export function recordPanelPillPending(
 }
 
 /** Installed and enabled local agents for this stateDir + env. */
-function usableLocalAgents(
+async function usableLocalAgents(
   stateDir: string,
   env: HookEnv,
-): {
+): Promise<{
   usable: (typeof EXECUTOR_NAMES)[number][];
   settings: ReturnType<typeof readUnifiedSettings>;
-} {
+}> {
   const settings = readUnifiedSettings(stateDir, { env });
   const disabled = new Set<string>(settings.disabled_executors ?? []);
   if (EXECUTOR_NAMES.every((name) => disabled.has(name))) {
     return { usable: [], settings };
   }
-  const capabilities = probeEnvironmentCapabilities({
+  const capabilities = await probeEnvironmentCapabilities({
     env,
     stateDir,
     defaultExecutor: settings.default_executor,
@@ -305,11 +305,11 @@ function buildNoUsableAgentsGuidance(): string {
  * Build the one-time `/brawn` first-run onboarding note if this is the user's
  * first activation with no historical jobs on disk.
  */
-function buildFirstRunOnboardingNote(
+async function buildFirstRunOnboardingNote(
   stateDir: string,
   env: HookEnv,
-): { note: string; hasUsableAgents: boolean } {
-  const { usable, settings } = usableLocalAgents(stateDir, env);
+): Promise<{ note: string; hasUsableAgents: boolean }> {
+  const { usable, settings } = await usableLocalAgents(stateDir, env);
   if (usable.length > 0) {
     const defaultAgent = usable.includes(settings.default_executor)
       ? settings.default_executor
@@ -384,17 +384,17 @@ function detectPreInvocationSlashDirective(
   return { directive, stepIndex: latest.stepIndex };
 }
 
-function applyPreInvocationSlashDirective(
+async function applyPreInvocationSlashDirective(
   payload: Dict,
   conversationId: string,
   stateDir: string,
   env: HookEnv,
-): void {
+): Promise<void> {
   const detected = detectPreInvocationSlashDirective(payload, conversationId, env);
   if (detected === null) return;
   if (
     detected.directive === "activate" &&
-    usableLocalAgents(stateDir, env).usable.length === 0
+    (await usableLocalAgents(stateDir, env)).usable.length === 0
   ) {
     // Keep orchestration safely inactive so strict delegation never deadlocks
     // when 0 local agents are installed/enabled.
@@ -418,10 +418,10 @@ function applyPreInvocationSlashDirective(
  * when there is nothing to inject (disabled, wrong mode, no pending pill, or
  * already shown).
  */
-export function preInvocationPanelPill(
+export async function preInvocationPanelPill(
   payload: Dict,
   env: HookEnv = process.env,
-): Dict | null {
+): Promise<Dict | null> {
   const conversationId = hookConversationId(payload);
   if (!validConversationId(conversationId)) return null;
   const stateDir = resolveStateDir(env);
@@ -440,7 +440,7 @@ export function preInvocationPanelPill(
     !isWakePromptPayload(payload) &&
     detectPreInvocationSlashDirective(payload, conversationId, env)?.directive === "activate";
 
-  if (isSlashActivate && usableLocalAgents(stateDir, env).usable.length === 0) {
+  if (isSlashActivate && (await usableLocalAgents(stateDir, env)).usable.length === 0) {
     if (
       readOnboardingState(stateDir).prompt_introduced_at === null &&
       !hasAnyHistoricalJobs(stateDir)
@@ -486,7 +486,7 @@ export function preInvocationPanelPill(
     !hasAnyHistoricalJobs(stateDir)
   ) {
     markOnboardingPromptIntroduced(stateDir);
-    const { note, hasUsableAgents } = buildFirstRunOnboardingNote(stateDir, env);
+    const { note, hasUsableAgents } = await buildFirstRunOnboardingNote(stateDir, env);
     if (injection === null) {
       injection = {
         injectSteps: [{ systemMessage: { systemMessage: note } }],
@@ -552,15 +552,14 @@ export function preInvocationPanelPill(
  * Both `decide()` and the production CLI entrypoint MUST call this, otherwise
  * wake classification drifts between unit tests and the real hook process.
  */
-export function processPreInvocation(
+export async function processPreInvocation(
   payload: Dict,
   env: HookEnv = process.env,
-): void {
+): Promise<void> {
   recordBrainLifecycle(payload, "running", env);
   const stateDir = resolveStateDir(env);
   const conversationId = hookConversationId(payload);
   if (!isWakeInvocation(payload, env)) {
-    applyPreInvocationSlashDirective(payload, conversationId, stateDir, env);
     // A real human turn is the freshest possible evidence of the window's
     // current conversation. Refreshing the wake binding here keeps MCP-only
     // sessions from being hidden by a stale (>2h) `active_conversation.json`.
@@ -572,6 +571,7 @@ export function processPreInvocation(
     // A human prompt supersedes an earlier completion wake: clear its
     // 5-minute marker so this turn's panel state is not misclassified.
     clearWakeActivity(stateDir, conversationId);
+    await applyPreInvocationSlashDirective(payload, conversationId, stateDir, env);
   } else {
     recordWakeActivity(stateDir, conversationId);
   }

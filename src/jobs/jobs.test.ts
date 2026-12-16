@@ -358,7 +358,7 @@ test("resume chain aggregates root and attempts", async () => {
   const projectDir = tmp();
   try {
     const manager = new jobs.JobManager(stateDir, { buildCliCommand: () => sleepCommand(0.02) });
-    const first = manager.dispatchTask({
+    const first = await manager.dispatchTask({
       executor: "codex",
       prompt: "plan",
       cwd: projectDir,
@@ -371,12 +371,12 @@ test("resume chain aggregates root and attempts", async () => {
     const firstMeta = manager.loadMeta(first.job_id);
     firstMeta.session_id = "thread-chain";
     manager.saveMeta(firstMeta);
-    const second = manager.resumeTask(first.job_id, "continue");
+    const second = await manager.resumeTask(first.job_id, "continue");
     await manager.waitOrPoll([second.job_id], 5, 25);
     const secondMeta = manager.loadMeta(second.job_id);
     secondMeta.session_id = "thread-chain";
     manager.saveMeta(secondMeta);
-    const third = manager.resumeTask(second.job_id, "continue again");
+    const third = await manager.resumeTask(second.job_id, "continue again");
     await manager.waitOrPoll([third.job_id], 5, 25);
 
     const state = manager.getDashboardState({ batchId: "__all__" });
@@ -439,7 +439,7 @@ test("orphaned running job is reconciled as interrupted", async () => {
     const persisted = manager.loadMeta(jobId);
     assert.equal(persisted.status, "interrupted");
     assert.notEqual(persisted.finished_at, null);
-    const listed = manager.manageJob("list").jobs[0];
+    const listed = (await manager.manageJob("list")).jobs[0];
     assert.equal(listed.status, "interrupted");
     assert.equal((await manager.waitOrPoll([jobId], 0))[0].status, "interrupted");
   } finally {
@@ -551,8 +551,8 @@ test("timeout defaults clamps and zero idle disable", async () => {
   const projectDir = tmp();
   try {
     const manager = new jobs.JobManager(stateDir, { buildCliCommand: () => sleepCommand(0) });
-    const defaultJob = manager.dispatchTask({ executor: "codex", prompt: "default", cwd: projectDir });
-    const disabledJob = manager.dispatchTask({
+    const defaultJob = await manager.dispatchTask({ executor: "codex", prompt: "default", cwd: projectDir });
+    const disabledJob = await manager.dispatchTask({
       executor: "codex",
       prompt: "no idle kill",
       cwd: projectDir,
@@ -592,7 +592,7 @@ test("idle timeout marks reason idle", async () => {
         return value;
       },
     });
-    const job = manager.dispatchTask({
+    const job = await manager.dispatchTask({
       executor: "codex",
       prompt: "stay silent",
       cwd: projectDir,
@@ -651,7 +651,7 @@ test("cancel while spawn waits for lock is not lost", async () => {
 
     // Cancel immediately after spawn is requested; the worker must observe the
     // canceled status before it finishes attaching.
-    manager.manageJob("cancel", jobId);
+    await manager.manageJob("cancel", jobId);
     await (manager as any).spawnWorker(
       jobId,
       "codex",
@@ -708,7 +708,7 @@ test("cancel after a server restart kills the detached worker pid", async () => 
     });
 
     assert.notEqual(child.pid, undefined);
-    const result = manager.manageJob("cancel", jobId);
+    const result = await manager.manageJob("cancel", jobId);
     assert.equal(result.status, "canceled");
 
     const deadline = Date.now() + 5000;
@@ -738,7 +738,7 @@ test("cancel after a server restart kills the detached worker pid", async () => 
 // ---------------------------------------------------------------------------
 
 async function dispatchAndWait(manager: jobs.JobManager, project: string, options: Dict = {}): Promise<Dict> {
-  const job = manager.dispatchTask({
+  const job = await manager.dispatchTask({
     executor: "codex",
     prompt: "x",
     cwd: project,
@@ -781,17 +781,17 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
     // 1. Disabling dsh & claude: explicit request for disabled executor rejects immediately.
     manager.updateSettings({ disabled_executors: ["dsh", "claude"] });
     assert.equal(manager.getSettings().default_executor, "codex");
-    assert.throws(
+    await assert.rejects(
       () => manager.dispatchTask({ executor: "dsh", prompt: "hi", cwd: projectDir }),
       /Executor 'dsh' is disabled/,
     );
-    assert.throws(
+    await assert.rejects(
       () => manager.dispatchTask({ executor: "claude", prompt: "hi", cwd: projectDir }),
       /Executor 'claude' is disabled/,
     );
 
     // 2. Omitted executor selects enabled codex; never falls back to disabled executors.
-    const job = manager.dispatchTask({ prompt: "run", cwd: projectDir, role: "explorer" });
+    const job = await manager.dispatchTask({ prompt: "run", cwd: projectDir, role: "explorer" });
     assert.equal(job.executor, "codex");
     await manager.waitOrPoll([job.job_id], 5, 25);
     assert.deepEqual(launched, ["codex"]);
@@ -802,7 +802,7 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
     meta.status = "completed";
     manager.saveMeta(meta);
     manager.updateSettings({ disabled_executors: ["dsh", "claude", "codex"] });
-    assert.throws(
+    await assert.rejects(
       () => manager.resumeTask({ jobId: job.job_id, prompt: "continue" }),
       /Cannot resume job .* because executor 'codex' is disabled/,
     );
@@ -820,7 +820,7 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
         agentapi: true,
       }),
     });
-    assert.throws(
+    await assert.rejects(
       () => capManager.dispatchTask({ prompt: "run", cwd: projectDir }),
       /no enabled local agents are available/i,
     );
@@ -837,7 +837,7 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
         agentapi: true,
       }),
     });
-    assert.throws(
+    await assert.rejects(
       () => pinnedManager.dispatchTask({ prompt: "run", cwd: projectDir }),
       /Executor 'dsh' .* is disabled/,
     );
@@ -873,7 +873,7 @@ test("resume_task preserves parent origin_conversation_id so auto-wakeup works",
       }),
       "utf8",
     );
-    const resumed = manager.resumeTask({ jobId: "parent-1", prompt: "Re-review" });
+    const resumed = await manager.resumeTask({ jobId: "parent-1", prompt: "Re-review" });
     try {
       const childMeta = JSON.parse(
         fs.readFileSync(path.join(stateDir, "jobs", resumed.job_id, "meta.json"), "utf8"),

@@ -25,10 +25,7 @@ import {
   atomicWriteJson,
   withFileLock,
 } from "../shared/utils";
-import {
-  probeEnvironmentCapabilities,
-  probeEnvironmentCapabilitiesAsync,
-} from "../jobs/capabilities";
+import { probeEnvironmentCapabilities } from "../jobs/capabilities";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,

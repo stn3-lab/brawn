@@ -241,8 +241,8 @@ export function decide(payload: Dict, env: HookEnv = process.env): Dict | null {
   }
   if (isPreInvocationHook(payload)) {
     // A completion wake-up also fires PreInvocation, but it is NOT a human
-    // prompt. The shared helper keeps the production CLI on the same path.
-    processPreInvocation(payload, env);
+    // prompt. Async callers (`evaluateHookPayload` / `main`) await this directly.
+    void processPreInvocation(payload, env);
     return null;
   }
   const [tool, args] = toolParts(payload);
@@ -333,10 +333,10 @@ export function evaluateHook(
  * Tests use this for pure rule evaluation; `main()` remains responsible for
  * stdin/stdout and awaiting lifecycle daemon pushes.
  */
-export function evaluateHookPayload(
+export async function evaluateHookPayload(
   payload: unknown,
   env: HookEnv = process.env,
-): Dict {
+): Promise<Dict> {
   try {
     const safePayload = isDict(payload) ? payload : {};
     if (isStopHook(safePayload)) {
@@ -345,8 +345,8 @@ export function evaluateHookPayload(
       return {};
     }
     if (isPreInvocationHook(safePayload)) {
-      processPreInvocation(safePayload, env);
-      return preInvocationPanelPill(safePayload, env) ?? {};
+      await processPreInvocation(safePayload, env);
+      return (await preInvocationPanelPill(safePayload, env)) ?? {};
     }
     if (isSessionStartHook(safePayload)) {
       recordBrainLifecycle(safePayload, "running", env);
@@ -382,8 +382,8 @@ export async function main(): Promise<number> {
       // PreInvocation answers `{}` as well: it is an observation hook, not a
       // PreToolUse decision, and any decision value would be rejected. The
       // sidecar cockpit pill is the one supported exception.
-      processPreInvocation(payload, process.env);
-      output = preInvocationPanelPill(payload, process.env) ?? {};
+      await processPreInvocation(payload, process.env);
+      output = (await preInvocationPanelPill(payload, process.env)) ?? {};
       lifecyclePayload = payload;
     } else if (isDict(payload) && isSessionStartHook(payload)) {
       recordBrainLifecycle(payload, "running");

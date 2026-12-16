@@ -84,7 +84,7 @@ test("isOnboardingNeeded returns false when historical jobs exist or onboarding 
   }
 });
 
-test("first /brawn hook injects one-time onboarding note when agents are available and handles 0-agent guidance", () => {
+test("first /brawn hook injects one-time onboarding note when agents are available and handles 0-agent guidance", async () => {
   const stateDir = tmp("brawn-hook-onboard-");
   const zeroStateDir = tmp("brawn-hook-zero-");
   const binDir = tmp("brawn-fake-bin-");
@@ -113,8 +113,8 @@ test("first /brawn hook injects one-time onboarding note when agents are availab
       conversationId: cid1,
       prompt: "/brawn",
     };
-    processPreInvocation(firstPayload, envWithCodex);
-    const firstInjected = preInvocationPanelPill(firstPayload, envWithCodex);
+    await processPreInvocation(firstPayload, envWithCodex);
+    const firstInjected = await preInvocationPanelPill(firstPayload, envWithCodex);
     assert.ok(firstInjected !== null);
     const firstText = String(firstInjected.injectSteps?.[0]?.systemMessage?.systemMessage ?? "");
     assert.match(firstText, /\[Brawn First-Run Onboarding\]/);
@@ -127,8 +127,8 @@ test("first /brawn hook injects one-time onboarding note when agents are availab
       conversationId: cid2,
       prompt: "/brawn fix tests",
     };
-    processPreInvocation(secondPayload, envWithCodex);
-    const secondInjected = preInvocationPanelPill(secondPayload, envWithCodex);
+    await processPreInvocation(secondPayload, envWithCodex);
+    const secondInjected = await preInvocationPanelPill(secondPayload, envWithCodex);
     const secondText = String(secondInjected?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "");
     assert.doesNotMatch(secondText, /\[Brawn First-Run Onboarding\]/);
 
@@ -149,8 +149,8 @@ test("first /brawn hook injects one-time onboarding note when agents are availab
       conversationId: cid1,
       prompt: "/brawn",
     };
-    processPreInvocation(zeroPayload, envNoAgents);
-    const zeroInjected = preInvocationPanelPill(zeroPayload, envNoAgents);
+    await processPreInvocation(zeroPayload, envNoAgents);
+    const zeroInjected = await preInvocationPanelPill(zeroPayload, envNoAgents);
     assert.ok(zeroInjected !== null);
     const zeroText = String(zeroInjected.injectSteps?.[0]?.systemMessage?.systemMessage ?? "");
     assert.match(zeroText, /No Local Agents Available/);

@@ -4,11 +4,8 @@ import * as path from "node:path";
 
 import {
   ALL_PROJECTS_ROOT,
-  type ResumeTaskOptions,
-  type TaskDetailsOptions,
 } from "../../jobs/types";
 import { isTerminalFailureStatus } from "../../jobs/resolution";
-import type { JobManager } from "../../jobs/jobs";
 import {
   NativeOpenError,
   openTaskNative,
@@ -40,54 +37,6 @@ import {
   type RouteContext,
 } from "./shared";
 
-interface AsyncTaskManager {
-  resumeTaskAsync?: (options: ResumeTaskOptions) => Promise<Dict> | Dict;
-  getTaskDetailsAsync?: (
-    jobId: string,
-    options: TaskDetailsOptions,
-  ) => Promise<Dict> | Dict;
-  manageJobAsync?: (
-    action: string,
-    jobId?: string | null,
-    limit?: number,
-    options?: { reason?: string | null },
-  ) => Promise<Dict> | Dict;
-}
-
-async function resumeTask(
-  manager: JobManager,
-  options: ResumeTaskOptions,
-): Promise<Dict> {
-  const asyncResume = (manager as unknown as AsyncTaskManager).resumeTaskAsync;
-  return typeof asyncResume === "function"
-    ? await asyncResume.call(manager, options)
-    : manager.resumeTask(options);
-}
-
-async function getTaskDetails(
-  manager: JobManager,
-  jobId: string,
-  options: TaskDetailsOptions,
-): Promise<Dict> {
-  const asyncDetails = (manager as unknown as AsyncTaskManager).getTaskDetailsAsync;
-  return typeof asyncDetails === "function"
-    ? await asyncDetails.call(manager, jobId, options)
-    : manager.getTaskDetails(jobId, options);
-}
-
-async function manageJob(
-  manager: JobManager,
-  action: string,
-  jobId: string,
-  limit?: number,
-  options?: { reason?: string | null },
-): Promise<Dict> {
-  const asyncManage = (manager as unknown as AsyncTaskManager).manageJobAsync;
-  return typeof asyncManage === "function"
-    ? await asyncManage.call(manager, action, jobId, limit, options)
-    : manager.manageJob(action, jobId, limit, options);
-}
-
 export async function handleTasks(ctx: RouteContext, task: { jobId: string; action: string | null }): Promise<void> {
   const { deps, req, res, url } = ctx;
   const { manager } = deps;
@@ -98,7 +47,7 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
     return;
   }
   if (req.method === "GET" && task.action === "details") {
-    const details = await getTaskDetails(manager, task.jobId, {
+    const details = await manager.getTaskDetails(task.jobId, {
       includeDiff: url.searchParams.get("include_diff") === "true",
       includeLogs: url.searchParams.get("include_logs") === "true",
       diffMaxLines: clampInt(
@@ -129,7 +78,7 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
     const parentConversation = asString(meta.origin_conversation_id) || null;
     let result: Dict;
     try {
-      result = await resumeTask(manager, {
+      result = await manager.resumeTask({
         jobId: task.jobId,
         prompt,
         timeoutSec: numberFrom(body.timeout_sec ?? body.timeoutSec, 14400),
@@ -178,10 +127,7 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
 
   if (task.action === "merge") {
     const cleanup = body.cleanup === true || body.cleanup_worktree === true;
-    const result =
-      typeof manager.mergeWorktreeAsync === "function"
-        ? await manager.mergeWorktreeAsync(task.jobId, cleanup)
-        : manager.mergeWorktree(task.jobId, cleanup);
+    const result = await manager.mergeWorktree(task.jobId, cleanup);
     publishTask(deps, result);
     sendJson(res, 200, { ok: true, ...result });
     return;
@@ -191,7 +137,7 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
     assertMutationScope(meta, body);
     const reason = boundedReason(body.reason);
     const wasActive = ACTIVE_STATUSES.has(asString(meta.status).toLowerCase());
-    const result = await manageJob(manager, "cancel", task.jobId, 20, { reason });
+    const result = await manager.manageJob("cancel", task.jobId, 20, { reason });
     let cleanup: Dict | null = null;
     let cleanupError: string | null = null;
     if (body.cleanup_worktree === true || body.cleanup === true) {
@@ -199,7 +145,7 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
       // process-group termination a brief head start instead of racing it.
       if (wasActive) await delay(120);
       try {
-        cleanup = await manageJob(manager, "cleanup_worktree", task.jobId);
+        cleanup = await manager.manageJob("cleanup_worktree", task.jobId);
       } catch (error) {
         cleanupError =
           error instanceof Error ? error.message : String(error);
@@ -227,8 +173,8 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
     const reason = boundedReason(body.reason);
     const result =
       body.dismiss === true && isTerminalFailureStatus(meta.status)
-        ? await manageJob(manager, "cancel", task.jobId, 20, { reason })
-        : await manageJob(manager, "resolve", task.jobId, 20, { reason });
+        ? await manager.manageJob("cancel", task.jobId, 20, { reason })
+        : await manager.manageJob("resolve", task.jobId, 20, { reason });
     const updated = findTask(manager, task.jobId);
     publishTask(deps, updated ?? result);
     const resolvedConversation =
@@ -248,7 +194,7 @@ export async function handleTasks(ctx: RouteContext, task: { jobId: string; acti
   }
 
   if (task.action === "cleanup") {
-    const result = await manageJob(manager, "cleanup_worktree", task.jobId);
+    const result = await manager.manageJob("cleanup_worktree", task.jobId);
     publishTask(deps, result);
     sendJson(res, 200, { ok: true, ...result });
     return;
@@ -391,10 +337,7 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
             body.conversation_id ?? body.origin_conversation_id,
           ),
         };
-        result =
-          typeof manager.dispatchTaskAsync === "function"
-            ? await manager.dispatchTaskAsync(dispatchOpts)
-            : manager.dispatchTask(dispatchOpts);
+        result = await manager.dispatchTask(dispatchOpts);
       } catch (error) {
         rethrowTaskDomainError(error);
       }

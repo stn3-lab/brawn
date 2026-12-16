@@ -869,7 +869,7 @@ test("prepareMarketplaceMigration removes only the manual plugin dir and preserv
   }
 });
 
-test("hook_guard injects a 1-time critical update reminder and stamps announced_critical_version", () => {
+test("hook_guard injects a 1-time critical update reminder and stamps announced_critical_version", async () => {
   const base = tmp();
   try {
     const stateDir = path.join(base, "state");
@@ -895,7 +895,7 @@ test("hook_guard injects a 1-time critical update reminder and stamps announced_
       HOME: base,
     };
     const convId = "11111111-2222-4333-8444-555555555555";
-    const first = preInvocationPanelPill({ conversationId: convId }, env);
+    const first = await preInvocationPanelPill({ conversationId: convId }, env);
     assert.ok(first && Array.isArray(first.injectSteps));
     const injectedText = first.injectSteps
       .map((s: { systemMessage?: { systemMessage?: string } }) => s.systemMessage?.systemMessage ?? "")
@@ -905,7 +905,7 @@ test("hook_guard injects a 1-time critical update reminder and stamps announced_
     assert.equal(readUpdateCache(stateDir).announced_critical_version, "0.2.5");
 
     // Second invocation does NOT repeat the 1-time reminder.
-    const second = preInvocationPanelPill({ conversationId: convId }, env);
+    const second = await preInvocationPanelPill({ conversationId: convId }, env);
     const secondText = (second?.injectSteps ?? [])
       .map((s: { systemMessage?: { systemMessage?: string } }) => s.systemMessage?.systemMessage ?? "")
       .join("\n");

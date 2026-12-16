@@ -10,7 +10,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import * as git_ops from "./git_ops";
-import * as git_ops_async from "./git_ops_async";
 import * as telemetry from "../telemetry/telemetry";
 import { atomicWriteJson, fileStatSig } from "../shared/utils";
 import {
@@ -283,13 +282,13 @@ export function resolvedTelemetry(meta: Dict, stdoutPath: string): Dict {
 export const FINISHED_DIFF_TTL_MS = 60_000;
 export const RUNNING_DIFF_TTL_MS = 5_000;
 
-export function safeDiffSummary(
+async function safeDiffSummary(
   cwd: string,
   includeDiff = false,
   maxLines = 250,
   cacheTtlMs = 0,
   baseCommit?: string | null,
-): Dict {
+): Promise<Dict> {
   if (!fs.existsSync(cwd)) {
     return {
       is_git_repo: false,
@@ -299,7 +298,7 @@ export function safeDiffSummary(
       message: "Working directory no longer exists",
     };
   }
-  return git_ops.getDiffSummary(cwd, includeDiff, maxLines, cacheTtlMs, baseCommit) as Dict;
+  return (await git_ops.getDiffSummary(cwd, includeDiff, maxLines, cacheTtlMs, baseCommit)) as Dict;
 }
 
 /**
@@ -415,20 +414,51 @@ export function normalizeFinalDiffSummary(value: unknown): Dict | null {
 }
 
 /**
- * Resolve the diff shown for a job.
+ * Pure synchronous diff lookup for dashboard projections (never spawns git).
+ *
+ * Returns the persisted `final_diff_summary` for terminal jobs, or a warm
+ * in-memory diff cache hit when available.
+ */
+export function cachedDiffSummaryForMeta(
+  meta: Dict,
+  status: string,
+  cacheTtlMs = 0,
+): Dict | null {
+  const terminal = status !== "" && status !== "running";
+  if (terminal) {
+    const frozen = normalizeFinalDiffSummary(meta.final_diff_summary);
+    if (frozen !== null) {
+      return frozen;
+    }
+  }
+  const cwd = String(meta.effective_cwd ?? "");
+  if (!cwd) return null;
+  const baseline = workspaceBaselineTree(meta);
+  if (baseline !== null) {
+    const incremental = git_ops.getCachedIncrementalDiffSummary(cwd, baseline, cacheTtlMs);
+    if (incremental !== null) {
+      return incremental as Dict;
+    }
+  }
+  const cached = git_ops.getCachedDiffSummary(cwd, cacheTtlMs, worktreeBaseCommit(meta));
+  return cached as Dict | null;
+}
+
+/**
+ * Resolve the diff shown for a job asynchronously via `git_ops`.
  *
  * Priority:
  *   1. the frozen `final_diff_summary` persisted at finalize time;
  *   2. a live incremental diff against the job's own workspace baseline;
  *   3. the `git diff HEAD` summary for jobs without a workspace baseline.
  */
-export function diffSummaryForMeta(
+export async function diffSummaryForMeta(
   meta: Dict,
   status: string,
   includeDiff = false,
   maxLines = 250,
   cacheTtlMs = 0,
-): Dict {
+): Promise<Dict> {
   const terminal = status !== "" && status !== "running";
   if (terminal) {
     const frozen = normalizeFinalDiffSummary(meta.final_diff_summary);
@@ -445,22 +475,22 @@ export function diffSummaryForMeta(
           // Both trees were frozen at finalize time. Diffing the live workspace
           // here would show post-completion user edits and silently change the
           // task's terminal report on every poll.
-          incremental = git_ops.getTreeRangeDiffSummary(
+          incremental = (await git_ops.getTreeRangeDiffSummary(
             cwd,
             baseline,
             frozenEndTree,
             true,
             maxLines,
-          ) as Dict | null;
+          )) as Dict | null;
         } else if (baseline && fs.existsSync(cwd)) {
           // Frozen summary without an end tree: best-effort fallback.
-          incremental = git_ops.getIncrementalDiffSummary(
+          incremental = (await git_ops.getIncrementalDiffSummary(
             cwd,
             baseline,
             true,
             maxLines,
             0,
-          ) as Dict | null;
+          )) as Dict | null;
         }
         if (incremental !== null) {
           frozen.diff = incremental.diff;
@@ -474,7 +504,7 @@ export function diffSummaryForMeta(
   const cwd = String(meta.effective_cwd ?? "");
   const baseline = workspaceBaselineTree(meta);
   if (baseline !== null && fs.existsSync(cwd)) {
-    const incremental = git_ops.getIncrementalDiffSummary(
+    const incremental = await git_ops.getIncrementalDiffSummary(
       cwd,
       baseline,
       includeDiff,
@@ -486,84 +516,6 @@ export function diffSummaryForMeta(
     }
   }
   return safeDiffSummary(cwd, includeDiff, maxLines, cacheTtlMs, worktreeBaseCommit(meta));
-}
-
-async function safeDiffSummaryAsync(
-  cwd: string,
-  includeDiff = false,
-  maxLines = 250,
-  baseCommit?: string | null,
-): Promise<Dict> {
-  if (!fs.existsSync(cwd)) {
-    return {
-      is_git_repo: false,
-      changed_files: [],
-      changed_files_total: 0,
-      diff_stat: "",
-      message: "Working directory no longer exists",
-    };
-  }
-  return (await git_ops_async.getDiffSummaryAsync(cwd, includeDiff, maxLines, baseCommit)) as Dict;
-}
-
-/** Non-blocking variant of `diffSummaryForMeta` backed by `git_ops_async`. */
-export async function diffSummaryForMetaAsync(
-  meta: Dict,
-  status: string,
-  includeDiff = false,
-  maxLines = 250,
-): Promise<Dict> {
-  const terminal = status !== "" && status !== "running";
-  if (terminal) {
-    const frozen = normalizeFinalDiffSummary(meta.final_diff_summary);
-    if (frozen !== null) {
-      if (includeDiff) {
-        const cwd = String(meta.effective_cwd ?? "");
-        const baseline =
-          (typeof frozen.baseline_tree === "string" && frozen.baseline_tree) ||
-          workspaceBaselineTree(meta);
-        const frozenEndTree =
-          typeof frozen.end_tree === "string" && frozen.end_tree ? frozen.end_tree : null;
-        let incremental: Dict | null = null;
-        if (baseline && frozenEndTree && fs.existsSync(cwd)) {
-          incremental = (await git_ops_async.getTreeRangeDiffSummaryAsync(
-            cwd,
-            baseline,
-            frozenEndTree,
-            true,
-            maxLines,
-          )) as Dict | null;
-        } else if (baseline && fs.existsSync(cwd)) {
-          incremental = (await git_ops_async.getIncrementalDiffSummaryAsync(
-            cwd,
-            baseline,
-            true,
-            maxLines,
-          )) as Dict | null;
-        }
-        if (incremental !== null) {
-          frozen.diff = incremental.diff;
-          frozen.diff_truncated = incremental.diff_truncated;
-          frozen.end_tree = incremental.end_tree;
-        }
-      }
-      return frozen;
-    }
-  }
-  const cwd = String(meta.effective_cwd ?? "");
-  const baseline = workspaceBaselineTree(meta);
-  if (baseline !== null && fs.existsSync(cwd)) {
-    const incremental = await git_ops_async.getIncrementalDiffSummaryAsync(
-      cwd,
-      baseline,
-      includeDiff,
-      maxLines,
-    );
-    if (incremental !== null) {
-      return incremental as Dict;
-    }
-  }
-  return safeDiffSummaryAsync(cwd, includeDiff, maxLines, worktreeBaseCommit(meta));
 }
 
 // ---------------------------------------------------------------------------

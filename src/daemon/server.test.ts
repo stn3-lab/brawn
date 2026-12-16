@@ -2199,10 +2199,10 @@ test("POST /api/tasks and POST /api/tasks/:id/resume map expected domain errors 
     );
 
     // Unexpected internal crashes remain HTTP 500 without leaking internal details.
-    const originalDispatchAsync = realManager.dispatchTaskAsync.bind(realManager);
+    const originalDispatch = realManager.dispatchTask.bind(realManager);
     (
-      realManager as unknown as { dispatchTaskAsync: () => Promise<never> }
-    ).dispatchTaskAsync = async () => {
+      realManager as unknown as { dispatchTask: () => Promise<never> }
+    ).dispatchTask = async () => {
       throw new TypeError("unexpected internal null dereference");
     };
     try {
@@ -2217,7 +2217,7 @@ test("POST /api/tasks and POST /api/tasks/:id/resume map expected domain errors 
         error: "internal daemon error",
       });
     } finally {
-      realManager.dispatchTaskAsync = originalDispatchAsync;
+      realManager.dispatchTask = originalDispatch;
     }
   } finally {
     await local.stop();

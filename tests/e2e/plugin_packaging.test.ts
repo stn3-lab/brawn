@@ -388,7 +388,7 @@ test("dispatch advertises no wait command", async () => {
       buildCliCommand: () => [[process.execPath, "-e", ""], null],
     });
     assert.equal(manager.stateDir, fs.realpathSync.native(path.join(dir, "state")));
-    const dispatched = manager.dispatchTask({
+    const dispatched = await manager.dispatchTask({
       executor: "codex",
       prompt: "wait command",
       cwd: projectDir,

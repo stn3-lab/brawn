@@ -2,6 +2,7 @@
 
 import * as path from "node:path";
 import type { ContextMonitorPayload, UsageWindow } from "../../../shared/contracts/monitor";
+import type { PanelConversationScope } from "../../shared/panel_session";
 import { roundHalfEven } from "../../shared/utils";
 import {
   SettingsReadOptions,
@@ -174,11 +175,11 @@ export class ContextMonitor {
 
   protected _selectActive(
     conversations: Dict[],
-    conversationId: string | null,
+    conversationScope: string | PanelConversationScope | null,
     projectRoot: string | null,
     now: Date,
   ): Dict | null {
-    return selectActive(conversations, conversationId, projectRoot, now);
+    return selectActive(conversations, conversationScope, projectRoot, now);
   }
 
   // -- settings ----------------------------------------------------------
@@ -301,7 +302,7 @@ export class ContextMonitor {
   }
 
   snapshot(
-    conversationId: string | null | SnapshotOptions = null,
+    conversationId: string | null | PanelConversationScope | SnapshotOptions = null,
     window: string | null = null,
     projectRoot: string | null = null,
     supportsContextTelemetry: boolean = this.supportsContextTelemetry,
@@ -320,16 +321,27 @@ export class ContextMonitor {
   }
 
   private _snapshot(
-    conversationId: string | null | SnapshotOptions = null,
+    conversationId: string | null | PanelConversationScope | SnapshotOptions = null,
     window: string | null = null,
     projectRoot: string | null = null,
     supportsContextTelemetry: boolean = this.supportsContextTelemetry,
   ): ContextMonitorPayload {
+    let conversationScope: string | PanelConversationScope | null;
     if (conversationId !== null && typeof conversationId === "object") {
-      const options = conversationId;
-      conversationId = options.conversationId ?? options.conversation_id ?? null;
-      window = options.window ?? null;
-      projectRoot = options.projectRoot ?? options.project_root ?? null;
+      if ("mode" in conversationId) {
+        conversationScope = conversationId;
+      } else {
+        const options = conversationId;
+        conversationScope = options.conversationScope
+          ? options.conversationScope
+          : options.unbound === true
+            ? { mode: "unbound" }
+            : options.conversationId ?? options.conversation_id ?? null;
+        window = options.window ?? null;
+        projectRoot = options.projectRoot ?? options.project_root ?? null;
+      }
+    } else {
+      conversationScope = conversationId;
     }
     const settings = measureTiming("settings", () => this.loadSettings());
     const now = this.state._clock();
@@ -352,7 +364,7 @@ export class ContextMonitor {
         )
       : [];
     const active = measureTiming("select_active", () =>
-      this._selectActive(conversations, conversationId, projectRoot, now),
+      this._selectActive(conversations, conversationScope, projectRoot, now),
     );
     const context = measureTiming("build_context", () =>
       this._buildContext(active, settings, now),
@@ -393,7 +405,7 @@ export class ContextMonitor {
    * transcript/job directory scan across every usage window preset.
    */
   snapshotWithWindows(
-    conversationId: string | null | SnapshotOptions = null,
+    conversationId: string | null | PanelConversationScope | SnapshotOptions = null,
     window: string | null = null,
     projectRoot: string | null = null,
     supportsContextTelemetry: boolean = this.supportsContextTelemetry,
@@ -427,7 +439,7 @@ export class ContextMonitor {
   }
 
   private _snapshotWithWindows(
-    conversationId: string | null | SnapshotOptions = null,
+    conversationId: string | null | PanelConversationScope | SnapshotOptions = null,
     window: string | null = null,
     projectRoot: string | null = null,
     supportsContextTelemetry: boolean = this.supportsContextTelemetry,
@@ -447,11 +459,22 @@ export class ContextMonitor {
       }
     >;
   } {
+    let conversationScope: string | PanelConversationScope | null;
     if (conversationId !== null && typeof conversationId === "object") {
-      const options = conversationId;
-      conversationId = options.conversationId ?? options.conversation_id ?? null;
-      window = options.window ?? null;
-      projectRoot = options.projectRoot ?? options.project_root ?? null;
+      if ("mode" in conversationId) {
+        conversationScope = conversationId;
+      } else {
+        const options = conversationId;
+        conversationScope = options.conversationScope
+          ? options.conversationScope
+          : options.unbound === true
+            ? { mode: "unbound" }
+            : options.conversationId ?? options.conversation_id ?? null;
+        window = options.window ?? null;
+        projectRoot = options.projectRoot ?? options.project_root ?? null;
+      }
+    } else {
+      conversationScope = conversationId;
     }
     const settings = measureTiming("settings", () => this.loadSettings());
     const now = this.state._clock();
@@ -474,7 +497,7 @@ export class ContextMonitor {
         )
       : [];
     const active = measureTiming("select_active", () =>
-      this._selectActive(conversations, conversationId, projectRoot, now),
+      this._selectActive(conversations, conversationScope, projectRoot, now),
     );
     const context = measureTiming("build_context", () =>
       this._buildContext(active, settings, now),

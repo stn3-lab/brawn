@@ -268,25 +268,25 @@ function seedManagerJob(
   return manager;
 }
 
-test("get_task_details auto-confirms a pending completion for that job", () => {
+test("get_task_details auto-confirms a pending completion for that job", async () => {
   const stateDir = tmp();
   try {
     const manager = seedManagerJob(stateDir, "job-details");
     addPendingCompletion(stateDir, item({ id: "job-details", job_id: "job-details" }));
-    manager.getTaskDetails("job-details");
+    await manager.getTaskDetails("job-details");
     assert.equal(listPendingCompletions(stateDir, CONV).length, 0);
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("resume_task auto-confirms the pending entry even when resume then rejects", () => {
+test("resume_task auto-confirms the pending entry even when resume then rejects", async () => {
   const stateDir = tmp();
   try {
     // No session_id: resume rejects after the acknowledgement point.
     const manager = seedManagerJob(stateDir, "job-resume", { session_id: null });
     addPendingCompletion(stateDir, item({ id: "job-resume", job_id: "job-resume" }));
-    assert.throws(
+    await assert.rejects(
       () => manager.resumeTask({ jobId: "job-resume", prompt: "continue" }),
       /no recorded session_id/i,
     );

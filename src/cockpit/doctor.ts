@@ -12,10 +12,10 @@ import * as path from "node:path";
 import { createRequire } from "node:module";
 
 import {
-  probeEnvironmentCapabilitiesAsync,
+  probeEnvironmentCapabilities,
   type EnvironmentCapabilities,
 } from "../jobs/capabilities";
-import { inspectStorageAsync, type DiskUsageSummary } from "../jobs/retention";
+import { inspectStorage, type DiskUsageSummary } from "../jobs/retention";
 import { resolveStateDir } from "../shared/constants";
 import {
   resolveDefaultExecutorSafe,
@@ -268,10 +268,11 @@ async function buildStorage(input: {
   worktreesDir: string;
   nowSec: number;
 }): Promise<CockpitDoctorStorageWire> {
-  const summary: DiskUsageSummary = await inspectStorageAsync({
+  const summary: DiskUsageSummary = await inspectStorage({
     jobsDir: input.jobsDir,
     worktreesDir: input.worktreesDir,
     nowSec: input.nowSec,
+    auditOrphans: false,
   });
   const entries = await fs.promises.readdir(input.jobsDir, { withFileTypes: true }).catch(() => []);
   const jobsCount = entries.filter((entry) => entry.isDirectory()).length;
@@ -339,7 +340,7 @@ export async function buildDoctorSnapshotAsync(
   try {
     const capabilities = options.getCapabilities
       ? await options.getCapabilities()
-      : await probeEnvironmentCapabilitiesAsync({
+      : await probeEnvironmentCapabilities({
           env,
           stateDir,
           pluginRoot: options.pluginRoot,

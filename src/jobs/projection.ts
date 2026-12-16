@@ -31,7 +31,7 @@ import {
 import {
   FINISHED_DIFF_TTL_MS,
   RUNNING_DIFF_TTL_MS,
-  diffSummaryForMeta,
+  cachedDiffSummaryForMeta,
   jobChainInfo,
   resolvedTelemetry,
   withPersistedDiffEvidence,
@@ -209,14 +209,12 @@ export function dashboardJob(
   let changedFileStats: Array<{ path: string; additions: number; deletions: number }> = [];
   let diffStat = "";
   if (meta.mode === "workspace_write" || (isDict(meta.worktree) && Object.keys(meta.worktree).length > 0)) {
-    const diffInfo = diffSummaryForMeta(
+    const diffInfo = cachedDiffSummaryForMeta(
       meta,
       status,
-      false,
-      250,
       status === "running" ? RUNNING_DIFF_TTL_MS : FINISHED_DIFF_TTL_MS,
     );
-    if (diffInfo.is_git_repo) {
+    if (diffInfo !== null && diffInfo.is_git_repo) {
       changedFiles = diffInfo.changed_files ?? [];
       changedFilesCount = diffInfo.changed_files_total ?? changedFiles.length;
       changedFileStats = Array.isArray(diffInfo.changed_file_stats) ? diffInfo.changed_file_stats : [];

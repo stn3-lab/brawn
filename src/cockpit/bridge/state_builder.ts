@@ -2,7 +2,7 @@
 // settings, brain state and topology).
 import {
   executorStatusesFromCapabilities,
-  probeEnvironmentCapabilities,
+  getCachedEnvironmentCapabilities,
   type EnvironmentCapabilities,
 } from "../../jobs/capabilities";
 import { hasDshTuiProfile } from "../../jobs/dsh";
@@ -17,7 +17,7 @@ import {
   isOnboardingNeeded,
   readOnboardingState,
 } from "../../shared/onboarding";
-import { UNBOUND_CONVERSATION_SENTINEL } from "../../shared/panel_session";
+import type { PanelConversationScope } from "../../shared/panel_session";
 import { readSessionOrchestrationState } from "../../shared/session_orchestration";
 import { readUnifiedSettings } from "../../shared/settings";
 import { getUpdateSnapshot } from "../../shared/updater";
@@ -195,14 +195,22 @@ export function buildCockpitState(
   // A batch/project cockpit read with an explicit project scope is a project
   // view, not an unbound side panel. A side-panel poll
   // with no conversation id stays honestly unbound.
+  const explicitScope = options.conversationScope ?? null;
   const projectScoped =
+    explicitScope?.mode !== "unbound" &&
     options.unbound !== true &&
     requestedConversationId === null &&
     (requestedScope === "project" ||
       (requestedScope === null && (projectRoot !== null || batchId !== null)));
   const unbound =
+    explicitScope?.mode === "unbound" ||
     options.unbound === true ||
     (requestedConversationId === null && !projectScoped);
+  const resolvedScope: PanelConversationScope = unbound
+    ? { mode: "unbound" }
+    : requestedConversationId
+      ? { mode: "session", conversationId: requestedConversationId }
+      : { mode: "auto" };
   const jobProject = unbound
     ? { root: null, name: null, updatedAt: 0 }
     : projectRootForConversation(jobManager, requestedConversationId as string);
@@ -211,15 +219,11 @@ export function buildCockpitState(
     (contextMonitor.supportsContextTelemetry !== false);
 
   const discoverySnapshot = contextMonitor.snapshotWithWindows(
-    unbound ? UNBOUND_CONVERSATION_SENTINEL : requestedConversationId,
+    resolvedScope,
     window,
     // An explicit conversation is read by id alone; a stale project hint must
-    // never filter its transcript away. Unbound reads stay on the sentinel.
-    unbound
-      ? UNBOUND_CONVERSATION_SENTINEL
-      : requestedConversationId
-        ? null
-        : projectRoot,
+    // never filter its transcript away. Unbound reads pass null projectRoot.
+    unbound || requestedConversationId ? null : projectRoot,
     supportsContextTelemetry,
   );
   const primary = discoverySnapshot.primary as Dict;
@@ -256,10 +260,11 @@ export function buildCockpitState(
     batchId: scope === "session" ? null : batchId,
     projectRoot: unbound ? ALL_PROJECTS_ROOT : resolvedProjectRoot,
     scope,
-    conversationId: unbound
-      ? UNBOUND_CONVERSATION_SENTINEL
-      : requestedConversationId,
+    conversationScope: resolvedScope,
+    unbound,
+    conversationId: unbound ? null : requestedConversationId,
     conversationTitle,
+    capabilities: options.capabilities ?? null,
   });
   if (unbound && isDict(dashboard.session)) {
     dashboard.session.conversation_id = null;
@@ -298,13 +303,15 @@ export function buildCockpitState(
     typeof dashboard.focus_batch_id === "string"
       ? dashboard.focus_batch_id
       : null;
-  const rawCapabilities = isDict(dashboard.capabilities)
-    ? dashboard.capabilities
-    : probeEnvironmentCapabilities({
-        stateDir: jobManager.stateDir,
-        pluginRoot: jobManager.pluginRoot,
-        env: jobManager.environment(),
-      });
+  const rawCapabilities = isDict(options.capabilities)
+    ? options.capabilities
+    : isDict(dashboard.capabilities)
+      ? dashboard.capabilities
+      : getCachedEnvironmentCapabilities({
+          stateDir: jobManager.stateDir,
+          pluginRoot: jobManager.pluginRoot,
+          env: jobManager.environment(),
+        });
   const env = jobManager.environment();
   const dshTuiAvailable =
     typeof rawCapabilities.dsh_tui_available === "boolean"

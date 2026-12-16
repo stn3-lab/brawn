@@ -844,7 +844,7 @@ test("JobManager end-to-end dsh dispatch -> stream -> resume_task -> completion 
       }),
     });
 
-    const first = manager.dispatchTask({
+    const first = await manager.dispatchTask({
       executor: "dsh",
       prompt: "First pass",
       cwd: projectDir,
@@ -855,7 +855,7 @@ test("JobManager end-to-end dsh dispatch -> stream -> resume_task -> completion 
     assert.equal(firstStatus.session_id, "dsh-sess-e2e-1");
     assert.match(String(firstStatus.summary), /Initial turn complete/);
 
-    const resumed = manager.resumeTask({
+    const resumed = await manager.resumeTask({
       jobId: String(first.job_id),
       prompt: "Second pass",
     });

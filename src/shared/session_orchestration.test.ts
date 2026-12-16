@@ -232,7 +232,7 @@ test("parseBrawnSlashDirective recognises /brawn activate and pause forms", () =
   assert.equal(parseBrawnSlashDirective(""), null);
 });
 
-test("/brawn PreInvocation activates session persistently and deduplicates by transcript step_index", () => {
+test("/brawn PreInvocation activates session persistently and deduplicates by transcript step_index", async () => {
   const stateDir = tempStateDir();
   const brainDir = tempStateDir();
   const binDir = tempStateDir();
@@ -269,7 +269,7 @@ test("/brawn PreInvocation activates session persistently and deduplicates by tr
     const latest = readLatestUserInputFromTranscript(transcriptPath);
     assert.equal(latest?.stepIndex, 1);
 
-    processPreInvocation(
+    await processPreInvocation(
       {
         hookEventName: "PreInvocation",
         conversationId: cid,
@@ -308,7 +308,7 @@ test("/brawn PreInvocation activates session persistently and deduplicates by tr
       }) + "\n",
       "utf8",
     );
-    processPreInvocation(
+    await processPreInvocation(
       {
         hookEventName: "PreInvocation",
         conversationId: cid,
@@ -329,7 +329,7 @@ test("/brawn PreInvocation activates session persistently and deduplicates by tr
       }) + "\n",
       "utf8",
     );
-    processPreInvocation(
+    await processPreInvocation(
       {
         hookEventName: "PreInvocation",
         conversationId: cid,

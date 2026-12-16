@@ -187,7 +187,7 @@ describe("AgentProfile registry", () => {
     });
 
     // 1. Dispatch using profile defaults
-    const job1 = manager.dispatchTask({
+    const job1 = await manager.dispatchTask({
       profile: "ui-specialist",
       prompt: "Build the modal dialog",
       cwd: workDir,
@@ -211,7 +211,7 @@ describe("AgentProfile registry", () => {
     assert.ok(captured[0].prompt.endsWith("Build the modal dialog"));
 
     // 2. Dispatch with explicit caller overrides (every override must win)
-    const job2 = manager.dispatchTask({
+    const job2 = await manager.dispatchTask({
       profile: "ui-specialist",
       executor: "codex",
       model: "gpt-5-codex",
@@ -234,7 +234,7 @@ describe("AgentProfile registry", () => {
     );
 
     // 3. Unknown profile throws an actionable error
-    assert.throws(
+    await assert.rejects(
       () =>
         manager.dispatchTask({
           profile: "non-existent-profile",
@@ -310,7 +310,7 @@ rl.on("line", (line) => {
       }),
     });
 
-    const first = manager.dispatchTask({
+    const first = await manager.dispatchTask({
       profile: "mini-acp",
       prompt: "Initial task",
       cwd: workDir,
@@ -322,7 +322,7 @@ rl.on("line", (line) => {
     assert.equal(firstMeta.session_id, "acp-prof-sess-1");
     assert.equal(fs.readFileSync(firstMeta.last_msg_path, "utf8"), "ACP-fresh-ok");
 
-    const resumed = manager.resumeTask(first.job_id, "Follow up");
+    const resumed = await manager.resumeTask(first.job_id, "Follow up");
     await manager.waitOrPoll([resumed.job_id], 10);
 
     const resumedMeta = manager.loadMeta(resumed.job_id);

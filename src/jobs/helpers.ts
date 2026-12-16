@@ -8,9 +8,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
 
-import * as git_ops from "./git_ops";
 import * as stream_parser from "../telemetry/stream_parser";
 import {
   PLUGIN_ROOT,
@@ -267,45 +265,57 @@ export function validateCwd(cwdStr: unknown): string {
   return resolved;
 }
 
-/** Return the main repository root when `cwd` lives inside a linked Git worktree. */
-function gitCommonRepoRoot(cwd: string): string | null {
-  let result: ReturnType<typeof spawnSync>;
+/**
+ * Locate the Git repository root for `cwd` purely via filesystem `.git` markers
+ * (no subprocess spawn). For linked worktrees (`.git` file with `gitdir:` +
+ * `commondir`), resolves to the main repository root so every worktree shares
+ * the same project identity.
+ */
+function findGitProjectRootSync(cwd: string): string | null {
+  let current = safeRealpath(cwd);
   try {
-    result = spawnSync("git", ["rev-parse", "--git-common-dir"], {
-      cwd,
-      encoding: "utf8",
-      timeout: 10_000,
-      windowsHide: true,
-    });
+    if (!fs.statSync(current).isDirectory()) {
+      current = path.dirname(current);
+    }
   } catch {
     return null;
   }
-  if (result.status !== 0) {
-    return null;
-  }
-  const raw = String(result.stdout ?? "").trim();
-  if (!raw) {
-    return null;
-  }
-  let common = expandUser(raw);
-  if (!path.isAbsolute(common)) {
-    common = path.join(cwd, common);
-  }
-  try {
-    common = safeRealpath(common);
-  } catch {
-    return null;
-  }
-  if (path.basename(common) === ".git") {
+  for (;;) {
+    const dotGit = path.join(current, ".git");
     try {
-      if (fs.statSync(common).isDirectory()) {
-        return path.dirname(common);
+      const stat = fs.lstatSync(dotGit);
+      if (stat.isDirectory()) {
+        return current;
+      }
+      if (stat.isFile()) {
+        const content = fs.readFileSync(dotGit, "utf8");
+        const match = /^\s*gitdir:\s*(.+)\s*$/m.exec(content);
+        if (match) {
+          const gitDir = safeRealpath(path.resolve(current, match[1].trim()));
+          // Linked worktrees write a `commondir` file pointing back to the main `.git` dir.
+          try {
+            const commonRel = fs.readFileSync(path.join(gitDir, "commondir"), "utf8").trim();
+            if (commonRel) {
+              const commonDir = safeRealpath(path.resolve(gitDir, commonRel));
+              if (path.basename(commonDir) === ".git" && fs.statSync(commonDir).isDirectory()) {
+                return path.dirname(commonDir);
+              }
+            }
+          } catch {
+            // Submodule or standalone gitfile without commondir: fall back to worktree/submodule root.
+          }
+        }
+        return current;
       }
     } catch {
+      // No .git entry at this directory; walk up.
+    }
+    const parent = path.dirname(current);
+    if (parent === current) {
       return null;
     }
+    current = parent;
   }
-  return null;
 }
 
 /** Resolve the stable project root/name used to isolate Brawn project views. */
@@ -326,16 +336,9 @@ export function resolveProjectIdentity(
   const cwdText = cwdPath === null || cwdPath === undefined ? "" : String(cwdPath).trim();
   const raw = cwdText ? expandUser(cwdText) : process.cwd();
   if (cwdText && fs.existsSync(raw)) {
-    let top: string | null = null;
-    try {
-      top = git_ops.getRepoRoot(raw);
-    } catch {
-      top = null;
-    }
-    if (top !== null) {
-      const normalized = gitCommonRepoRoot(top);
-      const rootPath = normalized ?? top;
-      const root = safeRealpath(expandUser(rootPath));
+    const gitRoot = findGitProjectRootSync(raw);
+    if (gitRoot !== null) {
+      const root = safeRealpath(expandUser(gitRoot));
       return [root, path.basename(root) || root];
     }
   }

@@ -77,56 +77,56 @@ function runCli(
   return { status: proc.status, output, stderr: proc.stderr };
 }
 
-function runPayload(
+async function runPayload(
   value: Record<string, unknown>,
   envOverrides?: Record<string, string>,
-): { status: number | null; output: Record<string, any>; stderr: string } {
+): Promise<{ status: number | null; output: Record<string, any>; stderr: string }> {
   return {
     status: 0,
-    output: evaluateHookPayload(value, cleanEnv(envOverrides)),
+    output: await evaluateHookPayload(value, cleanEnv(envOverrides)),
     stderr: "",
   };
 }
 
-function assertDenied(
+async function assertDenied(
   value: Record<string, unknown>,
   envOverrides?: Record<string, string>,
-): Record<string, any> {
-  const result = runPayload(value, envOverrides);
+): Promise<Record<string, any>> {
+  const result = await runPayload(value, envOverrides);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.output.decision, "deny", JSON.stringify(result.output));
   assert.ok(result.output.reason, JSON.stringify(result.output));
   return result.output;
 }
 
-function assertAllowed(
+async function assertAllowed(
   value: Record<string, unknown>,
   envOverrides?: Record<string, string>,
-): Record<string, any> {
-  const result = runPayload(value, envOverrides);
+): Promise<Record<string, any>> {
+  const result = await runPayload(value, envOverrides);
   assert.equal(result.status, 0, result.stderr);
   assert.notEqual(result.output.decision, "deny", JSON.stringify(result.output));
   return result.output;
 }
 
-test("denies read_file of stdout log", () => {
-  const output = assertDenied(payload("read_file", { Path: JOBS_LOG }));
+test("denies read_file of stdout log", async () => {
+  const output = await assertDenied(payload("read_file", { Path: JOBS_LOG }));
   assert.ok(String(output.reason).includes("inspect_task"));
   assert.ok(String(output.reason).includes("side panel"));
   assert.ok(String(output.reason).includes("Brawn"));
 });
 
-test("denies view_file of stderr log camel case", () => {
-  assertDenied(payload("view_file", { path: JOBS_LOG.replace("stdout.log", "stderr.log") }));
+test("denies view_file of stderr log camel case", async () => {
+  await assertDenied(payload("view_file", { path: JOBS_LOG.replace("stdout.log", "stderr.log") }));
 });
 
-test("denies cat stdout log via run_command", () => {
-  const output = assertDenied(payload("run_command", { CommandLine: `cat ${JOBS_LOG}` }));
+test("denies cat stdout log via run_command", async () => {
+  const output = await assertDenied(payload("run_command", { CommandLine: `cat ${JOBS_LOG}` }));
   assert.ok(String(output.reason).includes("stdout.log"));
 });
 
-test("denies tail stderr log via run_command camel case", () => {
-  assertDenied(
+test("denies tail stderr log via run_command camel case", async () => {
+  await assertDenied(
     payload("run_command", {
       commandLine: `tail -n 200 ${JOBS_LOG.replace("stdout.log", "stderr.log")}`,
     }),
@@ -135,111 +135,111 @@ test("denies tail stderr log via run_command camel case", () => {
 
 const ACTIVE_MODE = { BRAWN_SESSION_ACTIVATION_MODE: "always_on" };
 
-test("standby opt-in default allows direct edits and native orchestrator surfaces", () => {
+test("standby opt-in default allows direct edits and native orchestrator surfaces", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-standby-"));
   const conv = "12121212-3434-4567-89ab-cdef01234567";
   const env = { BRAWN_STATE_DIR: stateDir };
-  assertAllowed(
+  await assertAllowed(
     { ...payload("edit_file", { Path: path.join(PROJECT_ROOT, "server", "jobs.py") }), conversationId: conv },
     env,
   );
-  assertAllowedExact(
+  await assertAllowedExact(
     { ...payload("swarm", { action: "add" }), conversationId: conv },
     env,
   );
-  assertAllowedExact(
+  await assertAllowedExact(
     { ...payload("run_workflow", { prompt: "go" }), conversationId: conv },
     env,
   );
-  assertAllowedExact(
+  await assertAllowedExact(
     { ...payload("invoke_subagent", { TypeName: "self" }), conversationId: conv },
     env,
   );
   // Once dispatch_task runs in this session, orchestration auto-activates for the session.
-  assertAllowed(
+  await assertAllowed(
     { ...payload("dispatch_task", { cwd: PROJECT_ROOT, prompt: "do work" }), conversationId: conv },
     env,
   );
-  assertDenied(
+  await assertDenied(
     { ...payload("edit_file", { Path: path.join(PROJECT_ROOT, "server", "jobs.py") }), conversationId: conv },
     env,
   );
 });
 
-test("denies direct code and config edits when session orchestration is active", () => {
+test("denies direct code and config edits when session orchestration is active", async () => {
   for (const value of [
     path.join(PROJECT_ROOT, "server", "jobs.py"),
     path.join(PROJECT_ROOT, "ui", "src", "flow.ts"),
     path.join(PROJECT_ROOT, "config", "app.json"),
   ]) {
-    const output = assertDenied(payload("edit_file", { Path: value }), ACTIVE_MODE);
+    const output = await assertDenied(payload("edit_file", { Path: value }), ACTIVE_MODE);
     assert.ok(String(output.reason).includes("BRAWN_STRICT_DELEGATE=0"));
     assert.ok(String(output.reason).includes("BRAWN_DIRECT_EDIT_EMERGENCY=1"));
     assert.ok(String(output.reason).includes("dispatch_task"));
   }
-  assertDenied(
+  await assertDenied(
     payload("write_file", { path: path.join(PROJECT_ROOT, "ui", "src", "flow.ts") }),
     ACTIVE_MODE,
   );
-  assertDenied(
+  await assertDenied(
     payload("WriteToFile", { path: path.join(PROJECT_ROOT, "server", "waiter.py") }),
     ACTIVE_MODE,
   );
 });
 
-test("strict delegate opt-out allows direct edits", () => {
+test("strict delegate opt-out allows direct edits", async () => {
   for (const value of ["0", "false", "off", "no", "FALSE", "Off"]) {
-    assertAllowed(
+    await assertAllowed(
       payload("edit_file", { Path: path.join(PROJECT_ROOT, "server", "jobs.py") }),
       { BRAWN_STRICT_DELEGATE: value },
     );
   }
-  assertAllowed(
+  await assertAllowed(
     payload("write_to_file", { path: path.join(PROJECT_ROOT, "ui", "src", "flow.ts") }),
     { BRAWN_STRICT_DELEGATE: "0" },
   );
 });
 
-test("allows artifact writes under brain", () => {
-  assertAllowed(payload("write_file", { Path: ARTIFACT }));
-  assertAllowed(payload("edit_file", { path: ARTIFACT }));
-  assertAllowed(payload("write_file", { Path: ARTIFACT }), { BRAWN_STRICT_DELEGATE: "1" });
-  assertAllowed(payload("write_file", { Path: ARTIFACT }), { BRAWN_STRICT_DELEGATE: "0" });
+test("allows artifact writes under brain", async () => {
+  await assertAllowed(payload("write_file", { Path: ARTIFACT }));
+  await assertAllowed(payload("edit_file", { path: ARTIFACT }));
+  await assertAllowed(payload("write_file", { Path: ARTIFACT }), { BRAWN_STRICT_DELEGATE: "1" });
+  await assertAllowed(payload("write_file", { Path: ARTIFACT }), { BRAWN_STRICT_DELEGATE: "0" });
 });
 
-test("allows antigravity cli brain artifacts", () => {
+test("allows antigravity cli brain artifacts", async () => {
   const artifact = ARTIFACT.replace("/antigravity/brain/", "/antigravity-cli/brain/");
-  assertAllowed(payload("write_to_file", { path: artifact }));
+  await assertAllowed(payload("write_to_file", { path: artifact }));
 });
 
-test("denies unlisted reader of stdout log", () => {
-  assertDenied(payload("run_command", { CommandLine: "jq . jobs/x/stdout.log" }));
+test("denies unlisted reader of stdout log", async () => {
+  await assertDenied(payload("run_command", { CommandLine: "jq . jobs/x/stdout.log" }));
 });
 
-test("allows ordinary source read", () => {
-  assertAllowed(payload("read_file", { Path: path.join(PROJECT_ROOT, "README.md") }));
+test("allows ordinary source read", async () => {
+  await assertAllowed(payload("read_file", { Path: path.join(PROJECT_ROOT, "README.md") }));
 });
 
-test("edit emergency env bypasses strict edit guard", () => {
-  assertAllowed(
+test("edit emergency env bypasses strict edit guard", async () => {
+  await assertAllowed(
     payload("edit_file", { Path: path.join(PROJECT_ROOT, "server", "jobs.py") }),
     { ...ACTIVE_MODE, BRAWN_DIRECT_EDIT_EMERGENCY: "1" },
   );
 });
 
-test("fails open on malformed json", () => {
+test("fails open on malformed json", async () => {
   const result = runCli("{this is not json");
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.output, { decision: "allow" });
 });
 
-test("fails open on empty input", () => {
+test("fails open on empty input", async () => {
   const result = runCli("");
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.output, { decision: "allow" });
 });
 
-test("CLI parses stdin JSON and persists the PreToolUse allow contract", () => {
+test("CLI parses stdin JSON and persists the PreToolUse allow contract", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-cli-stdin-"));
   try {
     const result = runCli(
@@ -259,14 +259,14 @@ test("CLI parses stdin JSON and persists the PreToolUse allow contract", () => {
 // Raw log blocking and platform path handling
 // ---------------------------------------------------------------------------
 
-test("denies direct Windows backslash source edits outside the artifact brain", () => {
-  assertDenied(
+test("denies direct Windows backslash source edits outside the artifact brain", async () => {
+  await assertDenied(
     payload("edit_file", { Path: "C:\\Users\\alice\\project\\src\\file.ts" }),
     ACTIVE_MODE,
   );
 });
 
-test("pathKey folds case only on case-insensitive platforms", () => {
+test("pathKey folds case only on case-insensitive platforms", async () => {
   const upper = "/tmp/Project/Brain/File.py";
   const lower = "/tmp/project/brain/file.py";
   assert.notEqual(pathKey(upper, "linux"), pathKey(lower, "linux"));
@@ -276,9 +276,9 @@ test("pathKey folds case only on case-insensitive platforms", () => {
   assert.equal(pathKey("C:\\Users\\Alice\\Project", "linux"), "C:/Users/Alice/Project");
 });
 
-test("allows Windows drive-letter brain artifacts with different casing", () => {
+test("allows Windows drive-letter brain artifacts with different casing", async () => {
   const brain = "C:\\Users\\Alice\\.gemini\\antigravity\\brain\\0f1e2d3c-aaaa-bbbb-cccc-ddddeeeeffff";
-  assertAllowed(
+  await assertAllowed(
     payload("write_to_file", {
       Path: `${brain}\\scratch\\fix.py`.replace("C:\\Users\\Alice", "c:/Users/alice"),
       artifactDirectoryPath: brain,
@@ -286,8 +286,8 @@ test("allows Windows drive-letter brain artifacts with different casing", () => 
   );
 });
 
-test("denies node script that reads a raw executor log", () => {
-  assertDenied(payload("run_command", { CommandLine: "node tools/cat.js jobs/x/stderr.log" }));
+test("denies node script that reads a raw executor log", async () => {
+  await assertDenied(payload("run_command", { CommandLine: "node tools/cat.js jobs/x/stderr.log" }));
 });
 
 // ---------------------------------------------------------------------------
@@ -337,9 +337,9 @@ function inspectCall(taskId: string): Record<string, unknown> {
   });
 }
 
-test("denies a schedule prompt that polls a running task", () => {
+test("denies a schedule prompt that polls a running task", async () => {
   const env = stateWithRunningJob();
-  const output = assertDenied(
+  const output = await assertDenied(
     payload("schedule", {
       DurationSeconds: "150",
       Prompt: "Check review job claude-010423-064c21 via inspect_task and publish.",
@@ -349,9 +349,9 @@ test("denies a schedule prompt that polls a running task", () => {
   assert.ok(String(output.reason).includes("wake this conversation"));
 });
 
-test("denies schedule prompt that only names a job id", () => {
+test("denies schedule prompt that only names a job id", async () => {
   const env = stateWithRunningJob();
-  assertDenied(
+  await assertDenied(
     payload("schedule", {
       DurationSeconds: 90,
       Prompt: "Check completion of README animation integration & publish job claude-143132-43c75a",
@@ -360,10 +360,10 @@ test("denies schedule prompt that only names a job id", () => {
   );
 });
 
-test("recognises dsh job ids in schedule and details guards", () => {
+test("recognises dsh job ids in schedule and details guards", async () => {
   const env = stateWithRunningJob();
   const dshJobId = "dsh-143132-43c75a";
-  assertDenied(
+  await assertDenied(
     payload("schedule", {
       DurationSeconds: 90,
       Prompt: `Check completion of job ${dshJobId}`,
@@ -372,13 +372,13 @@ test("recognises dsh job ids in schedule and details guards", () => {
   );
   const stateDir = env.PLUGIN_DATA;
   writeJobMeta(stateDir, dshJobId, "running");
-  assertAllowed(inspectCall(dshJobId), {
+  await assertAllowed(inspectCall(dshJobId), {
     PLUGIN_DATA: stateDir,
     BRAWN_POLL_GUARD_STATE: pollStatePath(),
   });
 });
 
-test("denies schedule prompt that polls or watches a job by plain wording", () => {
+test("denies schedule prompt that polls or watches a job by plain wording", async () => {
   const env = stateWithRunningJob();
   for (const prompt of [
     "Poll the two v2 parallel worktree jobs",
@@ -387,13 +387,13 @@ test("denies schedule prompt that polls or watches a job by plain wording", () =
     "Once completed, merge the worktree and publish.",
     "Check app_get_dashboard_state for stat3-v2-visual-polish; once running==0, dispatch triage.",
   ]) {
-    assertDenied(payload("schedule", { DurationSeconds: 120, Prompt: prompt }), env);
+    await assertDenied(payload("schedule", { DurationSeconds: 120, Prompt: prompt }), env);
   }
 });
 
-test("denies schedule prompt that calls inspect_task", () => {
+test("denies schedule prompt that calls inspect_task", async () => {
   const env = stateWithRunningJob();
-  assertDenied(
+  await assertDenied(
     payload("schedule", {
       DurationSeconds: 60,
       Prompt: "Check status of brawn job claude-013720-579cee via inspect_task.",
@@ -402,14 +402,14 @@ test("denies schedule prompt that calls inspect_task", () => {
   );
 });
 
-test("allows schedule prompt for a genuine timed reminder", () => {
-  assertAllowed(
+test("allows schedule prompt for a genuine timed reminder", async () => {
+  await assertAllowed(
     payload("schedule", {
       DurationSeconds: 3600,
       Prompt: "Remind me to drink water and stretch.",
     }),
   );
-  assertAllowed(
+  await assertAllowed(
     payload("schedule", {
       DurationSeconds: 1800,
       Prompt: "Every Monday summarize my open pull requests.",
@@ -417,19 +417,19 @@ test("allows schedule prompt for a genuine timed reminder", () => {
   );
 });
 
-test("schedule guard survives a differently shaped prompt field", () => {
+test("schedule guard survives a differently shaped prompt field", async () => {
   const env = stateWithRunningJob();
-  assertDenied(
+  await assertDenied(
     lockPayload("Schedule", { durationSeconds: 90, prompt: "Poll claude-101010-abcdef via inspect_task" }),
     env,
   );
 });
 
-test("schedule polling is allowed when nothing is running", () => {
+test("schedule polling is allowed when nothing is running", async () => {
   // No running jobs means the prompt cannot be a poll loop; genuine reminders
   // and cron reports that merely mention a job must still work.
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-state-idle-"));
-  assertAllowed(
+  await assertAllowed(
     payload("schedule", {
       DurationSeconds: 90,
       Prompt: "Check completion of job claude-143132-43c75a",
@@ -472,7 +472,7 @@ function readBinding(stateDir: string): string | null {
   return typeof entry?.conversation_id === "string" ? entry.conversation_id : null;
 }
 
-test("only Brawn MCP calls claim the completion wake-up target", () => {
+test("only Brawn MCP calls claim the completion wake-up target", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-bind-"));
   const env = { PLUGIN_DATA: stateDir };
   const dispatchCall = {
@@ -485,7 +485,7 @@ test("only Brawn MCP calls claim the completion wake-up target", () => {
   };
 
   // An unrelated tool call from a different conversation must not bind.
-  assertAllowed(
+  await assertAllowed(
     {
       ...payload("read_file", { Path: "/srv/work/example-project/notes.md" }),
       conversationId: "11111111-1111-4111-8111-111111111111",
@@ -494,11 +494,11 @@ test("only Brawn MCP calls claim the completion wake-up target", () => {
   );
   assert.equal(readBinding(stateDir), null);
 
-  assertAllowed(dispatchCall, env);
+  await assertAllowed(dispatchCall, env);
   assert.equal(readBinding(stateDir), "22222222-2222-4222-8222-222222222222");
 
   // A later unrelated call in another conversation must not steal the binding.
-  assertAllowed(
+  await assertAllowed(
     {
       ...payload("read_file", { Path: "/srv/work/example-project/notes.md" }),
       conversationId: "33333333-3333-4333-8333-333333333333",
@@ -526,25 +526,25 @@ function writeJobMeta(stateDir: string, jobId: string, status: string): void {
   fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ job_id: jobId, status }));
 }
 
-test("repeated inspect_task on a running task is throttled", () => {
+test("repeated inspect_task on a running task is throttled", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-detail-"));
   const env = { PLUGIN_DATA: stateDir, BRAWN_POLL_GUARD_STATE: pollStatePath() };
   const jobId = "codex-101010-aa11";
   writeJobMeta(stateDir, jobId, "running");
 
-  assertAllowed(inspectCall(jobId), env);
-  const second = assertDenied(inspectCall(jobId), env);
+  await assertAllowed(inspectCall(jobId), env);
+  const second = await assertDenied(inspectCall(jobId), env);
   assert.match(String(second.reason), /still running/);
 });
 
-test("inspect_task on a finished task is never throttled", () => {
+test("inspect_task on a finished task is never throttled", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-detail-"));
   const env = { PLUGIN_DATA: stateDir, BRAWN_POLL_GUARD_STATE: pollStatePath() };
   const jobId = "codex-101010-bb22";
   writeJobMeta(stateDir, jobId, "completed");
 
-  assertAllowed(inspectCall(jobId), env);
-  assertAllowed(inspectCall(jobId), env);
+  await assertAllowed(inspectCall(jobId), env);
+  await assertAllowed(inspectCall(jobId), env);
 });
 
 /**
@@ -552,7 +552,7 @@ test("inspect_task on a finished task is never throttled", () => {
  * literal `"inspect_task"`. Comparing the raw text against a bare tool name
  * never matched, so the throttle silently did nothing in production.
  */
-test("inspect_task throttle recognises a JSON-quoted ToolName", () => {
+test("inspect_task throttle recognises a JSON-quoted ToolName", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-detail-"));
   const env = { PLUGIN_DATA: stateDir, BRAWN_POLL_GUARD_STATE: pollStatePath() };
   const jobId = "codex-101010-cc33";
@@ -563,17 +563,17 @@ test("inspect_task throttle recognises a JSON-quoted ToolName", () => {
     Arguments: JSON.stringify({ task_id: jobId, log_tail_lines: 20 }),
   });
 
-  assertAllowed(quoted, env);
-  const denied = assertDenied(quoted, env);
+  await assertAllowed(quoted, env);
+  const denied = await assertDenied(quoted, env);
   assert.match(String(denied.reason), /still running/);
 });
 
-test("Stop hook records AGY's own fullyIdle verdict per conversation", () => {
+test("Stop hook records AGY's own fullyIdle verdict per conversation", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-stop-"));
   const env = { PLUGIN_DATA: stateDir };
   const conversationId = "44444444-4444-4444-8444-444444444444";
 
-  assertAllowed(
+  await assertAllowed(
     {
       hookEventName: "Stop",
       conversationId,
@@ -588,7 +588,7 @@ test("Stop hook records AGY's own fullyIdle verdict per conversation", () => {
   assert.equal(idle?.fully_idle, true);
   assert.equal(idle?.term, "NO_TOOL_CALL");
 
-  assertAllowed(
+  await assertAllowed(
     {
       hookEventName: "Stop",
       conversationId,
@@ -617,7 +617,7 @@ function readPanelSession(stateDir: string): Record<string, any> | null {
   };
 }
 
-test("only a human PreInvocation refreshes the scoped binding; Stop/tool calls never do", () => {
+test("only a human PreInvocation refreshes the scoped binding; Stop/tool calls never do", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-panel-"));
   const env = { PLUGIN_DATA: stateDir };
   const bound = "66666666-6666-4666-8666-666666666666";
@@ -632,13 +632,13 @@ test("only a human PreInvocation refreshes the scoped binding; Stop/tool calls n
     }),
     conversationId: bound,
   };
-  assertAllowed(dispatch, env);
+  await assertAllowed(dispatch, env);
   assert.equal(readBinding(stateDir), bound);
 
   // Talking in a brand-new conversation without calling any Brawn tool
   // must move the panel tracker and leave the wake binding alone. The brain
   // artifact directory is not a workspace and must never become project_root.
-  assertAllowed(
+  await assertAllowed(
     {
       hookEventName: "PreInvocation",
       conversationId: fresh,
@@ -665,11 +665,11 @@ test("only a human PreInvocation refreshes the scoped binding; Stop/tool calls n
   );
 
   // Stop is lifecycle-only: it must NOT write the human-prompt tracker.
-  assertAllowed({ hookEventName: "Stop", conversationId: fresh, fullyIdle: true }, env);
+  await assertAllowed({ hookEventName: "Stop", conversationId: fresh, fullyIdle: true }, env);
   assert.equal(readPanelSession(stateDir)?.latest?.conversation_id, fresh);
   assert.equal(readBinding(stateDir), fresh, "Stop leaves the human prompt's scope binding intact");
   const beforeStop = readPanelSession(stateDir)?.latest?.updated_at;
-  assertAllowed(
+  await assertAllowed(
     { hookEventName: "Stop", conversationId: bound, fullyIdle: true },
     env,
   );
@@ -682,7 +682,7 @@ test("only a human PreInvocation refreshes the scoped binding; Stop/tool calls n
 
   // A model tool call (even with an explicit conversation_id) is not human
   // activity: it must not overwrite the tracker either.
-  assertAllowed(
+  await assertAllowed(
     {
       ...lockPayload("call_mcp_tool", {
         ServerName: "brawn_brawn_bridge",
@@ -697,7 +697,7 @@ test("only a human PreInvocation refreshes the scoped binding; Stop/tool calls n
   assert.equal(readPanelSession(stateDir)?.latest?.source, "hook");
 });
 
-test("production PreInvocation records wake activity and a human turn clears it", () => {
+test("production PreInvocation records wake activity and a human turn clears it", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-preinvoke-"));
   const conversation = "99999999-9999-4999-8999-999999999999";
   try {
@@ -705,7 +705,7 @@ test("production PreInvocation records wake activity and a human turn clears it"
 
     // A completion wake reaches the real bundled entrypoint with the wake
     // header and must leave its short-lived marker.
-    const wake = runPayload(
+    const wake = await runPayload(
       {
         hookEventName: "PreInvocation",
         conversationId: conversation,
@@ -726,7 +726,7 @@ test("production PreInvocation records wake activity and a human turn clears it"
     );
 
     // The next real human prompt in the same conversation clears the marker.
-    const human = runPayload(
+    const human = await runPayload(
       {
         hookEventName: "PreInvocation",
         conversationId: conversation,
@@ -750,14 +750,14 @@ test("production PreInvocation records wake activity and a human turn clears it"
   }
 });
 
-test("B4 project_root comes from workspace fields and exact values are preserved", () => {
+test("B4 project_root comes from workspace fields and exact values are preserved", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-panel-root-"));
   const env = { PLUGIN_DATA: stateDir };
   const conversation = "88888888-8888-4888-8888-888888888888";
 
   // A payload that carries both a real workspace and the artifact directory
   // must keep the workspace path exactly and ignore the brain store.
-  assertAllowed(
+  await assertAllowed(
     {
       hookEventName: "PreInvocation",
       conversationId: conversation,
@@ -769,7 +769,7 @@ test("B4 project_root comes from workspace fields and exact values are preserved
   assert.equal(readPanelSession(stateDir)?.latest?.project_root, PROJECT_ROOT);
 
   // `cwd` / `workingDirectory` are also valid workspace roots.
-  assertAllowed(
+  await assertAllowed(
     {
       hookEventName: "PreInvocation",
       conversationId: conversation,
@@ -782,7 +782,7 @@ test("B4 project_root comes from workspace fields and exact values are preserved
 
   // Only a brain artifact directory: leave project_root null so downstream
   // job/transcript resolution can match the workspace cleanly.
-  assertAllowed(
+  await assertAllowed(
     {
       hookEventName: "PreInvocation",
       conversationId: conversation,
@@ -797,45 +797,45 @@ test("B4 project_root comes from workspace fields and exact values are preserved
  * Native Orchestrator / swarm coexistence
  * ------------------------------------------------------------------ */
 
-function assertAsked(
+async function assertAsked(
   value: Record<string, unknown>,
   envOverrides?: Record<string, string>,
-): Record<string, any> {
-  const result = runPayload(value, envOverrides);
+): Promise<Record<string, any>> {
+  const result = await runPayload(value, envOverrides);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.output.decision, "ask", JSON.stringify(result.output));
   assert.ok(result.output.reason, JSON.stringify(result.output));
   return result.output;
 }
 
-function assertAllowedExact(
+async function assertAllowedExact(
   value: Record<string, unknown>,
   envOverrides?: Record<string, string>,
-): void {
-  const result = runPayload(value, envOverrides);
+): Promise<void> {
+  const result = await runPayload(value, envOverrides);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.output.decision, "allow", JSON.stringify(result.output));
 }
 
-test("native swarm write/control actions ask before running beside Brawn", () => {
+test("native swarm write/control actions ask before running beside Brawn", async () => {
   for (const action of ["add", "title", "model", "kill", "restart", "ADD"]) {
-    assertAsked(payload("swarm", { action }), ACTIVE_MODE);
+    await assertAsked(payload("swarm", { action }), ACTIVE_MODE);
   }
   // Missing action is ambiguous, so it asks rather than guessing.
-  assertAsked(payload("swarm", {}), ACTIVE_MODE);
+  await assertAsked(payload("swarm", {}), ACTIVE_MODE);
   for (const action of ["status", "models", "STATUS", " Models "]) {
-    assertAllowedExact(payload("swarm", { action }), ACTIVE_MODE);
+    await assertAllowedExact(payload("swarm", { action }), ACTIVE_MODE);
   }
 });
 
-test("native run_workflow always asks before running beside Brawn", () => {
-  assertAsked(payload("run_workflow", { prompt: "implement the feature" }), ACTIVE_MODE);
+test("native run_workflow always asks before running beside Brawn", async () => {
+  await assertAsked(payload("run_workflow", { prompt: "implement the feature" }), ACTIVE_MODE);
 });
 
-test("complementary native subagents coexist silently", () => {
+test("complementary native subagents coexist silently", async () => {
   for (const typeName of ["self", "custom-worker", "", "coding"]) {
     const args = typeName === "" ? {} : { TypeName: typeName };
-    assertAsked(payload("invoke_subagent", args), ACTIVE_MODE);
+    await assertAsked(payload("invoke_subagent", args), ACTIVE_MODE);
   }
   const allowed: Array<[string, string]> = [
     ["TypeName", "browser"],
@@ -843,28 +843,28 @@ test("complementary native subagents coexist silently", () => {
     ["type_name", " Image-Generator "],
   ];
   for (const [key, typeName] of allowed) {
-    assertAllowedExact(payload("invoke_subagent", { [key]: typeName }), ACTIVE_MODE);
+    await assertAllowedExact(payload("invoke_subagent", { [key]: typeName }), ACTIVE_MODE);
   }
 });
 
-test("BRAWN_NATIVE_CONFLICT_PROMPT falsy values bypass the conflict prompt", () => {
+test("BRAWN_NATIVE_CONFLICT_PROMPT falsy values bypass the conflict prompt", async () => {
   for (const value of ["0", "false", "off", "no", "FALSE"]) {
     const env = { ...ACTIVE_MODE, BRAWN_NATIVE_CONFLICT_PROMPT: value };
-    assertAllowedExact(payload("swarm", { action: "add" }), env);
-    assertAllowedExact(payload("run_workflow", {}), env);
-    assertAllowedExact(payload("invoke_subagent", { TypeName: "self" }), env);
+    await assertAllowedExact(payload("swarm", { action: "add" }), env);
+    await assertAllowedExact(payload("run_workflow", {}), env);
+    await assertAllowedExact(payload("invoke_subagent", { TypeName: "self" }), env);
   }
-  assertAsked(payload("swarm", { action: "add" }), {
+  await assertAsked(payload("swarm", { action: "add" }), {
     ...ACTIVE_MODE,
     BRAWN_NATIVE_CONFLICT_PROMPT: "1",
   });
 });
 
-test("workspace enum values never become project_root", () => {
+test("workspace enum values never become project_root", async () => {
   for (const workspace of ["share", "branch", "inherit"]) {
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-workspace-enum-"));
     const conversation = "cccccccc-3333-4333-8333-333333333333";
-    assertAllowed(
+    await assertAllowed(
       {
         hookEventName: "PreInvocation",
         conversationId: conversation,
@@ -879,7 +879,7 @@ test("workspace enum values never become project_root", () => {
     );
 
     // A real absolute workspace alongside the enum still wins.
-    assertAllowed(
+    await assertAllowed(
       {
         hookEventName: "PreInvocation",
         conversationId: conversation,
@@ -892,10 +892,10 @@ test("workspace enum values never become project_root", () => {
   }
 });
 
-test("tilde workspace roots become absolute project roots", () => {
+test("tilde workspace roots become absolute project roots", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-workspace-tilde-"));
   const conversation = "abababab-9999-4999-8999-999999999999";
-  assertAllowed(
+  await assertAllowed(
     {
       hookEventName: "PreInvocation",
       conversationId: conversation,
@@ -908,7 +908,7 @@ test("tilde workspace roots become absolute project roots", () => {
     path.join(os.homedir(), "proj"),
   );
   for (const workspace of ["share", "branch", "inherit"]) {
-    assertAllowed(
+    await assertAllowed(
       { hookEventName: "PreInvocation", conversationId: conversation, workspace },
       { PLUGIN_DATA: stateDir },
     );
@@ -920,12 +920,12 @@ test("tilde workspace roots become absolute project roots", () => {
   }
 });
 
-test("daemon schedules are exempt even while a Brawn job runs", () => {
+test("daemon schedules are exempt even while a Brawn job runs", async () => {
   const env = stateWithRunningJob();
   const prompt = "Poll job claude-010423-064c21 via inspect_task every 30s";
   for (const key of ["IsDaemon", "isDaemon", "is_daemon"]) {
     for (const value of [true, 1, "true", "TRUE", "1"]) {
-      const result = runPayload(
+      const result = await runPayload(
         payload("schedule", { DurationSeconds: 30, Prompt: prompt, [key]: value }),
         env,
       );
@@ -933,7 +933,7 @@ test("daemon schedules are exempt even while a Brawn job runs", () => {
       assert.equal(result.output.decision, "allow", JSON.stringify(result.output));
     }
     for (const value of [false, 0, "false", "0", "no"]) {
-      assertDenied(
+      await assertDenied(
         payload("schedule", { DurationSeconds: 30, Prompt: prompt, [key]: value }),
         env,
       );
@@ -945,13 +945,13 @@ test("daemon schedules are exempt even while a Brawn job runs", () => {
     { IsDaemon: false, is_daemon: 1 },
     { isDaemon: "0", is_daemon: "TRUE" },
   ]) {
-    assertAllowedExact(payload("schedule", { DurationSeconds: 30, Prompt: prompt, ...args }), env);
+    await assertAllowedExact(payload("schedule", { DurationSeconds: 30, Prompt: prompt, ...args }), env);
   }
   // The same poller prompt without any daemon flag is still rejected.
-  assertDenied(payload("schedule", { DurationSeconds: 30, Prompt: prompt }), env);
+  await assertDenied(payload("schedule", { DurationSeconds: 30, Prompt: prompt }), env);
 });
 
-test("native board tools own focus for exactly their conversation", () => {
+test("native board tools own focus for exactly their conversation", async () => {
   const boardId = "dddddddd-4444-4444-8444-444444444444";
   const otherId = "eeeeeeee-5555-4555-8555-555555555555";
   const freshId = "ffffffff-6666-4666-8666-666666666666";
@@ -960,19 +960,19 @@ test("native board tools own focus for exactly their conversation", () => {
     const env = { PLUGIN_DATA: stateDir };
 
     // Another conversation currently owns the panel/wake focus.
-    assertAllowed(
+    await assertAllowed(
       { hookEventName: "PreInvocation", conversationId: otherId, prompt: "hello" },
       env,
     );
     assert.equal(readBinding(stateDir), otherId);
 
-    const board = runPayload({ ...payload(tool, {}), conversationId: boardId }, env);
+    const board = await runPayload({ ...payload(tool, {}), conversationId: boardId }, env);
     assert.equal(board.status, 0, board.stderr);
     assert.equal(board.output.decision, "allow", JSON.stringify(board.output));
     assert.equal(readStopState(stateDir, boardId)?.native_board, true);
 
     // A later Stop write must merge, not erase, the persistent board flag.
-    assertAllowed(
+    await assertAllowed(
       { hookEventName: "Stop", conversationId: boardId, fullyIdle: true },
       env,
     );
@@ -980,14 +980,14 @@ test("native board tools own focus for exactly their conversation", () => {
     assert.equal(readStopState(stateDir, boardId)?.fully_idle, true);
 
     // The exact same conversation must not move the focus on later prompts.
-    assertAllowed(
+    await assertAllowed(
       { hookEventName: "PreInvocation", conversationId: boardId, prompt: "continue" },
       env,
     );
     assert.equal(readBinding(stateDir), otherId, `${tool} must protect the board focus`);
 
     // A conversation without the flag still claims focus normally.
-    assertAllowed(
+    await assertAllowed(
       { hookEventName: "PreInvocation", conversationId: freshId, prompt: "new chat" },
       env,
     );
@@ -995,8 +995,8 @@ test("native board tools own focus for exactly their conversation", () => {
   }
 });
 
-test("normal conversation turn-1 strict delegation remains intact when active", () => {
-  const result = runPayload(
+test("normal conversation turn-1 strict delegation remains intact when active", async () => {
+  const result = await runPayload(
     {
       ...payload("write_file", { Path: path.join(PROJECT_ROOT, "src", "flow.ts") }),
       conversationId: "abababab-7777-4777-8777-777777777777",
@@ -1007,14 +1007,14 @@ test("normal conversation turn-1 strict delegation remains intact when active", 
   assert.match(String(result.output.reason), /dispatch_task/);
 });
 
-test("host-neutral tool aliases stay guarded", () => {
-  assertDenied(payload("read", { Path: JOBS_LOG }));
-  assertDenied(payload("view", { path: JOBS_LOG }));
+test("host-neutral tool aliases stay guarded", async () => {
+  await assertDenied(payload("read", { Path: JOBS_LOG }));
+  await assertDenied(payload("view", { path: JOBS_LOG }));
   for (const tool of ["bash", "run_shell_command", "execute_command"]) {
-    assertDenied(payload(tool, { command: `cat ${JOBS_LOG}` }));
+    await assertDenied(payload(tool, { command: `cat ${JOBS_LOG}` }));
   }
   for (const tool of ["write", "edit"]) {
-    assertDenied(
+    await assertDenied(
       payload(tool, { path: path.join(PROJECT_ROOT, "src", "flow.ts") }),
       ACTIVE_MODE,
     );
@@ -1044,10 +1044,10 @@ function brawnWrapper(
   };
 }
 
-test("PreToolUse injects authoritative conversation_id into a wrapped dispatch", () => {
+test("PreToolUse injects authoritative conversation_id into a wrapped dispatch", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
-  const output = assertAllowed(
+  const output = await assertAllowed(
     brawnWrapper(
       "dispatch_task",
       { executor: "codex", prompt: "do work", cwd: "/srv/work/example-project" },
@@ -1066,11 +1066,11 @@ test("PreToolUse injects authoritative conversation_id into a wrapped dispatch",
   });
 });
 
-test("PreToolUse overwrites a mismatched conversation_id on dispatch, resume, and list", () => {
+test("PreToolUse overwrites a mismatched conversation_id on dispatch, resume, and list", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
   for (const toolName of ["dispatch_task", "resume_task", "list_tasks"]) {
-    const output = assertAllowed(
+    const output = await assertAllowed(
       brawnWrapper(
         toolName,
         { conversation_id: FOREIGN_CONVERSATION, prompt: "continue", task_id: "job-1" },
@@ -1089,10 +1089,10 @@ test("PreToolUse overwrites a mismatched conversation_id on dispatch, resume, an
   }
 });
 
-test("PreToolUse emits a plain allow when conversation_id already matches", () => {
+test("PreToolUse emits a plain allow when conversation_id already matches", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
-  const output = assertAllowed(
+  const output = await assertAllowed(
     brawnWrapper(
       "dispatch_task",
       { conversation_id: AUTHORITATIVE_CONVERSATION, prompt: "do work" },
@@ -1103,10 +1103,10 @@ test("PreToolUse emits a plain allow when conversation_id already matches", () =
   assert.deepEqual(output, { decision: "allow" });
 });
 
-test("PreToolUse injects a top-level conversation_id for a direct MCP dispatch", () => {
+test("PreToolUse injects a top-level conversation_id for a direct MCP dispatch", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
-  const output = assertAllowed(
+  const output = await assertAllowed(
     {
       ...payload("mcp__brawn_brawn_bridge__dispatch_task", {
         executor: "codex",
@@ -1122,16 +1122,16 @@ test("PreToolUse injects a top-level conversation_id for a direct MCP dispatch",
   });
 });
 
-test("list_tasks never overwrites the conversation binding", () => {
+test("list_tasks never overwrites the conversation binding", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
-  assertAllowed(
+  await assertAllowed(
     brawnWrapper("dispatch_task", { prompt: "do work" }, AUTHORITATIVE_CONVERSATION),
     env,
   );
   assert.equal(readBinding(stateDir), AUTHORITATIVE_CONVERSATION);
 
-  const output = assertAllowed(
+  const output = await assertAllowed(
     brawnWrapper(
       "list_tasks",
       { conversation_id: FOREIGN_CONVERSATION },
@@ -1147,10 +1147,10 @@ test("list_tasks never overwrites the conversation binding", () => {
   );
 });
 
-test("PreToolUse preserves string-encoded call_mcp_tool Arguments", () => {
+test("PreToolUse preserves string-encoded call_mcp_tool Arguments", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
-  const output = assertAllowed(
+  const output = await assertAllowed(
     {
       ...lockPayload("call_mcp_tool", {
         ServerName: "brawn_brawn_bridge",
@@ -1175,10 +1175,10 @@ test("PreToolUse preserves string-encoded call_mcp_tool Arguments", () => {
   });
 });
 
-test("PreToolUse leaves malformed string Arguments untouched", () => {
+test("PreToolUse leaves malformed string Arguments untouched", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
-  const output = assertAllowed(
+  const output = await assertAllowed(
     {
       ...lockPayload("call_mcp_tool", {
         ServerName: "brawn_brawn_bridge",
@@ -1192,16 +1192,16 @@ test("PreToolUse leaves malformed string Arguments untouched", () => {
   assert.deepEqual(output, { decision: "allow" });
 });
 
-test("list_tasks gets conversation_id without moving wake routing", () => {
+test("list_tasks gets conversation_id without moving wake routing", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
-  assertAllowed(
+  await assertAllowed(
     brawnWrapper("dispatch_task", { prompt: "wake owner" }, AUTHORITATIVE_CONVERSATION),
     env,
   );
   assert.equal(readBinding(stateDir), AUTHORITATIVE_CONVERSATION);
 
-  const output = assertAllowed(
+  const output = await assertAllowed(
     brawnWrapper(
       "list_tasks",
       { project_root: "/srv/work/example-project" },
@@ -1221,10 +1221,10 @@ test("list_tasks gets conversation_id without moving wake routing", () => {
   );
 });
 
-test("resume_task without conversation_id is bound to the calling conversation", () => {
+test("resume_task without conversation_id is bound to the calling conversation", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-overwrite-"));
   const env = { PLUGIN_DATA: stateDir };
-  const output = assertAllowed(
+  const output = await assertAllowed(
     brawnWrapper(
       "resume_task",
       { task_id: "claude-010203-abcdef", prompt: "continue" },
@@ -1414,7 +1414,7 @@ test("lifecycle hooks fall back silently when the Daemon is offline", async () =
  * Colon-prefixed MCP tool names
  * ------------------------------------------------------------------ */
 
-test("colon-prefixed direct tools receive the authoritative conversation_id", () => {
+test("colon-prefixed direct tools receive the authoritative conversation_id", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-colon-"));
   const env = { PLUGIN_DATA: stateDir };
   try {
@@ -1423,7 +1423,7 @@ test("colon-prefixed direct tools receive the authoritative conversation_id", ()
       ["brawn_brawn_bridge:resume_task", { task_id: "job-1", prompt: "more" }],
       ["brawn_brawn_bridge:list_tasks", { batch_id: "batch-1" }],
     ] as const) {
-      const output = assertAllowed(
+      const output = await assertAllowed(
         {
           ...payload(tool, args),
           conversationId: AUTHORITATIVE_CONVERSATION,
@@ -1437,11 +1437,11 @@ test("colon-prefixed direct tools receive the authoritative conversation_id", ()
   }
 });
 
-test("colon-prefixed wrapper tools inject conversation_id too", () => {
+test("colon-prefixed wrapper tools inject conversation_id too", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-colon-wrap-"));
   const env = { PLUGIN_DATA: stateDir };
   try {
-    const output = assertAllowed(
+    const output = await assertAllowed(
       brawnWrapper(
         "brawn_brawn_bridge:dispatch_task",
         { prompt: "work", task_id: "job-1" },
@@ -1459,7 +1459,7 @@ test("colon-prefixed wrapper tools inject conversation_id too", () => {
   }
 });
 
-test("inspect_task repeat guard works for mcp__ and colon tool forms", () => {
+test("inspect_task repeat guard works for mcp__ and colon tool forms", async () => {
   for (const [prefix, jobId] of [
     ["mcp__brawn_brawn_bridge__", "codex-101010-dd44"],
     ["brawn_brawn_bridge:", "codex-101010-ee55"],
@@ -1472,8 +1472,8 @@ test("inspect_task repeat guard works for mcp__ and colon tool forms", () => {
     try {
       writeJobMeta(stateDir, jobId, "running");
       const call = () => payload(`${prefix}inspect_task`, { task_id: jobId });
-      assertAllowed(call(), env);
-      const denied = assertDenied(call(), env);
+      await assertAllowed(call(), env);
+      const denied = await assertDenied(call(), env);
       assert.match(String(denied.reason), /still running/);
     } finally {
       fs.rmSync(stateDir, { recursive: true, force: true });
@@ -1489,8 +1489,8 @@ function applyPatchCall(text: string): Record<string, unknown> {
   return payload("apply_patch", { patch: text });
 }
 
-test("denies apply_patch that targets workspace source files", () => {
-  const output = assertDenied(
+test("denies apply_patch that targets workspace source files", async () => {
+  const output = await assertDenied(
     applyPatchCall(
       "*** Begin Patch\n" +
         `*** Update File: ${path.join(PROJECT_ROOT, "src", "app.ts")}\n` +
@@ -1502,8 +1502,8 @@ test("denies apply_patch that targets workspace source files", () => {
   assert.match(String(output.reason), /strict delegation|dispatch_task/i);
 });
 
-test("allows apply_patch that only targets brain artifacts", () => {
-  assertAllowed(
+test("allows apply_patch that only targets brain artifacts", async () => {
+  await assertAllowed(
     applyPatchCall(
       "*** Begin Patch\n" +
         `*** Add File: ${ARTIFACT}\n` +
@@ -1514,16 +1514,16 @@ test("allows apply_patch that only targets brain artifacts", () => {
   );
 });
 
-test("denies apply_patch when no file path can be parsed", () => {
-  const output = assertDenied(applyPatchCall("*** Begin Patch\n*** End Patch"), ACTIVE_MODE);
+test("denies apply_patch when no file path can be parsed", async () => {
+  const output = await assertDenied(applyPatchCall("*** Begin Patch\n*** End Patch"), ACTIVE_MODE);
   assert.match(String(output.reason), /could not determine/i);
 });
 
-test("denies .. traversal that lexically mentions the brain root", () => {
+test("denies .. traversal that lexically mentions the brain root", async () => {
   const traversal =
     "/tmp/.gemini/antigravity/brain/../../../../project/src/app.ts";
-  assertDenied(payload("write_to_file", { Path: traversal }), ACTIVE_MODE);
-  assertDenied(
+  await assertDenied(payload("write_to_file", { Path: traversal }), ACTIVE_MODE);
+  await assertDenied(
     applyPatchCall(
       "*** Begin Patch\n" +
         `*** Update File: ${traversal}\n` +
@@ -1534,8 +1534,8 @@ test("denies .. traversal that lexically mentions the brain root", () => {
   );
 });
 
-test("denies apply_patch with a benign path field but no patch headers", () => {
-  const output = assertDenied(
+test("denies apply_patch with a benign path field but no patch headers", async () => {
+  const output = await assertDenied(
     payload("apply_patch", {
       Path: path.join(PROJECT_ROOT, "README.md"),
       patch: "this body has no authoritative *** file headers",
@@ -1646,7 +1646,7 @@ test("PreToolUse throttle-records brain running (2s) and pushes tool_use on tran
   }
 });
 
-test("/brawn hook on 0 usable agents keeps session inactive and surfaces clear guidance", () => {
+test("/brawn hook on 0 usable agents keeps session inactive and surfaces clear guidance", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-zero-agents-hook-"));
   const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-empty-path-"));
   const convId = "33333333-4444-4555-8666-777777777777";
@@ -1663,7 +1663,7 @@ test("/brawn hook on 0 usable agents keeps session inactive and surfaces clear g
   try {
     // First /brawn invocation with 0 installed local agents:
     // stays safely inactive (no deadlock) and injects clear guidance.
-    const first = runPayload(
+    const first = await runPayload(
       {
         hookEventName: "PreInvocation",
         conversationId: convId,
@@ -1678,7 +1678,7 @@ test("/brawn hook on 0 usable agents keeps session inactive and surfaces clear g
     assert.match(firstText, /Re-check/i);
 
     // Direct code edit must remain allowed because orchestration stayed inactive.
-    assertAllowed(
+    await assertAllowed(
       {
         ...payload("edit_file", { Path: path.join(PROJECT_ROOT, "src", "app.ts") }),
         conversationId: convId,
@@ -1688,7 +1688,7 @@ test("/brawn hook on 0 usable agents keeps session inactive and surfaces clear g
 
     // A repeat /brawn invocation after first-run onboarding was already stamped
     // still keeps orchestration inactive and repeats the guidance cleanly.
-    const second = runPayload(
+    const second = await runPayload(
       {
         hookEventName: "PreInvocation",
         conversationId: convId,
@@ -1700,7 +1700,7 @@ test("/brawn hook on 0 usable agents keeps session inactive and surfaces clear g
     const secondText = String(second.output?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "");
     assert.match(secondText, /0 local agents/i);
     assert.match(secondText, /Re-check/i);
-    assertAllowed(
+    await assertAllowed(
       {
         ...payload("edit_file", { Path: path.join(PROJECT_ROOT, "src", "app.ts") }),
         conversationId: convId,

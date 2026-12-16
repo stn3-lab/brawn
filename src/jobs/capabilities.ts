@@ -9,7 +9,7 @@
 // boolean flags. Version probes are best-effort, capped at 2 s per CLI, and a
 // missing/broken executable never fails the whole probe.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -53,7 +53,7 @@ const DEFAULT_CACHE_TTL_MS = 30_000;
 const VERSION_PROBE_TIMEOUT_MS = 2_000;
 const defaultCache = new Map<string, { at: number; value: EnvironmentCapabilities }>();
 
-function homeDirFor(env: Record<string, string | undefined>, platform: NodeJS.Platform): string {
+function homeDirFor(env: Record<string, string | undefined>, _platform: NodeJS.Platform): string {
   return executableEnvValue(env, "HOME", "USERPROFILE") || os.homedir();
 }
 
@@ -107,30 +107,7 @@ function firstVersionLine(stdout: string, stderr: string): string | null {
   return null;
 }
 
-function probeVersionSync(
-  bin: string,
-  env: Record<string, string | undefined>,
-): { ok: boolean; version: string | null } {
-  try {
-    const invocation = resolveSpawnCommand(bin, ["--version"], process.platform, env);
-    const result = spawnSync(invocation.command, invocation.args, {
-      env: env as NodeJS.ProcessEnv,
-      encoding: "utf8",
-      timeout: VERSION_PROBE_TIMEOUT_MS,
-      windowsHide: true,
-      shell: false,
-      windowsVerbatimArguments: invocation.windowsVerbatimArguments,
-    });
-    return {
-      ok: result.status === 0,
-      version: firstVersionLine(String(result.stdout ?? ""), String(result.stderr ?? "")),
-    };
-  } catch {
-    return { ok: false, version: null };
-  }
-}
-
-function probeVersionAsync(
+function probeVersion(
   bin: string,
   env: Record<string, string | undefined>,
 ): Promise<{ ok: boolean; version: string | null }> {
@@ -288,25 +265,17 @@ function storeValue(
 }
 
 /**
- * Probe all three CLI executors synchronously.
+ * Pure cache/default synchronous snapshot of environment capabilities.
  *
- * Results are cached for a short window because the dashboard and cockpit poll
- * this on every refresh. Tests can inject their own cache and clock. Callers
- * that must never block should use `probeEnvironmentCapabilitiesAsync`.
+ * Never spawns any subprocess. Returns the cached value when warm, or a clean
+ * default empty capabilities object for synchronous unit-test callers that did
+ * not pass pre-probed capabilities.
  */
-export function probeEnvironmentCapabilities(
+export function getCachedEnvironmentCapabilities(
   options: CapabilityProbeOptions = {},
 ): EnvironmentCapabilities {
-  const rawEnv = options.env ?? (process.env as Record<string, string | undefined>);
+  const env = options.env ?? (process.env as Record<string, string | undefined>);
   const platform = options.platform ?? process.platform;
-  if (options.forceRefresh === true) {
-    clearWindowsRegistryPathCache();
-  }
-  const env = withLiveWindowsPath(rawEnv, {
-    platform,
-    forceRefresh: options.forceRefresh,
-    ttlMs: options.ttlMs,
-  });
   const homeDir = options.homeDir ?? homeDirFor(env, platform);
   const cache = options.cache ?? defaultCache;
   const defaultExecutor = defaultExecutorFor(options, env);
@@ -316,54 +285,32 @@ export function probeEnvironmentCapabilities(
     return cached;
   }
   const dshTuiAvailable = hasDshTuiProfile({ env, platform, homeDir });
-  const statuses: ExecutorCapability[] = executorSpecs(env, platform, homeDir).map(
-    (spec) => {
-      const nativeOpenSupported = spec.name === "dsh" ? dshTuiAvailable : true;
-      if (!spec.path) {
-        return {
-          name: spec.name,
-          available: false,
-          path: null,
-          version: null,
-          is_default: spec.name === defaultExecutor,
-          native_open_supported: nativeOpenSupported,
-        };
-      }
-      const probe = probeVersionSync(spec.path, env);
-      // A file that exists but cannot answer `--version` is a broken/stale
-      // shim, not a usable executor: marking it available would prevent the
-      // smart default from falling through to a working CLI.
-      const available = probe.ok;
-      const readiness =
-        spec.name === "dsh" && available
-          ? inspectDshReadiness({ env, platform, homeDir })
-          : null;
-      return {
-        name: spec.name,
-        available,
-        path: spec.path,
-        version: probe.version,
-        is_default: spec.name === defaultExecutor,
-        ...(readiness
-          ? {
-              readiness: readiness.status,
-              readiness_reason: readiness.reason,
-            }
-          : {}),
-        native_open_supported: nativeOpenSupported,
-      };
-    },
-  );
-  const value = buildCapabilities(statuses, env, platform, homeDir, dshTuiAvailable);
-  storeValue(cache, key, value, options);
-  return cloneCapabilities(value);
+  return {
+    claude: false,
+    codex: false,
+    dsh: false,
+    agy: false,
+    agentapi: false,
+    dsh_tui_available: dshTuiAvailable,
+    executors: EXECUTOR_NAMES.map((name) => ({
+      name,
+      available: false,
+      path: null,
+      version: null,
+      is_default: name === defaultExecutor,
+      native_open_supported: name === "dsh" ? dshTuiAvailable : true,
+    })),
+  };
 }
 
 /**
- * Async variant that probes all three CLIs concurrently with `Promise.all`.
- * Each child is bounded to ~2 s and failures are isolated per executor.
+ * Probe all CLI executors concurrently with `Promise.all`.
+ *
+ * Results are cached for a short window because the dashboard and cockpit poll
+ * this on every refresh. Each child is bounded to ~2 s and failures are
+ * isolated per executor.
  */
-export async function probeEnvironmentCapabilitiesAsync(
+export async function probeEnvironmentCapabilities(
   options: CapabilityProbeOptions = {},
 ): Promise<EnvironmentCapabilities> {
   const rawEnv = options.env ?? (process.env as Record<string, string | undefined>);
@@ -398,7 +345,10 @@ export async function probeEnvironmentCapabilitiesAsync(
           native_open_supported: nativeOpenSupported,
         } satisfies ExecutorCapability;
       }
-      const probe = await probeVersionAsync(spec.path, env);
+      // A file that exists but cannot answer `--version` is a broken/stale
+      // shim, not a usable executor: marking it available would prevent the
+      // smart default from falling through to a working CLI.
+      const probe = await probeVersion(spec.path, env);
       const available = probe.ok;
       const readiness =
         spec.name === "dsh" && available

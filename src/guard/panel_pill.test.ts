@@ -32,10 +32,10 @@ function cleanup(dir: string): void {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-function run(
+async function run(
   value: Record<string, unknown>,
   envOverrides: Record<string, string> = {},
-): Record<string, any> {
+): Promise<Record<string, any>> {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.BRAWN_DAEMON_MODE;
   Object.assign(env, envOverrides);
@@ -177,7 +177,7 @@ function expectedPill(): Record<string, unknown> {
   };
 }
 
-test("CLI parses a sidecar PreToolUse dispatch and returns the allow contract", () => {
+test("CLI parses a sidecar PreToolUse dispatch and returns the allow contract", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
@@ -190,37 +190,37 @@ test("CLI parses a sidecar PreToolUse dispatch and returns the allow contract", 
     assert.equal(proc.status, 0, proc.stderr);
     assert.equal(JSON.parse(proc.stdout || "{}").decision, "allow");
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, true);
-    assert.deepEqual(run(preInvocation(CONVERSATION), { PLUGIN_DATA: stateDir }), expectedPill());
+    assert.deepEqual(await run(preInvocation(CONVERSATION), { PLUGIN_DATA: stateDir }), expectedPill());
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("sidecar dispatch arms the pill and the next PreInvocation emits it exactly once", () => {
+test("sidecar dispatch arms the pill and the next PreInvocation emits it exactly once", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
     const env = { PLUGIN_DATA: stateDir };
 
-    const dispatched = run(dispatch(CONVERSATION), env);
+    const dispatched = await run(dispatch(CONVERSATION), env);
     assert.equal(dispatched.decision, "allow", JSON.stringify(dispatched));
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, true);
 
-    const first = run(preInvocation(CONVERSATION), env);
+    const first = await run(preInvocation(CONVERSATION), env);
     assert.deepEqual(Object.keys(first), ["injectSteps"]);
     assert.deepEqual(first, expectedPill());
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, false);
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_shown, true);
 
     // Strictly once per conversation: the following turn gets `{}`.
-    assert.deepEqual(run(preInvocation(CONVERSATION), env), {});
-    assert.deepEqual(run(preInvocation(CONVERSATION), env), {});
+    assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
+    assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("pill writes preserve native_board and fully_idle", () => {
+test("pill writes preserve native_board and fully_idle", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
@@ -241,14 +241,14 @@ test("pill writes preserve native_board and fully_idle", () => {
       })}\n`,
     );
 
-    run(dispatch(CONVERSATION), env);
+    await run(dispatch(CONVERSATION), env);
     const pending = readState(stateDir, CONVERSATION);
     assert.equal(pending?.panel_pill_pending, true);
     assert.equal(pending?.native_board, true);
     assert.equal(pending?.fully_idle, true);
     assert.equal(pending?.term, "NO_TOOL_CALL");
 
-    const injected = run(preInvocation(CONVERSATION), env);
+    const injected = await run(preInvocation(CONVERSATION), env);
     assert.deepEqual(injected, expectedPill());
     const shown = readState(stateDir, CONVERSATION);
     assert.equal(shown?.panel_pill_shown, true);
@@ -258,7 +258,7 @@ test("pill writes preserve native_board and fully_idle", () => {
     assert.equal(shown?.term, "NO_TOOL_CALL");
 
     // A later Stop write must still merge, not erase, the pill flags.
-    run(
+    await run(
       {
         hookEventName: "Stop",
         conversationId: CONVERSATION,
@@ -275,23 +275,23 @@ test("pill writes preserve native_board and fully_idle", () => {
   }
 });
 
-test("auto_open_panel=false never arms or injects the pill", () => {
+test("auto_open_panel=false never arms or injects the pill", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
     writeConfig(stateDir, { auto_open_panel: false });
     const env = { PLUGIN_DATA: stateDir };
 
-    run(dispatch(CONVERSATION), env);
+    await run(dispatch(CONVERSATION), env);
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, undefined);
-    assert.deepEqual(run(preInvocation(CONVERSATION), env), {});
+    assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_shown, undefined);
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("BRAWN_AUTO_OPEN_PANEL=0 overrides a persisted true setting", () => {
+test("BRAWN_AUTO_OPEN_PANEL=0 overrides a persisted true setting", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
@@ -299,89 +299,89 @@ test("BRAWN_AUTO_OPEN_PANEL=0 overrides a persisted true setting", () => {
       PLUGIN_DATA: stateDir,
       BRAWN_AUTO_OPEN_PANEL: "0",
     };
-    run(dispatch(CONVERSATION), env);
+    await run(dispatch(CONVERSATION), env);
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, undefined);
-    assert.deepEqual(run(preInvocation(CONVERSATION), env), {});
+    assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("standalone mode never arms the sidecar pill", () => {
+test("standalone mode never arms the sidecar pill", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "standalone");
     const env = { PLUGIN_DATA: stateDir };
 
-    run(dispatch(CONVERSATION), env);
+    await run(dispatch(CONVERSATION), env);
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, undefined);
-    assert.deepEqual(run(preInvocation(CONVERSATION), env), {});
+    assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("a pending pill is scoped to its exact conversation", () => {
+test("a pending pill is scoped to its exact conversation", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
     const env = { PLUGIN_DATA: stateDir };
 
-    run(dispatch(CONVERSATION), env);
+    await run(dispatch(CONVERSATION), env);
     // Another conversation's PreInvocation must not consume the pill.
-    assert.deepEqual(run(preInvocation(OTHER), env), {});
+    assert.deepEqual(await run(preInvocation(OTHER), env), {});
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, true);
-    assert.deepEqual(run(preInvocation(CONVERSATION), env), expectedPill());
+    assert.deepEqual(await run(preInvocation(CONVERSATION), env), expectedPill());
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("safe non-UUID conversation ids arm and inject the pill", () => {
+test("safe non-UUID conversation ids arm and inject the pill", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
     const env = { PLUGIN_DATA: stateDir };
     const safeId = "session_42";
 
-    run(dispatch(safeId), env);
+    await run(dispatch(safeId), env);
     assert.equal(readState(stateDir, safeId)?.panel_pill_pending, true);
-    assert.deepEqual(run(preInvocation(safeId), env), expectedPill());
+    assert.deepEqual(await run(preInvocation(safeId), env), expectedPill());
     assert.equal(readState(stateDir, safeId)?.panel_pill_shown, true);
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("unsafe conversation ids never write outside conversation_state", () => {
+test("unsafe conversation ids never write outside conversation_state", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
     const env = { PLUGIN_DATA: stateDir };
 
-    run(dispatch("../escape"), env);
-    assert.deepEqual(run(preInvocation("../escape"), env), {});
+    await run(dispatch("../escape"), env);
+    assert.deepEqual(await run(preInvocation("../escape"), env), {});
     assert.equal(fs.existsSync(path.join(stateDir, "conversation_state")), false);
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("a stale daemon.json from a dead PID never arms or injects", () => {
+test("a stale daemon.json from a dead PID never arms or injects", async () => {
   const stateDir = tmp();
   try {
     writeDeadDaemon(stateDir, "sidecar");
     const env = { PLUGIN_DATA: stateDir };
 
-    run(dispatch(CONVERSATION), env);
+    await run(dispatch(CONVERSATION), env);
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, undefined);
-    assert.deepEqual(run(preInvocation(CONVERSATION), env), {});
+    assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("an explicit BRAWN_DAEMON_MODE override skips the liveness check", () => {
+test("an explicit BRAWN_DAEMON_MODE override skips the liveness check", async () => {
   const stateDir = tmp();
   try {
     writeDeadDaemon(stateDir, "sidecar");
@@ -389,9 +389,9 @@ test("an explicit BRAWN_DAEMON_MODE override skips the liveness check", () => {
       PLUGIN_DATA: stateDir,
       BRAWN_DAEMON_MODE: "sidecar",
     };
-    run(dispatch(CONVERSATION), env);
+    await run(dispatch(CONVERSATION), env);
     assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, true);
-    assert.deepEqual(run(preInvocation(CONVERSATION), env), expectedPill());
+    assert.deepEqual(await run(preInvocation(CONVERSATION), env), expectedPill());
   } finally {
     cleanup(stateDir);
   }
@@ -416,7 +416,7 @@ test("concurrent board, dispatch, and Stop hooks never drop each other's fields"
     assert.equal(typeof merged?.fully_idle, "boolean", JSON.stringify(merged));
 
     // The pill still injects exactly once after the concurrent writes.
-    assert.deepEqual(run(preInvocation(CONVERSATION), env), expectedPill());
+    assert.deepEqual(await run(preInvocation(CONVERSATION), env), expectedPill());
     const final = readState(stateDir, CONVERSATION);
     assert.equal(final?.panel_pill_shown, true);
     assert.equal(final?.native_board, true);

@@ -5,7 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import * as telemetry from "../telemetry/telemetry";
-import { UNBOUND_CONVERSATION_SENTINEL } from "../shared/panel_session";
+import { buildCachedTaskDetails } from "./actions";
 import {
   ALL_BATCHES,
   ALL_PROJECTS_NAME,
@@ -290,20 +290,28 @@ export function getDashboardState(
   const batchIdOpt = optionsObj.batchId ?? optionsObj.batch_id ?? null;
   let projectRootOpt = optionsObj.projectRoot ?? optionsObj.project_root ?? null;
   const requestedScope = optionsObj.scope === "session" ? "session" : "project";
-  let conversationId =
-    optionsObj.conversationId ?? optionsObj.conversation_id ?? null;
-  if (typeof conversationId === "string") {
-    conversationId = conversationId.trim() || null;
-  } else {
-    conversationId = null;
+  const explicitScope = optionsObj.conversationScope ?? null;
+  const unboundScope =
+    explicitScope?.mode === "unbound" || optionsObj.unbound === true;
+  let conversationId: string | null = null;
+  if (!unboundScope) {
+    const rawConversation =
+      explicitScope?.mode === "session"
+        ? explicitScope.conversationId
+        : optionsObj.conversationId ?? optionsObj.conversation_id ?? null;
+    if (typeof rawConversation === "string") {
+      conversationId = rawConversation.trim() || null;
+    }
   }
   const baseMetasAll = host.loadAllMetas();
-  // An explicit `scope: "session"` is absolute: project/batch hints must
-  // never silently narrow it back to a single batch. Only a project scope
-  // (the default) filters by projectRoot/batchId.
-  const sessionScoped = requestedScope === "session" && Boolean(conversationId);
-  const conversationTitle =
-    optionsObj.conversationTitle ?? optionsObj.conversation_title ?? null;
+  // An explicit `scope: "session"` (or unbound panel) is absolute: project/batch
+  // hints must never silently narrow it back to a single batch. Only a project
+  // scope (the default) filters by projectRoot/batchId.
+  const sessionScoped =
+    unboundScope || (requestedScope === "session" && Boolean(conversationId));
+  const conversationTitle = unboundScope
+    ? null
+    : optionsObj.conversationTitle ?? optionsObj.conversation_title ?? null;
 
   const limit = Math.max(1, Math.min(Math.trunc(Number(optionsObj.limit ?? 40)), 200));
   const unfilteredMetas = baseMetasAll;
@@ -311,34 +319,36 @@ export function getDashboardState(
   const [resolvedRoot, resolvedName] = resolveDashboardProject(host, projectRootOpt, baseMetasAll);
   const activeProject = { project_root: resolvedRoot, project_name: resolvedName };
   if (sessionScoped) {
-    const windowLsPid = host.windowScope().lsPid;
-    const unboundScope = conversationId === UNBOUND_CONVERSATION_SENTINEL;
-    baseMetas = baseMetasAll.filter((meta) => {
-      if (
-        typeof meta.origin_conversation_id === "string" &&
-        meta.origin_conversation_id === conversationId
-      ) {
-        return true;
-      }
-      // Defensive net: a running job launched before provenance was recorded
-      // still belongs to this window when its LS pid and project match.
-      if (
-        !unboundScope &&
-        (meta.origin_conversation_id === null ||
-          meta.origin_conversation_id === undefined)
-      ) {
-        const originLs = meta.origin_ls;
-        const jobPid =
-          originLs && typeof originLs === "object" ? originLs.pid : null;
-        return (
-          String(meta.status ?? "").toLowerCase() === "running" &&
-          windowLsPid !== null &&
-          jobPid === windowLsPid &&
-          coerceProjectRoot(meta.project_root) === resolvedRoot
-        );
-      }
-      return false;
-    });
+    if (unboundScope) {
+      baseMetas = [];
+    } else {
+      const windowLsPid = host.windowScope().lsPid;
+      baseMetas = baseMetasAll.filter((meta) => {
+        if (
+          typeof meta.origin_conversation_id === "string" &&
+          meta.origin_conversation_id === conversationId
+        ) {
+          return true;
+        }
+        // Defensive net: a running job launched before provenance was recorded
+        // still belongs to this window when its LS pid and project match.
+        if (
+          meta.origin_conversation_id === null ||
+          meta.origin_conversation_id === undefined
+        ) {
+          const originLs = meta.origin_ls;
+          const jobPid =
+            originLs && typeof originLs === "object" ? originLs.pid : null;
+          return (
+            String(meta.status ?? "").toLowerCase() === "running" &&
+            windowLsPid !== null &&
+            jobPid === windowLsPid &&
+            coerceProjectRoot(meta.project_root) === resolvedRoot
+          );
+        }
+        return false;
+      });
+    }
   } else if (resolvedRoot !== null && resolvedRoot !== ALL_PROJECTS_ROOT) {
     baseMetas = baseMetas.filter(
       (meta) => coerceProjectRoot(meta.project_root) === resolvedRoot,
@@ -414,7 +424,10 @@ export function getDashboardState(
 
   let selectedDetails: Dict | null = null;
   if (selectedJobIdOpt && selectedMeta !== null) {
-    selectedDetails = host.getTaskDetails(selectedJobIdOpt, { includeDiff: false, logTailLines: 20 });
+    selectedDetails = buildCachedTaskDetails(host, selectedJobIdOpt, {
+      includeDiff: false,
+      logTailLines: 20,
+    });
     const info = chainInfo[selectedJobIdOpt];
     if (info && selectedDetails !== null) {
       Object.assign(selectedDetails, info);
@@ -427,7 +440,7 @@ export function getDashboardState(
   }
   return {
     generated_at: host.clock(),
-    capabilities: host.capabilities(),
+    capabilities: optionsObj.capabilities ?? host.cachedCapabilities(),
     default_executor: resolveDefaultExecutorSafe(host.pluginRoot, host.stateDir, host.env),
     active_project: activeProject,
     delegation_granularity: getDelegationGranularity(host.stateDir, {

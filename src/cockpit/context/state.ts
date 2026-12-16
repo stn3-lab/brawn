@@ -8,6 +8,7 @@ import { analyzeStdout } from "../../telemetry/telemetry";
 import { Dict, Signature } from "./types";
 import { expandUser, firstNonEmpty, nowLocal } from "./helpers";
 import { resolveAntigravityDataDir } from "../../adapters/agy/platform_discovery";
+import type { PanelConversationScope } from "../../shared/panel_session";
 
 /**
  * Minimal manager surface accepted by the monitor options. The monitor never
@@ -33,6 +34,8 @@ export interface ContextMonitorOptions {
 }
 
 export interface SnapshotOptions {
+  conversationScope?: PanelConversationScope | null;
+  unbound?: boolean;
   conversationId?: string | null;
   conversation_id?: string | null;
   window?: string | null;

@@ -1,6 +1,6 @@
 // Settings GET/POST/reset route (/api/settings) and executor usability helper.
 
-import { probeEnvironmentCapabilitiesAsync } from "../../jobs/capabilities";
+import { probeEnvironmentCapabilities } from "../../jobs/capabilities";
 import {
   EXECUTOR_NAMES,
   resetUnifiedSettings,
@@ -25,8 +25,8 @@ export async function usableExecutorsForManager(
   const disabled = new Set<string>(settings.disabled_executors ?? []);
   const capabilities =
     typeof manager.capabilities === "function"
-      ? manager.capabilities()
-      : await probeEnvironmentCapabilitiesAsync({
+      ? await manager.capabilities()
+      : await probeEnvironmentCapabilities({
           env: manager.environment?.() ?? process.env,
           stateDir: manager.stateDir,
           pluginRoot: manager.pluginRoot,
@@ -62,6 +62,13 @@ export async function handleSettings(ctx: RouteContext): Promise<void> {
     touchesSidebarTitle =
       "sidebar_title_status" in patch || "sidebar_title_style" in patch;
     touchesDisabledExecutors = "disabled_executors" in patch;
+    if (touchesDisabledExecutors && typeof deps.manager.capabilities === "function") {
+      try {
+        await deps.manager.capabilities();
+      } catch {
+        // Best-effort cache warm before settings validation.
+      }
+    }
     try {
       deps.manager.updateSettings(patch);
     } catch (error) {

@@ -1,13 +1,15 @@
-// Git and worktree helpers for isolated parallel local-executor runs.
+// Async Git and worktree helpers for isolated parallel local-executor runs.
 //
 // Return field names are part of the wire contract expected by callers and the
-// dashboard.
+// dashboard. Every Git subprocess runs asynchronously via `execFile` / `spawn`
+// so large repos or Windows antivirus scans never stall the event loop.
 
-import { spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { PRIVATE_DIR_MODE, rmWithRetry, safeRealpath } from "../shared/utils";
+
+import { PRIVATE_DIR_MODE, rmWithRetryAsync, safeRealpath } from "../shared/utils";
 import { warmupWorktree, type WorktreeWarmupReport } from "./worktree_warmup";
 
 export interface GitResult {
@@ -16,32 +18,103 @@ export interface GitResult {
   stderr: string;
 }
 
-function runGit(
+export function runGit(
   cwd: string,
   args: string[],
   timeout = 30_000,
   env?: NodeJS.ProcessEnv,
-): GitResult {
+): Promise<GitResult> {
   // Keep non-ASCII paths verbatim in status/diff/ls-files/numstat output.
   // Without this Git C-quotes them as octal escapes, which breaks line counts
   // and makes the cockpit unable to open the changed file.
-  const result = spawnSync("git", ["-c", "core.quotePath=false", ...args], {
-    cwd,
-    encoding: "utf8",
-    timeout,
-    maxBuffer: 64 * 1024 * 1024,
-    env: env ?? process.env,
-    windowsHide: true,
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["-c", "core.quotePath=false", ...args],
+      {
+        cwd,
+        encoding: "utf8",
+        timeout,
+        maxBuffer: 64 * 1024 * 1024,
+        env: env ?? process.env,
+        windowsHide: true,
+      },
+      (error, stdout, stderr) => {
+        const code =
+          error && typeof (error as NodeJS.ErrnoException & { code?: unknown }).code === "number"
+            ? Number((error as unknown as { code: number }).code)
+            : error
+              ? 1
+              : 0;
+        resolve({
+          returncode: code,
+          stdout: typeof stdout === "string" ? stdout : "",
+          stderr: typeof stderr === "string" ? stderr : "",
+        });
+      },
+    );
   });
-  return {
-    returncode: result.status ?? 1,
-    stdout: result.stdout ?? "",
-    stderr: result.stderr ?? "",
-  };
 }
 
+function runGitBuffer(
+  cwd: string,
+  args: string[],
+  input?: Buffer,
+  timeout = 30_000,
+): Promise<{ status: number; stdout: Buffer; stderr: string }> {
+  return new Promise((resolve) => {
+    const child = spawn("git", args, {
+      cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    const outChunks: Buffer[] = [];
+    const errChunks: Buffer[] = [];
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      resolve({ status: 1, stdout: Buffer.concat(outChunks), stderr: "git command timed out" });
+    }, timeout);
+
+    child.stdout.on("data", (chunk: Buffer) => outChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => errChunks.push(chunk));
+    child.on("error", (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({ status: 1, stdout: Buffer.alloc(0), stderr: err.message });
+    });
+    child.on("close", (code) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve({
+        status: code ?? 1,
+        stdout: Buffer.concat(outChunks),
+        stderr: Buffer.concat(errChunks).toString("utf8"),
+      });
+    });
+
+    if (input) {
+      child.stdin.end(input);
+    } else {
+      child.stdin.end();
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Pure non-I/O helpers
+// ---------------------------------------------------------------------------
+
 /** Split git output on LF, drop a trailing newline, and strip CR from CRLF lines. */
-export function splitLines(text: string): string[] {
+function splitLines(text: string): string[] {
   if (text === "") {
     return [];
   }
@@ -52,17 +125,17 @@ export function splitLines(text: string): string[] {
   return lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
 }
 
-export function isGitSha(value: string): boolean {
+function isGitSha(value: string): boolean {
   return /^[0-9a-f]{40,64}$/i.test(value);
 }
 
-export function normalizeBaseCommit(baseCommit?: string | null): string | null {
+function normalizeBaseCommit(baseCommit?: string | null): string | null {
   if (typeof baseCommit !== "string") return null;
   const trimmed = baseCommit.trim();
   return trimmed && isGitSha(trimmed) ? trimmed : null;
 }
 
-export function truncatePatchText(
+function truncatePatchText(
   patchText: string,
   maxLines: number,
 ): { diff: string; diff_truncated: boolean } {
@@ -76,26 +149,7 @@ export function truncatePatchText(
   return { diff: patchText, diff_truncated: false };
 }
 
-/** Return the Git top-level directory for cwd, or null if not inside a repo. */
-export function getRepoRoot(cwd: string): string | null {
-  const res = runGit(cwd, ["rev-parse", "--show-toplevel"]);
-  if (res.returncode !== 0) {
-    return null;
-  }
-  const top = res.stdout.trim();
-  return top ? safeRealpath(top) : null;
-}
-
-export function isGitRepo(cwd: string): boolean {
-  return getRepoRoot(cwd) !== null;
-}
-
-/** True when the repository already has at least one commit (HEAD is born). */
-export function hasCommit(repoRoot: string): boolean {
-  return runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]).returncode === 0;
-}
-
-export function relativeInside(base: string, target: string): string | null {
+function relativeInside(base: string, target: string): string | null {
   const rel = path.relative(base, target);
   if (rel === "") {
     return ".";
@@ -104,6 +158,29 @@ export function relativeInside(base: string, target: string): string | null {
     return null;
   }
   return rel;
+}
+
+// ---------------------------------------------------------------------------
+// Repository & worktree operations
+// ---------------------------------------------------------------------------
+
+/** Return the Git top-level directory for cwd, or null if not inside a repo. */
+export async function getRepoRoot(cwd: string): Promise<string | null> {
+  const res = await runGit(cwd, ["rev-parse", "--show-toplevel"]);
+  if (res.returncode !== 0) {
+    return null;
+  }
+  const top = res.stdout.trim();
+  return top ? safeRealpath(top) : null;
+}
+
+export async function isGitRepo(cwd: string): Promise<boolean> {
+  return (await getRepoRoot(cwd)) !== null;
+}
+
+/** True when the repository already has at least one commit (HEAD is born). */
+async function hasCommit(repoRoot: string): Promise<boolean> {
+  return (await runGit(repoRoot, ["rev-parse", "--verify", "HEAD"])).returncode === 0;
 }
 
 export interface CreateWorktreeResult {
@@ -117,18 +194,18 @@ export interface CreateWorktreeResult {
 }
 
 /** Create an isolated Git worktree from HEAD, preserving any subdirectory offset. */
-export function createWorktree(
+export async function createWorktree(
   cwd: string,
   worktreeRoot: string,
   branchName: string,
   env: Record<string, string | undefined> = process.env,
-): CreateWorktreeResult {
-  const repoRoot = getRepoRoot(cwd);
+): Promise<CreateWorktreeResult> {
+  const repoRoot = await getRepoRoot(cwd);
   if (repoRoot === null) {
     throw new Error(`Cannot create worktree: ${cwd} is not inside a Git repository.`);
   }
 
-  const headRes = runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
+  const headRes = await runGit(repoRoot, ["rev-parse", "--verify", "HEAD"]);
   if (headRes.returncode !== 0) {
     throw new Error(
       `Cannot create a Git worktree because ${repoRoot} has no commits yet (unborn HEAD). ` +
@@ -140,8 +217,8 @@ export function createWorktree(
   const resolvedCwd = safeRealpath(cwd);
   const relSubpath = relativeInside(repoRoot, resolvedCwd) ?? ".";
 
-  fs.mkdirSync(path.dirname(worktreeRoot), { recursive: true, mode: PRIVATE_DIR_MODE });
-  const res = runGit(repoRoot, [
+  await fs.promises.mkdir(path.dirname(worktreeRoot), { recursive: true, mode: PRIVATE_DIR_MODE });
+  const res = await runGit(repoRoot, [
     "worktree",
     "add",
     "-b",
@@ -154,22 +231,26 @@ export function createWorktree(
   }
   if (process.platform !== "win32") {
     try {
-      fs.chmodSync(worktreeRoot, PRIVATE_DIR_MODE);
+      await fs.promises.chmod(worktreeRoot, PRIVATE_DIR_MODE);
     } catch {
       // Best-effort: a filesystem without POSIX modes still works.
     }
   }
 
-  let effectiveCwd = safeRealpath(path.join(worktreeRoot, relSubpath));
+  const resolvedWorktreeRoot = safeRealpath(worktreeRoot);
+  let effectiveCwd =
+    relSubpath === "."
+      ? resolvedWorktreeRoot
+      : safeRealpath(path.join(resolvedWorktreeRoot, relSubpath));
   if (!fs.existsSync(effectiveCwd)) {
-    effectiveCwd = safeRealpath(worktreeRoot);
+    effectiveCwd = resolvedWorktreeRoot;
   }
 
-  const dirtyCheck = runGit(repoRoot, ["status", "--porcelain"]);
+  const [dirtyCheck, warmup] = await Promise.all([
+    runGit(repoRoot, ["status", "--porcelain"]),
+    warmupWorktree(repoRoot, resolvedWorktreeRoot, { env }),
+  ]);
   const hasUncommittedInSource = dirtyCheck.stdout.trim().length > 0;
-
-  const resolvedWorktreeRoot = safeRealpath(worktreeRoot);
-  const warmup = warmupWorktree(repoRoot, resolvedWorktreeRoot, { env });
 
   return {
     repo_root: repoRoot,
@@ -181,6 +262,10 @@ export function createWorktree(
     warmup,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Diff summaries & memoization
+// ---------------------------------------------------------------------------
 
 export interface ChangedFileStat {
   path: string;
@@ -210,10 +295,26 @@ interface DiffCacheEntry {
 const DIFF_CACHE = new Map<string, DiffCacheEntry>();
 const DIFF_CACHE_LIMIT = 256;
 
-/** Forget memoized diff summaries (tests, or after a worktree is rewritten). */
-export function clearDiffSummaryCache(): void {
-  DIFF_CACHE.clear();
-  INCREMENTAL_CACHE.clear();
+export interface IncrementalDiffSummary extends DiffSummary {
+  is_git_repo: true;
+  baseline_tree: string;
+  end_tree: string;
+  changed_files_total: number;
+  insertions: number;
+  deletions: number;
+}
+
+interface IncrementalCacheEntry {
+  at: number;
+  value: IncrementalDiffSummary;
+}
+
+// Keyed by `<real cwd>\0<baseline tree>` so two jobs in the same workspace can
+// never share a baseline. Bounded and invalidated exactly like DIFF_CACHE.
+const INCREMENTAL_CACHE = new Map<string, IncrementalCacheEntry>();
+
+function incrementalCacheKey(cwd: string, baselineTree: string): string {
+  return `${cwd}\u0000${baselineTree}`;
 }
 
 /**
@@ -252,12 +353,50 @@ export function invalidateDiffCache(cwd?: string): void {
   }
 }
 
-/** Number of lines in a small text file, or null for binary/oversized files. */
-function cheapLineCount(absPath: string, maxBytes = 256 * 1024): number | null {
+/** Pure in-memory cache lookup (never spawns git) for synchronous dashboard projections. */
+export function getCachedDiffSummary(
+  cwd: string,
+  cacheTtlMs: number,
+  baseCommit?: string | null,
+): DiffSummary | null {
+  if (cacheTtlMs <= 0) return null;
+  const normalizedBase = normalizeBaseCommit(baseCommit);
+  const cacheKey = normalizedBase ? `${cwd}\u0000${normalizedBase}` : cwd;
+  const cached = DIFF_CACHE.get(cacheKey);
+  if (cached && Date.now() - cached.at < cacheTtlMs) {
+    return cloneDiffSummary(cached.value);
+  }
+  return null;
+}
+
+/** Pure in-memory incremental diff cache lookup (never spawns git). */
+export function getCachedIncrementalDiffSummary(
+  cwd: string,
+  baselineTree: string,
+  cacheTtlMs: number,
+): IncrementalDiffSummary | null {
+  if (!baselineTree || cacheTtlMs <= 0) return null;
+  let resolved = cwd;
   try {
-    const stat = fs.statSync(absPath);
+    resolved = safeRealpath(cwd);
+  } catch {
+    // ignore
+  }
+  const cached =
+    INCREMENTAL_CACHE.get(incrementalCacheKey(resolved, baselineTree)) ??
+    INCREMENTAL_CACHE.get(incrementalCacheKey(cwd, baselineTree));
+  if (cached && Date.now() - cached.at < cacheTtlMs) {
+    return cloneDiffSummary(cached.value) as IncrementalDiffSummary;
+  }
+  return null;
+}
+
+/** Number of lines in a small text file, or null for binary/oversized files. */
+async function cheapLineCount(absPath: string, maxBytes = 256 * 1024): Promise<number | null> {
+  try {
+    const stat = await fs.promises.stat(absPath);
     if (!stat.isFile() || stat.size === 0 || stat.size > maxBytes) return null;
-    const buffer = fs.readFileSync(absPath);
+    const buffer = await fs.promises.readFile(absPath);
     if (buffer.includes(0)) return null;
     let lines = 0;
     for (let index = 0; index < buffer.length; index += 1) {
@@ -281,7 +420,7 @@ function numstatPath(rawPath: string): string {
 }
 
 /** Parse `git diff --numstat` output into deduplicated sorted file stats and totals. */
-export function parseNumstatOutput(output: string): {
+function parseNumstatOutput(output: string): {
   stats: ChangedFileStat[];
   changedFiles: string[];
   insertions: number;
@@ -319,8 +458,8 @@ export function parseNumstatOutput(output: string): {
   };
 }
 
-/** Shared builder for immutable `baseline..end` tree diffs (sync and async). */
-export function buildIncrementalDiffSummary(
+/** Shared builder for immutable `baseline..end` tree diffs. */
+function buildIncrementalDiffSummary(
   baselineTree: string,
   endTree: string,
   numstatStdout: string,
@@ -349,13 +488,16 @@ export function buildIncrementalDiffSummary(
 const MAX_STAT_UNTRACKED_FILES = 60;
 const MAX_STAT_UNTRACKED_BYTES = 2 * 1024 * 1024;
 
-function resolveWorktreeBaseRef(worktreeRoot: string, baseCommit?: string | null): string {
+async function resolveWorktreeBaseRef(
+  worktreeRoot: string,
+  baseCommit?: string | null,
+): Promise<string> {
   const candidate = normalizeBaseCommit(baseCommit);
-  if (
-    candidate !== null &&
-    runGit(worktreeRoot, ["cat-file", "-e", `${candidate}^{commit}`]).returncode === 0
-  ) {
-    return candidate;
+  if (candidate !== null) {
+    const check = await runGit(worktreeRoot, ["cat-file", "-e", `${candidate}^{commit}`]);
+    if (check.returncode === 0) {
+      return candidate;
+    }
   }
   return "HEAD";
 }
@@ -366,11 +508,16 @@ function resolveWorktreeBaseRef(worktreeRoot: string, baseCommit?: string | null
  * together. Untracked text files are line-counted cheaply (bounded file size /
  * total scan budget) so brand-new files also show real `+N` counts instead of `+0`.
  */
-function collectChangedFileStats(repoRoot: string, diffBase = "HEAD"): ChangedFileStat[] {
-  let numstat = runGit(repoRoot, ["diff", "--numstat", diffBase]);
+async function collectChangedFileStats(
+  repoRoot: string,
+  diffBase = "HEAD",
+): Promise<ChangedFileStat[]> {
+  let numstat = await runGit(repoRoot, ["diff", "--numstat", diffBase]);
   if (numstat.returncode !== 0) {
-    const unstaged = runGit(repoRoot, ["diff", "--numstat"]);
-    const staged = runGit(repoRoot, ["diff", "--cached", "--numstat"]);
+    const [unstaged, staged] = await Promise.all([
+      runGit(repoRoot, ["diff", "--numstat"]),
+      runGit(repoRoot, ["diff", "--cached", "--numstat"]),
+    ]);
     numstat = {
       returncode: 0,
       stdout: [unstaged.stdout, staged.stdout].filter(Boolean).join("\n"),
@@ -381,7 +528,7 @@ function collectChangedFileStats(repoRoot: string, diffBase = "HEAD"): ChangedFi
     parseNumstatOutput(numstat.stdout).stats.map((stat) => [stat.path, stat]),
   );
 
-  const untracked = runGit(repoRoot, ["ls-files", "--others", "--exclude-standard"]);
+  const untracked = await runGit(repoRoot, ["ls-files", "--others", "--exclude-standard"]);
   let scannedBytes = 0;
   let scannedFiles = 0;
   for (const rawPath of splitLines(untracked.stdout)) {
@@ -391,14 +538,14 @@ function collectChangedFileStats(repoRoot: string, diffBase = "HEAD"): ChangedFi
     const absPath = path.isAbsolute(entry) ? entry : path.join(repoRoot, entry);
     let size = 0;
     try {
-      size = fs.statSync(absPath).size;
+      size = (await fs.promises.stat(absPath)).size;
     } catch {
       continue;
     }
     if (size > 256 * 1024) continue;
     scannedFiles += 1;
     scannedBytes += size;
-    const lines = cheapLineCount(absPath);
+    const lines = await cheapLineCount(absPath);
     if (lines === null) continue;
     stats.set(entry, { path: entry, additions: lines, deletions: 0 });
   }
@@ -427,13 +574,13 @@ function cloneDiffSummary(value: DiffSummary): DiffSummary {
 }
 
 /** Collect a concise changed-files list, diffstat, and optional bounded patch. */
-export function getDiffSummary(
+export async function getDiffSummary(
   cwd: string,
   includeDiff = false,
   maxLines = 250,
   cacheTtlMs = 0,
   baseCommit?: string | null,
-): DiffSummary {
+): Promise<DiffSummary> {
   const normalizedBase = normalizeBaseCommit(baseCommit);
   const cacheKey = normalizedBase ? `${cwd}\u0000${normalizedBase}` : cwd;
   if (!includeDiff && cacheTtlMs > 0) {
@@ -442,42 +589,37 @@ export function getDiffSummary(
       return cloneDiffSummary(cached.value);
     }
   }
-  const repoRoot = getRepoRoot(cwd);
+  const repoRoot = await getRepoRoot(cwd);
   if (repoRoot === null) {
     return { is_git_repo: false, changed_files: [], diff_stat: "" };
   }
 
-  const statusRes = runGit(repoRoot, ["status", "--short"]);
-  const statusFiles = splitLines(statusRes.stdout).filter((line) => line.trim() !== "");
-  const headBorn = hasCommit(repoRoot);
-  const diffBase = headBorn ? resolveWorktreeBaseRef(repoRoot, normalizedBase) : "HEAD";
-  let diffStat = "";
-  if (headBorn) {
-    diffStat = runGit(repoRoot, ["diff", diffBase, "--stat"]).stdout.trim();
-    if (!diffStat && diffBase === "HEAD") {
-      diffStat = runGit(repoRoot, ["diff", "--stat"]).stdout.trim();
-    }
-  } else {
-    // Unborn HEAD: `git diff HEAD` fails, so staged content is the only
-    // committed-relative view. Untracked files are added by the stats below.
-    diffStat = runGit(repoRoot, ["diff", "--cached", "--stat"]).stdout.trim();
-  }
+  const [statusRes, headBorn] = await Promise.all([
+    runGit(repoRoot, ["status", "--porcelain"]),
+    hasCommit(repoRoot),
+  ]);
+  const statusFiles = splitLines(statusRes.stdout)
+    .map((line) => line.slice(3).trim())
+    .filter((file) => file.length > 0);
+  const diffBase = headBorn ? await resolveWorktreeBaseRef(repoRoot, normalizedBase) : "HEAD";
 
-  const changedFileStats = collectChangedFileStats(repoRoot, diffBase);
+  let diffStat = "";
+  const [statRes, changedFileStats] = await Promise.all([
+    headBorn
+      ? runGit(repoRoot, ["diff", diffBase, "--stat"])
+      : runGit(repoRoot, ["diff", "--cached", "--stat"]),
+    collectChangedFileStats(repoRoot, diffBase),
+  ]);
+  diffStat = statRes.stdout.trim();
+  if (headBorn && !diffStat && diffBase === "HEAD") {
+    diffStat = (await runGit(repoRoot, ["diff", "--stat"])).stdout.trim();
+  }
   if (!diffStat && changedFileStats.length > 0) {
     diffStat = syntheticDiffStat(changedFileStats);
   }
-  const changedFiles =
-    diffBase !== "HEAD"
-      ? Array.from(
-          new Set([
-            ...statusFiles,
-            ...changedFileStats
-              .map((stat) => stat.path)
-              .filter((filePath) => !statusFiles.some((line) => line.endsWith(` ${filePath}`))),
-          ]),
-        )
-      : statusFiles;
+  const changedFiles = Array.from(
+    new Set([...changedFileStats.map((stat) => stat.path), ...statusFiles]),
+  );
 
   const result: DiffSummary = {
     is_git_repo: true,
@@ -499,10 +641,10 @@ export function getDiffSummary(
 
   if (includeDiff) {
     let patchText = headBorn
-      ? runGit(repoRoot, ["diff", diffBase]).stdout
-      : runGit(repoRoot, ["diff", "--cached"]).stdout;
+      ? (await runGit(repoRoot, ["diff", diffBase])).stdout
+      : (await runGit(repoRoot, ["diff", "--cached"])).stdout;
     if (!patchText && diffBase === "HEAD") {
-      patchText = runGit(repoRoot, ["diff"]).stdout;
+      patchText = (await runGit(repoRoot, ["diff"])).stdout;
     }
     Object.assign(result, truncatePatchText(patchText, maxLines));
   }
@@ -514,28 +656,6 @@ export function getDiffSummary(
 // Incremental workspace snapshots (baseline -> current end tree)
 // ---------------------------------------------------------------------------
 
-export interface IncrementalDiffSummary extends DiffSummary {
-  is_git_repo: true;
-  baseline_tree: string;
-  end_tree: string;
-  changed_files_total: number;
-  insertions: number;
-  deletions: number;
-}
-
-interface IncrementalCacheEntry {
-  at: number;
-  value: IncrementalDiffSummary;
-}
-
-// Keyed by `<real cwd>\0<baseline tree>` so two jobs in the same workspace can
-// never share a baseline. Bounded and invalidated exactly like DIFF_CACHE.
-const INCREMENTAL_CACHE = new Map<string, IncrementalCacheEntry>();
-
-function incrementalCacheKey(cwd: string, baselineTree: string): string {
-  return `${cwd}\u0000${baselineTree}`;
-}
-
 /**
  * Snapshot the whole workspace (tracked + staged + unstaged + untracked) into a
  * Git tree object **without touching the real index or any working-tree file**.
@@ -544,14 +664,14 @@ function incrementalCacheKey(cwd: string, baselineTree: string): string {
  * current workspace state into it. The real `.git/index` is never opened by
  * these commands, so concurrent jobs and the user's staged changes are safe.
  */
-export function captureWorkspaceTree(cwd: string): string | null {
-  const repoRoot = getRepoRoot(cwd);
+export async function captureWorkspaceTree(cwd: string): Promise<string | null> {
+  const repoRoot = await getRepoRoot(cwd);
   if (repoRoot === null) {
     return null;
   }
   let tempDir: string;
   try {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-index-"));
+    tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "brawn-index-"));
   } catch {
     return null;
   }
@@ -564,77 +684,63 @@ export function captureWorkspaceTree(cwd: string): string | null {
   try {
     // Seed the temp index from HEAD when the repo has a commit. An unborn HEAD
     // is fine: `git add -A` then writes an all-new tree.
-    const head = runGit(repoRoot, ["rev-parse", "--verify", "HEAD"], 30_000, env);
+    const head = await runGit(repoRoot, ["rev-parse", "--verify", "HEAD"], 30_000, env);
     if (head.returncode === 0) {
-      const readTree = runGit(repoRoot, ["read-tree", "HEAD"], 30_000, env);
+      const readTree = await runGit(repoRoot, ["read-tree", "HEAD"], 30_000, env);
       if (readTree.returncode !== 0) {
         return null;
       }
     }
     // `-A` stages modifications, deletions and untracked files into the temp
     // index only. `.gitignore` is respected, matching what the user can commit.
-    const add = runGit(repoRoot, ["add", "-A"], 120_000, env);
+    const add = await runGit(repoRoot, ["add", "-A"], 120_000, env);
     if (add.returncode !== 0) {
       return null;
     }
-    const writeTree = runGit(repoRoot, ["write-tree"], 30_000, env);
+    const writeTree = await runGit(repoRoot, ["write-tree"], 30_000, env);
     if (writeTree.returncode !== 0) {
       return null;
     }
     const tree = writeTree.stdout.trim();
-    return /^[0-9a-f]{40,64}$/i.test(tree) ? tree : null;
+    return isGitSha(tree) ? tree : null;
   } finally {
-    try {
-      fs.rmSync(tempDir, { recursive: true, force: true });
-    } catch {
+    await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {
       // Temp dirs are also reclaimed by the OS; never fail a job over this.
-    }
+    });
   }
 }
 
-function treeExists(repoRoot: string, tree: string): boolean {
+async function treeExists(repoRoot: string, tree: string): Promise<boolean> {
   if (!isGitSha(tree)) {
     return false;
   }
-  return runGit(repoRoot, ["cat-file", "-e", `${tree}^{tree}`]).returncode === 0;
+  return (await runGit(repoRoot, ["cat-file", "-e", `${tree}^{tree}`])).returncode === 0;
 }
 
 /** Build a diff summary for an explicit immutable `baseline..end` tree pair. */
-function diffTrees(
+async function diffTrees(
   repoRoot: string,
   baselineTree: string,
   endTree: string,
   includeDiff: boolean,
   maxLines: number,
-): IncrementalDiffSummary | null {
-  const numstat = runGit(repoRoot, [
-    "diff",
-    "--numstat",
-    "-M",
-    "--no-ext-diff",
-    baselineTree,
-    endTree,
+): Promise<IncrementalDiffSummary | null> {
+  const [numstat, diffStat, diffRes] = await Promise.all([
+    runGit(repoRoot, ["diff", "--numstat", "-M", "--no-ext-diff", baselineTree, endTree]),
+    runGit(repoRoot, ["diff", "--stat", "-M", "--no-ext-diff", baselineTree, endTree]),
+    includeDiff
+      ? runGit(repoRoot, ["diff", "-M", "--no-ext-diff", baselineTree, endTree])
+      : Promise.resolve(null),
   ]);
   if (numstat.returncode !== 0) {
     return null;
   }
-  const diffStat = runGit(repoRoot, [
-    "diff",
-    "--stat",
-    "-M",
-    "--no-ext-diff",
-    baselineTree,
-    endTree,
-  ]).stdout;
-  const patchText = includeDiff
-    ? runGit(repoRoot, ["diff", "-M", "--no-ext-diff", baselineTree, endTree]).stdout
-    : null;
   return buildIncrementalDiffSummary(
     baselineTree,
     endTree,
     numstat.stdout,
-    diffStat,
-    patchText,
+    diffStat.stdout,
+    includeDiff && diffRes !== null ? diffRes.stdout : null,
     maxLines,
   );
 }
@@ -648,18 +754,18 @@ function diffTrees(
  * to their new path (`-M`), and binary files are reported with real paths and
  * zero-line counts (numstat prints `-` for them).
  */
-export function getIncrementalDiffSummary(
+export async function getIncrementalDiffSummary(
   cwd: string,
   baselineTree: string,
   includeDiff = false,
   maxLines = 250,
   cacheTtlMs = 0,
-): IncrementalDiffSummary | null {
+): Promise<IncrementalDiffSummary | null> {
   if (!baselineTree) {
     return null;
   }
-  const repoRoot = getRepoRoot(cwd);
-  if (repoRoot === null || !treeExists(repoRoot, baselineTree)) {
+  const repoRoot = await getRepoRoot(cwd);
+  if (repoRoot === null || !(await treeExists(repoRoot, baselineTree))) {
     return null;
   }
   const cacheKey = incrementalCacheKey(repoRoot, baselineTree);
@@ -670,11 +776,11 @@ export function getIncrementalDiffSummary(
     }
   }
 
-  const endTree = captureWorkspaceTree(cwd);
+  const endTree = await captureWorkspaceTree(repoRoot);
   if (endTree === null) {
     return null;
   }
-  const result = diffTrees(repoRoot, baselineTree, endTree, includeDiff, maxLines);
+  const result = await diffTrees(repoRoot, baselineTree, endTree, includeDiff, maxLines);
   if (result === null) {
     return null;
   }
@@ -698,26 +804,30 @@ export function getIncrementalDiffSummary(
  * baseline and end tree: the patch must stay frozen even if the user keeps
  * editing the live workspace after the task finished.
  */
-export function getTreeRangeDiffSummary(
+export async function getTreeRangeDiffSummary(
   cwd: string,
   baselineTree: string,
   endTree: string,
   includeDiff = false,
   maxLines = 250,
-): IncrementalDiffSummary | null {
+): Promise<IncrementalDiffSummary | null> {
   if (!baselineTree || !endTree) {
     return null;
   }
-  const repoRoot = getRepoRoot(cwd);
+  const repoRoot = await getRepoRoot(cwd);
   if (
     repoRoot === null ||
-    !treeExists(repoRoot, baselineTree) ||
-    !treeExists(repoRoot, endTree)
+    !(await treeExists(repoRoot, baselineTree)) ||
+    !(await treeExists(repoRoot, endTree))
   ) {
     return null;
   }
   return diffTrees(repoRoot, baselineTree, endTree, includeDiff, maxLines);
 }
+
+// ---------------------------------------------------------------------------
+// Worktree apply & removal
+// ---------------------------------------------------------------------------
 
 export interface ApplyWorktreeResult {
   applied: boolean;
@@ -730,84 +840,66 @@ export interface ApplyWorktreeResult {
 }
 
 /** Collect a binary patch from worktreeRoot against baseCommit ?? HEAD (incl. untracked + committed changes). */
-export function collectWorktreeDiff(worktreeRoot: string, baseCommit?: string | null): Buffer {
+async function collectWorktreeDiff(
+  worktreeRoot: string,
+  baseCommit?: string | null,
+): Promise<Buffer> {
   // Record intent-to-add for untracked files so `git diff` captures new files.
-  const untracked = runGit(worktreeRoot, ["ls-files", "--others", "--exclude-standard"]);
+  const untracked = await runGit(worktreeRoot, ["ls-files", "--others", "--exclude-standard"]);
   const untrackedFiles = splitLines(untracked.stdout).filter((f) => f.trim() !== "");
   if (untrackedFiles.length > 0) {
-    runGit(worktreeRoot, ["add", "-N", "--", ...untrackedFiles]);
+    await runGit(worktreeRoot, ["add", "-N", "--", ...untrackedFiles]);
   }
 
-  const diffBase = resolveWorktreeBaseRef(worktreeRoot, baseCommit);
+  const diffBase = await resolveWorktreeBaseRef(worktreeRoot, baseCommit);
   try {
-    const patchRes = spawnSync(
-      "git",
-      ["-c", "core.quotePath=false", "diff", "--binary", diffBase],
-      {
-        cwd: worktreeRoot,
-        timeout: 30_000,
-        maxBuffer: 64 * 1024 * 1024,
-        windowsHide: true,
-      },
-    );
-    return (patchRes.stdout as Buffer | null) ?? Buffer.alloc(0);
+    const patchRes = await runGitBuffer(worktreeRoot, [
+      "-c",
+      "core.quotePath=false",
+      "diff",
+      "--binary",
+      diffBase,
+    ]);
+    return patchRes.stdout;
   } finally {
     if (untrackedFiles.length > 0) {
-      runGit(worktreeRoot, ["reset", "--", ...untrackedFiles]);
+      await runGit(worktreeRoot, ["reset", "--", ...untrackedFiles]);
     }
   }
 }
 
 /** Generate a binary patch from worktreeRoot (incl. worker commits & untracked files) and apply it. */
-export function applyWorktreeToRepo(
+export async function applyWorktreeToRepo(
   worktreeRoot: string,
   targetRepoRoot: string,
   baseCommit?: string | null,
-): ApplyWorktreeResult {
+): Promise<ApplyWorktreeResult> {
   if (!fs.existsSync(worktreeRoot)) {
     return { applied: false, error: `Worktree directory not found: ${worktreeRoot}` };
   }
 
-  const patchBytes = collectWorktreeDiff(worktreeRoot, baseCommit);
+  const patchBytes = await collectWorktreeDiff(worktreeRoot, baseCommit);
 
   if (patchBytes.toString("utf8").trim() === "") {
     return { applied: false, message: "No changes found in worktree." };
   }
 
-  const checkRes = spawnSync("git", ["apply", "--check", "-"], {
-    cwd: targetRepoRoot,
-    input: patchBytes,
-    timeout: 30_000,
-    maxBuffer: 64 * 1024 * 1024,
-    windowsHide: true,
-  });
-  if ((checkRes.status ?? 1) !== 0) {
-    const err = Buffer.isBuffer(checkRes.stderr)
-      ? checkRes.stderr.toString("utf8").trim()
-      : String(checkRes.stderr ?? "").trim();
+  const checkRes = await runGitBuffer(targetRepoRoot, ["apply", "--check", "-"], patchBytes);
+  if (checkRes.status !== 0) {
     return {
       applied: false,
       error: "Patch conflict detected during git apply --check; target repo left untouched.",
-      details: err,
+      details: checkRes.stderr.trim(),
     };
   }
 
-  const applyRes = spawnSync("git", ["apply", "-"], {
-    cwd: targetRepoRoot,
-    input: patchBytes,
-    timeout: 30_000,
-    maxBuffer: 64 * 1024 * 1024,
-    windowsHide: true,
-  });
-  if ((applyRes.status ?? 1) !== 0) {
-    const err = Buffer.isBuffer(applyRes.stderr)
-      ? applyRes.stderr.toString("utf8").trim()
-      : String(applyRes.stderr ?? "").trim();
-    return { applied: false, error: `git apply failed: ${err}` };
+  const applyRes = await runGitBuffer(targetRepoRoot, ["apply", "-"], patchBytes);
+  if (applyRes.status !== 0) {
+    return { applied: false, error: `git apply failed: ${applyRes.stderr.trim()}` };
   }
 
   invalidateDiffCache(targetRepoRoot);
-  const summary = getDiffSummary(targetRepoRoot, false);
+  const summary = await getDiffSummary(targetRepoRoot, false);
   return {
     applied: true,
     target_repo: targetRepoRoot,
@@ -829,29 +921,29 @@ export interface RemoveWorktreeResult {
  * (Windows antivirus/file sharing can hold a handle briefly) followed by
  * `git worktree prune`; any remaining failure is reported verbatim.
  */
-export function removeWorktree(
+export async function removeWorktree(
   repoRoot: string,
   worktreeRoot: string,
   branchName: string | null = null,
-): RemoveWorktreeResult {
+): Promise<RemoveWorktreeResult> {
   const messages: string[] = [];
   let failed = false;
 
   if (fs.existsSync(worktreeRoot)) {
-    const res = runGit(repoRoot, ["worktree", "remove", "--force", worktreeRoot]);
+    const res = await runGit(repoRoot, ["worktree", "remove", "--force", worktreeRoot]);
     if (res.returncode === 0) {
       messages.push(`Removed worktree ${worktreeRoot}`);
     } else {
-      const detail = (res.stderr.trim() || res.stdout.trim() || "unknown error");
+      const detail = res.stderr.trim() || res.stdout.trim() || "unknown error";
       failed = true;
       messages.push(`Worktree remove failed: ${detail}`);
       try {
-        rmWithRetry(worktreeRoot);
+        await rmWithRetryAsync(worktreeRoot);
         if (fs.existsSync(worktreeRoot)) {
           failed = true;
           messages.push(`Worktree directory still exists after removal: ${worktreeRoot}`);
         } else {
-          const prune = runGit(repoRoot, ["worktree", "prune"]);
+          const prune = await runGit(repoRoot, ["worktree", "prune"]);
           if (prune.returncode === 0) {
             messages.push("Removed worktree directory directly and pruned metadata.");
           } else {
@@ -867,7 +959,7 @@ export function removeWorktree(
       }
     }
   } else {
-    const prune = runGit(repoRoot, ["worktree", "prune"]);
+    const prune = await runGit(repoRoot, ["worktree", "prune"]);
     if (prune.returncode === 0) {
       messages.push("Worktree already absent; pruned metadata.");
     } else {
@@ -878,14 +970,13 @@ export function removeWorktree(
 
   // A failed force-remove can leave user edits inside the checkout. Deleting
   // the branch then would make the only reference unrecoverable.
-  const removed = !fs.existsSync(worktreeRoot);
-  if (!removed) {
+  if (fs.existsSync(worktreeRoot)) {
     messages.push(`Worktree still present: ${worktreeRoot}`);
     return { cleaned: false, messages };
   }
 
   if (branchName) {
-    const bres = runGit(repoRoot, ["branch", "-D", branchName]);
+    const bres = await runGit(repoRoot, ["branch", "-D", branchName]);
     if (bres.returncode === 0) {
       messages.push(`Deleted branch ${branchName}`);
     } else {
