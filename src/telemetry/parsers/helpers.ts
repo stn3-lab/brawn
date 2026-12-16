@@ -1,8 +1,33 @@
-import { pyString } from "../../shared/utils";
-
 export type Dict = Record<string, any>;
 
 export const DETAIL_LIMIT = 240;
+
+/** Format a parser-detail value into display text using standard JS serialization. */
+export function formatValue(value: unknown): string {
+  if (value === null || value === undefined) {
+    return "";
+  }
+  if (typeof value === "string") {
+    return value;
+  }
+  if (typeof value === "boolean" || typeof value === "number" || typeof value === "bigint") {
+    return String(value);
+  }
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => formatValue(item))
+      .filter((part) => part !== "")
+      .join("\n");
+  }
+  if (typeof value === "object") {
+    try {
+      return JSON.stringify(value) ?? String(value);
+    } catch {
+      return String(value);
+    }
+  }
+  return String(value);
+}
 
 /** Truthiness for parser values: empty dict/list/string/0 are falsy; NaN is truthy. */
 export function isTruthyValue(value: unknown): boolean {
@@ -59,7 +84,7 @@ export function clip(text: string, limit = DETAIL_LIMIT): string {
 }
 
 export function oneLine(value: unknown, limit = 120): string {
-  const text = pyString(value).split(/\s+/).filter(Boolean).join(" ");
+  const text = formatValue(value).split(/\s+/).filter(Boolean).join(" ");
   return clip(text, limit);
 }
 
@@ -100,7 +125,7 @@ export function isBracketExitCodeLine(line: string): boolean {
 
 /** True when `raw` contains any bracketed `[exit code: N]` marker with `N !== 0`. */
 export function hasNonZeroBracketExitCode(raw: unknown): boolean {
-  const text = typeof raw === "string" ? raw : pyString(raw);
+  const text = typeof raw === "string" ? raw : formatValue(raw);
   for (const match of text.matchAll(BRACKET_EXIT_CODE_GLOBAL_RE)) {
     if (Number.parseInt(match[1], 10) !== 0) {
       return true;
@@ -111,7 +136,7 @@ export function hasNonZeroBracketExitCode(raw: unknown): boolean {
 
 /** Extract an exit code from a `[exit code: N]` or `exit code/status: N` marker. */
 export function parseExitCodeFromText(raw: unknown): number | null {
-  const text = typeof raw === "string" ? raw : pyString(raw);
+  const text = typeof raw === "string" ? raw : formatValue(raw);
   const bracket = BRACKET_EXIT_CODE_RE.exec(text);
   if (bracket) return Number.parseInt(bracket[1], 10);
   const plain = PLAIN_EXIT_CODE_RE.exec(text);

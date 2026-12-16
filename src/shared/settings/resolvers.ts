@@ -1,10 +1,8 @@
 // Environment-override resolvers, normalization, patch validation, and atomic
 // read/update/reset operations for unified settings.
 
-import { PLUGIN_ROOT } from "../constants";
 import {
   readConfig,
-  readPluginConfig,
   reportWarning,
   withConfigLock,
   writeConfigAtomic,
@@ -202,11 +200,7 @@ export function normalizeBooleanSetting(value: unknown): boolean | null {
  *
  *   1. explicit env override (`BRAWN_GRANULARITY`)
  *   2. the user's persisted `<stateDir>/config.json`
- *   3. the plugin-level `<pluginRoot>/config.json` default
- *   4. built-in `balanced`
- *
- * Persisted state must beat the shipped plugin default, otherwise every click
- * on the cockpit control silently reverts on the next poll.
+ *   3. built-in `balanced`
  */
 export function resolveGranularity(
   stateDir: string,
@@ -223,12 +217,6 @@ export function resolveGranularity(
   if (stateValue) {
     return stateValue;
   }
-  const pluginValue = normalizeGranularity(
-    readPluginConfig(options.pluginRoot ?? PLUGIN_ROOT).delegation_granularity,
-  );
-  if (pluginValue) {
-    return pluginValue;
-  }
   return DEFAULT_UNIFIED_SETTINGS.delegation_granularity;
 }
 
@@ -237,8 +225,7 @@ export function resolveGranularity(
  *
  *   1. explicit env override (`BRAWN_DEFAULT_EXECUTOR`)
  *   2. the user's persisted `<stateDir>/config.json`
- *   3. the plugin-level `<pluginRoot>/config.json` default
- *   4. built-in `dsh`
+ *   3. built-in `dsh`
  *
  * An explicitly malformed environment override is a hard error for dispatch (a
  * silent typo would otherwise run the wrong CLI). Read-only surfaces call
@@ -246,7 +233,7 @@ export function resolveGranularity(
  * poll. Malformed persisted config falls through safely in both variants.
  */
 export function resolveDefaultExecutor(
-  pluginRoot: string = PLUGIN_ROOT,
+  _pluginRoot?: string,
   stateDir?: string,
   env: Record<string, string | undefined> = process.env,
 ): ExecutorName {
@@ -268,10 +255,6 @@ export function resolveDefaultExecutor(
       return stateValue;
     }
   }
-  const pluginValue = normalizeExecutor(readPluginConfig(pluginRoot).default_executor);
-  if (pluginValue) {
-    return pluginValue;
-  }
   return "dsh";
 }
 
@@ -292,10 +275,10 @@ export function defaultExecutorPinnedByEnv(
 /**
  * Best-effort variant used by every read-only surface (cockpit, dashboard,
  * monitor, settings). A malformed env override is reported to stderr once and
- * ignored so the persisted/plugin/default choice still wins.
+ * ignored so the persisted/default choice still wins.
  */
 export function resolveDefaultExecutorSafe(
-  pluginRoot: string = PLUGIN_ROOT,
+  pluginRoot?: string,
   stateDir?: string,
   env: Record<string, string | undefined> = process.env,
 ): ExecutorName {
@@ -589,7 +572,7 @@ export function readUnifiedSettings(
     // A malformed BRAWN_DEFAULT_EXECUTOR must never break a dashboard or
     // cockpit poll: report it once, then use the persisted/default executor.
     default_executor: resolveDefaultExecutorSafe(
-      options.pluginRoot ?? PLUGIN_ROOT,
+      options.pluginRoot,
       stateDir,
       options.env ?? process.env,
     ),

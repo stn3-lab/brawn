@@ -1,6 +1,5 @@
 // Diff-scope measurement, verification facts, and cross-engine review linkage.
 
-import { pyString } from "../shared/utils";
 import { isDict, readBounded } from "./usage_parsers";
 
 type Dict = Record<string, any>;
@@ -25,8 +24,8 @@ export function notRequiredReview(): Dict {
 }
 
 /** Flatten a multi-line summary into one bounded display line. */
-function oneLine(value: unknown, limit = 160): string {
-  const text = pyString(value).split(/\s+/).filter(Boolean).join(" ");
+function oneLine(value: string, limit = 160): string {
+  const text = value.split(/\s+/).filter(Boolean).join(" ");
   if (text.length <= limit) {
     return text;
   }

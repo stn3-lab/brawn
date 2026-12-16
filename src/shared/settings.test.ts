@@ -662,9 +662,10 @@ function cockpit(fixture: Fixture, options: Dict = {}): Dict {
 // 1. Settings precedence + fresh update responses
 // ---------------------------------------------------------------------------
 
-test("state config beats plugin config for granularity and executor, and cockpit preserves it", () => {
+test("pluginRoot config.json is ignored while state config and env overrides drive settings", () => {
   const fixture = setup();
   try {
+    // Legacy <pluginRoot>/config.json must be ignored when state config is absent.
     fs.writeFileSync(
       path.join(fixture.plugins, "config.json"),
       JSON.stringify({
@@ -673,6 +674,15 @@ test("state config beats plugin config for granularity and executor, and cockpit
       }),
       "utf8",
     );
+    assert.equal(
+      resolveGranularity(fixture.state, { env: {}, pluginRoot: fixture.plugins }),
+      DEFAULT_UNIFIED_SETTINGS.delegation_granularity,
+    );
+    assert.equal(
+      resolveDefaultExecutor(fixture.plugins, fixture.state, {}),
+      DEFAULT_UNIFIED_SETTINGS.default_executor,
+    );
+
     fs.writeFileSync(
       path.join(fixture.state, "config.json"),
       JSON.stringify({

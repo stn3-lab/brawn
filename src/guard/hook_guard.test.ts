@@ -438,13 +438,38 @@ test("schedule polling is allowed when nothing is running", () => {
   );
 });
 
-function readBinding(stateDir: string): string | null {
+function latestScopedEntry(stateDir: string): Record<string, any> | null {
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(stateDir, "active_conversation.json"), "utf8"));
-    return typeof raw.conversation_id === "string" ? raw.conversation_id : null;
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(stateDir, "active_conversation.json"), "utf8"),
+    );
+    if (raw?.by_scope && typeof raw.by_scope === "object") {
+      let best: Record<string, any> | null = null;
+      for (const value of Object.values(raw.by_scope)) {
+        if (!value || typeof value !== "object") continue;
+        const entry = value as Record<string, any>;
+        if (typeof entry.conversation_id !== "string") continue;
+        if (!best || Number(entry.at ?? 0) >= Number(best.at ?? 0)) {
+          best = entry;
+        }
+      }
+      if (best) return best;
+    }
+    if (raw?.latest && typeof raw.latest.conversation_id === "string") {
+      return raw.latest;
+    }
+    if (typeof raw?.conversation_id === "string") {
+      return raw;
+    }
+    return null;
   } catch {
     return null;
   }
+}
+
+function readBinding(stateDir: string): string | null {
+  const entry = latestScopedEntry(stateDir);
+  return typeof entry?.conversation_id === "string" ? entry.conversation_id : null;
 }
 
 test("only Brawn MCP calls claim the completion wake-up target", () => {
@@ -580,23 +605,16 @@ test("Stop hook records AGY's own fullyIdle verdict per conversation", () => {
 });
 
 function readPanelSession(stateDir: string): Record<string, any> | null {
-  try {
-    const raw = JSON.parse(
-      fs.readFileSync(path.join(stateDir, "active_conversation.json"), "utf8"),
-    );
-    const latest = raw?.latest;
-    if (!latest || typeof latest.conversation_id !== "string") return null;
-    return {
-      latest: {
-        ...latest,
-        source: "hook",
-        cause: "user_prompt",
-        updated_at: latest.at,
-      },
-    };
-  } catch {
-    return null;
-  }
+  const latest = latestScopedEntry(stateDir);
+  if (!latest || typeof latest.conversation_id !== "string") return null;
+  return {
+    latest: {
+      ...latest,
+      source: "hook",
+      cause: "user_prompt",
+      updated_at: latest.at,
+    },
+  };
 }
 
 test("only a human PreInvocation refreshes the scoped binding; Stop/tool calls never do", () => {

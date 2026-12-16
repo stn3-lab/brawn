@@ -336,15 +336,21 @@ test("capability probe marks claude/codex unavailable when --version fails", asy
   }
 });
 
-test("default executor is dsh and invalid config falls back safely", () => {
+test("default executor is dsh, ignores legacy pluginRoot config, and invalid state config falls back safely", () => {
   const dir = tmp();
   try {
     const pluginRoot = path.join(dir, "plugin");
     const state = path.join(dir, "state");
     fs.mkdirSync(pluginRoot, { recursive: true });
+    fs.mkdirSync(state, { recursive: true });
     assert.equal(resolveDefaultExecutor(pluginRoot, state, {}), "dsh");
 
+    // Legacy <pluginRoot>/config.json is ignored.
     fs.writeFileSync(path.join(pluginRoot, "config.json"), JSON.stringify({ default_executor: "codex" }));
+    assert.equal(resolveDefaultExecutor(pluginRoot, state, {}), "dsh");
+
+    // Canonical <state>/config.json wins over built-in defaults; env wins over state.
+    fs.writeFileSync(path.join(state, "config.json"), JSON.stringify({ default_executor: "codex" }));
     assert.equal(resolveDefaultExecutor(pluginRoot, state, {}), "codex");
     assert.equal(
       resolveDefaultExecutor(pluginRoot, state, { BRAWN_DEFAULT_EXECUTOR: "claude" }),
@@ -355,7 +361,7 @@ test("default executor is dsh and invalid config falls back safely", () => {
       /Invalid default executor/,
     );
 
-    fs.writeFileSync(path.join(pluginRoot, "config.json"), JSON.stringify({ default_executor: "bogus" }));
+    fs.writeFileSync(path.join(state, "config.json"), JSON.stringify({ default_executor: "bogus" }));
     assert.equal(resolveDefaultExecutor(pluginRoot, state, {}), "dsh");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

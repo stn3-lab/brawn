@@ -1,8 +1,8 @@
 // Executor-specific stdout JSONL usage parsers and bounded log readers.
 
 import * as fs from "node:fs";
-import { pyString, roundHalfEven } from "../shared/utils";
-import { hasNonZeroBracketExitCode } from "./parsers/helpers";
+import { roundHalfEven } from "../shared/utils";
+import { formatValue, hasNonZeroBracketExitCode } from "./parsers/helpers";
 
 type Dict = Record<string, any>;
 
@@ -334,7 +334,7 @@ export function parseCodex(text: string): { telemetry: Dict } {
 
 function dshToolResultFailed(event: Dict): boolean {
   const status = String(firstTruthy(event.status, "")).trim().toLowerCase();
-  const resultText = pyString(firstTruthy(event.result, event.output, event.text, ""));
+  const resultText = formatValue(firstTruthy(event.result, event.output, event.text, ""));
   return (
     (status !== "" && !["completed", "success", "ok"].includes(status)) ||
     Boolean(firstTruthy(event.isError, event.is_error, event.error)) ||

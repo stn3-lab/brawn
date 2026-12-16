@@ -201,10 +201,7 @@ export interface WriteConversationBindingOptions {
   lsPort?: number | null;
 }
 
-/**
- * Atomically persist a scoped binding while retaining the top-level fields for
- * hooks and readers that only understand the flat shape.
- */
+/** Atomically persist a scoped v2 binding (`version: 2`, `by_scope`, `by_project`). */
 export function writeConversationBinding(
   stateDirOrPath: string,
   options: WriteConversationBindingOptions,
@@ -247,9 +244,6 @@ export function writeConversationBinding(
       }
       const document = {
         version: 2,
-        conversation_id: conversationId,
-        at,
-        latest: entry,
         by_scope: byScope,
         by_project: byProject,
       };

@@ -6,7 +6,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ModelTier } from "../../../shared/contracts/monitor";
-import { formatLocalIso, parseIsoTimestamp, pyStringify, roundHalfEven, safeRealpath } from "../../shared/utils";
+import { formatLocalIso, parseIsoTimestamp, roundHalfEven, safeRealpath } from "../../shared/utils";
 import { CJK_RE, CLAUDE_CONTEXT_WINDOW, DEFAULT_CONTEXT_WINDOW, Dict, KNOWN_STEP_TYPES, SessionTokenUsage } from "./types";
 
 export function nowLocal(): Date {
@@ -52,7 +52,7 @@ export function text(value: unknown): string {
     return String(value);
   }
   try {
-    return pyStringify(value);
+    return JSON.stringify(value) ?? String(value);
   } catch {
     return String(value);
   }

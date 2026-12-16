@@ -201,6 +201,15 @@ test("PreInvocation -> Stop hook lifecycle makes the brain working with zero sub
   const conversationId = "11111111-1111-4111-8111-111111111111";
   try {
     assert.equal(recordBrainRunning(fixture.state, conversationId, NOW_SEC), true);
+    const rawOnDisk = JSON.parse(
+      fs.readFileSync(path.join(fixture.state, "brain_state.json"), "utf8"),
+    ) as Dict;
+    assert.deepEqual(Object.keys(rawOnDisk).sort(), ["conversations", "version"]);
+    assert.equal(rawOnDisk.version, 1);
+    assert.equal("conversation_id" in rawOnDisk, false);
+    assert.equal("status" in rawOnDisk, false);
+    assert.equal("updated_at" in rawOnDisk, false);
+    assert.equal(readBrainHookState(fixture.state, "other-conversation"), null);
     const running = readBrainHookState(fixture.state, conversationId);
     assert.equal(running?.status, "running");
     assert.equal(running?.updated_at, NOW_SEC);

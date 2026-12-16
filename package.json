@@ -35,6 +35,7 @@
     "@modelcontextprotocol/sdk": "^1.32.2",
     "fflate": "^0.8.4",
     "semver": "^7.8.6",
+    "smol-toml": "^1.9.1",
     "ws": "^8.23.2",
     "zod": "^4.6.7"
   }

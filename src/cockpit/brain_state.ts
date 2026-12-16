@@ -156,9 +156,8 @@ function normalizeHookState(
 /**
  * Read the hook activity record for one conversation.
  *
- * The canonical shape is `{conversation_id, status, updated_at}`. A
- * `conversations` map is also accepted so multiple open conversations can be
- * tracked without losing each other's state.
+ * The canonical shape is `{ version: 1, conversations: { [id]: { conversation_id, status, updated_at } } }`.
+ * Legacy flat top-level records and bare conversation-id maps are still accepted on read.
  */
 export function readBrainHookState(
   stateDir: string,
@@ -166,27 +165,30 @@ export function readBrainHookState(
 ): BrainHookState | null {
   const id = asString(conversationId) || null;
   const document = readJsonObject(brainStatePath(stateDir));
+  if (isDict(document.conversations)) {
+    if (id) {
+      if (isDict(document.conversations[id])) {
+        return normalizeHookState(document.conversations[id], id);
+      }
+    } else {
+      // No id supplied: the most recently updated conversation wins.
+      let latest: BrainHookState | null = null;
+      for (const value of Object.values(document.conversations)) {
+        const candidate = normalizeHookState(value, null);
+        if (candidate && (latest === null || candidate.updated_at > latest.updated_at)) {
+          latest = candidate;
+        }
+      }
+      if (latest) {
+        return latest;
+      }
+    }
+  }
   const direct = normalizeHookState(document, id);
   if (direct) {
     return direct;
   }
-  if (isDict(document.conversations)) {
-    if (id && isDict(document.conversations[id])) {
-      return normalizeHookState(document.conversations[id], id);
-    }
-    // No id supplied: the most recently updated conversation wins.
-    let latest: BrainHookState | null = null;
-    for (const value of Object.values(document.conversations)) {
-      const candidate = normalizeHookState(value, null);
-      if (candidate && (latest === null || candidate.updated_at > latest.updated_at)) {
-        latest = candidate;
-      }
-    }
-    if (latest) {
-      return latest;
-    }
-  }
-  // Alternate shape: `{ "<conversationId>": {status, updated_at} }`.
+  // Alternate legacy shape: `{ "<conversationId>": {status, updated_at} }`.
   if (id && isDict(document[id])) {
     const candidate = normalizeHookState(
       { conversation_id: id, ...(document[id] as Dict) },
@@ -202,9 +204,8 @@ export function readBrainHookState(
 /**
  * Read every per-conversation hook record currently stored in `brain_state.json`.
  *
- * Supports both the canonical `{ conversation_id, status, updated_at, conversations }`
- * layout and the legacy top-level map shape so callers watching the file on disk
- * see all tracked conversations.
+ * Supports the canonical `{ version: 1, conversations }` layout as well as legacy
+ * flat top-level records and bare map shapes.
  */
 export function readAllBrainHookStates(
   stateDir: string,
@@ -247,10 +248,8 @@ export function readAllBrainHookStates(
 }
 
 /**
- * Atomically record hook activity. Never throws: hooks must fail open.
- *
- * The top-level fields are kept for easy inspection; `conversations` preserves
- * a second open conversation's state when both panels poll the same plugin.
+ * Atomically record per-conversation hook activity in `{ version: 1, conversations }`.
+ * Never throws: hooks must fail open.
  */
 export function writeBrainHookState(
   stateDir: string,
@@ -280,7 +279,7 @@ export function writeBrainHookState(
     const tmp = `${target}.${process.pid}.${Date.now()}.tmp`;
     fs.writeFileSync(
       tmp,
-      `${JSON.stringify({ version: 1, ...record, conversations })}\n`,
+      `${JSON.stringify({ version: 1, conversations })}\n`,
       { mode: 0o600 },
     );
     fs.renameSync(tmp, target);

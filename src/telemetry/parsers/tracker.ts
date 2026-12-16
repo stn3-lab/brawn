@@ -1,11 +1,12 @@
 import * as fs from "node:fs";
-import { fileStatSig, parseIsoTimestamp, pyString } from "../../shared/utils";
+import { fileStatSig, parseIsoTimestamp } from "../../shared/utils";
 import { unwrapCommand } from "./commands";
 import {
   DETAIL_LIMIT,
   type Dict,
   clip,
   firstTruthy,
+  formatValue,
   hasNonZeroBracketExitCode,
   isDict,
   itemStatus,
@@ -68,11 +69,11 @@ function toolTarget(toolInput: unknown): string {
 function codexItemFields(item: Dict, status: string): [string, string, string] {
   const itemType = toStr(firstTruthy(item.type, "item"));
   if (itemType === "reasoning") {
-    const detail = pyString(firstTruthy(item.text, item.reasoning, item.summary));
+    const detail = formatValue(firstTruthy(item.text, item.reasoning, item.summary));
     return ["reasoning", "Reasoning", detail];
   }
   if (itemType === "agent_message") {
-    const detail = pyString(firstTruthy(item.text, item.message));
+    const detail = formatValue(firstTruthy(item.text, item.message));
     return ["agent_message", "Message", detail];
   }
   if (itemType === "command_execution") {
@@ -95,12 +96,12 @@ function codexItemFields(item: Dict, status: string): [string, string, string] {
           const filePath = firstTruthy(change.path, change.file, "");
           rendered.push(`${kind} ${filePath}`.trim());
         } else {
-          rendered.push(pyString(change));
+          rendered.push(formatValue(change));
         }
       }
       detail = rendered.join("\n");
     } else {
-      detail = pyString(firstTruthy(changes, item.path));
+      detail = formatValue(firstTruthy(changes, item.path));
     }
     return ["file_change", "File change", detail];
   }
@@ -108,10 +109,10 @@ function codexItemFields(item: Dict, status: string): [string, string, string] {
     const server = firstTruthy(item.server, item.server_name, "");
     const tool = firstTruthy(item.tool, item.tool_name, "");
     const label = [String(server), String(tool)].filter(Boolean).join(".") || "tool";
-    const detail = pyString(item.arguments);
+    const detail = formatValue(item.arguments);
     return ["mcp_tool_call", `MCP: ${oneLine(label, 100)}`, detail];
   }
-  const detail = pyString(firstTruthy(item.text, item.message, item.error, item));
+  const detail = formatValue(firstTruthy(item.text, item.message, item.error, item));
   const label = oneLine(toTitleCase(itemType.replace(/_/g, " ")), 100);
   return [itemType, label, detail];
 }
@@ -138,7 +139,7 @@ export class StreamTracker {
       kind,
       label: oneLine(label, DETAIL_LIMIT),
       status,
-      detail: clip(pyString(detail)),
+      detail: clip(formatValue(detail)),
       timestamp,
     };
     this.stepsTotal += 1;
@@ -157,7 +158,7 @@ export class StreamTracker {
       step.status = options.status;
     }
     if (options.detail !== null && options.detail !== undefined) {
-      step.detail = clip(pyString(options.detail));
+      step.detail = clip(formatValue(options.detail));
     }
     if (options.timestamp !== null && options.timestamp !== undefined) {
       step.timestamp = options.timestamp;
@@ -236,7 +237,7 @@ export class StreamTracker {
         const effectiveStatus = failed ? "failed" : status;
         const detail =
           toolInfo.output !== undefined
-            ? `${clip(pyString(params))} | result: ${pyString(toolInfo.output)}`
+            ? `${clip(formatValue(params))} | result: ${formatValue(toolInfo.output)}`
             : params;
         this.lastEvent = `agy:tool:${toolName}`;
         let step = stepIndex >= 0 ? this.agySteps.get(stepIndex) : undefined;
@@ -401,7 +402,7 @@ export class StreamTracker {
         step = this.addStep("tool_use", label, "in_progress", toolInput, timestamp);
         if (toolId) {
           this.toolSteps.set(toolId, step);
-          this.toolDetails.set(toolId, clip(pyString(toolInput)));
+          this.toolDetails.set(toolId, clip(formatValue(toolInput)));
         }
       } else {
         this.updateStep(step, { detail: toolInput, timestamp });
@@ -425,7 +426,7 @@ export class StreamTracker {
       const step = toolId ? this.toolSteps.get(toolId) : undefined;
       if (step) {
         const prefix = toolId ? this.toolDetails.get(toolId) ?? "" : "";
-        const combined = prefix ? `${prefix} | result: ${pyString(resultText)}` : resultText;
+        const combined = prefix ? `${prefix} | result: ${formatValue(resultText)}` : resultText;
         this.updateStep(step, { status, detail: combined, timestamp });
       } else {
         this.addStep("tool_result", "Tool result", status, resultText, timestamp);
@@ -517,7 +518,7 @@ export class StreamTracker {
         error = firstTruthy(error.message, error);
       }
       if (error) {
-        this.lastText = pyString(error);
+        this.lastText = formatValue(error);
       }
       this.addStep("error", "Turn failed", "failed", error || "Turn failed", timestamp);
       return;
@@ -579,7 +580,7 @@ export class StreamTracker {
           if (!step) {
             step = this.addStep("tool_use", label, "in_progress", detail, timestamp);
             this.toolSteps.set(toolId, step);
-            this.toolDetails.set(toolId, clip(pyString(detail)));
+            this.toolDetails.set(toolId, clip(formatValue(detail)));
           } else {
             this.updateStep(step, { detail, timestamp });
             step.label = oneLine(label, DETAIL_LIMIT);
@@ -615,7 +616,7 @@ export class StreamTracker {
         const step = this.toolSteps.get(toolUseId);
         if (step) {
           const prefix = this.toolDetails.get(toolUseId) ?? "";
-          const combined = prefix ? `${prefix} | result: ${pyString(resultText)}` : resultText;
+          const combined = prefix ? `${prefix} | result: ${formatValue(resultText)}` : resultText;
           this.updateStep(step, { status, detail: combined, timestamp });
         } else {
           this.addStep("tool_result", "Tool result", status, resultText, timestamp);
@@ -641,7 +642,7 @@ export class StreamTracker {
       let detail: unknown = typeof resultText === "string" ? resultText : event.error;
       if (!detail) {
         const errors = event.errors;
-        detail = errors ? pyString(errors) : "";
+        detail = errors ? formatValue(errors) : "";
       }
       this.addStep("result", "Result", status, detail, timestamp);
       return;

@@ -3,7 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { atomicWriteJson, safeRealpath, withFileLock } from "../utils";
+import { atomicWriteJson, withFileLock } from "../utils";
 import { isDict, type Dict } from "./types";
 
 /** Corrupt-file and malformed-env warnings are emitted once per signature. */
@@ -68,17 +68,6 @@ export function configPath(stateDir: string): string {
 /** Read the persisted state config without mutating or normalizing it. */
 export function readConfig(stateDir: string): Dict {
   return readJsonObject(configPath(stateDir));
-}
-
-export function readPluginConfig(pluginRoot: string | undefined): Dict {
-  if (!pluginRoot) {
-    return {};
-  }
-  try {
-    return readJsonObject(safeRealpath(path.join(pluginRoot, "config.json")));
-  } catch {
-    return {};
-  }
 }
 
 export function writeConfigAtomic(stateDir: string, data: Dict): void {

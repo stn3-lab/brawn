@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
-import { pyString } from "../../shared/utils";
 import {
   firstTruthy,
+  formatValue,
   isBracketExitCodeLine,
   isDict,
   itemStatus,
@@ -26,7 +26,7 @@ export interface ExecutedCommandRecord {
 
 /** Display shell commands without Codex's `/bin/zsh -lc` wrapper. */
 export function unwrapCommand(command: unknown): string {
-  const text = pyString(command).trim();
+  const text = formatValue(command).trim();
   const match = SHELL_WRAPPER_RE.exec(text);
   if (!match) {
     return text;
@@ -73,10 +73,10 @@ function commandOutputTail(raw: unknown, limit = 160): string | undefined {
     text = raw;
   } else if (Array.isArray(raw)) {
     text = raw
-      .map((entry) => (isDict(entry) && typeof entry.text === "string" ? entry.text : pyString(entry)))
+      .map((entry) => (isDict(entry) && typeof entry.text === "string" ? entry.text : formatValue(entry)))
       .join("\n");
   } else if (raw !== null && raw !== undefined) {
-    text = pyString(raw);
+    text = formatValue(raw);
   }
   const lines = text
     .split(/\r?\n/)

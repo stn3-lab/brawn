@@ -154,6 +154,8 @@ test("multiline strings and containers never leak a nested model", () => {
     'model = "real"',
   ].join("\n");
   assert.equal(parseCodexConfigModel(injected), "real");
+  // TOML 1.1 allows multiline inline tables with trailing commas; nested keys still must not leak.
+  assert.equal(parseCodexConfigModel('extra = {\n  model = "x",\n}\nmodel = "real"\n'), "real");
 });
 
 test("malformed codex config returns null instead of guessing", () => {
@@ -176,7 +178,7 @@ test("malformed codex config returns null instead of guessing", () => {
   assert.equal(parseCodexConfigModel('model = "a"\n\n[model]\nvalue = 1\n'), null);
   assert.equal(parseCodexConfigModel('[a]\nb = 1\n\n[a.b]\nc = 2\n'), null);
   assert.equal(parseCodexConfigModel('[a.b]\nc = 2\n\n[a]\nb = 1\n'), null);
-  assert.equal(parseCodexConfigModel('extra = {\n  model = "x",\n}\nmodel = "real"\n'), null);
+  assert.equal(parseCodexConfigModel('extra = { model = "x" model = "y" }\nmodel = "real"\n'), null);
   assert.equal(
     parseCodexConfigModel('extra = { model = "x", model = "y" }\nmodel = "real"\n'),
     null,

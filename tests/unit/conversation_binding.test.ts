@@ -65,6 +65,14 @@ test("active_conversation is isolated per LS scope", async () => {
       readConversationBinding(stateDir, { scopeKey: SCOPE_B })?.conversation_id,
       CONV_B,
     );
+    const raw = JSON.parse(
+      fs.readFileSync(path.join(stateDir, "active_conversation.json"), "utf8"),
+    ) as Record<string, unknown>;
+    assert.deepEqual(Object.keys(raw).sort(), ["by_project", "by_scope", "version"]);
+    assert.equal(raw.version, 2);
+    assert.equal("conversation_id" in raw, false);
+    assert.equal("at" in raw, false);
+    assert.equal("latest" in raw, false);
   } finally {
     cleanup(stateDir);
   }

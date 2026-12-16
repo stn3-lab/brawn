@@ -154,7 +154,7 @@ export const SETTINGS_LIMITS = {
 
 export interface SettingsReadOptions {
   env?: Record<string, string | undefined>;
-  /** Plugin-level `config.json` fallback for the two original keys. */
+  /** @deprecated Ignored; settings now resolve exclusively from `<stateDir>/config.json`, env, and defaults. */
   pluginRoot?: string;
 }
 
