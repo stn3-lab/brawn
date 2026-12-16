@@ -1,6 +1,5 @@
 /**
- * Star Map onboarding cards: first-run welcome card, 0-agent guidance card,
- * and dismissible legacy-geminiron migration banner.
+ * Star Map onboarding cards: first-run welcome card and 0-agent guidance card.
  */
 
 import { t } from "../../i18n";
@@ -9,7 +8,6 @@ import { esc } from "./markup";
 
 export interface OnboardingRenderOptions {
   onboardingDismissedLocal: boolean;
-  legacyBannerDismissedLocal: boolean;
   recheckBusy: boolean;
 }
 
@@ -20,7 +18,6 @@ export function renderOnboardingMarkup(
   const onboarding = state.onboarding ?? {
     needed: false,
     completedAt: null,
-    legacyGeminironDetected: false,
   };
   const hasTasks = state.nodes.some((node) => node.id !== "brain");
   const noAgents =
@@ -42,20 +39,8 @@ export function renderOnboardingMarkup(
     !options.onboardingDismissedLocal &&
     !hasTasks &&
     hasAnyAvailable;
-  const showLegacyBanner =
-    onboarding.legacyGeminironDetected === true &&
-    !options.legacyBannerDismissedLocal;
 
   const parts: string[] = [];
-
-  if (showLegacyBanner) {
-    parts.push(
-      `<div class="gi-onboarding-banner" data-legacy-geminiron-banner role="status">
-          <span class="gi-onboarding-banner-text">${esc(t("onboarding.legacyGeminiron"))}</span>
-          <button class="gi-onboarding-banner-close" type="button" data-onboarding-act="dismiss-legacy" aria-label="${esc(t("onboarding.dismissNotice"))}" title="${esc(t("onboarding.dismissNotice"))}">×</button>
-        </div>`,
-    );
-  }
 
   if (noAgents) {
     const cliChips = (["dsh", "claude", "codex", "agy"] as const)

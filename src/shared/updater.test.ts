@@ -13,7 +13,6 @@ import {
   NORMAL_CHECK_INTERVAL_SEC,
   assertAllowedUrl,
   checkForUpdate,
-  cleanupLegacyUpgradeDirs,
   compareSemver,
   detectInstallSource,
   dismissUpdateVersion,
@@ -831,35 +830,6 @@ test("performSelfUpgrade rolls back cleanly on mid-overlay write failure without
     assert.deepEqual(fs.readdirSync(pluginsDir), ["brawn"]);
     assert.equal(fs.existsSync(path.join(stateDir, ".upgrade-staging")), false);
     assert.equal(fs.existsSync(path.join(stateDir, ".upgrade-backup")), false);
-  } finally {
-    cleanup(base);
-  }
-});
-
-test("cleanupLegacyUpgradeDirs sweeps .brawn-upgrade-* and .brawn-backup-* without touching unrelated sibling plugins", () => {
-  const base = tmp();
-  try {
-    const pluginsDir = path.join(base, "plugins");
-    const pluginRoot = path.join(pluginsDir, "brawn");
-    const legacyUpgrade = path.join(pluginsDir, ".brawn-upgrade-1234-1700000000");
-    const legacyBackup = path.join(pluginsDir, ".brawn-backup-1234-1700000000");
-    const otherPlugin = path.join(pluginsDir, "other-plugin");
-    const otherHidden = path.join(pluginsDir, ".other-hidden-plugin");
-
-    for (const dir of [pluginRoot, legacyUpgrade, legacyBackup, otherPlugin, otherHidden]) {
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, "plugin.json"), JSON.stringify({ name: path.basename(dir) }), "utf8");
-    }
-
-    const removed = cleanupLegacyUpgradeDirs(pluginRoot);
-    assert.deepEqual(
-      [...removed].sort(),
-      [".brawn-backup-1234-1700000000", ".brawn-upgrade-1234-1700000000"],
-    );
-    assert.deepEqual(
-      fs.readdirSync(pluginsDir).sort(),
-      [".other-hidden-plugin", "brawn", "other-plugin"],
-    );
   } finally {
     cleanup(base);
   }

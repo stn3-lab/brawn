@@ -55,7 +55,6 @@ function assertSafePluginTarget(pluginRoot: string, stateDir: string): string {
 // Self-upgrade & Marketplace migration
 // ---------------------------------------------------------------------------
 
-const LEGACY_UPGRADE_DIR_RE = /^\.brawn-(?:upgrade|backup)-.+$/;
 const RETRYABLE_FS_CODES = new Set(["EBUSY", "EPERM", "EACCES"]);
 const RENAME_FALLBACK_FS_CODES = new Set(["EPERM", "EBUSY", "EACCES", "EXDEV"]);
 const OVERLAY_WRITE_MAX_ATTEMPTS = 5;
@@ -304,43 +303,6 @@ async function overlayStagedRelease(params: {
 }
 
 /**
- * Best-effort self-heal cleanup of legacy `.brawn-upgrade-*` / `.brawn-backup-*`
- * sibling directories left inside `path.dirname(pluginRoot)` by older releases
- * (e.g. `v0.2.0-beta`). Never removes `pluginRoot` itself or unrelated plugins.
- */
-export function cleanupLegacyUpgradeDirs(
-  pluginRoot: string = PLUGIN_ROOT,
-): string[] {
-  const removed: string[] = [];
-  try {
-    const resolvedRoot = path.resolve(pluginRoot);
-    const parentDir = path.dirname(resolvedRoot);
-    if (!parentDir || parentDir === resolvedRoot || !fs.existsSync(parentDir)) {
-      return removed;
-    }
-    const selfName = path.basename(resolvedRoot);
-    const entries = fs.readdirSync(parentDir, { withFileTypes: true });
-    for (const entry of entries) {
-      if (!LEGACY_UPGRADE_DIR_RE.test(entry.name)) continue;
-      if (entry.name === selfName) continue;
-      if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
-      const target = path.join(parentDir, entry.name);
-      try {
-        fs.rmSync(target, { recursive: true, force: true });
-        if (!fs.existsSync(target)) {
-          removed.push(entry.name);
-        }
-      } catch {
-        // Ignore locked directories (EBUSY/EPERM/EACCES); best-effort self-heal.
-      }
-    }
-  } catch {
-    // Best-effort cleanup must never throw.
-  }
-  return removed;
-}
-
-/**
  * Download, SHA-256 verify, extract, validate, and safely apply a manual
  * GitHub installation of Brawn. Stages and backs up strictly inside
  * `options.stateDir` (never inside `path.dirname(pluginRoot)`) and never
@@ -367,10 +329,6 @@ export async function performSelfUpgrade(
       error: error instanceof Error ? error.message : String(error),
     };
   }
-
-  // Self-heal any broken legacy `.brawn-upgrade-*` / `.brawn-backup-*` sibling
-  // directories in `plugins/` left by older releases.
-  cleanupLegacyUpgradeDirs(safeRoot);
 
   let cache = readUpdateCache(options.stateDir);
   const platform = options.platform ?? process.platform;

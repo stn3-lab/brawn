@@ -89,9 +89,6 @@ function normalizeOnboarding(value: unknown): CockpitOnboarding {
   return {
     needed: bool(pick(raw, "needed")),
     completedAt: completedRaw !== null && completedRaw > 0 ? Math.trunc(completedRaw) : null,
-    legacyGeminironDetected: bool(
-      pick(raw, "legacy_geminiron_detected", "legacyGeminironDetected"),
-    ),
   };
 }
 

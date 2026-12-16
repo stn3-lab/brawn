@@ -469,7 +469,6 @@ function emptyState(): CockpitState {
     onboarding: {
       needed: false,
       completedAt: null,
-      legacyGeminironDetected: false,
     },
     update: null,
   };

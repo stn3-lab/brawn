@@ -886,8 +886,6 @@ export const EN: Record<string, string> = {
   "onboarding.noAgentsHint": "Install at least one supported local coding CLI (dsh, claude, codex, or agy), then click Recheck.",
   "onboarding.recheck": "Recheck",
   "onboarding.rechecking": "Checking…",
-  "onboarding.legacyGeminiron": "Legacy geminiron plugin detected. Remove or disable it to avoid duplicate hooks.",
-  "onboarding.dismissNotice": "Dismiss notice",
   "update.pill": "v{version} ↑",
   "update.pillTitle": "Update v{version} available — click for details",
   "update.title": "Update available: v{version}",

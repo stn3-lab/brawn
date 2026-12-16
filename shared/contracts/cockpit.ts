@@ -421,11 +421,10 @@ export interface CockpitBuildInfoWire {
   build_id: string;
 }
 
-/** First-run onboarding and legacy `geminiron` notice state on the wire. */
+/** First-run onboarding state on the wire. */
 export interface CockpitOnboardingWire {
   needed: boolean;
   completed_at: number | null;
-  legacy_geminiron_detected: boolean;
 }
 
 export type UpdateInstallSource = "marketplace" | "github" | "dev_repo";
@@ -508,7 +507,7 @@ export interface CockpitStateWire {
   build_info?: CockpitBuildInfoWire;
   /** Compact environment health snapshot for the Settings card. */
   doctor?: CockpitDoctorWire | null;
-  /** First-run onboarding & legacy `geminiron` notice state. */
+  /** First-run onboarding state. */
   onboarding?: CockpitOnboardingWire;
   /** Cached GitHub release update & Marketplace migration state. */
   update?: CockpitUpdateWire | null;

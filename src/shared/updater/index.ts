@@ -60,7 +60,6 @@ export {
 } from "./github";
 
 export {
-  cleanupLegacyUpgradeDirs,
   performSelfUpgrade,
   prepareMarketplaceMigration,
 } from "./upgrade";

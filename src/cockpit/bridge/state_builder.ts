@@ -13,7 +13,6 @@ import { SERVER_VERSION } from "../../shared/constants";
 import { getCachedDoctor } from "../doctor";
 import { normalizeConversationId } from "../../shared/conversation_id";
 import {
-  detectLegacyGeminiron,
   hasAnyHistoricalJobs,
   isOnboardingNeeded,
   readOnboardingState,
@@ -460,16 +459,9 @@ export function buildCockpitState(
     hasAnyJobs = hasAnyHistoricalJobs(jobManager.stateDir);
   }
   const onboardingState = readOnboardingState(jobManager.stateDir);
-  const legacyGeminiron = detectLegacyGeminiron({
-    homeDir: env.HOME || env.USERPROFILE || undefined,
-    stateDir: jobManager.stateDir,
-  });
   const onboarding = {
     needed: isOnboardingNeeded(jobManager.stateDir, hasAnyJobs),
     completed_at: onboardingState.completed_at,
-    legacy_geminiron_detected:
-      legacyGeminiron.legacyPluginPresent &&
-      onboardingState.dismissed_legacy_geminiron_at === null,
   };
   const update = getUpdateSnapshot({
     stateDir: jobManager.stateDir,

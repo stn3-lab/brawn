@@ -886,8 +886,6 @@ export const ZH: Record<string, string> = {
   "onboarding.noAgentsHint": "请至少安装一个支持的本地编码 CLI（dsh / claude / codex / agy），然后点击重新检测。",
   "onboarding.recheck": "重新检测",
   "onboarding.rechecking": "检测中…",
-  "onboarding.legacyGeminiron": "检测到旧版 geminiron 插件，建议移除或禁用以免 Hook 重复触发。",
-  "onboarding.dismissNotice": "关闭提示",
   "update.pill": "v{version} ↑",
   "update.pillTitle": "发现新版本 v{version}，点击查看更新",
   "update.title": "发现新版本 v{version}",

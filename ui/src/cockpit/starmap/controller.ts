@@ -124,7 +124,6 @@ export class MiniTopology {
   private readonly pendingCountdown: PendingCountdownTicker;
   private onboardingSignature = "";
   private onboardingDismissedLocal = false;
-  private legacyBannerDismissedLocal = false;
   private onboardingRecheckBusy = false;
   private readonly tiers = new Map<string, StarTier>();
   /** Tier override for settled ancestors promoted to in-stage bridge micro-orbs. */
@@ -621,7 +620,6 @@ export class MiniTopology {
 
     const html = renderOnboardingMarkup(state, {
       onboardingDismissedLocal: this.onboardingDismissedLocal,
-      legacyBannerDismissedLocal: this.legacyBannerDismissedLocal,
       recheckBusy: this.onboardingRecheckBusy,
     });
     if (!html) {
@@ -692,26 +690,6 @@ export class MiniTopology {
       this.syncOnboarding(true);
       try {
         await this.adapter?.dismissOnboarding?.("onboarding");
-      } catch {
-        // Optimistic hide stays in place if the daemon is momentarily unreachable.
-      }
-      return;
-    }
-
-    if (action === "dismiss-legacy") {
-      this.legacyBannerDismissedLocal = true;
-      if (this.state?.onboarding) {
-        this.state = {
-          ...this.state,
-          onboarding: {
-            ...this.state.onboarding,
-            legacyGeminironDetected: false,
-          },
-        };
-      }
-      this.syncOnboarding(true);
-      try {
-        await this.adapter?.dismissOnboarding?.("legacy_geminiron");
       } catch {
         // Optimistic hide stays in place if the daemon is momentarily unreachable.
       }

@@ -389,9 +389,7 @@ export class HttpCockpitAdapter implements CockpitAdapter {
     await this.host.refresh();
   }
 
-  async dismissOnboarding(
-    kind: "onboarding" | "legacy_geminiron" = "onboarding",
-  ): Promise<void> {
+  async dismissOnboarding(kind: "onboarding" = "onboarding"): Promise<void> {
     const client = this.host.client;
     const payload =
       typeof client.dismissOnboarding === "function"
@@ -405,12 +403,12 @@ export class HttpCockpitAdapter implements CockpitAdapter {
       const current = cached.onboarding ?? {
         needed: false,
         completedAt: null,
-        legacyGeminironDetected: false,
       };
-      const nextOnboarding =
-        kind === "legacy_geminiron"
-          ? { ...current, legacyGeminironDetected: false }
-          : { ...current, needed: false, completedAt: Math.floor(Date.now() / 1000) };
+      const nextOnboarding = {
+        ...current,
+        needed: false,
+        completedAt: Math.floor(Date.now() / 1000),
+      };
       this.host.applyCockpitState?.(
         { ...cached, onboarding: nextOnboarding },
         this.host.sessionRequestToken?.(),

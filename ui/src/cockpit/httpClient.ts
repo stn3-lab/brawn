@@ -634,9 +634,7 @@ export class HttpDaemonClient implements TelemetrySource {
     });
   }
 
-  dismissOnboarding(
-    kind: "onboarding" | "legacy_geminiron" = "onboarding",
-  ): Promise<Json> {
+  dismissOnboarding(kind: "onboarding" = "onboarding"): Promise<Json> {
     return this.post<Json>("/api/actions/onboarding-dismiss", { kind });
   }
 

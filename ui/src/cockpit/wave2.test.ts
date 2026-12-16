@@ -936,7 +936,7 @@ test("manual_paused pending items render the paused status label", () => {
 });
 
 /* ------------------------------------------------------------------ *
- * 7. First-run Onboarding Card, 0-Agent Card & Legacy Geminiron Banner
+ * 7. First-run Onboarding Card & 0-Agent Card
  * ------------------------------------------------------------------ */
 
 test("Star Map renders first-run onboarding card when needed and hides once dismissed or when jobs exist", async () => {
@@ -973,7 +973,6 @@ test("Star Map renders first-run onboarding card when needed and hides once dism
         onboarding: {
           needed: true,
           completedAt: null,
-          legacyGeminironDetected: false,
         },
       }),
     );
@@ -995,7 +994,6 @@ test("Star Map renders first-run onboarding card when needed and hides once dism
         onboarding: {
           needed: true,
           completedAt: null,
-          legacyGeminironDetected: false,
         },
       }),
     );
@@ -1009,7 +1007,6 @@ test("Star Map renders first-run onboarding card when needed and hides once dism
         onboarding: {
           needed: true,
           completedAt: null,
-          legacyGeminironDetected: false,
         },
       }),
     );
@@ -1054,7 +1051,6 @@ test("Star Map renders 0-agent card when all executors are unavailable and Reche
         onboarding: {
           needed: true,
           completedAt: null,
-          legacyGeminironDetected: false,
         },
       }),
     );
@@ -1072,43 +1068,6 @@ test("Star Map renders 0-agent card when all executors are unavailable and Reche
     // After recheck finds dsh, the 0-agent card disappears and welcome card shows.
     assert.equal(root.querySelector<HTMLElement>("[data-onboarding-no-agents]"), null);
     assert.ok(root.querySelector<HTMLElement>("[data-onboarding-card]"));
-
-    topo.dispose();
-  } finally {
-    dom.restore();
-  }
-});
-
-test("Star Map renders dismissible legacy geminiron banner", async () => {
-  const dom = installRichDom();
-  setLanguage("zh");
-  try {
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
-    const dismissedKinds: string[] = [];
-    const adapter = makeAdapter({
-      dismissOnboarding: async (kind) => {
-        dismissedKinds.push(kind ?? "onboarding");
-      },
-    });
-    const topo = new MiniTopology(root as unknown as HTMLElement, { adapter });
-    topo.update(
-      makeBaseState({
-        nodes: [makeBrainNode()],
-        onboarding: {
-          needed: false,
-          completedAt: 1_700_000_000,
-          legacyGeminironDetected: true,
-        },
-      }),
-    );
-
-    const banner = root.querySelector<HTMLElement>("[data-legacy-geminiron-banner]");
-    assert.ok(banner, "legacy geminiron banner should render");
-    banner.querySelector<HTMLElement>('[data-onboarding-act="dismiss-legacy"]')!.click();
-    await flush();
-    assert.deepEqual(dismissedKinds, ["legacy_geminiron"]);
-    assert.equal(root.querySelector<HTMLElement>("[data-legacy-geminiron-banner]"), null);
 
     topo.dispose();
   } finally {

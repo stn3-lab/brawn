@@ -2037,7 +2037,7 @@ test("POST /api/tasks/:id/open-native enforces auth, status 409, session_id 400,
   }
 });
 
-test("POST /api/actions/onboarding-dismiss marks onboarding or legacy_geminiron dismissed and validates kind", async () => {
+test("POST /api/actions/onboarding-dismiss marks onboarding dismissed and validates kind", async () => {
   const onboardingFile = path.join(fixture.dir, "onboarding.json");
   fs.rmSync(onboardingFile, { force: true });
 
@@ -2058,17 +2058,6 @@ test("POST /api/actions/onboarding-dismiss marks onboarding or legacy_geminiron 
   assert.equal(onboardingBody.ok, true);
   assert.equal(onboardingBody.kind, "onboarding");
   assert.ok(readOnboardingState(fixture.dir).completed_at !== null);
-
-  const dismissLegacy = await fetch(`${fixture.base}/api/actions/onboarding-dismiss`, {
-    method: "POST",
-    headers: auth({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ kind: "legacy_geminiron" }),
-  });
-  assert.equal(dismissLegacy.status, 200);
-  const legacyBody = await json(dismissLegacy);
-  assert.equal(legacyBody.ok, true);
-  assert.equal(legacyBody.kind, "legacy_geminiron");
-  assert.ok(readOnboardingState(fixture.dir).dismissed_legacy_geminiron_at !== null);
 });
 
 test("POST /api/tasks and POST /api/tasks/:id/resume map expected domain errors to 400 and keep unexpected errors 500", async () => {

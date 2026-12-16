@@ -7,10 +7,7 @@ import { probeEnvironmentCapabilitiesAsync } from "../../jobs/capabilities";
 import { isTerminalFailureStatus } from "../../jobs/resolution";
 import { statusText } from "../../jobs/status";
 import { SERVER_VERSION } from "../../shared/constants";
-import {
-  dismissLegacyGeminironNotice,
-  markOnboardingCompleted,
-} from "../../shared/onboarding";
+import { markOnboardingCompleted } from "../../shared/onboarding";
 import {
   pauseAllActiveOrchestrationSessions,
   readSessionOrchestrationState,
@@ -83,13 +80,10 @@ export async function handleActions(ctx: RouteContext, action: string): Promise<
 
   if (action === "onboarding-dismiss") {
     const rawKind = asString(body.kind) || "onboarding";
-    if (rawKind !== "onboarding" && rawKind !== "legacy_geminiron") {
-      throw new HttpError(400, 'kind must be "onboarding" or "legacy_geminiron"');
+    if (rawKind !== "onboarding") {
+      throw new HttpError(400, 'kind must be "onboarding"');
     }
-    const onboarding =
-      rawKind === "legacy_geminiron"
-        ? dismissLegacyGeminironNotice(manager.stateDir)
-        : markOnboardingCompleted(manager.stateDir);
+    const onboarding = markOnboardingCompleted(manager.stateDir);
     publish(deps, "settings", {
       onboarding_dismissed: rawKind,
       onboarding,

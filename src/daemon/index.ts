@@ -22,12 +22,10 @@ import {
   resolveStateDir,
   SERVER_VERSION,
 } from "../shared/constants";
-import { migrateLegacyGeminironPreferencesIfNeeded } from "../shared/onboarding";
 import { normalizeBooleanSetting } from "../shared/settings";
 import {
   CRITICAL_CHECK_INTERVAL_SEC,
   checkForUpdate,
-  cleanupLegacyUpgradeDirs,
   isTestEnvironment,
 } from "../shared/updater";
 import type { DaemonUpdaterHooks } from "./routes";
@@ -380,20 +378,8 @@ export async function startDaemon(
     registry.register(adapter, { active: true });
   }
   const ensuredStateDir = ensureStateDir(dataDir);
-  try {
-    migrateLegacyGeminironPreferencesIfNeeded(ensuredStateDir, {
-      homeDir: env.HOME || env.USERPROFILE || undefined,
-    });
-  } catch {
-    // Best-effort one-time preference migration must never block startup.
-  }
   const manager =
     options.manager ?? new JobManager(ensuredStateDir, { env });
-  try {
-    cleanupLegacyUpgradeDirs(options.updater?.pluginRoot ?? manager.pluginRoot);
-  } catch {
-    // Best-effort self-heal of legacy upgrade dirs must never block startup.
-  }
   const monitor =
     options.monitor ??
     new ContextMonitor({

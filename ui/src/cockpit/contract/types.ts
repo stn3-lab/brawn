@@ -519,11 +519,10 @@ export interface CockpitBuildInfo {
   buildId: string;
 }
 
-/** First-run onboarding & legacy `geminiron` notice state. */
+/** First-run onboarding state. */
 export interface CockpitOnboarding {
   needed: boolean;
   completedAt: number | null;
-  legacyGeminironDetected: boolean;
 }
 
 /** Cached GitHub release update & Marketplace migration state. */
@@ -584,7 +583,7 @@ export interface CockpitState {
   buildInfo: CockpitBuildInfo | null;
   /** Compact environment health snapshot; null when the payload omitted it. */
   doctor: CockpitDoctorWire | null;
-  /** First-run onboarding & legacy plugin notice state (optional for synthetic fixtures). */
+  /** First-run onboarding state (optional for synthetic fixtures). */
   onboarding?: CockpitOnboarding;
   /** Cached GitHub update & Marketplace migration state (null when omitted). */
   update?: CockpitUpdate | null;
@@ -643,8 +642,8 @@ export interface CockpitAdapter {
   dismissAttention?(jobId: string): Promise<void>;
   /** Toggle Brawn orchestration for a specific conversation session. */
   setSessionOrchestrationMode?(conversationId: string, enabled: boolean): Promise<void>;
-  /** Dismiss the first-run onboarding card or legacy `geminiron` notice. */
-  dismissOnboarding?(kind?: "onboarding" | "legacy_geminiron"): Promise<void>;
+  /** Dismiss the first-run onboarding card. */
+  dismissOnboarding?(kind?: "onboarding"): Promise<void>;
   /** Check GitHub releases for an update (honors cache unless `force` is true). */
   checkUpdate?(force?: boolean): Promise<CockpitUpdate | null>;
   /** Download, SHA-256 verify, and apply a self-upgrade for manual GitHub installs. */

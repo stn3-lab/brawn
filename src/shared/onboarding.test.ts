@@ -7,17 +7,14 @@ import { test } from "vitest";
 import { preInvocationPanelPill, processPreInvocation } from "../guard/hook_guard";
 import { clearCapabilityCache } from "../jobs/capabilities";
 import {
-  detectLegacyGeminiron,
-  dismissLegacyGeminironNotice,
   hasAnyHistoricalJobs,
   isOnboardingNeeded,
   markOnboardingCompleted,
   markOnboardingPromptIntroduced,
-  migrateLegacyGeminironPreferencesIfNeeded,
   onboardingPath,
   readOnboardingState,
 } from "./onboarding";
-import { readConfig, updateUnifiedSettings } from "./settings";
+import { updateUnifiedSettings } from "./settings";
 
 function tmp(prefix = "brawn-onboarding-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -40,7 +37,6 @@ test("onboarding state persists atomically with 0600 permissions and idempotent 
     assert.deepEqual(readOnboardingState(stateDir), {
       completed_at: null,
       prompt_introduced_at: null,
-      dismissed_legacy_geminiron_at: null,
     });
 
     const intro = markOnboardingPromptIntroduced(stateDir, 1_700_000_010);
@@ -54,13 +50,9 @@ test("onboarding state persists atomically with 0600 permissions and idempotent 
     const completed = markOnboardingCompleted(stateDir, 1_700_000_020);
     assert.equal(completed.completed_at, 1_700_000_020);
 
-    const dismissed = dismissLegacyGeminironNotice(stateDir, 1_700_000_030);
-    assert.equal(dismissed.dismissed_legacy_geminiron_at, 1_700_000_030);
-
     assert.deepEqual(readOnboardingState(stateDir), {
       completed_at: 1_700_000_020,
       prompt_introduced_at: 1_700_000_010,
-      dismissed_legacy_geminiron_at: 1_700_000_030,
     });
 
     if (process.platform !== "win32") {
@@ -89,109 +81,6 @@ test("isOnboardingNeeded returns false when historical jobs exist or onboarding 
     assert.equal(isOnboardingNeeded(stateDir, false), false);
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
-  }
-});
-
-test("detectLegacyGeminiron detects plugin directory and optional legacy config path", () => {
-  const homeDir = tmp("brawn-legacy-home-");
-  try {
-    assert.deepEqual(detectLegacyGeminiron({ homeDir }), {
-      legacyPluginPresent: false,
-      legacyConfigPath: null,
-    });
-
-    const legacyPluginDir = path.join(homeDir, ".gemini", "config", "plugins", "geminiron");
-    fs.mkdirSync(legacyPluginDir, { recursive: true });
-    assert.deepEqual(detectLegacyGeminiron({ homeDir }), {
-      legacyPluginPresent: true,
-      legacyConfigPath: null,
-    });
-
-    const legacyConfig = path.join(
-      homeDir,
-      ".gemini",
-      "antigravity",
-      "plugin_data",
-      "geminiron",
-      "config.json",
-    );
-    fs.mkdirSync(path.dirname(legacyConfig), { recursive: true });
-    fs.writeFileSync(legacyConfig, JSON.stringify({ language: "en" }), "utf8");
-    assert.deepEqual(detectLegacyGeminiron({ homeDir }), {
-      legacyPluginPresent: true,
-      legacyConfigPath: legacyConfig,
-    });
-  } finally {
-    fs.rmSync(homeDir, { recursive: true, force: true });
-  }
-});
-
-test("migrateLegacyGeminironPreferencesIfNeeded copies safe preferences once and never overwrites existing brawn config", () => {
-  const homeDir = tmp("brawn-migrate-home-");
-  const stateDir = tmp("brawn-migrate-state-");
-  const existingStateDir = tmp("brawn-migrate-existing-");
-  try {
-    const legacyConfig = path.join(
-      homeDir,
-      ".gemini",
-      "antigravity",
-      "plugin_data",
-      "geminiron",
-      "config.json",
-    );
-    fs.mkdirSync(path.dirname(legacyConfig), { recursive: true });
-    const legacyRaw = JSON.stringify({
-      default_executor: "claude",
-      language: "en",
-      sidebar_title_status: false,
-      sidebar_title_style: "symbols",
-      unsafe_secret: "must-not-copy",
-      strict_delegate: false,
-    });
-    fs.writeFileSync(legacyConfig, legacyRaw, "utf8");
-
-    // Migrates only the 4 safe keys into a fresh brawn stateDir.
-    const result = migrateLegacyGeminironPreferencesIfNeeded(stateDir, { homeDir });
-    assert.equal(result.migrated, true);
-    assert.deepEqual(result.keys.sort(), [
-      "default_executor",
-      "language",
-      "sidebar_title_status",
-      "sidebar_title_style",
-    ]);
-    assert.deepEqual(readConfig(stateDir), {
-      default_executor: "claude",
-      language: "en",
-      sidebar_title_status: false,
-      sidebar_title_style: "symbols",
-    });
-    // Legacy file remains untouched.
-    assert.equal(fs.readFileSync(legacyConfig, "utf8"), legacyRaw);
-
-    // Calling again is a no-op because config.json now exists.
-    assert.deepEqual(migrateLegacyGeminironPreferencesIfNeeded(stateDir, { homeDir }), {
-      migrated: false,
-      keys: [],
-    });
-
-    // Existing brawn config is never overwritten.
-    fs.writeFileSync(
-      path.join(existingStateDir, "config.json"),
-      JSON.stringify({ default_executor: "codex", language: "zh" }),
-      "utf8",
-    );
-    assert.deepEqual(migrateLegacyGeminironPreferencesIfNeeded(existingStateDir, { homeDir }), {
-      migrated: false,
-      keys: [],
-    });
-    assert.deepEqual(readConfig(existingStateDir), {
-      default_executor: "codex",
-      language: "zh",
-    });
-  } finally {
-    fs.rmSync(homeDir, { recursive: true, force: true });
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(existingStateDir, { recursive: true, force: true });
   }
 });
 
