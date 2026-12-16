@@ -13,7 +13,7 @@ import type {
 } from "./cockpit/httpClient";
 import {
   SidePanelErrorBanner,
-  SidePanelReconnectButton,
+  SidePanelFooterLeft,
   SidePanelUpdateBanners,
   SidePanelUpdatePanel,
   type MigrationResult,
@@ -128,6 +128,20 @@ function enrichRecentSessions(
   });
 }
 
+function hasEnabledAvailableAgent(state: CockpitState): boolean {
+  const disabled = new Set<string>(state.settings.disabledExecutors ?? []);
+  if (state.executors.length > 0) {
+    return state.executors.some(
+      (executor) => executor.available && !disabled.has(executor.name),
+    );
+  }
+  // When executor probe data hasn't arrived yet, only block locally if all 4
+  // known executors are explicitly disabled; otherwise let the backend decide.
+  return !(["dsh", "claude", "codex", "agy"] as const).every((name) =>
+    disabled.has(name),
+  );
+}
+
 export class SidePanel {
   private readonly shell: HTMLElement;
   private readonly topbar: HTMLElement;
@@ -148,7 +162,10 @@ export class SidePanel {
   private unmountMessages: (() => void) | null = null;
   private unmountUpdateBanners: (() => void) | null = null;
   private unmountUpdatePanel: (() => void) | null = null;
-  private unmountReconnect: (() => void) | null = null;
+  private unmountFooterLeft: (() => void) | null = null;
+  private orchestrationBusy = false;
+  private orchestrationOptimistic: boolean | null = null;
+  private orchestrationOptimisticConversationId = "";
   private updatePanelOpen = false;
   private upgradeBusy = false;
   private upgradedVersion = "";
@@ -214,9 +231,13 @@ export class SidePanel {
     this.footerLeft = footerLeft;
     this.settingsBtn = settingsBtn;
     this.toast = toast;
-    this.unmountReconnect = mountComponent(
-      h(SidePanelReconnectButton, {
-        status: "connected",
+    this.unmountFooterLeft = mountComponent(
+      h(SidePanelFooterLeft, {
+        modeVisible: false,
+        modeEnabled: false,
+        modeBusy: false,
+        onToggleMode: () => void this.handleSessionModeToggle(),
+        connectionStatus: "connected",
         onReconnect: () => this.onReconnect?.(),
       }),
       this.footerLeft,
@@ -258,7 +279,20 @@ export class SidePanel {
           onOpenSettings: () => this.cockpit?.toggleSettings(true),
         });
       }
-      this.cockpit.update(view.cockpitState);
+      const incomingConvId = view.cockpitState.session.conversationId?.trim() || "";
+      const stateForCockpit =
+        this.orchestrationOptimistic !== null &&
+        incomingConvId !== "" &&
+        incomingConvId === this.orchestrationOptimisticConversationId
+          ? {
+              ...view.cockpitState,
+              session: {
+                ...view.cockpitState.session,
+                orchestrationEnabled: this.orchestrationOptimistic,
+              },
+            }
+          : view.cockpitState;
+      this.cockpit.update(stateForCockpit);
       this.applyCockpitVisibility();
       return;
     }
@@ -275,7 +309,7 @@ export class SidePanel {
     this.settingsBtn.setAttribute("aria-label", t("view.settings"));
     if (this.lastView) {
       this.syncTopbar(this.lastView);
-      this.syncFooterConnection(this.lastView);
+      this.syncFooterLeft(this.lastView);
       this.syncMessages(this.lastView);
       this.syncUpdates(this.lastView);
     }
@@ -314,8 +348,8 @@ export class SidePanel {
     this.unmountUpdateBanners = null;
     this.unmountUpdatePanel?.();
     this.unmountUpdatePanel = null;
-    this.unmountReconnect?.();
-    this.unmountReconnect = null;
+    this.unmountFooterLeft?.();
+    this.unmountFooterLeft = null;
     this.sessionSwitcher.dispose();
     this.cockpit?.dispose();
     this.cockpit = null;
@@ -323,10 +357,21 @@ export class SidePanel {
 
   /** Reset conversation-scoped graph/star transient state (session switch). */
   resetTransient(): void {
+    this.orchestrationOptimistic = null;
+    this.orchestrationOptimisticConversationId = "";
     this.cockpit?.resetTransient();
   }
 
   update(view: SidePanelView): void {
+    const incomingConvId = view.cockpitState?.session.conversationId?.trim() || "";
+    if (
+      !this.orchestrationBusy &&
+      this.orchestrationOptimisticConversationId &&
+      incomingConvId !== this.orchestrationOptimisticConversationId
+    ) {
+      this.orchestrationOptimistic = null;
+      this.orchestrationOptimisticConversationId = "";
+    }
     this.lastView = view;
     this.onReconnect = view.onReconnect;
     const hostMode: UiMode = view.hostMode === "sidecar" ? "sidecar" : "standalone";
@@ -337,7 +382,7 @@ export class SidePanel {
     this.syncMessages(view);
     this.syncCockpit(view);
     this.syncTopbar(view);
-    this.syncFooterConnection(view);
+    this.syncFooterLeft(view);
     this.syncUpdates(view);
     this.applyCockpitVisibility();
   }
@@ -547,15 +592,122 @@ export class SidePanel {
     });
   }
 
-  private syncFooterConnection(view: SidePanelView): void {
+  private syncFooterLeft(view: SidePanelView): void {
     const status: EventStreamStatus = view.connectionStatus ?? "connected";
-    this.unmountReconnect = mountComponent(
-      h(SidePanelReconnectButton, {
-        status,
+    const state = view.cockpitState;
+    const adapter = view.cockpitAdapter ?? this.cockpitAdapter;
+    const conversationId = state?.session.conversationId?.trim() || "";
+    const unbound = state?.session.unbound === true || !conversationId;
+    const modeVisible =
+      Boolean(state) &&
+      !unbound &&
+      typeof adapter?.setSessionOrchestrationMode === "function";
+    const modeEnabled =
+      this.orchestrationOptimistic !== null &&
+      conversationId !== "" &&
+      conversationId === this.orchestrationOptimisticConversationId
+        ? this.orchestrationOptimistic
+        : state?.session.orchestrationEnabled === true;
+
+    this.unmountFooterLeft = mountComponent(
+      h(SidePanelFooterLeft, {
+        modeVisible,
+        modeEnabled,
+        modeBusy: this.orchestrationBusy,
+        onToggleMode: () => void this.handleSessionModeToggle(),
+        connectionStatus: status,
         onReconnect: () => this.onReconnect?.(),
       }),
       this.footerLeft,
     );
+  }
+
+  private async handleSessionModeToggle(): Promise<void> {
+    const view = this.lastView;
+    const state = view?.cockpitState;
+    const adapter = view?.cockpitAdapter ?? this.cockpitAdapter;
+    const conversationId = state?.session.conversationId?.trim() || "";
+    if (
+      this.orchestrationBusy ||
+      !state ||
+      state.session.unbound === true ||
+      !conversationId ||
+      typeof adapter?.setSessionOrchestrationMode !== "function"
+    ) {
+      return;
+    }
+    const currentEnabled =
+      this.orchestrationOptimistic !== null &&
+      this.orchestrationOptimisticConversationId === conversationId
+        ? this.orchestrationOptimistic
+        : state.session.orchestrationEnabled === true;
+    const nextEnabled = !currentEnabled;
+    if (nextEnabled && !hasEnabledAvailableAgent(state)) {
+      this.showToast(t("session.mode.noEnabledAgentsToast"), "info");
+      return;
+    }
+    this.orchestrationBusy = true;
+    this.orchestrationOptimistic = nextEnabled;
+    this.orchestrationOptimisticConversationId = conversationId;
+    const optimisticState: CockpitState = {
+      ...state,
+      session: { ...state.session, orchestrationEnabled: nextEnabled },
+    };
+    this.cockpit?.update(optimisticState);
+    if (this.lastView) this.syncFooterLeft(this.lastView);
+    try {
+      await adapter.setSessionOrchestrationMode(conversationId, nextEnabled);
+      if (
+        this.lastView?.cockpitState &&
+        this.lastView.cockpitState.session.conversationId?.trim() === conversationId
+      ) {
+        const committed: CockpitState = {
+          ...this.lastView.cockpitState,
+          session: {
+            ...this.lastView.cockpitState.session,
+            orchestrationEnabled: nextEnabled,
+          },
+        };
+        this.lastView = { ...this.lastView, cockpitState: committed };
+        this.cockpit?.update(committed);
+      }
+    } catch (error) {
+      const rollback = !nextEnabled;
+      this.orchestrationOptimistic = null;
+      this.orchestrationOptimisticConversationId = "";
+      if (
+        this.lastView?.cockpitState &&
+        this.lastView.cockpitState.session.conversationId?.trim() === conversationId
+      ) {
+        const rolledBack: CockpitState = {
+          ...this.lastView.cockpitState,
+          session: {
+            ...this.lastView.cockpitState.session,
+            orchestrationEnabled: rollback,
+          },
+        };
+        this.lastView = { ...this.lastView, cockpitState: rolledBack };
+        this.cockpit?.update(rolledBack);
+      }
+      const errObj = error as {
+        notified?: boolean;
+        code?: string;
+        message?: string;
+      } | null;
+      if (
+        nextEnabled &&
+        errObj?.notified !== true &&
+        (errObj?.code === "no_enabled_agents" ||
+          String(errObj?.message ?? error ?? "").includes("no_enabled_agents"))
+      ) {
+        this.showToast(t("session.mode.noEnabledAgentsToast"), "info");
+      }
+    } finally {
+      this.orchestrationBusy = false;
+      this.orchestrationOptimistic = null;
+      this.orchestrationOptimisticConversationId = "";
+      if (this.lastView) this.syncFooterLeft(this.lastView);
+    }
   }
 
   private syncMessages(view: SidePanelView): void {

@@ -196,7 +196,6 @@ export function starMapShellMarkup(): string {
   return `
       <div class="gi-star" data-star>
         <div class="gi-star-canvas" data-star-canvas tabindex="0" role="group" aria-label="${esc(t("view.starMapShort"))}">
-          <button class="gi-star-mode-toggle" type="button" role="switch" aria-checked="false" data-star-mode-toggle data-session-mode hidden></button>
           <svg class="gi-star-svg" aria-hidden="true"></svg>
           <div class="gi-star-primary" data-star-primary></div>
           <div class="gi-star-settled" data-star-settled hidden>

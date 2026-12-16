@@ -84,7 +84,8 @@ test("SettingsView renders ultra-lean 4-control main screen with single Maintena
     assert.match(html, /data-executor-toggle="claude"/);
     assert.match(html, /data-language="auto"/);
     assert.match(html, /data-setting="sidebar-title"/);
-    assert.match(html, /⚡ 🔴 🔔/);
+    assert.match(html, /显示任务状态前缀/);
+    assert.doesNotMatch(html, /⚡|🔴|🔔/);
 
     // Slim available agent rows omit redundant "Available" badge and inline version text;
     // unavailable rows still show their status badge, and versions live in title tooltip.

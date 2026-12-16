@@ -357,7 +357,7 @@ test("Star Map layout shrinks to idle height when only Brain exists and expands 
   assert.equal(settledLayout.nodes.some((n) => n.tier === "settled"), true);
 });
 
-test("1-click orchestration toggle works immediately while Brain Orb stays pure status + context display", async () => {
+test("1-click footer orchestration switch works immediately while Star Map stays pure with zero floating corner badges", async () => {
   vi.useFakeTimers();
   const dom = installRichDom();
   setLanguage("zh");
@@ -365,16 +365,12 @@ test("1-click orchestration toggle works immediately while Brain Orb stays pure 
     const root = dom.document.createElement("div");
     dom.document.body.append(root);
     const modeCalls: Array<[string, boolean]> = [];
-    const openedGraph: Array<string | undefined> = [];
     const adapter = makeAdapter({
       setSessionOrchestrationMode: async (convId, enabled) => {
         modeCalls.push([convId, enabled]);
       },
     });
-    const topo = new MiniTopology(root as unknown as HTMLElement, {
-      adapter,
-      onOpenFull: (nodeId) => openedGraph.push(nodeId),
-    });
+    const panel = new SidePanel(root as unknown as HTMLElement);
 
     const worker = makeNode({
       id: "run-1",
@@ -392,12 +388,41 @@ test("1-click orchestration toggle works immediately while Brain Orb stays pure 
       ttlRisk: true,
       ttlRemainingSec: 45,
     };
-    topo.update(makeBaseState({ context: standbyContext }));
+    const makePanelView = (
+      cockpitState: CockpitState,
+      cockpitAdapter: CockpitAdapter = adapter,
+    ): SidePanelView => ({
+      activeProject: {
+        projectRoot: "/workspace/brawn",
+        projectName: "brawn",
+      },
+      hostCanMessage: true,
+      hostMode: "sidecar",
+      connectionStatus: "connected",
+      notice: "",
+      noticeKind: "info",
+      toolError: "",
+      cockpitState: {
+        ...cockpitState,
+        settings: { ...cockpitState.settings, language: "zh" },
+      },
+      cockpitAdapter,
+      activeConversationId: cockpitState.session.conversationId,
+    });
+
+    panel.update(makePanelView(makeBaseState({ context: standbyContext })));
     const canvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
     const brainCanvas = root.querySelector<HTMLElement>("[data-brain-orb]")!;
     const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
-    const modeToggle = root.querySelector<HTMLButtonElement>("[data-star-mode-toggle]")!;
+    const footerLeft = root.querySelector<HTMLElement>("[data-side-footer-left]")!;
+    const modeToggle = footerLeft.querySelector<HTMLButtonElement>("[data-session-mode]")!;
     const contextBadge = root.querySelector<HTMLElement>("[data-context-badge]")!;
+
+    // Star Map canvas is 100% pure with zero floating corner toggle badges.
+    assert.equal(canvas.querySelector("[data-star-mode-toggle]"), null);
+    assert.equal(canvas.querySelector("[data-session-mode]"), null);
+    assert.ok(modeToggle, "orchestration switch must live inside .side-footer-left");
+    assert.equal(modeToggle.getAttribute("role"), "switch");
 
     assert.equal(canvas.classList.contains("is-idle"), true);
     assert.equal(root.querySelector<HTMLElement>("[data-star-empty]"), null);
@@ -413,9 +438,16 @@ test("1-click orchestration toggle works immediately while Brain Orb stays pure 
     assert.equal(modeToggle.hidden, false);
     assert.equal(modeToggle.textContent, "待机");
     assert.equal(modeToggle.getAttribute("aria-checked"), "false");
+    assert.equal(modeToggle.dataset.sessionMode, "standby");
 
     // Repeated Standby polling ticks keep updating real context telemetry.
-    topo.update(makeBaseState({ context: { ...standbyContext, usedPct: 43, totalUsedTokens: 86_000 } }));
+    panel.update(
+      makePanelView(
+        makeBaseState({
+          context: { ...standbyContext, usedPct: 43, totalUsedTokens: 86_000 },
+        }),
+      ),
+    );
     assert.equal(contextBadge.textContent, "43% · 86.0k");
 
     // Standby hover popover preserves context telemetry breakdown without TTL jargon.
@@ -427,20 +459,19 @@ test("1-click orchestration toggle works immediately while Brain Orb stays pure 
     assert.match(standbyPop.innerHTML, /86\.0k/);
     assert.doesNotMatch(standbyPop.innerHTML, /TTL/);
 
-    // Clicking Brain Orb does not toggle orchestration or open Git Graph.
+    // Clicking Brain Orb does not toggle orchestration.
     brainBtn.click();
     await vi.advanceTimersByTimeAsync(0);
     assert.deepEqual(modeCalls, []);
-    assert.deepEqual(openedGraph, []);
 
-    // 1-click toggle pill enables orchestration immediately with zero confirmation.
+    // 1-click footer switch enables orchestration immediately with zero confirmation and zero emojis.
     modeToggle.click();
     await vi.advanceTimersByTimeAsync(0);
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
-    assert.equal(modeToggle.textContent, "⚡ 编排中");
+    assert.equal(modeToggle.textContent, "编排中");
     assert.equal(modeToggle.getAttribute("aria-checked"), "true");
+    assert.equal(modeToggle.dataset.sessionMode, "active");
     assert.equal(brainCanvas.dataset.orbOrchestration, "active");
-    assert.deepEqual(openedGraph, []);
 
     // Switch to Active state with a running worker: context badge stays intact.
     const activeState = makeBaseState({
@@ -451,25 +482,25 @@ test("1-click orchestration toggle works immediately while Brain Orb stays pure 
       context: standbyContext,
       nodes: [makeBrainNode(), worker],
     });
-    topo.update(activeState);
+    panel.update(makePanelView(activeState));
     assert.equal(canvas.classList.contains("is-idle"), false);
     assert.equal(root.querySelector<HTMLElement>("[data-brain-orb]"), brainCanvas);
     assert.equal(brainCanvas.dataset.orbOrchestration, "active");
     assert.equal(brainBtn.getAttribute("data-orchestration"), "active");
     assert.equal(contextBadge.textContent, "42% · 84.0k");
 
-    // 1-click toggle pill in Active pauses immediately with zero confirmation.
+    // 1-click footer switch in Active pauses immediately with zero confirmation.
     modeToggle.click();
     await vi.advanceTimersByTimeAsync(0);
     assert.equal(brainBtn.getAttribute("data-pause-armed"), null);
     assert.equal(modeToggle.textContent, "待机");
     assert.equal(modeToggle.getAttribute("aria-checked"), "false");
+    assert.equal(modeToggle.dataset.sessionMode, "standby");
     assert.equal(contextBadge.textContent, "42% · 84.0k");
     assert.deepEqual(modeCalls, [
       ["conv-wave2", true],
       ["conv-wave2", false],
     ]);
-    assert.deepEqual(openedGraph, []);
 
     // Hovering a subagent orb renders a slim lightweight preview.
     const workerBtn = root.querySelector<HTMLElement>('[data-star-node="run-1"]')!;
@@ -481,78 +512,107 @@ test("1-click orchestration toggle works immediately while Brain Orb stays pure 
     assert.match(workerPop.innerHTML, /00:42/);
     assert.doesNotMatch(workerPop.innerHTML, /点击下方展开详情|gi-pop-kv-grid|gi-pop-files-summary/);
 
-    // Clicking a subagent node still opens Git Graph for that node.
-    workerBtn.click();
-    assert.deepEqual(openedGraph, ["run-1"]);
+    // Hidden when session is unbound or adapter omits setSessionOrchestrationMode.
+    panel.update(
+      makePanelView(
+        makeBaseState({
+          session: { ...makeBaseState().session, unbound: true },
+        }),
+      ),
+    );
+    assert.equal(modeToggle.hidden, true);
+    panel.update(makePanelView(makeBaseState(), makeAdapter()));
+    assert.equal(modeToggle.hidden, true);
 
-    topo.dispose();
+    panel.dispose();
   } finally {
     dom.restore();
     vi.useRealTimers();
   }
 });
 
-test("1-click mode toggle stays in Standby and warns when all local agents are disabled", async () => {
+test("1-click footer mode switch stays in Standby and warns when all local agents are disabled", async () => {
   const dom = installRichDom();
   setLanguage("zh");
   try {
     const root = dom.document.createElement("div");
     dom.document.body.append(root);
     const modeCalls: Array<[string, boolean]> = [];
-    const notices: string[] = [];
     const adapter = makeAdapter({
       setSessionOrchestrationMode: async (convId, enabled) => {
         modeCalls.push([convId, enabled]);
         throw new Error("no_enabled_agents");
       },
     });
-    const topo = new MiniTopology(root as unknown as HTMLElement, {
-      adapter,
-      onNotify: (message) => notices.push(message),
+    const panel = new SidePanel(root as unknown as HTMLElement);
+    const viewWith = (cockpitState: CockpitState): SidePanelView => ({
+      activeProject: {
+        projectRoot: "/workspace/brawn",
+        projectName: "brawn",
+      },
+      hostCanMessage: true,
+      hostMode: "sidecar",
+      connectionStatus: "connected",
+      notice: "",
+      noticeKind: "info",
+      toolError: "",
+      cockpitState: {
+        ...cockpitState,
+        settings: { ...cockpitState.settings, language: "zh" },
+      },
+      cockpitAdapter: adapter,
+      activeConversationId: cockpitState.session.conversationId,
     });
 
     // Case 1: Local state already shows all available agents disabled -> block locally & warn.
-    topo.update(
-      makeBaseState({
-        settings: {
-          ...emptyState().settings,
-          disabledExecutors: ["dsh", "claude"],
-        },
-        executors: [
-          { name: "dsh", available: true, path: "/bin/dsh", version: "1.0", isDefault: true },
-          { name: "claude", available: true, path: "/bin/claude", version: "1.0", isDefault: false },
-          { name: "codex", available: false, path: "", version: "", isDefault: false },
-        ],
-      }),
+    panel.update(
+      viewWith(
+        makeBaseState({
+          settings: {
+            ...emptyState().settings,
+            disabledExecutors: ["dsh", "claude"],
+          },
+          executors: [
+            { name: "dsh", available: true, path: "/bin/dsh", version: "1.0", isDefault: true },
+            { name: "claude", available: true, path: "/bin/claude", version: "1.0", isDefault: false },
+            { name: "codex", available: false, path: "", version: "", isDefault: false },
+          ],
+        }),
+      ),
     );
     const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
-    const modeToggle = root.querySelector<HTMLButtonElement>("[data-star-mode-toggle]")!;
+    const modeToggle = root.querySelector<HTMLButtonElement>("[data-side-footer-left] [data-session-mode]")!;
+    const toast = root.querySelector<HTMLElement>("[data-side-toast]")!;
     modeToggle.click();
     await flush();
     assert.deepEqual(modeCalls, [], "must not call setSessionOrchestrationMode when 0 available agents are enabled");
     assert.equal(brainBtn.getAttribute("data-orchestration"), "standby");
-    assert.ok(
-      notices.some((msg) => msg.includes("启用至少一个")),
-      `expected toast warning, got: ${notices.join(" | ")}`,
-    );
+    assert.equal(modeToggle.getAttribute("aria-checked"), "false");
+    assert.equal(toast.hidden, false);
+    assert.match(toast.textContent ?? "", /启用至少一个/);
 
     // Case 2: Backend rejects with no_enabled_agents -> rolls back to Standby & warns.
-    notices.length = 0;
-    topo.update(
-      makeBaseState({
-        settings: { ...emptyState().settings, disabledExecutors: [] },
-        executors: [
-          { name: "dsh", available: true, path: "/bin/dsh", version: "1.0", isDefault: true },
-        ],
-      }),
+    toast.textContent = "";
+    toast.hidden = true;
+    panel.update(
+      viewWith(
+        makeBaseState({
+          settings: { ...emptyState().settings, disabledExecutors: [] },
+          executors: [
+            { name: "dsh", available: true, path: "/bin/dsh", version: "1.0", isDefault: true },
+          ],
+        }),
+      ),
     );
     modeToggle.click();
     await flush();
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
     assert.equal(brainBtn.getAttribute("data-orchestration"), "standby");
-    assert.ok(notices.some((msg) => msg.includes("启用至少一个")));
+    assert.equal(modeToggle.getAttribute("aria-checked"), "false");
+    assert.equal(toast.hidden, false);
+    assert.match(toast.textContent ?? "", /启用至少一个/);
 
-    topo.dispose();
+    panel.dispose();
   } finally {
     dom.restore();
   }
@@ -880,7 +940,7 @@ test("Star Map tracks standby vs active orchestration on canvas while Brain Orb 
     );
     assert.equal(canvas.dataset.brainOrchestration, "standby");
 
-    // Active orchestration: toggle switches cleanly with zero arm state.
+    // Active orchestration: canvas reflects active state with zero floating corner toggle.
     topo.update(
       makeBaseState({
         session: { ...base.session, orchestrationEnabled: true },
@@ -888,12 +948,15 @@ test("Star Map tracks standby vs active orchestration on canvas while Brain Orb 
       }),
     );
     assert.equal(canvas.dataset.brainOrchestration, "active");
-    const modeToggle = root.querySelector<HTMLButtonElement>("[data-star-mode-toggle]")!;
-    assert.equal(modeToggle.textContent, "⚡ 编排中");
-    modeToggle.click();
-    await flush();
+    assert.equal(root.querySelector("[data-star-mode-toggle]"), null);
+    topo.update(
+      makeBaseState({
+        session: { ...base.session, orchestrationEnabled: false },
+        nodes: [makeBrainNode(), running("run-a"), running("run-b")],
+      }),
+    );
     assert.equal(canvas.dataset.brainOrchestration, "standby");
-    assert.equal(modeToggle.textContent, "待机");
+    topo.dispose();
   } finally {
     dom.restore();
   }

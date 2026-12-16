@@ -1,10 +1,9 @@
 /**
  * Interactive Star Map controller (`MiniTopology`).
  *
- * Manages live DOM orb refs, layout/ResizeObserver synchronization, the 1-click
- * session orchestration toggle pill, pure Brain Orb status/context display,
- * hover-intent popovers, pending-capsule actions, onboarding actions, timers,
- * and keyboard controls.
+ * Manages live DOM orb refs, layout/ResizeObserver synchronization, pure Brain
+ * Orb status/context display, hover-intent popovers, pending-capsule actions,
+ * onboarding actions, timers, and keyboard controls.
  */
 
 import { copyText } from "../httpClient";
@@ -93,7 +92,6 @@ export class MiniTopology {
     | undefined;
 
   private readonly canvasEl: HTMLElement;
-  private readonly modeToggleBtn: HTMLButtonElement;
   private readonly svg: SVGSVGElement;
   private readonly primaryEl: HTMLElement;
   private readonly settledEl: HTMLElement;
@@ -109,7 +107,6 @@ export class MiniTopology {
 
   private state: CockpitState | null = null;
   private layout: StarMapLayout | null = null;
-  private orchestrationBusy = false;
   private readonly nodeRefs = new Map<string, NodeRefs>();
   private readonly gemRefs = new Map<string, HTMLButtonElement>();
   private pendingJobIds = new Set<string>();
@@ -159,11 +156,6 @@ export class MiniTopology {
       this.closePopover();
     }
   };
-  private readonly onModeToggleClick = (event: Event): void => {
-    event.preventDefault();
-    event.stopPropagation();
-    void this.handleModeToggleClick();
-  };
   private readonly onStarClick = (event: Event): void => this.onCanvasClick(event);
   private readonly onStarHoverIn = (event: Event): void => this.onHoverIn(event);
   private readonly onStarHoverOut = (event: Event): void => this.onHoverOut(event);
@@ -190,7 +182,6 @@ export class MiniTopology {
     root.innerHTML = starMapShellMarkup();
 
     this.canvasEl = root.querySelector<HTMLElement>("[data-star-canvas]")!;
-    this.modeToggleBtn = root.querySelector<HTMLButtonElement>("[data-star-mode-toggle]")!;
     this.svg = root.querySelector<SVGSVGElement>(".gi-star-svg")!;
     this.primaryEl = root.querySelector<HTMLElement>("[data-star-primary]")!;
     this.settledEl = root.querySelector<HTMLElement>("[data-star-settled]")!;
@@ -216,7 +207,6 @@ export class MiniTopology {
     this.brainArc = brain.querySelector<SVGCircleElement>("[data-brain-arc]")!;
     this.brainBadge = brain.querySelector<HTMLElement>("[data-context-badge]")!;
 
-    this.modeToggleBtn.addEventListener("click", this.onModeToggleClick);
     this.primaryEl.addEventListener("click", this.onStarClick);
     this.settledEl.addEventListener("click", this.onStarClick);
     this.primaryEl.addEventListener("mouseover", this.onStarHoverIn);
@@ -276,7 +266,6 @@ export class MiniTopology {
     window.removeEventListener("resize", this.onWindowResize);
     this.root.removeEventListener("keydown", this.onKey);
     document.removeEventListener("keydown", this.onKey);
-    this.modeToggleBtn.removeEventListener("click", this.onModeToggleClick);
     this.primaryEl.removeEventListener("click", this.onStarClick);
     this.settledEl.removeEventListener("click", this.onStarClick);
     this.primaryEl.removeEventListener("mouseover", this.onStarHoverIn);
@@ -330,7 +319,6 @@ export class MiniTopology {
     this.stageTiers.clear();
     for (const id of bridgeIds) this.stageTiers.set(id, "bridge");
     this.syncBrain(brain, state.context, state.brain.state);
-    this.syncModeToggle(this.state);
     // Mark tier transitions before painting so a chain that just settled gets
     // its completion halo on the very first tray frame.
     this.markTransitions([...active, ...alerts, ...bridged, ...settled]);
@@ -422,33 +410,6 @@ export class MiniTopology {
     this.brainButton.title = label;
     this.brainButton.setAttribute("aria-label", label);
     this.brainButton.dataset.starNode = "brain";
-  }
-
-  private syncModeToggle(
-    state: CockpitState,
-    orchestrationOverride?: boolean,
-  ): void {
-    const conversationId = state.session.conversationId?.trim() || "";
-    const unbound = state.session.unbound === true || !conversationId;
-    const canToggle =
-      !unbound &&
-      typeof this.adapter?.setSessionOrchestrationMode === "function";
-    this.modeToggleBtn.hidden = !canToggle;
-    if (!canToggle) return;
-    const enabled =
-      orchestrationOverride ?? state.session.orchestrationEnabled === true;
-    this.modeToggleBtn.classList.toggle("is-active", enabled);
-    this.modeToggleBtn.setAttribute("aria-checked", String(enabled));
-    this.modeToggleBtn.disabled = this.orchestrationBusy;
-    const label = enabled ? t("session.mode.active") : t("session.mode.standby");
-    if (this.modeToggleBtn.textContent !== label) {
-      this.modeToggleBtn.textContent = label;
-    }
-    const tip = enabled
-      ? t("session.mode.activeHint")
-      : t("session.mode.standbyHint");
-    this.modeToggleBtn.title = tip;
-    this.modeToggleBtn.setAttribute("aria-label", tip);
   }
 
   private updateContextBadge(context: CockpitContext): void {
@@ -1061,7 +1022,7 @@ export class MiniTopology {
     event.stopPropagation();
     this.closePopover();
     if (target.id === "brain") {
-      // Pure status + context progress display; toggling lives on the 1-click pill.
+      // Pure status + context progress display; toggling lives in the bottom-left footer.
       return;
     }
     // Subagent orbs and settled micro-gems open the inline graph and reveal
@@ -1069,88 +1030,9 @@ export class MiniTopology {
     this.onOpenFull?.(target.id);
   }
 
-  private hasEnabledAvailableAgent(state: CockpitState): boolean {
-    const disabled = new Set<string>(state.settings.disabledExecutors ?? []);
-    if (state.executors.length > 0) {
-      return state.executors.some(
-        (executor) => executor.available && !disabled.has(executor.name),
-      );
-    }
-    // When executor probe data hasn't arrived yet, only block locally if all 4
-    // known executors are explicitly disabled; otherwise let the backend decide.
-    return !(["dsh", "claude", "codex", "agy"] as const).every((name) =>
-      disabled.has(name),
-    );
-  }
-
-  private async handleModeToggleClick(): Promise<void> {
-    const state = this.state;
-    const conversationId = state?.session.conversationId?.trim() || "";
-    if (
-      this.orchestrationBusy ||
-      !state ||
-      state.session.unbound === true ||
-      !conversationId ||
-      typeof this.adapter?.setSessionOrchestrationMode !== "function"
-    ) {
-      return;
-    }
-    const nextEnabled = state.session.orchestrationEnabled !== true;
-    if (nextEnabled && !this.hasEnabledAvailableAgent(state)) {
-      this.onNotify?.(t("session.mode.noEnabledAgentsToast"));
-      return;
-    }
-    await this.applyOrchestrationMode(conversationId, nextEnabled);
-  }
-
-  private async applyOrchestrationMode(
-    conversationId: string,
-    nextEnabled: boolean,
-  ): Promise<void> {
-    if (
-      this.orchestrationBusy ||
-      typeof this.adapter?.setSessionOrchestrationMode !== "function"
-    ) {
-      return;
-    }
-    this.orchestrationBusy = true;
-    this.brainButton.dataset.orchestration = nextEnabled ? "active" : "standby";
-    this.canvasEl.dataset.brainOrchestration = nextEnabled ? "active" : "standby";
-    updateOrb(this.brainCanvas, { orchestrationActive: nextEnabled });
-    if (this.state) this.syncModeToggle(this.state, nextEnabled);
-    try {
-      await this.adapter.setSessionOrchestrationMode(conversationId, nextEnabled);
-      if (this.state) {
-        this.state = {
-          ...this.state,
-          session: { ...this.state.session, orchestrationEnabled: nextEnabled },
-        };
-      }
-    } catch (error) {
-      const rollback = !nextEnabled;
-      this.brainButton.dataset.orchestration = rollback ? "active" : "standby";
-      this.canvasEl.dataset.brainOrchestration = rollback ? "active" : "standby";
-      updateOrb(this.brainCanvas, { orchestrationActive: rollback });
-      if (this.state) this.syncModeToggle(this.state, rollback);
-      const errObj = error as { notified?: boolean; code?: string; message?: string } | null;
-      if (
-        nextEnabled &&
-        errObj?.notified !== true &&
-        (errObj?.code === "no_enabled_agents" ||
-          String(errObj?.message ?? error ?? "").includes("no_enabled_agents"))
-      ) {
-        this.onNotify?.(t("session.mode.noEnabledAgentsToast"));
-      }
-    } finally {
-      this.orchestrationBusy = false;
-      if (this.state) this.syncModeToggle(this.state);
-    }
-  }
-
   private onBlankClick(event: Event): void {
     if (this.canvasTarget(event.target)) return;
     if (event.target instanceof HTMLElement && event.target.closest("[data-star-popover]")) return;
-    if (event.target instanceof HTMLElement && event.target.closest("[data-star-mode-toggle]")) return;
     this.closePopover();
   }
 

@@ -9,10 +9,12 @@ import type {
   CockpitPendingCompletion,
   CockpitUpdate,
 } from "../cockpit/cockpitContract";
-import { setLanguage } from "../i18n";
+import { EN, ZH, setLanguage } from "../i18n";
 import {
   SidePanelErrorBanner,
+  SidePanelFooterLeft,
   SidePanelReconnectButton,
+  SidePanelSessionModeToggle,
   SidePanelUpdateBanners,
   SidePanelUpdatePanel,
 } from "./SidePanelOverlays";
@@ -258,6 +260,62 @@ test("SidePanelOverlays mounts banners, inline panel, error banner, and reconcil
 
     unmountReconnect();
     assert.equal(host.childNodes.length, 0);
+
+    // Session mode toggle + footer-left layout reconciles in place with zero emojis.
+    let modeToggles = 0;
+    const unmountFooter = mountComponent(
+      h(SidePanelFooterLeft, {
+        modeVisible: true,
+        modeEnabled: false,
+        modeBusy: false,
+        onToggleMode: () => {
+          modeToggles += 1;
+        },
+        connectionStatus: "connected",
+      }),
+      host,
+    );
+    const modeBtn = host.querySelector<HTMLButtonElement>("[data-session-mode]")!;
+    assert.ok(modeBtn);
+    assert.equal(modeBtn.hidden, false);
+    assert.equal(modeBtn.getAttribute("role"), "switch");
+    assert.equal(modeBtn.getAttribute("aria-checked"), "false");
+    assert.equal(modeBtn.dataset.sessionMode, "standby");
+    assert.equal(modeBtn.classList.contains("is-standby"), true);
+    assert.equal(modeBtn.textContent, "Standby");
+    modeBtn.click();
+    assert.equal(modeToggles, 1);
+
+    mountComponent(
+      h(SidePanelFooterLeft, {
+        modeVisible: true,
+        modeEnabled: true,
+        modeBusy: false,
+        onToggleMode: () => {
+          modeToggles += 1;
+        },
+        connectionStatus: "disconnected",
+      }),
+      host,
+    );
+    assert.equal(host.querySelector("[data-session-mode]"), modeBtn);
+    assert.equal(modeBtn.getAttribute("aria-checked"), "true");
+    assert.equal(modeBtn.dataset.sessionMode, "active");
+    assert.equal(modeBtn.classList.contains("is-active"), true);
+    assert.equal(modeBtn.textContent, "Active");
+    assert.equal(host.querySelector<HTMLButtonElement>("[data-side-reconnect]")!.hidden, false);
+
+    mountComponent(
+      h(SidePanelSessionModeToggle, {
+        visible: false,
+        enabled: false,
+        busy: false,
+      }),
+      host,
+    );
+    assert.equal(host.querySelector<HTMLButtonElement>("[data-session-mode]")!.hidden, true);
+    unmountFooter();
+    assert.equal(host.childNodes.length, 0);
   } finally {
     await cleanup();
   }
@@ -299,6 +357,7 @@ test("PendingCapsule mounts live, fires toggle/action callbacks, escapes titles,
     assert.ok(card);
     assert.equal(card.dataset.pendingAutoStatus, "auto");
     assert.equal(host.querySelector(".gi-star-pending-list"), null);
+    assert.doesNotMatch(host.innerHTML, /🔔/, "PendingCapsule must use CSS dot instead of bell emoji");
 
     card.querySelector<HTMLButtonElement>("[data-pending-toggle]")!.click();
     assert.equal(toggles, 1);
@@ -332,6 +391,23 @@ test("PendingCapsule mounts live, fires toggle/action callbacks, escapes titles,
     assert.equal(host.childNodes.length, 0);
   } finally {
     await cleanup();
+  }
+});
+
+test("i18n dictionaries (en/zh) contain zero emoji characters", () => {
+  const emojiPattern =
+    /[\p{Extended_Pictographic}\u26A1\u26A0\u2699\u2728\u2705\u274C\u23F3\u23F8]/u;
+  for (const [locale, dict] of [
+    ["en", EN],
+    ["zh", ZH],
+  ] as const) {
+    for (const [key, value] of Object.entries(dict)) {
+      assert.doesNotMatch(
+        value,
+        emojiPattern,
+        `${locale}["${key}"] must not contain emoji characters: ${value}`,
+      );
+    }
   }
 });
 
@@ -461,5 +537,22 @@ test("OnboardingCard mounts live for 0-agent and welcome states and dispatches a
     assert.equal(host.childNodes.length, 0);
   } finally {
     await cleanup();
+  }
+});
+
+test("i18n dictionaries (en/zh) contain zero emoji characters", () => {
+  const emojiPattern =
+    /[\p{Extended_Pictographic}\u26A1\u26A0\u2699\u2728\u2705\u274C\u23F3\u23F8]/u;
+  for (const [locale, dict] of [
+    ["en", EN],
+    ["zh", ZH],
+  ] as const) {
+    for (const [key, value] of Object.entries(dict)) {
+      assert.doesNotMatch(
+        value,
+        emojiPattern,
+        `${locale}["${key}"] must not contain emoji characters: ${value}`,
+      );
+    }
   }
 });

@@ -4,7 +4,7 @@
  * - Critical update banner & Marketplace migration card (`SidePanelUpdateBanners`)
  * - Inline normal-update panel (`SidePanelUpdatePanel`)
  * - Boot/tool error banner with Retry action (`SidePanelErrorBanner`)
- * - Degraded-connection footer reconnect button (`SidePanelReconnectButton`)
+ * - Footer-left orchestration switch & reconnect button (`SidePanelFooterLeft`)
  */
 
 import type { VNode } from "preact";
@@ -305,6 +305,49 @@ export function SidePanelErrorBanner({
   );
 }
 
+export interface SidePanelSessionModeToggleProps {
+  visible: boolean;
+  enabled: boolean;
+  busy: boolean;
+  onToggle?: () => void;
+}
+
+export function SidePanelSessionModeToggle({
+  visible,
+  enabled,
+  busy,
+  onToggle,
+}: SidePanelSessionModeToggleProps): VNode {
+  const label = enabled ? t("session.mode.active") : t("session.mode.standby");
+  const tip = enabled
+    ? t("session.mode.activeHint")
+    : t("session.mode.standbyHint");
+
+  return (
+    <button
+      class={`side-mode-toggle${enabled ? " is-active" : " is-standby"}`}
+      type="button"
+      role="switch"
+      aria-checked={enabled ? "true" : "false"}
+      data-session-mode={enabled ? "active" : "standby"}
+      hidden={!visible}
+      disabled={busy}
+      title={visible ? tip : undefined}
+      aria-label={visible ? tip : undefined}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onToggle?.();
+      }}
+    >
+      <span class="side-mode-track" aria-hidden="true">
+        <span class="side-mode-thumb" />
+      </span>
+      <span class="side-mode-label">{label}</span>
+    </button>
+  );
+}
+
 export interface SidePanelReconnectButtonProps {
   status: EventStreamStatus;
   onReconnect?: () => void;
@@ -339,5 +382,38 @@ export function SidePanelReconnectButton({
         </>
       ) : null}
     </button>
+  );
+}
+
+export interface SidePanelFooterLeftProps {
+  modeVisible: boolean;
+  modeEnabled: boolean;
+  modeBusy: boolean;
+  onToggleMode?: () => void;
+  connectionStatus: EventStreamStatus;
+  onReconnect?: () => void;
+}
+
+export function SidePanelFooterLeft({
+  modeVisible,
+  modeEnabled,
+  modeBusy,
+  onToggleMode,
+  connectionStatus,
+  onReconnect,
+}: SidePanelFooterLeftProps): VNode {
+  return (
+    <>
+      <SidePanelSessionModeToggle
+        visible={modeVisible}
+        enabled={modeEnabled}
+        busy={modeBusy}
+        onToggle={onToggleMode}
+      />
+      <SidePanelReconnectButton
+        status={connectionStatus}
+        onReconnect={onReconnect}
+      />
+    </>
   );
 }

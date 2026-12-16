@@ -228,9 +228,7 @@ export function PendingCapsule({
         mode === "manual" ? (
           <div class="gi-star-pending-single" data-star-pending-single={true}>
             <div class="gi-star-pending-single-head">
-              <span class="gi-star-pending-pulse" aria-hidden="true">
-                🔔
-              </span>
+              <span class="gi-star-pending-pulse" aria-hidden="true" />
               <span class="gi-star-pending-title" title={summary}>
                 {summary}
               </span>
@@ -271,9 +269,7 @@ export function PendingCapsule({
         ) : (
           <div class="gi-star-pending-single" data-star-pending-single={true}>
             <div class="gi-star-pending-single-head">
-              <span class="gi-star-pending-pulse" aria-hidden="true">
-                🔔
-              </span>
+              <span class="gi-star-pending-pulse" aria-hidden="true" />
               <span
                 class="gi-star-pending-title"
                 title={summary}
@@ -314,9 +310,7 @@ export function PendingCapsule({
               onToggle?.();
             }}
           >
-            <span class="gi-star-pending-pulse" aria-hidden="true">
-              🔔
-            </span>
+            <span class="gi-star-pending-pulse" aria-hidden="true" />
             <span class="gi-star-pending-copy">
               <span class="gi-star-pending-title">{summary}</span>
             </span>
@@ -368,9 +362,7 @@ export function PendingCapsule({
               onToggle?.();
             }}
           >
-            <span class="gi-star-pending-pulse" aria-hidden="true">
-              🔔
-            </span>
+            <span class="gi-star-pending-pulse" aria-hidden="true" />
             <span class="gi-star-pending-copy">
               <span
                 class="gi-star-pending-title"

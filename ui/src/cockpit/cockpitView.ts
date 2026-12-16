@@ -82,8 +82,8 @@ export function contextTone(usedPct: number): "" | "warn" | "bad" {
 
 export function formatLeft(seconds: number): string {
   const total = Math.max(0, Math.round(seconds));
-  if (total <= 0) return "⏱ 0m";
-  return `⏱ ${Math.floor(total / 60)}m${String(total % 60).padStart(2, "0")}s`;
+  if (total <= 0) return "0m";
+  return `${Math.floor(total / 60)}m${String(total % 60).padStart(2, "0")}s`;
 }
 
 export interface SessionSwitcherState {

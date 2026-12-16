@@ -105,15 +105,20 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
-  background: color-mix(in srgb, #f0b44d 18%, transparent);
-  color: #f0b44d;
-  font-size: var(--gi-text-xs);
-  line-height: 1;
-  filter: drop-shadow(0 0 5px color-mix(in srgb, #f0b44d 65%, transparent));
+  background: color-mix(in srgb, #f0b44d 20%, transparent);
   animation: gi-pending-pulse 1.5s ease-in-out infinite;
+}
+
+.gi-star-pending-pulse::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f0b44d;
+  box-shadow: 0 0 7px color-mix(in srgb, #f0b44d 85%, transparent);
 }
 
 .gi-star-pending-copy {
@@ -310,46 +315,6 @@
 .gi-star-canvas:focus-visible {
   outline: 1px solid var(--gi-p3-accent);
   outline-offset: -2px;
-}
-
-.gi-star-mode-toggle {
-  position: absolute;
-  top: 8px;
-  right: 8px;
-  z-index: 8;
-  display: inline-flex;
-  align-items: center;
-  height: 22px;
-  padding: 0 8px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--gi-p3-text) 14%, transparent);
-  background: color-mix(in srgb, var(--gi-p3-surface-raised) 86%, transparent);
-  color: var(--gi-p3-muted);
-  font-size: var(--gi-text-xs);
-  font-weight: 500;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background 140ms var(--gi-ease), color 140ms var(--gi-ease), border-color 140ms var(--gi-ease), opacity 140ms var(--gi-ease);
-}
-
-.gi-star-mode-toggle:hover,
-.gi-star-mode-toggle:focus-visible {
-  border-color: color-mix(in srgb, var(--gi-p3-text) 28%, transparent);
-  background: color-mix(in srgb, var(--gi-p3-text) 8%, var(--gi-p3-surface-raised));
-  color: var(--gi-p3-text);
-  outline: none;
-}
-
-.gi-star-mode-toggle.is-active {
-  border-color: color-mix(in srgb, var(--gi-p3-accent) 44%, transparent);
-  background: color-mix(in srgb, var(--gi-p3-accent) 13%, var(--gi-p3-surface-raised));
-  color: var(--gi-p3-accent);
-}
-
-.gi-star-mode-toggle:disabled {
-  opacity: 0.55;
-  cursor: default;
 }
 
 .gi-star-svg {
