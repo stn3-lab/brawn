@@ -285,7 +285,7 @@ test("BRAWN_AUTO_OPEN_PANEL=0 and standalone mode suppress the sidecar pill", as
   }
 });
 
-test("auto_open_panel=false config suppresses the pill while supported", async () => {
+test("legacy auto_open_panel=false in config.json does not suppress the presence-aware sidecar pill", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
@@ -294,7 +294,7 @@ test("auto_open_panel=false config suppresses the pill while supported", async (
 
     assert.deepEqual(
       await run(preInvocation(CONVERSATION), { PLUGIN_DATA: stateDir }),
-      {},
+      expectedPill(),
     );
   } finally {
     cleanup(stateDir);

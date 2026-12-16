@@ -6,7 +6,6 @@
  */
 
 export {
-  INTERJECTED_GRACE_PRESETS,
   type EnvironmentCardState,
 } from "../components/settings/shared";
 export {

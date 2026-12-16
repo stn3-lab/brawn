@@ -8,8 +8,6 @@ import { Fragment, type ComponentChildren, type VNode } from "preact";
 
 export const SETTINGS_GROUP_KEYS = [
   "orchestration",
-  "automation",
-  "context",
   "interface",
 ] as const;
 
@@ -18,18 +16,9 @@ export type SettingsGroupKey = (typeof SETTINGS_GROUP_KEYS)[number];
 export const SETTINGS_SECTION_KEYS = [
   "activation",
   "agents",
-  "guards",
-  "panel",
-  "interjected",
-  "sidebar",
-  "context",
-  "ttl",
   "language",
-  "update",
-  "environment",
+  "sidebar",
 ] as const;
-
-export const INTERJECTED_GRACE_PRESETS = [5, 15, 30, 60] as const;
 
 export interface EnvironmentCardState {
   copyState?: "idle" | "copied" | "failed";

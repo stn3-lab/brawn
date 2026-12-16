@@ -37,19 +37,11 @@ function makeSettingsState(overrides: Record<string, unknown> = {}) {
   return normalizeCockpitState({
     priority_state: "idle",
     settings: {
-      delegation_granularity: "balanced",
+      session_activation_mode: "opt_in",
       default_executor: "dsh",
-      strict_delegate: true,
-      poll_guard_enabled: true,
-      context_warn_pct: 60,
-      context_critical_pct: 80,
-      ttl_warning_enabled: true,
-      ttl_warning_minutes: 5,
+      disabled_executors: [],
       language: "en",
       sidebar_title_status: true,
-      sidebar_title_style: "emoji",
-      auto_open_panel: true,
-      session_activation_mode: "opt_in",
     },
     executors: [
       { name: "dsh", available: true, version: "1.0.0", is_default: true },
@@ -126,8 +118,8 @@ test("SettingsPanel mounts live via preact.render, gates hostCapabilities, and r
       (el) => el.dataset.settingsGroup,
     );
     assert.deepEqual(groups, [...SETTINGS_GROUP_KEYS]);
-    assert.equal(host.querySelectorAll("button[data-sidebar-mode]").length, 3);
-    assert.equal(host.querySelector('[data-sidecar-hint="standalone"]'), null);
+    assert.ok(host.querySelector('button[data-setting="sidebar-title"]'));
+    assert.equal(host.querySelectorAll("button[data-sidebar-mode]").length, 0);
     assert.match(
       host.querySelector("[data-build-mismatch]")?.textContent ?? "",
       /reopen the side panel/,
@@ -161,8 +153,7 @@ test("SettingsPanel mounts live via preact.render, gates hostCapabilities, and r
     );
 
     assert.equal(host.querySelector("[data-settings-view]"), panelEl);
-    assert.equal(host.querySelectorAll("button[data-sidebar-mode]").length, 0);
-    assert.ok(host.querySelector('[data-sidecar-hint="standalone"]'));
+    assert.equal(host.querySelector('button[data-setting="sidebar-title"]'), null);
     assert.match(
       host.querySelector("[data-build-mismatch]")?.textContent ?? "",
       /refresh the browser tab to sync/,
@@ -180,7 +171,7 @@ test("SettingsPanel mounts live via preact.render, gates hostCapabilities, and r
   }
 });
 
-test("SettingsPanel toggles Advanced Settings and Health Details accordions on real click events", async () => {
+test("SettingsPanel toggles the single Maintenance & Diagnostics accordion on real click events", async () => {
   const { window, host, cleanup } = createHappyDom();
   setLanguage("en");
   try {
@@ -213,30 +204,22 @@ test("SettingsPanel toggles Advanced Settings and Health Details accordions on r
       host,
     );
 
-    const advanced = host.querySelector<HTMLDetailsElement>("[data-settings-advanced]");
-    const advancedSummary = host.querySelector<HTMLElement>(
+    const maintenance = host.querySelector<HTMLDetailsElement>("[data-settings-advanced]");
+    const maintenanceSummary = host.querySelector<HTMLElement>(
       ".gi-settings-advanced-summary",
     );
-    const health = host.querySelector<HTMLDetailsElement>(".gi-health-details");
-    const healthSummary = host.querySelector<HTMLElement>(
-      ".gi-health-details > summary",
-    );
-    assert.ok(advanced && advancedSummary && health && healthSummary);
-    assert.equal(advanced.open, false);
-    assert.equal(health.open, false);
+    assert.ok(maintenance && maintenanceSummary);
+    assert.equal(host.querySelectorAll("details").length, 1);
+    assert.equal(host.querySelector(".gi-health-details"), null);
+    assert.equal(host.querySelector(".gi-health-executors"), null);
+    assert.equal(maintenance.open, false);
 
-    advancedSummary.dispatchEvent(
+    maintenanceSummary.dispatchEvent(
       new window.MouseEvent("click", { bubbles: true }) as unknown as Event,
     );
     await flush(2);
-    assert.equal(advanced.open, true);
+    assert.equal(maintenance.open, true);
     assert.deepEqual(toggleEvents, [true]);
-
-    healthSummary.dispatchEvent(
-      new window.MouseEvent("click", { bubbles: true }) as unknown as Event,
-    );
-    await flush(2);
-    assert.equal(health.open, true);
     assert.equal(host.querySelectorAll("[data-health-row]").length, 7);
 
     // Re-rendering with advancedOpen: true preserves the open accordion.
@@ -248,13 +231,13 @@ test("SettingsPanel toggles Advanced Settings and Health Details accordions on r
       }),
       host,
     );
-    assert.equal(advanced.open, true);
+    assert.equal(maintenance.open, true);
 
-    advancedSummary.dispatchEvent(
+    maintenanceSummary.dispatchEvent(
       new window.MouseEvent("click", { bubbles: true }) as unknown as Event,
     );
     await flush(2);
-    assert.equal(advanced.open, false);
+    assert.equal(maintenance.open, false);
     assert.deepEqual(toggleEvents, [true, false]);
 
     unmount();
@@ -264,7 +247,7 @@ test("SettingsPanel toggles Advanced Settings and Health Details accordions on r
   }
 });
 
-test("SettingsView mounts SettingsPanel live in happy-dom and handles real click, input, and change events", async () => {
+test("SettingsView mounts SettingsPanel live in happy-dom and handles real click events", async () => {
   const { window, host, cleanup } = createHappyDom();
   setLanguage("en");
   const patches: Record<string, unknown>[] = [];
@@ -285,41 +268,33 @@ test("SettingsView mounts SettingsPanel live in happy-dom and handles real click
     const panelRoot = host.querySelector<HTMLElement>("[data-settings-view]");
     assert.ok(panelRoot);
 
-    const strictSwitch = host.querySelector<HTMLButtonElement>(
-      'button[data-setting="strict-delegate"]',
+    const sidebarSwitch = host.querySelector<HTMLButtonElement>(
+      'button[data-setting="sidebar-title"]',
     );
-    assert.ok(strictSwitch);
-    assert.equal(strictSwitch.getAttribute("aria-checked"), "true");
-    strictSwitch.dispatchEvent(
+    assert.ok(sidebarSwitch);
+    assert.equal(sidebarSwitch.getAttribute("aria-checked"), "true");
+    sidebarSwitch.dispatchEvent(
       new window.Event("click", { bubbles: true }) as unknown as Event,
     );
     await flush();
-    assert.deepEqual(patches.at(-1), { strict_delegate: false });
+    assert.deepEqual(patches.at(-1), { sidebar_title_status: false });
     assert.equal(host.querySelector("[data-settings-view]"), panelRoot);
     assert.equal(
       host
-        .querySelector('button[data-setting="strict-delegate"]')
+        .querySelector('button[data-setting="sidebar-title"]')
         ?.getAttribute("aria-checked"),
       "false",
     );
 
-    const warnInput = host.querySelector<HTMLInputElement>('[data-range="warn"]');
-    const criticalOutput = host.querySelector<HTMLElement>('[data-output="critical"]');
-    assert.ok(warnInput && criticalOutput);
-    warnInput.value = "83";
-    warnInput.dispatchEvent(
-      new window.Event("input", { bubbles: true }) as unknown as Event,
+    const alwaysOnBtn = host.querySelector<HTMLButtonElement>(
+      'button[data-session-activation-mode="always_on"]',
     );
-    assert.equal(criticalOutput.textContent, "88%");
-
-    warnInput.dispatchEvent(
-      new window.Event("change", { bubbles: true }) as unknown as Event,
+    assert.ok(alwaysOnBtn);
+    alwaysOnBtn.dispatchEvent(
+      new window.Event("click", { bubbles: true }) as unknown as Event,
     );
     await flush();
-    assert.deepEqual(patches.at(-1), {
-      context_warn_pct: 83,
-      context_critical_pct: 88,
-    });
+    assert.deepEqual(patches.at(-1), { session_activation_mode: "always_on" });
 
     const backBtn = host.querySelector<HTMLButtonElement>("button[data-settings-back]");
     assert.ok(backBtn);

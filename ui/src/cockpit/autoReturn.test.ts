@@ -9,15 +9,9 @@ import {
   pendingCapsuleMarkup,
 } from "./miniTopo";
 import {
-  createHappyDom,
   installHappyDomGlobals,
   renderSettingsHtml,
 } from "../../../tests/helpers/happyDom";
-import {
-  INTERJECTED_GRACE_PRESETS,
-  SETTINGS_PATCH_TO_FIELD,
-  SettingsView,
-} from "./settingsView";
 import { setLanguage, t } from "../i18n";
 import type {
   CockpitBuildInfo,
@@ -183,74 +177,12 @@ test("state payload normalization carries auto-return metadata and defaults lega
   assert.equal(state.pendingCompletions[1].autoReturnAt, null);
 });
 
-test("settings view renders the compact Interjected Auto-Return switch with preset pills", () => {
+test("settings view omits legacy Interjected Auto-Return controls", () => {
   setLanguage("zh");
-  const state = {
-    ...emptyState(),
-    settings: {
-      ...emptyState().settings,
-      interjectedWakeMode: "auto_after_grace" as const,
-      interjectedWakeGraceSec: 30,
-    },
-  } as CockpitState;
+  const state = emptyState();
   const zh = renderSettingsHtml(state);
-  assert.match(zh, /插话后自动回流/);
-  assert.match(zh, /空闲静默后自动汇报（推荐）/);
-  assert.match(zh, /data-setting="interjected-auto"/);
-  assert.match(zh, /aria-checked="true" data-setting="interjected-auto"/);
-  // The verbose mode buttons and free-form numeric input were removed.
-  assert.doesNotMatch(zh, /data-interjected-mode=/);
-  assert.doesNotMatch(zh, /data-grace-input/);
-  for (const preset of INTERJECTED_GRACE_PRESETS) {
-    assert.match(zh, new RegExp(`data-grace-preset="${preset}"`));
-  }
-  assert.match(zh, /data-grace-preset="30"[^>]*aria-pressed="true"/);
-  assert.doesNotMatch(zh, /data-grace-group hidden/);
-
-  setLanguage("en");
-  const en = renderSettingsHtml(state);
-  assert.match(en, /Interjected Auto-Return/);
-  assert.match(en, /Auto-report after quiet idle \(recommended\)/);
-  assert.match(en, /Quiet buffer \(seconds\)/);
-
-  const manual = renderSettingsHtml({
-    ...state,
-    settings: { ...state.settings, interjectedWakeMode: "manual" },
-  });
-  assert.match(manual, /Always wait for manual confirmation/);
-  assert.match(manual, /aria-checked="false" data-setting="interjected-auto"/);
-  assert.match(manual, /data-grace-group(?:="(?:true)?")? hidden/);
-});
-
-test("settings mutations persist the interjected mode and grace seconds through the shared patch map", async () => {
-  assert.equal(SETTINGS_PATCH_TO_FIELD.interjected_wake_mode, "interjectedWakeMode");
-  assert.equal(
-    SETTINGS_PATCH_TO_FIELD.interjected_wake_grace_sec,
-    "interjectedWakeGraceSec",
-  );
-  const patches: Array<Record<string, unknown>> = [];
-  const { host, cleanup } = createHappyDom();
-  try {
-    const view = new SettingsView(host, {
-      updateSettings: async (patch) => {
-        patches.push(patch);
-      },
-    }) as unknown as {
-      state: CockpitState;
-      persist(patch: Record<string, unknown>): Promise<void>;
-    };
-    view.state = emptyState();
-    await view.persist({ interjected_wake_mode: "manual" });
-    await view.persist({ interjected_wake_grace_sec: 45 });
-    assert.deepEqual(patches, [
-      { interjected_wake_mode: "manual" },
-      { interjected_wake_grace_sec: 45 },
-    ]);
-    assert.equal(view.state.settings.interjectedWakeMode, "manual");
-    assert.equal(view.state.settings.interjectedWakeGraceSec, 45);
-  } finally {
-    await cleanup();
-  }
+  assert.doesNotMatch(zh, /data-setting="interjected-auto"/);
+  assert.doesNotMatch(zh, /data-grace-preset=/);
 });
 
 test("mixed countdown ticks keep the manual suffix and clean up timers", () => {
@@ -351,7 +283,7 @@ test("settings build footer uses the requested mismatch copy in zh and en", () =
 
   setLanguage("zh");
   const zh = renderSettingsHtml(state, "", ui);
-  assert.match(zh, /Brawn v0\.2\.0 · abc1234 · 2026-12-10 03:26/);
+  assert.match(zh, /Brawn v0\.2\.0/);
   assert.match(zh, /data-build-mismatch/);
   assert.match(zh, /界面与后台构建版本不一致，关闭并重开侧边栏可同步刷新/);
 

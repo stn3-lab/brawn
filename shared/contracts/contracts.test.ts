@@ -268,14 +268,9 @@ function buildLiveFixture(): LiveFixture {
   fs.writeFileSync(
     path.join(fixture.state, "config.json"),
     JSON.stringify({
-      delegation_granularity: "fine",
+      session_activation_mode: "always_on",
       default_executor: "codex",
-      strict_delegate: false,
-      poll_guard_enabled: false,
-      context_warn_pct: 55,
-      context_critical_pct: 75,
-      ttl_warning_enabled: true,
-      ttl_warning_minutes: 7,
+      disabled_executors: ["agy"],
       language: "en",
       sidebar_title_status: false,
     }),
@@ -328,11 +323,20 @@ test("live buildCockpitState wire payload normalizes through the UI contract wit
   assert.equal(normalized.context.ttlRisk, wire.context.ttl_risk);
   assert.equal(normalized.context.idleSec, wire.context.idle_sec);
 
-  assert.equal(normalized.settings.delegationGranularity, wire.settings.delegation_granularity);
+  assert.equal(
+    normalized.settings.sessionActivationMode,
+    wire.settings.session_activation_mode,
+  );
   assert.equal(normalized.settings.defaultExecutor, wire.settings.default_executor);
-  assert.equal(normalized.settings.contextWarnPct, wire.settings.context_warn_pct);
-  assert.equal(normalized.settings.contextCriticalPct, wire.settings.context_critical_pct);
+  assert.deepEqual(
+    normalized.settings.disabledExecutors,
+    wire.settings.disabled_executors,
+  );
   assert.equal(normalized.settings.language, wire.settings.language);
+  assert.equal(
+    normalized.settings.sidebarTitleStatus,
+    wire.settings.sidebar_title_status,
+  );
 
   assert.deepEqual(normalized.capabilities, {
     dsh: wire.capabilities.dsh,
@@ -381,11 +385,11 @@ test("live ContextMonitor payload preserves its wire contract", () => {
   assert.equal(wire.context.window_limit, live.monitorPayload.context.window_limit);
   assert.equal(wire.context.turns.length, live.monitorPayload.context.turns.length);
   assert.ok(wire.context.turns.length >= 1, "live monitor produced no cache turns");
+  assert.equal(wire.settings.session_activation_mode, "always_on");
   assert.equal(wire.settings.default_executor, "codex");
-  assert.equal(wire.settings.delegation_granularity, "fine");
-  assert.equal(wire.settings.context_warn_pct, 55);
-  assert.equal(wire.settings.context_critical_pct, 75);
+  assert.deepEqual(wire.settings.disabled_executors, ["agy"]);
   assert.equal(wire.settings.language, "en");
+  assert.equal(wire.settings.sidebar_title_status, false);
   assert.equal(wire.usage.gemini.calls, live.monitorPayload.usage.gemini.calls);
   assert.ok(wire.usage.executors.total_jobs >= 1, "live monitor lost the seeded executor job");
   assert.equal(wire.conversations[0].id, CONVERSATION);

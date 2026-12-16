@@ -399,6 +399,92 @@ test("pagehide closes the socket immediately and pageshow reconnects", async () 
   }
 });
 
+test("visibilitychange closes the socket when hidden and reconnects when visible", async () => {
+  vi.useFakeTimers();
+  FakeWebSocket.instances = [];
+  const docListeners = new Map<string, EventListener>();
+  const docRemoved: string[] = [];
+  const winListeners = new Map<string, EventListener>();
+  const winRemoved: string[] = [];
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  const originalDocument = (globalThis as { document?: unknown }).document;
+  const fakeDocument = {
+    hidden: false,
+    addEventListener(type: string, listener: EventListener) {
+      docListeners.set(type, listener);
+    },
+    removeEventListener(type: string) {
+      docRemoved.push(type);
+      docListeners.delete(type);
+    },
+  };
+  (globalThis as { window?: unknown }).window = {
+    location: { href: "http://127.0.0.1:7777/" },
+    addEventListener(type: string, listener: EventListener) {
+      winListeners.set(type, listener);
+    },
+    removeEventListener(type: string) {
+      winRemoved.push(type);
+      winListeners.delete(type);
+    },
+  };
+  (globalThis as { document?: unknown }).document = fakeDocument;
+  try {
+    const client = new HttpDaemonClient({
+      sidecar: null,
+      fetchImpl: fakeFetch([]),
+      webSocketFactory: (url) => new FakeWebSocket(url),
+      daemonBaseUrl: "http://127.0.0.1:7777",
+      reconnectBaseMs: 5,
+    });
+    await client.connect();
+    const statuses: string[] = [];
+    const stream = client.subscribeEvents(
+      { conversationId: "conv-vis" },
+      {
+        onEvent: () => undefined,
+        onStatusChange: (status) => statuses.push(status),
+      },
+    );
+    const first = FakeWebSocket.instances[0];
+    assert.ok(first);
+    first.emitOpen();
+    assert.equal(first.closed, false);
+
+    fakeDocument.hidden = true;
+    docListeners.get("visibilitychange")?.(new Event("visibilitychange"));
+    assert.equal(first.closed, true);
+    assert.equal(first.closeCode, 1000);
+    assert.equal(first.closeReason, "pagehide");
+    await advance(25);
+    assert.equal(
+      FakeWebSocket.instances.length,
+      1,
+      "hidden panel must not schedule a reconnect",
+    );
+
+    fakeDocument.hidden = false;
+    docListeners.get("visibilitychange")?.(new Event("visibilitychange"));
+    assert.equal(
+      FakeWebSocket.instances.length,
+      2,
+      "visible panel must reconnect immediately",
+    );
+    const second = FakeWebSocket.instances[1];
+    assert.ok(second);
+    assert.equal(second.closed, false);
+    second.emitOpen();
+
+    stream.close();
+    assert.ok(docRemoved.includes("visibilitychange"));
+    assert.ok(winRemoved.includes("visibilitychange"));
+    assert.deepEqual(statuses, ["connected", "disconnected", "connected", "disconnected"]);
+  } finally {
+    (globalThis as { window?: unknown }).window = originalWindow;
+    (globalThis as { document?: unknown }).document = originalDocument;
+  }
+});
+
 test("in-flight reopen is superseded by a pagehide/pageshow flip", async () => {
   vi.useFakeTimers();
   FakeWebSocket.instances = [];

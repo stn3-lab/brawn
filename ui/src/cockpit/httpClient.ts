@@ -790,6 +790,7 @@ export class HttpDaemonClient {
     };
 
     const pageWindow = typeof window !== "undefined" ? window : null;
+    const pageDocument = typeof document !== "undefined" ? document : null;
     const addPageListener = (type: string, listener: () => void): void => {
       pageWindow?.addEventListener?.(type, listener as EventListener);
     };
@@ -799,6 +800,7 @@ export class HttpDaemonClient {
     const suspendForPage = (reason: "pagehide" | "beforeunload"): void => {
       if (closed) return;
       if (reason === "beforeunload") unloading = true;
+      else if (pageSuspended || unloading) return;
       if (!unloading) pageSuspended = true;
       openSeq += 1;
       clearReconnect();
@@ -814,13 +816,17 @@ export class HttpDaemonClient {
     const onBeforeUnload = (): void => suspendForPage("beforeunload");
     const onPageShow = (): void => resumeAfterPage();
     const onVisibility = (): void => {
-      if (typeof document !== "undefined" && document.hidden) return;
+      if (typeof document !== "undefined" && document.hidden) {
+        suspendForPage("pagehide");
+        return;
+      }
       resumeAfterPage();
     };
     addPageListener("pagehide", onPageHide);
     addPageListener("beforeunload", onBeforeUnload);
     addPageListener("pageshow", onPageShow);
     addPageListener("visibilitychange", onVisibility);
+    pageDocument?.addEventListener?.("visibilitychange", onVisibility as EventListener);
 
     void openSocket();
     const stream: EventStream = {
@@ -833,6 +839,10 @@ export class HttpDaemonClient {
         removePageListener("beforeunload", onBeforeUnload);
         removePageListener("pageshow", onPageShow);
         removePageListener("visibilitychange", onVisibility);
+        pageDocument?.removeEventListener?.(
+          "visibilitychange",
+          onVisibility as EventListener,
+        );
         closeSocket(1000, "client closed");
         emitStatus("disconnected");
         this.activeStreams.delete(stream);

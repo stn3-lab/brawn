@@ -2,17 +2,13 @@
 /**
  * Root Preact component for the full-panel slide-over Settings drawer.
  *
- * Adapts host-specific controls using `state.hostCapabilities` (defaulting to
- * full Antigravity support when absent so existing fixtures stay unchanged).
+ * Shows 4 lean, zero-jargon controls on the main screen plus a single
+ * Maintenance & Diagnostics collapsible and a clean footer with version + Reset.
  */
 
 import type { VNode } from "preact";
 import { t } from "../../i18n";
-import {
-  formatBuildLine,
-  getUiBuildInfo,
-  isBuildMismatch,
-} from "../../cockpit/buildInfo";
+import { getUiBuildInfo, isBuildMismatch } from "../../cockpit/buildInfo";
 import { resolveHostCapabilities } from "../../cockpit/contract/settings";
 import type {
   CockpitBuildInfo,
@@ -20,19 +16,12 @@ import type {
   CockpitUiSettings,
 } from "../../cockpit/contract/types";
 import {
-  AutoOpenPanelSection,
-  InterjectedSection,
-  SidebarTitleSection,
-} from "./AutomationSections";
-import { ContextSection, TtlSection } from "./ContextSections";
-import {
-  EnvironmentSection,
   LanguageSection,
-  UpdateSection,
+  MaintenanceSection,
+  SidebarTitleSection,
 } from "./InterfaceSections";
 import {
   AgentsSection,
-  GuardsSection,
   SessionActivationSection,
 } from "./OrchestrationSections";
 import { SettingsGroup, type EnvironmentCardState } from "./shared";
@@ -47,29 +36,20 @@ export interface SettingsPanelProps {
 }
 
 const FALLBACK_SETTINGS: CockpitUiSettings = {
-  delegationGranularity: "balanced",
+  sessionActivationMode: "opt_in",
   defaultExecutor: "dsh",
   disabledExecutors: [],
-  strictDelegate: true,
-  pollGuardEnabled: true,
-  contextWarnPct: 60,
-  contextCriticalPct: 80,
-  ttlWarningEnabled: true,
-  ttlWarningMinutes: 5,
   language: "auto",
-  theme: "auto",
   sidebarTitleStatus: true,
-  sidebarTitleStyle: "emoji",
-  interjectedWakeMode: "auto_after_grace",
-  interjectedWakeGraceSec: 15,
-  dshReasoningEffort: "inherit",
-  dshExplorerReasoningEffort: "inherit",
-  autoOpenPanel: true,
-  updateCheckEnabled: true,
   envOverrides: {},
 };
 
-function BuildFooter({
+function cleanVersionLine(info: CockpitBuildInfo | null): string {
+  if (!info) return "";
+  return info.version ? `Brawn v${info.version}` : "Brawn";
+}
+
+function DrawerFooter({
   backendBuildInfo,
   uiBuildInfo,
   supportsSidecar,
@@ -77,24 +57,34 @@ function BuildFooter({
   backendBuildInfo: CockpitBuildInfo | null;
   uiBuildInfo: CockpitBuildInfo | null;
   supportsSidecar: boolean;
-}): VNode | null {
+}): VNode {
   const display = backendBuildInfo ?? uiBuildInfo;
-  if (!display) return null;
-  const line = formatBuildLine(display);
-  if (!line) return null;
+  const line = cleanVersionLine(display);
   const mismatch = isBuildMismatch(backendBuildInfo, uiBuildInfo);
   return (
-    <footer class="gr-settings-footer" data-settings-build-footer={true}>
-      <span class="gr-settings-build-line">{line}</span>
-      {mismatch ? (
-        <span class="gr-settings-build-mismatch" data-build-mismatch={true}>
-          {t(
-            supportsSidecar
-              ? "settings.buildMismatch"
-              : "settings.buildMismatchBrowser",
-          )}
-        </span>
-      ) : null}
+    <footer
+      class="gr-settings-footer"
+      data-settings-build-footer={display ? true : undefined}
+    >
+      <div class="gr-settings-footer-meta">
+        {line ? <span class="gr-settings-build-line">{line}</span> : null}
+        {mismatch ? (
+          <span class="gr-settings-build-mismatch" data-build-mismatch={true}>
+            {t(
+              supportsSidecar
+                ? "settings.buildMismatch"
+                : "settings.buildMismatchBrowser",
+            )}
+          </span>
+        ) : null}
+      </div>
+      <button
+        class="gi-btn gi-settings-danger"
+        type="button"
+        data-reset-defaults={true}
+      >
+        {t("settings.reset.button")}
+      </button>
     </footer>
   );
 }
@@ -134,7 +124,6 @@ export function SettingsPanel({
         </button>
         <div class="gi-settings-title">
           <strong>{t("settings.title")}</strong>
-          <span>{t("settings.subtitle")}</span>
         </div>
       </header>
       {errorMessage ? (
@@ -153,19 +142,13 @@ export function SettingsPanel({
           items={[
             <SessionActivationSection key="activation" settings={settings} />,
             <AgentsSection key="agents" state={safeState} />,
-            <GuardsSection key="guards" settings={settings} />,
           ]}
         />
         <SettingsGroup
-          groupKey="automation"
-          title={t("settings.group.automation")}
+          groupKey="interface"
+          title={t("settings.group.interface")}
           items={[
-            <AutoOpenPanelSection
-              key="panel"
-              settings={settings}
-              supportsSidecar={hostCaps.supportsSidecar}
-            />,
-            <InterjectedSection key="interjected" settings={settings} />,
+            <LanguageSection key="language" settings={settings} />,
             hostCaps.supportsSidebarTitle ? (
               <SidebarTitleSection key="sidebar" settings={settings} />
             ) : null,
@@ -183,39 +166,19 @@ export function SettingsPanel({
           }}
         >
           <summary class="gi-settings-advanced-summary">
-            {t("settings.advanced.title")}
+            {t("settings.maintenance.title")}
           </summary>
           <div class="gi-settings-advanced-body">
-            <SettingsGroup
-              groupKey="context"
-              title={t("settings.group.context")}
-              items={[
-                <ContextSection key="context" settings={settings} />,
-                <TtlSection key="ttl" settings={settings} />,
-              ]}
-            />
-            <SettingsGroup
-              groupKey="interface"
-              title={t("settings.group.interface")}
-              items={[
-                <LanguageSection key="language" settings={settings} />,
-                <UpdateSection
-                  key="update"
-                  state={safeState}
-                  card={environment}
-                  supportsSidecar={hostCaps.supportsSidecar}
-                />,
-                <EnvironmentSection
-                  key="environment"
-                  state={safeState}
-                  card={environment}
-                />,
-              ]}
+            <MaintenanceSection
+              state={safeState}
+              card={environment}
+              uiBuildInfo={uiBuildInfo}
+              supportsSidecar={hostCaps.supportsSidecar}
             />
           </div>
         </details>
       </div>
-      <BuildFooter
+      <DrawerFooter
         backendBuildInfo={state?.buildInfo ?? null}
         uiBuildInfo={uiBuildInfo}
         supportsSidecar={hostCaps.supportsSidecar}

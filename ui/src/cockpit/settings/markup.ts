@@ -66,26 +66,11 @@ export const SETTINGS_OPTIMISTIC_HOLD_MS = 4000;
 
 /** snake_case mutation keys → the camelCase control they own. */
 export const SETTINGS_PATCH_TO_FIELD: Record<string, keyof CockpitUiSettings> = {
-  delegation_granularity: "delegationGranularity",
+  session_activation_mode: "sessionActivationMode",
   default_executor: "defaultExecutor",
   disabled_executors: "disabledExecutors",
-  strict_delegate: "strictDelegate",
-  poll_guard_enabled: "pollGuardEnabled",
-  context_warn_pct: "contextWarnPct",
-  context_critical_pct: "contextCriticalPct",
-  ttl_warning_enabled: "ttlWarningEnabled",
-  ttl_warning_minutes: "ttlWarningMinutes",
   language: "language",
-  theme: "theme",
   sidebar_title_status: "sidebarTitleStatus",
-  sidebar_title_style: "sidebarTitleStyle",
-  interjected_wake_mode: "interjectedWakeMode",
-  interjected_wake_grace_sec: "interjectedWakeGraceSec",
-  dsh_reasoning_effort: "dshReasoningEffort",
-  dsh_explorer_reasoning_effort: "dshExplorerReasoningEffort",
-  auto_open_panel: "autoOpenPanel",
-  session_activation_mode: "sessionActivationMode",
-  update_check_enabled: "updateCheckEnabled",
 };
 
 export type OptimisticSettings = ReadonlyMap<

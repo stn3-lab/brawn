@@ -13,7 +13,11 @@ import {
   readPanelPresence,
   writePanelPresence,
 } from "../shared/panel_pill";
-import { readUnifiedSettings, updateUnifiedSettings } from "../shared/settings";
+import {
+  readUnifiedSettings,
+  resolveAutoOpenPanel,
+  updateUnifiedSettings,
+} from "../shared/settings";
 import { createDaemonServer, type DaemonServer } from "./server";
 import type { DaemonMode } from "./types";
 
@@ -150,23 +154,20 @@ afterAll(async () => {
   await sidecar?.close();
 });
 
-test("auto_open_panel defaults on and persists through /api/settings", async () => {
+test("auto_open_panel is env-only and omitted from /api/settings", async () => {
   const response = await fetch(`${standalone.base}/api/settings`, {
     headers: auth(),
   });
   assert.equal(response.status, 200);
   const initial = (await response.json()) as Dict;
-  assert.equal(initial.auto_open_panel, true);
+  assert.equal("auto_open_panel" in initial, false);
+  assert.equal(resolveAutoOpenPanel(standalone.dir, { env: {} }), true);
+  assert.equal(
+    resolveAutoOpenPanel(standalone.dir, { env: { BRAWN_AUTO_OPEN_PANEL: "0" } }),
+    false,
+  );
 
-  const invalid = await fetch(`${standalone.base}/api/settings`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...auth() },
-    body: JSON.stringify({ settings: { auto_open_panel: "yes" } }),
-  });
-  assert.equal(invalid.status, 400);
-  const invalidBody = (await invalid.json()) as Dict;
-  assert.match(String(invalidBody.error), /auto_open_panel must be a boolean/);
-
+  // Legacy clients sending auto_open_panel are ignored cleanly without persisting it.
   const patched = await fetch(`${standalone.base}/api/settings`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json", ...auth() },
@@ -174,17 +175,11 @@ test("auto_open_panel defaults on and persists through /api/settings", async () 
   });
   assert.equal(patched.status, 200);
   const patchedBody = (await patched.json()) as Dict;
-  assert.equal(patchedBody.settings.auto_open_panel, false);
+  assert.equal("auto_open_panel" in patchedBody.settings, false);
 
   const stored = readUnifiedSettings(standalone.dir, { env: {}, pluginRoot: standalone.dir });
-  assert.equal(stored.auto_open_panel, false);
-
-  // Restore the default so later cases start from a clean toggle.
-  await fetch(`${standalone.base}/api/settings`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...auth() },
-    body: JSON.stringify({ settings: { auto_open_panel: true } }),
-  });
+  assert.equal("auto_open_panel" in stored, false);
+  assert.equal(resolveAutoOpenPanel(standalone.dir, { env: {} }), true);
 });
 
 test("standalone first dispatch opens the browser once per conversation", async () => {
@@ -218,21 +213,22 @@ test("standalone first dispatch opens the browser once per conversation", async 
   });
   assert.equal(standalone.opened.length, 2);
 
-  // Disabling the setting suppresses every later launch.
-  const disable = await fetch(`${standalone.base}/api/settings`, {
+  // Legacy /api/settings auto_open_panel patch does not disable standalone auto-open;
+  // BRAWN_AUTO_OPEN_PANEL=0 is the env-only escape hatch (covered below).
+  const legacyPatch = await fetch(`${standalone.base}/api/settings`, {
     method: "POST",
     headers: { "Content-Type": "application/json", ...auth() },
     body: JSON.stringify({ settings: { auto_open_panel: false } }),
   });
-  assert.equal(disable.status, 200);
-  const disabled = await postTasks(standalone, {
+  assert.equal(legacyPatch.status, 200);
+  const third = await postTasks(standalone, {
     prompt: "third",
     cwd: standalone.dir,
     conversation_id: "33333333-3333-4333-8333-333333333333",
   });
-  assert.equal(disabled.status, 201);
-  assert.equal(disabled.body.auto_open_panel, false);
-  assert.equal(standalone.opened.length, 2);
+  assert.equal(third.status, 201);
+  assert.equal(third.body.auto_open_panel, true);
+  assert.equal(standalone.opened.length, 3);
 });
 
 test("sidecar dispatch never launches a browser", async () => {

@@ -4,12 +4,6 @@
 
 import { t, setLanguage, storeLanguage, onLanguageChange, type UiLanguage } from "../../i18n";
 import {
-  clampContextThresholds,
-  CONTEXT_CRITICAL_MAX,
-  CONTEXT_CRITICAL_MIN,
-  CONTEXT_THRESHOLD_GAP,
-  CONTEXT_WARN_MAX,
-  CONTEXT_WARN_MIN,
   formatSanitizedDiagnostics,
   normalizeSettingsPatch,
   type CockpitBuildInfo,
@@ -30,6 +24,8 @@ import {
   themeLabel,
   type SettingsViewOptions,
 } from "./markup";
+
+const RESET_CONFIRM_TIMEOUT_MS = 5000;
 
 function normalizeUiLanguage(value: unknown): UiLanguage | null {
   return value === "auto" || value === "zh" || value === "en" ? value : null;
@@ -54,17 +50,6 @@ function isHtmlElement(
   const ctor =
     host.ownerDocument?.defaultView?.HTMLElement ??
     (typeof HTMLElement !== "undefined" ? HTMLElement : undefined);
-  return typeof ctor === "function" && target instanceof ctor;
-}
-
-function isInputElement(
-  target: EventTarget | null,
-  host: Element,
-): target is HTMLInputElement {
-  if (!target || typeof target !== "object") return false;
-  const ctor =
-    host.ownerDocument?.defaultView?.HTMLInputElement ??
-    (typeof HTMLInputElement !== "undefined" ? HTMLInputElement : undefined);
   return typeof ctor === "function" && target instanceof ctor;
 }
 
@@ -94,13 +79,12 @@ export class SettingsView {
   private state: CockpitState | null = null;
   private open = false;
   private signature = "";
-  private warnPct = 60;
-  private criticalPct = 80;
   private mutating = 0;
   /** Last backend rejection, rendered as an inline alert inside the drawer. */
   private errorMessage = "";
   /** In-DOM reset confirmation timer; never relies on blocking dialogs. */
   private resetTimer: ReturnType<typeof setTimeout> | undefined;
+  private resetKeyListener: ((event: KeyboardEvent) => void) | null = null;
   /** Monotonic token shared by every mutation (and mirrored per owned field). */
   private mutationSequence = 0;
   private readonly fieldGeneration = new Map<
@@ -129,8 +113,6 @@ export class SettingsView {
     this.uiBuildInfo = options.uiBuildInfo !== undefined ? options.uiBuildInfo : getUiBuildInfo();
     this.host.hidden = true;
     this.host.addEventListener("click", (event) => void this.onClick(event));
-    this.host.addEventListener("input", (event) => this.onInput(event));
-    this.host.addEventListener("change", (event) => void this.onChange(event));
     this.unsubscribeLanguage = onLanguageChange(() => {
       if (!this.open) return;
       this.signature = "";
@@ -198,8 +180,6 @@ export class SettingsView {
   /** Repaint from the locally authoritative state without consuming the guard. */
   private render(): void {
     if (!this.open) return;
-    this.warnPct = this.state?.settings.contextWarnPct ?? this.warnPct;
-    this.criticalPct = this.state?.settings.contextCriticalPct ?? this.criticalPct;
     const signature = JSON.stringify({
       settings: this.state?.settings ?? null,
       hostCapabilities: this.state?.hostCapabilities ?? null,
@@ -257,63 +237,6 @@ export class SettingsView {
     }
     this.signature = "";
     this.render();
-  }
-
-  private values(): { warn: number; critical: number } {
-    const warnInput = this.host.querySelector<HTMLInputElement>('[data-range="warn"]');
-    const criticalInput = this.host.querySelector<HTMLInputElement>('[data-range="critical"]');
-    return clampContextThresholds(
-      Number(warnInput?.value ?? this.warnPct),
-      Number(criticalInput?.value ?? this.criticalPct),
-    );
-  }
-
-  private onInput(event: Event): void {
-    const target = event.target;
-    if (!isInputElement(target, this.host)) return;
-    const range = target.dataset.range;
-    if (!range) return;
-    if (range === "warn" || range === "critical") {
-      const warnInput = this.host.querySelector<HTMLInputElement>('[data-range="warn"]');
-      const criticalInput = this.host.querySelector<HTMLInputElement>('[data-range="critical"]');
-      const warnOutput = this.host.querySelector<HTMLElement>('[data-output="warn"]');
-      const criticalOutput = this.host.querySelector<HTMLElement>('[data-output="critical"]');
-      const raw = Number(target.value);
-      if (range === "warn") {
-        const nextWarn = Math.min(
-          CONTEXT_WARN_MAX,
-          Math.max(CONTEXT_WARN_MIN, Math.trunc(Number.isFinite(raw) ? raw : this.warnPct)),
-        );
-        const rawCritical = Number(criticalInput?.value ?? this.criticalPct);
-        const currentCritical = Math.trunc(Number.isFinite(rawCritical) ? rawCritical : this.criticalPct);
-        const nextCritical = Math.min(
-          CONTEXT_CRITICAL_MAX,
-          Math.max(CONTEXT_CRITICAL_MIN, currentCritical, nextWarn + CONTEXT_THRESHOLD_GAP),
-        );
-        this.warnPct = nextWarn;
-        this.criticalPct = nextCritical;
-      } else {
-        const nextCritical = Math.min(
-          CONTEXT_CRITICAL_MAX,
-          Math.max(CONTEXT_CRITICAL_MIN, Math.trunc(Number.isFinite(raw) ? raw : this.criticalPct)),
-        );
-        const rawWarn = Number(warnInput?.value ?? this.warnPct);
-        const currentWarn = Math.trunc(Number.isFinite(rawWarn) ? rawWarn : this.warnPct);
-        const nextWarn = Math.max(
-          CONTEXT_WARN_MIN,
-          Math.min(CONTEXT_WARN_MAX, currentWarn, nextCritical - CONTEXT_THRESHOLD_GAP),
-        );
-        this.warnPct = nextWarn;
-        this.criticalPct = nextCritical;
-      }
-      if (warnInput) warnInput.value = String(this.warnPct);
-      if (criticalInput) criticalInput.value = String(this.criticalPct);
-      if (warnOutput) warnOutput.textContent = `${this.warnPct}%`;
-      if (criticalOutput) criticalOutput.textContent = `${this.criticalPct}%`;
-      return;
-    }
-    const output = this.host.querySelector<HTMLElement>(`[data-output="${range}"]`);
-    if (output) output.textContent = range === "ttl-minutes" ? `${target.value}m` : `${target.value}%`;
   }
 
   /**
@@ -473,6 +396,14 @@ export class SettingsView {
       clearTimeout(this.resetTimer);
       this.resetTimer = undefined;
     }
+    if (this.resetKeyListener) {
+      this.host.ownerDocument?.removeEventListener(
+        "keydown",
+        this.resetKeyListener,
+        true,
+      );
+      this.resetKeyListener = null;
+    }
     const target =
       button ??
       this.host.querySelector<HTMLElement>(
@@ -488,23 +419,26 @@ export class SettingsView {
     this.disarmResetConfirmation(button);
     button.setAttribute("data-confirming", "true");
     button.textContent = t("settings.reset.confirm");
-    // Auto-cancel so an abandoned confirmation can never linger on screen.
-    this.resetTimer = setTimeout(() => this.disarmResetConfirmation(), 8000);
-    const cancelOnEscape = (event: Event): void => {
-      const key = (event as KeyboardEvent).key;
-      if (key === "Escape") {
+    // Unified 5000ms destructive arm-confirm timeout + Escape cancel.
+    this.resetTimer = setTimeout(
+      () => this.disarmResetConfirmation(),
+      RESET_CONFIRM_TIMEOUT_MS,
+    );
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") {
         event.stopPropagation();
         this.disarmResetConfirmation(button);
       }
     };
-    button.addEventListener("keydown", cancelOnEscape, { once: true });
+    this.resetKeyListener = onKeyDown;
+    this.host.ownerDocument?.addEventListener("keydown", onKeyDown, true);
     button.addEventListener("blur", () => this.disarmResetConfirmation(button), {
       once: true,
     });
   }
 
   private async copyDiagnostics(): Promise<void> {
-    const buildInfo = this.state?.buildInfo;
+    const buildInfo = this.state?.buildInfo ?? this.uiBuildInfo;
     const report = formatSanitizedDiagnostics(
       this.state?.doctor ?? null,
       buildInfo
@@ -579,55 +513,6 @@ export class SettingsView {
     }
   }
 
-  private async onChange(event: Event): Promise<void> {
-    const target = event.target;
-    if (!isInputElement(target, this.host)) return;
-    const range = target.dataset.range;
-    if (range === "warn" || range === "critical") {
-      const values = this.values();
-      this.warnPct = values.warn;
-      this.criticalPct = values.critical;
-      // Clamp the two range controls *visibly* before sending, so the saved
-      // value never silently jumps on the next authoritative read.
-      const warnInput = this.host.querySelector<HTMLInputElement>('[data-range="warn"]');
-      const criticalInput = this.host.querySelector<HTMLInputElement>('[data-range="critical"]');
-      if (warnInput) warnInput.value = String(values.warn);
-      if (criticalInput) criticalInput.value = String(values.critical);
-      const warnOutput = this.host.querySelector<HTMLElement>('[data-output="warn"]');
-      const criticalOutput = this.host.querySelector<HTMLElement>('[data-output="critical"]');
-      if (warnOutput) warnOutput.textContent = `${values.warn}%`;
-      if (criticalOutput) criticalOutput.textContent = `${values.critical}%`;
-      await this.persist({
-        context_warn_pct: values.warn,
-        context_critical_pct: values.critical,
-      });
-      return;
-    }
-    if (range === "ttl-minutes") {
-      const minutes = Math.min(30, Math.max(1, Number(target.value)));
-      await this.persist({ ttl_warning_minutes: minutes });
-      return;
-    }
-    if (target.matches("[data-grace-input]")) {
-      const seconds = Math.round(
-        Math.min(300, Math.max(0, Number(target.value) || 0)),
-      );
-      target.value = String(seconds);
-      this.syncGracePresets(seconds);
-      await this.persist({ interjected_wake_grace_sec: seconds });
-    }
-  }
-
-  private syncGracePresets(seconds: number): void {
-    for (const button of this.host.querySelectorAll<HTMLElement>(
-      "button[data-grace-preset]",
-    )) {
-      const active = Number(button.dataset.gracePreset) === seconds;
-      button.classList.toggle("is-active", active);
-      button.setAttribute("aria-pressed", String(active));
-    }
-  }
-
   private async onClick(event: Event): Promise<void> {
     const target = event.target;
     if (!isHtmlElement(target, this.host)) return;
@@ -650,30 +535,6 @@ export class SettingsView {
       // The persist path applies the language only after the backend accepts
       // it, stores it on success, and rolls it back on failure.
       await this.persist({ language: value });
-      return;
-    }
-    const effort = ownControl(hostRoot, target, "button[data-effort]");
-    if (effort?.dataset.effort && effort.dataset.effortValue) {
-      const kind = effort.dataset.effort;
-      const value = effort.dataset.effortValue;
-      if (
-        (kind === "dsh" && this.state?.settings.envOverrides?.dshReasoningEffort) ||
-        (kind === "explorer" &&
-          this.state?.settings.envOverrides?.dshExplorerReasoningEffort)
-      ) {
-        return;
-      }
-      for (const button of this.host.querySelectorAll<HTMLElement>(
-        `button[data-effort="${kind}"]`,
-      )) {
-        button.classList.toggle("is-active", button === effort);
-        button.setAttribute("aria-checked", String(button === effort));
-      }
-      await this.persist(
-        kind === "explorer"
-          ? { dsh_explorer_reasoning_effort: value }
-          : { dsh_reasoning_effort: value },
-      );
       return;
     }
     const executorToggle = ownControl<HTMLButtonElement>(
@@ -788,66 +649,6 @@ export class SettingsView {
       }
       return;
     }
-    const sidebarMode = ownControl<HTMLButtonElement>(
-      hostRoot,
-      target,
-      "button[data-sidebar-mode]",
-    );
-    if (sidebarMode?.dataset.sidebarMode && !sidebarMode.disabled) {
-      const mode = sidebarMode.dataset.sidebarMode;
-      const statusLocked = Boolean(this.state?.settings.envOverrides?.sidebarTitleStatus);
-      const styleLocked = Boolean(this.state?.settings.envOverrides?.sidebarTitleStyle);
-      const currentEnabled = this.state?.settings.sidebarTitleStatus !== false;
-      const currentStyle =
-        this.state?.settings.sidebarTitleStyle === "symbols" ? "symbols" : "emoji";
-      let patch: Record<string, unknown>;
-      if (mode === "off") {
-        if (statusLocked) return;
-        patch = { sidebar_title_status: false };
-      } else {
-        const nextStyle = mode === "symbols" ? "symbols" : "emoji";
-        if (statusLocked && !currentEnabled) return;
-        if (styleLocked && nextStyle !== currentStyle) return;
-        patch = styleLocked
-          ? { sidebar_title_status: true }
-          : { sidebar_title_status: true, sidebar_title_style: nextStyle };
-      }
-      for (const button of this.host.querySelectorAll<HTMLElement>(
-        "button[data-sidebar-mode]",
-      )) {
-        button.classList.toggle("is-active", button === sidebarMode);
-        button.setAttribute("aria-checked", String(button === sidebarMode));
-      }
-      this.options.onSettingChange?.(patch);
-      await this.persist(patch);
-      return;
-    }
-    const sidebarStyle = ownControl<HTMLButtonElement>(
-      hostRoot,
-      target,
-      "button[data-sidebar-style]",
-    );
-    if (sidebarStyle?.dataset.sidebarStyle && !sidebarStyle.disabled) {
-      if (this.state?.settings.envOverrides?.sidebarTitleStyle) return;
-      const value =
-        sidebarStyle.dataset.sidebarStyle === "symbols" ? "symbols" : "emoji";
-      for (const button of this.host.querySelectorAll<HTMLElement>(
-        "button[data-sidebar-style]",
-      )) {
-        button.classList.toggle("is-active", button === sidebarStyle);
-        button.setAttribute("aria-checked", String(button === sidebarStyle));
-      }
-      const hint = this.host.querySelector<HTMLElement>("[data-sidebar-hint]");
-      if (hint && !this.state?.settings.envOverrides?.sidebarTitleStatus) {
-        hint.textContent =
-          value === "symbols"
-            ? t("settings.sidebar.hintSymbols")
-            : t("settings.sidebar.hint");
-      }
-      this.options.onSettingChange?.({ sidebar_title_style: value });
-      await this.persist({ sidebar_title_style: value });
-      return;
-    }
     const setting = ownControl(hostRoot, target, "button[data-setting]");
     if (setting?.dataset.setting === "sidebar-title") {
       if (
@@ -859,92 +660,8 @@ export class SettingsView {
       const enabled = setting.getAttribute("aria-checked") !== "true";
       setting.setAttribute("aria-checked", String(enabled));
       setting.classList.toggle("is-on", enabled);
-      const styleLocked = Boolean(this.state?.settings.envOverrides?.sidebarTitleStyle);
-      for (const button of this.host.querySelectorAll<HTMLButtonElement>(
-        "button[data-sidebar-style]",
-      )) {
-        button.disabled = !enabled || styleLocked;
-      }
-      const styleRow = this.host.querySelector<HTMLElement>("[data-sidebar-style-row]");
-      if (styleRow) styleRow.hidden = !enabled;
       this.options.onSettingChange?.({ sidebar_title_status: enabled });
       await this.persist({ sidebar_title_status: enabled });
-      return;
-    }
-    if (setting?.dataset.setting === "auto-open-panel") {
-      if (
-        this.state?.settings.envOverrides?.autoOpenPanel ||
-        (setting as HTMLButtonElement).disabled
-      ) {
-        return;
-      }
-      const enabled = setting.getAttribute("aria-checked") !== "true";
-      setting.setAttribute("aria-checked", String(enabled));
-      setting.classList.toggle("is-on", enabled);
-      this.options.onSettingChange?.({ auto_open_panel: enabled });
-      await this.persist({ auto_open_panel: enabled });
-      return;
-    }
-    if (setting?.dataset.setting === "update-check") {
-      if (
-        this.state?.settings.envOverrides?.updateCheckEnabled ||
-        (setting as HTMLButtonElement).disabled
-      ) {
-        return;
-      }
-      const enabled = setting.getAttribute("aria-checked") !== "true";
-      setting.setAttribute("aria-checked", String(enabled));
-      setting.classList.toggle("is-on", enabled);
-      this.options.onSettingChange?.({ update_check_enabled: enabled });
-      await this.persist({ update_check_enabled: enabled });
-      return;
-    }
-    if (setting?.dataset.setting === "ttl") {
-      const enabled = setting.getAttribute("aria-checked") !== "true";
-      setting.setAttribute("aria-checked", String(enabled));
-      setting.classList.toggle("is-on", enabled);
-      const range = this.host.querySelector<HTMLInputElement>('[data-range="ttl-minutes"]');
-      if (range) range.disabled = !enabled;
-      const row = this.host.querySelector<HTMLElement>("[data-ttl-minutes-row]");
-      if (row) row.hidden = !enabled;
-      await this.persist({ ttl_warning_enabled: enabled });
-      return;
-    }
-    if (setting?.dataset.setting === "strict-delegate") {
-      if (this.state?.settings.envOverrides?.strictDelegate) return;
-      const enabled = setting.getAttribute("aria-checked") !== "true";
-      setting.setAttribute("aria-checked", String(enabled));
-      setting.classList.toggle("is-on", enabled);
-      await this.persist({ strict_delegate: enabled });
-      return;
-    }
-    if (setting?.dataset.setting === "poll-guard") {
-      if (this.state?.settings.envOverrides?.pollGuardEnabled) return;
-      const enabled = setting.getAttribute("aria-checked") !== "true";
-      setting.setAttribute("aria-checked", String(enabled));
-      setting.classList.toggle("is-on", enabled);
-      await this.persist({ poll_guard_enabled: enabled });
-      return;
-    }
-    if (setting?.dataset.setting === "interjected-auto") {
-      const enabled = setting.getAttribute("aria-checked") !== "true";
-      setting.setAttribute("aria-checked", String(enabled));
-      setting.classList.toggle("is-on", enabled);
-      const group = this.host.querySelector<HTMLElement>("[data-grace-group]");
-      if (group) group.hidden = !enabled;
-      const label = this.host.querySelector<HTMLElement>(
-        "[data-interjected-mode-label]",
-      );
-      if (label) {
-        label.textContent = t(
-          enabled
-            ? "settings.interjected.modeAuto"
-            : "settings.interjected.modeManual",
-        );
-      }
-      await this.persist({
-        interjected_wake_mode: enabled ? "auto_after_grace" : "manual",
-      });
       return;
     }
     const activationBtn = ownControl(
@@ -969,39 +686,7 @@ export class SettingsView {
         button.classList.toggle("is-active", button === activationBtn);
         button.setAttribute("aria-checked", String(button === activationBtn));
       }
-      const hint = this.host.querySelector<HTMLElement>("[data-session-activation-hint]");
-      if (hint) hint.textContent = t(`settings.guards.activation.hint.${value}`);
       await this.persist({ session_activation_mode: value });
-      return;
-    }
-    const interjectedMode = ownControl(
-      hostRoot,
-      target,
-      "button[data-interjected-mode]",
-    );
-    if (interjectedMode?.dataset.interjectedMode) {
-      const value =
-        interjectedMode.dataset.interjectedMode === "manual"
-          ? "manual"
-          : "auto_after_grace";
-      for (const button of this.host.querySelectorAll<HTMLElement>(
-        "button[data-interjected-mode]",
-      )) {
-        button.classList.toggle("is-active", button === interjectedMode);
-        button.setAttribute("aria-checked", String(button === interjectedMode));
-      }
-      const group = this.host.querySelector<HTMLElement>("[data-grace-group]");
-      if (group) group.hidden = value === "manual";
-      await this.persist({ interjected_wake_mode: value });
-      return;
-    }
-    const preset = ownControl(hostRoot, target, "button[data-grace-preset]");
-    if (preset?.dataset.gracePreset) {
-      const seconds = Math.round(
-        Math.min(300, Math.max(0, Number(preset.dataset.gracePreset) || 0)),
-      );
-      this.syncGracePresets(seconds);
-      await this.persist({ interjected_wake_grace_sec: seconds });
       return;
     }
     const reset = ownControl(hostRoot, target, "button[data-reset-defaults]");

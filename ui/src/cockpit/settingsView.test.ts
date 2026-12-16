@@ -1,4 +1,4 @@
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
 
@@ -7,6 +7,7 @@ import { normalizeCockpitState, normalizeSettingsPatch } from "./cockpitContract
 import {
   SETTINGS_GROUP_KEYS,
   SETTINGS_PATCH_TO_FIELD,
+  SETTINGS_SECTION_KEYS,
   SettingsView,
   themeLabel,
 } from "./settingsView";
@@ -38,103 +39,107 @@ function baseState() {
   return normalizeCockpitState({
     priority_state: "idle",
     settings: {
-      delegation_granularity: "balanced",
+      session_activation_mode: "opt_in",
       default_executor: "dsh",
-      strict_delegate: true,
-      poll_guard_enabled: true,
-      context_warn_pct: 60,
-      context_critical_pct: 80,
-      ttl_warning_enabled: true,
-      ttl_warning_minutes: 5,
+      disabled_executors: [],
       language: "auto",
       sidebar_title_status: true,
-      auto_open_panel: true,
-      session_activation_mode: "opt_in",
     },
     executors: [
       { name: "dsh", available: true, version: "1.0.0", is_default: true },
-      { name: "claude", available: true, version: "1.0.0", is_default: false },
+      { name: "claude", available: true, version: "2.1.0", is_default: false },
+      { name: "codex", available: false, version: "", is_default: false },
     ],
   });
 }
 
-test("SettingsView renders 4 compact groups without legacy controls or verbose hints", () => {
+test("SettingsView renders ultra-lean 4-control main screen with single Maintenance collapsible and clean footer", () => {
   setLanguage("zh");
   try {
-    const html = renderSettingsHtml(baseState());
+    const html = renderSettingsHtml(baseState(), "", {
+      version: "0.2.3",
+      gitSha: "abc1234",
+      builtAt: "2026-12-10T03:26:00.000Z",
+      buildId: "b-1",
+    });
     const groups = html.match(/data-settings-group="[^"]+"/g) ?? [];
     assert.deepEqual(
       groups,
       SETTINGS_GROUP_KEYS.map((key) => `data-settings-group="${key}"`),
     );
-    assert.match(html, /编排与执行器/);
-    assert.match(html, /通知与自动化/);
-    assert.match(html, /上下文与缓存预警/);
-    assert.match(html, /界面与维护/);
-    assert.doesNotMatch(html, /调度粒度/);
-    assert.doesNotMatch(html, /data-gran-opt/);
-    // Appearance auto-follow was a read-only duplicate and is intentionally gone.
-    assert.doesNotMatch(html, /<h3>外观<\/h3>/);
-    assert.doesNotMatch(html, /data-appearance-auto/);
-    assert.doesNotMatch(html, /data-setting="poll-guard"/);
-    assert.doesNotMatch(html, /data-grace-input/);
-    assert.doesNotMatch(html, /DSH 推理强度/);
-    assert.doesNotMatch(html, /data-effort=/);
-    // Strict-delegate carries the concise trade-off note; no other hints render without env locks.
-    assert.equal((html.match(/class="gi-settings-hint"/g) ?? []).length, 1);
-    assert.match(
-      html,
-      /data-guard-hint="strict-delegate">开启后可节省主会话上下文，但委派子任务会略微减缓完成速度。<\/p>/,
+    assert.equal(
+      (html.match(/class="gi-settings-section"/g) ?? []).length,
+      SETTINGS_SECTION_KEYS.length,
     );
-    // Sidebar titles use a single 3-way segmented control (Off | Emoji | Symbols).
-    assert.doesNotMatch(html, /data-setting="sidebar-title"/);
-    assert.doesNotMatch(html, /data-sidebar-style-row/);
-    assert.match(html, /data-sidebar-mode="off">关闭</);
-    assert.match(html, /data-sidebar-mode="emoji">Emoji</);
-    assert.match(html, /data-sidebar-mode="symbols">符号</);
-    // Context & Cache + Interface live inside default-collapsed Advanced Settings.
-    assert.match(html, /<details class="gi-settings-advanced" data-settings-advanced(?:="(?:true)?")?>/);
-    assert.doesNotMatch(html, /<details class="gi-settings-advanced" data-settings-advanced(?:="(?:true)?")? open/);
-    assert.match(html, /高级设置/);
-    assert.match(html, /data-setting="interjected-auto"/);
-    assert.doesNotMatch(html, /data-setting="developer-tools"/);
-    assert.match(html, /data-reset-defaults/);
-    // Per-agent enable/disable switches render on each agent row.
+    assert.match(html, /编排与执行器/);
+    assert.match(html, /界面与显示/);
+
+    // Header has no developer-jargon subtitle.
+    assert.doesNotMatch(html, /0 Token 即时生效/);
+
+    // 4 main controls: Session Mode, Local Agents, Language, Sidebar Title Status.
+    assert.match(html, /data-session-activation-mode="opt_in"/);
+    assert.match(html, /data-session-activation-mode="always_on"/);
     assert.match(html, /data-executor-toggle="dsh"/);
     assert.match(html, /data-executor-toggle="claude"/);
-    // Existing data-setting attributes are preserved.
-    for (const key of [
-      "strict-delegate",
-      "auto-open-panel",
-      "ttl",
-      "interjected-auto",
+    assert.match(html, /data-language="auto"/);
+    assert.match(html, /data-setting="sidebar-title"/);
+    assert.match(html, /⚡ 🔴 🔔/);
+
+    // Slim available agent rows omit redundant "Available" badge and inline version text;
+    // unavailable rows still show their status badge, and versions live in title tooltip.
+    assert.doesNotMatch(html, /class="gi-badge is-ok"/);
+    assert.doesNotMatch(html, /class="gi-agent-version/);
+    assert.match(html, /title="DSH · 1\.0\.0"/);
+    assert.match(html, /data-executor-row="codex"[\s\S]*不可用/);
+
+    // Removed legacy controls stay completely absent.
+    for (const forbidden of [
+      /data-sidebar-mode=/,
+      /data-sidebar-style=/,
+      /data-setting="strict-delegate"/,
+      /data-setting="poll-guard"/,
+      /data-setting="auto-open-panel"/,
+      /data-setting="interjected-auto"/,
+      /data-setting="ttl"/,
+      /data-setting="update-check"/,
+      /data-range="warn"/,
+      /data-range="critical"/,
+      /data-grace-preset=/,
+      /data-effort=/,
+      /data-gran-opt/,
+      /gi-health-details/,
+      /gi-health-executors/,
     ]) {
-      assert.match(html, new RegExp(`data-setting="${key}"`));
+      assert.doesNotMatch(html, forbidden);
     }
+
+    // Single bottom collapsible: Maintenance & Diagnostics (no nested <details>).
+    assert.equal((html.match(/<details\b/g) ?? []).length, 1);
+    assert.match(
+      html,
+      /<details class="gi-settings-advanced" data-settings-advanced(?:="(?:true)?")?>/,
+    );
+    assert.doesNotMatch(
+      html,
+      /<details class="gi-settings-advanced" data-settings-advanced(?:="(?:true)?")? open/,
+    );
+    assert.match(html, /维护与诊断/);
+    assert.match(html, /data-cleanup/);
+    assert.match(html, /data-copy-diagnostics/);
+    assert.match(html, /data-settings-check-update/);
+
+    // Drawer footer carries clean `Brawn vX.Y.Z` (no sha/timestamp) + Reset button.
+    assert.match(html, /<footer class="gr-settings-footer"[^>]*>[\s\S]*Brawn v0\.2\.3[\s\S]*data-reset-defaults/);
+    assert.doesNotMatch(html, /abc1234/);
   } finally {
     setLanguage("auto");
   }
 });
 
-test("SettingsView omits DSH effort UI, renders English trade-off hint, and keeps doctor collapsed", () => {
+test("SettingsView renders flat doctor rows inside Maintenance without duplicate executor list", () => {
   setLanguage("en");
   try {
-    const effortState = baseState();
-    effortState.settings.dshReasoningEffort = "low";
-    effortState.settings.dshExplorerReasoningEffort = "max";
-    const html = renderSettingsHtml(effortState);
-    assert.doesNotMatch(html, /DSH Reasoning Effort/);
-    assert.doesNotMatch(html, /data-effort="dsh"/);
-    assert.doesNotMatch(html, /data-effort="explorer"/);
-    assert.match(
-      html,
-      /data-guard-hint="strict-delegate">Saves main session context by delegating edits, at the cost of slightly slower task completion\.<\/p>/,
-    );
-    assert.match(html, /data-sidebar-mode="off">Off</);
-    assert.match(html, /data-sidebar-mode="emoji">Emoji</);
-    assert.match(html, /data-sidebar-mode="symbols">Symbols</);
-    assert.match(html, /Advanced Settings/);
-
     const doctorState = baseState();
     doctorState.doctor = {
       platform: "darwin",
@@ -148,34 +153,50 @@ test("SettingsView omits DSH effort UI, renders English trade-off hint, and keep
       wake_detail: "",
       default_executor: "dsh",
       storage: { total_bytes: 1, jobs_count: 1, orphan_worktrees_count: 0 },
-      executors: [],
+      executors: [
+        { name: "dsh", available: true, version: "1.0.0", path_redacted: null },
+      ],
       checked_at: new Date(0).toISOString(),
     };
     const withDoctor = renderSettingsHtml(doctorState);
-    assert.match(withDoctor, /<details class="gi-health-details">/);
+    assert.match(withDoctor, /Maintenance &amp; Diagnostics/);
+    assert.equal((withDoctor.match(/<details\b/g) ?? []).length, 1);
     assert.equal((withDoctor.match(/data-health-row=/g) ?? []).length, 7);
-    assert.doesNotMatch(withDoctor, /<details class="gi-health-details" open/);
+    assert.doesNotMatch(withDoctor, /gi-health-executors/);
+    assert.doesNotMatch(withDoctor, /data-health-executor=/);
   } finally {
     setLanguage("auto");
   }
 });
 
-test("settings patch normalization keeps backwards-compatible mapping for effort keys", () => {
-  assert.equal(SETTINGS_PATCH_TO_FIELD.dsh_reasoning_effort, "dshReasoningEffort");
-  assert.equal(
-    SETTINGS_PATCH_TO_FIELD.dsh_explorer_reasoning_effort,
-    "dshExplorerReasoningEffort",
-  );
+test("settings patch normalization keeps only the 5 lean persisted keys", () => {
+  assert.deepEqual(Object.keys(SETTINGS_PATCH_TO_FIELD).sort(), [
+    "default_executor",
+    "disabled_executors",
+    "language",
+    "session_activation_mode",
+    "sidebar_title_status",
+  ]);
   const patch = normalizeSettingsPatch({
+    session_activation_mode: "always_on",
+    default_executor: "codex",
+    disabled_executors: ["agy"],
+    language: "en",
+    sidebar_title_status: false,
     dsh_reasoning_effort: "low",
-    dsh_explorer_reasoning_effort: "max",
+    auto_open_panel: false,
+    strict_delegate: false,
   });
-  assert.equal(patch.dshReasoningEffort, "low");
-  assert.equal(patch.dshExplorerReasoningEffort, "max");
-  assert.deepEqual(normalizeSettingsPatch({ dsh_reasoning_effort: "off" }), {});
+  assert.deepEqual(patch, {
+    sessionActivationMode: "always_on",
+    defaultExecutor: "codex",
+    disabledExecutors: ["agy"],
+    language: "en",
+    sidebarTitleStatus: false,
+  });
 });
 
-test("SettingsView handles 3-way sidebar titles, per-agent disable switches, and preserves Advanced Settings open state", async () => {
+test("SettingsView toggles sidebar boolean switch, per-agent disable switches, language, and preserves Maintenance open state", async () => {
   const { win, host, cleanup } = createHappyDomHost();
   const patches: Record<string, unknown>[] = [];
   setLanguage("zh");
@@ -195,24 +216,14 @@ test("SettingsView handles 3-way sidebar titles, per-agent disable switches, and
       el.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
     };
 
-    // 3-way sidebar titles: Off / Symbols / Emoji.
-    click('button[data-sidebar-mode="off"]');
+    // Single boolean sidebar title toggle.
+    click('button[data-setting="sidebar-title"]');
     await flush();
     assert.deepEqual(patches.at(-1), { sidebar_title_status: false });
 
-    click('button[data-sidebar-mode="symbols"]');
+    click('button[data-setting="sidebar-title"]');
     await flush();
-    assert.deepEqual(patches.at(-1), {
-      sidebar_title_status: true,
-      sidebar_title_style: "symbols",
-    });
-
-    click('button[data-sidebar-mode="emoji"]');
-    await flush();
-    assert.deepEqual(patches.at(-1), {
-      sidebar_title_status: true,
-      sidebar_title_style: "emoji",
-    });
+    assert.deepEqual(patches.at(-1), { sidebar_title_status: true });
 
     // Per-agent enable/disable toggle dims row, shows Disabled badge, disables Set Default,
     // and displays inline warning when 0 available agents remain enabled.
@@ -234,21 +245,13 @@ test("SettingsView handles 3-way sidebar titles, per-agent disable switches, and
     assert.deepEqual(patches.at(-1), { disabled_executors: ["dsh", "claude"] });
     assert.ok(host.querySelector("[data-all-agents-disabled]"));
 
-    // Open Advanced Settings and verify re-renders (TTL, Language, Developer Tools) keep it open!
+    // Open Maintenance & Diagnostics and verify re-renders (Language) keep it open.
     const details = host.querySelector<HTMLDetailsElement>("[data-settings-advanced]");
     assert.ok(details);
     assert.equal(details.open, false);
     click(".gi-settings-advanced-summary");
     await flush();
     assert.equal(details.open, true);
-
-    click('button[data-setting="ttl"]');
-    await flush();
-    assert.equal(host.querySelector<HTMLElement>("[data-ttl-minutes-row]")?.hidden, true);
-    assert.equal(
-      host.querySelector<HTMLDetailsElement>("[data-settings-advanced]")?.open,
-      true,
-    );
 
     click('button[data-language="en"]');
     await flush();
@@ -258,16 +261,52 @@ test("SettingsView handles 3-way sidebar titles, per-agent disable switches, and
     );
     assert.match(host.innerHTML, /Disabled/);
 
-    click('button[data-setting="interjected-auto"]');
-    await flush();
-    assert.equal(host.querySelector<HTMLElement>("[data-grace-group]")?.hidden, true);
-    assert.deepEqual(patches.at(-1), { interjected_wake_mode: "manual" });
-    assert.equal(
-      host.querySelectorAll("button[data-grace-preset]").length,
-      4,
-    );
     view.dispose();
   } finally {
+    setLanguage("auto");
+    await cleanup();
+  }
+});
+
+test("Reset to defaults uses 5000ms arm-confirm timeout and cancels on Escape", async () => {
+  vi.useFakeTimers();
+  const { win, host, cleanup } = createHappyDomHost();
+  let resetCalls = 0;
+  setLanguage("en");
+  try {
+    const view = new SettingsView(host, {
+      resetSettings: async () => {
+        resetCalls += 1;
+        return { settings: { language: "auto" } };
+      },
+      notify: () => undefined,
+    });
+    view.show(baseState());
+
+    const resetBtn = host.querySelector<HTMLButtonElement>("button[data-reset-defaults]");
+    assert.ok(resetBtn);
+    assert.equal(resetBtn.getAttribute("data-confirming"), null);
+
+    // First click arms confirmation; Escape cancels immediately.
+    resetBtn.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    assert.equal(resetBtn.getAttribute("data-confirming"), "true");
+    win.document.dispatchEvent(
+      new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+    );
+    assert.equal(resetBtn.getAttribute("data-confirming"), null);
+    assert.equal(resetCalls, 0);
+
+    // Re-arming disarms automatically at 5000ms (still armed at 4999ms).
+    resetBtn.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    assert.equal(resetBtn.getAttribute("data-confirming"), "true");
+    vi.advanceTimersByTime(4999);
+    assert.equal(resetBtn.getAttribute("data-confirming"), "true");
+    vi.advanceTimersByTime(1);
+    assert.equal(resetBtn.getAttribute("data-confirming"), null);
+
+    view.dispose();
+  } finally {
+    vi.useRealTimers();
     setLanguage("auto");
     await cleanup();
   }
@@ -304,61 +343,11 @@ test("themeLabel falls back to prefers-color-scheme: light when dataset.theme is
   }
 });
 
-test("SettingsView live-clamps warn and critical sliders in real time on input", async () => {
-  const { win, host, cleanup } = createHappyDomHost();
-  const patches: Record<string, unknown>[] = [];
-  try {
-    const view = new SettingsView(host, {
-      updateSettings: async (patch) => {
-        patches.push(patch);
-        return { settings: patch };
-      },
-      notify: () => undefined,
-    });
-    view.show(baseState());
-
-    const warn = host.querySelector<HTMLInputElement>('[data-range="warn"]');
-    const critical = host.querySelector<HTMLInputElement>('[data-range="critical"]');
-    const warnOut = host.querySelector<HTMLElement>('[data-output="warn"]');
-    const criticalOut = host.querySelector<HTMLElement>('[data-output="critical"]');
-    assert.ok(warn && critical && warnOut && criticalOut);
-
-    // Drag warn upward above critical - 5: critical smoothly pushes up.
-    warn.value = "84";
-    warn.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
-    assert.equal(warn.value, "84");
-    assert.equal(critical.value, "89");
-    assert.equal(warnOut.textContent, "84%");
-    assert.equal(criticalOut.textContent, "89%");
-
-    // Drag critical downward below warn + 5: warn smoothly pushes down.
-    critical.value = "52";
-    critical.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
-    assert.equal(critical.value, "52");
-    assert.equal(warn.value, "47");
-    assert.equal(warnOut.textContent, "47%");
-    assert.equal(criticalOut.textContent, "52%");
-
-    // Commit persists the live-clamped pair without snapping.
-    critical.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
-    await flush();
-    assert.deepEqual(patches.at(-1), {
-      context_warn_pct: 47,
-      context_critical_pct: 52,
-    });
-
-    view.dispose();
-  } finally {
-    await cleanup();
-  }
-});
-
 test("new i18n keys exist in ZH and EN, stay CJK-free in EN, and omit copy /compact", () => {
   const expectedKeys = [
     "settings.group.orchestration",
-    "settings.group.automation",
-    "settings.group.context",
     "settings.group.interface",
+    "settings.maintenance.title",
     "session.mode.pauseConfirm",
     "session.mode.pauseCancel",
     "native.open",
@@ -414,8 +403,7 @@ test("SettingsPanel hides sidebar controls and adjusts sidecar hints based on ho
       { upgradedVersion: "0.2.4" },
     );
     assert.doesNotMatch(html, /Sidebar Conversation Titles/);
-    assert.doesNotMatch(html, /data-sidebar-mode=/);
-    assert.match(html, /data-sidecar-hint="standalone"/);
+    assert.doesNotMatch(html, /data-setting="sidebar-title"/);
     assert.match(html, /refresh the browser tab to sync/);
     assert.doesNotMatch(html, /reopen the side panel/);
     assert.match(html, /Restart the daemon and refresh to apply/);

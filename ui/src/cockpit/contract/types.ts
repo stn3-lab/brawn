@@ -373,68 +373,71 @@ export interface CockpitContextBucket {
 }
 
 export interface CockpitEnvOverrides {
-  /** Env var name that currently locks the granularity control. */
-  delegationGranularity?: string;
   /** Env var name that currently locks the default-executor control. */
   defaultExecutor?: string;
-  /** Env var name that currently locks the strict-delegation guard. */
-  strictDelegate?: string;
-  /** Env var name that currently locks the poll guard. */
-  pollGuardEnabled?: string;
   /** Env var name that currently locks the sidebar-title-status control. */
   sidebarTitleStatus?: string;
-  /** Env var name that currently locks the sidebar-title-style control. */
-  sidebarTitleStyle?: string;
-  /** Env var name that currently locks the default `dsh` effort control. */
-  dshReasoningEffort?: string;
-  /** Env var name that currently locks the explorer `dsh` effort control. */
-  dshExplorerReasoningEffort?: string;
-  /** Env var name that currently locks the automatic cockpit-panel toggle. */
-  autoOpenPanel?: string;
   /** Env var name that currently locks the session activation policy. */
   sessionActivationMode?: string;
-  /** Env var name that currently locks automatic GitHub update checks. */
+  /** @deprecated Legacy env-only fields kept optional for older callers/snapshots. */
+  delegationGranularity?: string;
+  /** @deprecated */
+  strictDelegate?: string;
+  /** @deprecated */
+  pollGuardEnabled?: string;
+  /** @deprecated */
+  sidebarTitleStyle?: string;
+  /** @deprecated */
+  dshReasoningEffort?: string;
+  /** @deprecated */
+  dshExplorerReasoningEffort?: string;
+  /** @deprecated */
+  autoOpenPanel?: string;
+  /** @deprecated */
   updateCheckEnabled?: string;
 }
 
 export interface CockpitUiSettings {
-  delegationGranularity: CockpitGranularity;
+  /** Session activation policy: `opt_in` (standby default) or `always_on`. */
+  sessionActivationMode?: "opt_in" | "always_on";
   defaultExecutor: string;
   /** Disabled local agents (deduplicated canonical order). */
   disabledExecutors: ExecutorName[];
-  /** Hook guard: deny direct AGY code edits while delegating (default true). */
-  strictDelegate: boolean;
-  /** Hook guard: block raw executor log reads and poll loops (default true). */
-  pollGuardEnabled: boolean;
-  contextWarnPct: number;
-  contextCriticalPct: number;
-  ttlWarningEnabled: boolean;
-  ttlWarningMinutes: number;
   language: "auto" | "zh" | "en";
-  theme: "auto" | "light" | "dark";
   /** Live job-status prefix on left-sidebar conversation titles; default true. */
   sidebarTitleStatus: boolean;
-  /** Prefix style for sidebar conversation titles (`emoji` or `symbols`). */
-  sidebarTitleStyle?: "emoji" | "symbols";
-  /** Plan A interjected-completion policy (optional for older payloads). */
-  interjectedWakeMode?: "auto_after_grace" | "manual";
-  /** Quiet grace window in seconds (0..300). */
-  interjectedWakeGraceSec?: number;
-  /** `dsh` reasoning effort; `inherit` keeps the model default. */
-  dshReasoningEffort: "inherit" | "low" | "high" | "max";
-  /** `dsh` explorer effort; `inherit` falls back to the default effort. */
-  dshExplorerReasoningEffort: "inherit" | "low" | "high" | "max";
-  /**
-   * Automatically surface the cockpit once per conversation: a one-click
-   * sidecar pill in Antigravity, or one local browser tab in standalone mode.
-   */
-  autoOpenPanel: boolean;
-  /** Session activation policy: `opt_in` (standby default) or `always_on`. */
-  sessionActivationMode?: "opt_in" | "always_on";
-  /** Automatic GitHub release update checks for manual installs (default true). */
-  updateCheckEnabled?: boolean;
   /** Explicit read-only env overrides, so settings controls can lock visibly. */
   envOverrides: CockpitEnvOverrides;
+  /** @deprecated Legacy optional fields kept for older snapshots and untouched callers. */
+  delegationGranularity?: CockpitGranularity;
+  /** @deprecated */
+  strictDelegate?: boolean;
+  /** @deprecated */
+  pollGuardEnabled?: boolean;
+  /** @deprecated */
+  contextWarnPct?: number;
+  /** @deprecated */
+  contextCriticalPct?: number;
+  /** @deprecated */
+  ttlWarningEnabled?: boolean;
+  /** @deprecated */
+  ttlWarningMinutes?: number;
+  /** @deprecated */
+  theme?: "auto" | "light" | "dark";
+  /** @deprecated */
+  sidebarTitleStyle?: "emoji" | "symbols";
+  /** @deprecated */
+  interjectedWakeMode?: "auto_after_grace" | "manual";
+  /** @deprecated */
+  interjectedWakeGraceSec?: number;
+  /** @deprecated */
+  dshReasoningEffort?: "inherit" | "low" | "high" | "max";
+  /** @deprecated */
+  dshExplorerReasoningEffort?: "inherit" | "low" | "high" | "max";
+  /** @deprecated */
+  autoOpenPanel?: boolean;
+  /** @deprecated */
+  updateCheckEnabled?: boolean;
 }
 
 /** Result returned by `updateSettings`, consumed without any extra refresh. */

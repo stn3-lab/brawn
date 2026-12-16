@@ -1,7 +1,7 @@
 /** @jsxImportSource preact */
 /**
- * Preact sections for the Orchestration group: session activation mode,
- * local executor roster, guard switches, and DSH reasoning effort controls.
+ * Preact sections for the Orchestration group: default session mode and
+ * slim local executor roster.
  */
 
 import { Fragment, type VNode } from "preact";
@@ -48,70 +48,6 @@ export function SessionActivationSection({
           {t("settings.env.locked", { env: activationLocked })}
         </p>
       ) : null}
-    </SettingsSection>
-  );
-}
-
-function GuardRow({
-  guardKey,
-  label,
-  enabled,
-  lockedBy,
-  hint,
-}: {
-  guardKey: string;
-  label: string;
-  enabled: boolean;
-  lockedBy: string | undefined;
-  hint?: string;
-}): VNode {
-  return (
-    <Fragment>
-      <div class="gi-settings-line gi-settings-guard" data-guard-row={guardKey}>
-        <span>{label}</span>
-        <button
-          class={`gi-switch${enabled ? " is-on" : ""}`}
-          type="button"
-          role="switch"
-          aria-checked={enabled ? "true" : "false"}
-          data-setting={guardKey}
-          aria-label={label}
-          disabled={Boolean(lockedBy)}
-        >
-          <span />
-        </button>
-      </div>
-      {hint ? (
-        <p class="gi-settings-hint" data-guard-hint={guardKey}>
-          {hint}
-        </p>
-      ) : null}
-      {lockedBy ? (
-        <p class="gi-settings-hint">
-          {t("settings.env.locked", { env: lockedBy })}
-        </p>
-      ) : null}
-    </Fragment>
-  );
-}
-
-export function GuardsSection({
-  settings,
-}: {
-  settings: CockpitUiSettings;
-}): VNode {
-  const strictLocked = settings.envOverrides?.strictDelegate;
-  return (
-    <SettingsSection title={t("settings.guards.title")}>
-      <div class="gi-settings-guards">
-        <GuardRow
-          guardKey="strict-delegate"
-          label={t("settings.guards.strict")}
-          enabled={settings.strictDelegate !== false}
-          lockedBy={strictLocked}
-          hint={t("settings.guards.strictHint")}
-        />
-      </div>
     </SettingsSection>
   );
 }
@@ -169,40 +105,41 @@ export function AgentsSection({ state }: { state: CockpitState }): VNode {
                 ? " is-warn"
                 : " is-on"
               : "";
-          const badgeClass = isDisabled
-            ? " is-disabled"
+          // Only show a status badge when attention is needed (disabled,
+          // needs setup, or unavailable). Healthy available rows rely on the
+          // green dot alone to stay visually calm and single-line.
+          const statusBadge: { cls: string; text: string } | null = isDisabled
+            ? { cls: " is-disabled", text: t("settings.agents.disabled") }
             : needsSetup
-              ? " is-warn"
-              : executor.available
-                ? " is-ok"
-                : " is-muted";
-          const badgeText = isDisabled
-            ? t("settings.agents.disabled")
-            : needsSetup
-              ? t("settings.agents.needsSetup")
-              : executor.available
-                ? t("settings.agents.available")
-                : t("settings.agents.unavailable");
+              ? { cls: " is-warn", text: t("settings.agents.needsSetup") }
+              : !executor.available
+                ? { cls: " is-muted", text: t("settings.agents.unavailable") }
+                : null;
           const setupReason = executor.readinessReason ?? "missing_api_key";
           const setupHint = needsSetup
             ? setupReason === "desktop_account_only"
               ? t("settings.agents.hint.desktopAccountOnly")
               : t("settings.agents.hint.missingApiKey")
             : "";
+          const rowTooltip = executor.version
+            ? `${label} · ${executor.version}`
+            : label;
 
           return (
             <Fragment key={executor.name}>
               <div
                 class={`gi-agent-row${executor.available ? "" : " is-missing"}${isDisabled ? " is-disabled" : ""}${needsSetup ? " is-needs-setup" : ""}`}
                 data-executor-row={executor.name}
+                title={rowTooltip}
               >
                 <span class={`gi-agent-dot${dotClass}`} aria-hidden="true" />
-                <span class="gi-agent-name">{label}</span>
-                <span class={`gi-badge${badgeClass}`}>{badgeText}</span>
-                <span class="gi-agent-version mono">
-                  {executor.version
-                    ? `${t("settings.agents.version")} ${executor.version}`
-                    : ""}
+                <span class="gi-agent-meta">
+                  <span class="gi-agent-name">{label}</span>
+                  {statusBadge ? (
+                    <span class={`gi-badge${statusBadge.cls}`}>
+                      {statusBadge.text}
+                    </span>
+                  ) : null}
                 </span>
                 {defaulted ? (
                   <span

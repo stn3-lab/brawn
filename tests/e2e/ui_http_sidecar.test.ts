@@ -137,12 +137,16 @@ test("WebSocket stream delivers scoped live task events", async () => {
   }
 });
 
-test("HTTP settings exposes and validates dsh reasoning efforts", async () => {
+test("HTTP settings exposes and validates lean settings keys and ignores legacy effort keys", async () => {
   const saved = await fetch(`${base}/api/settings`, {
     method: "POST",
     headers: authHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
       settings: {
+        session_activation_mode: "always_on",
+        default_executor: "codex",
+        language: "en",
+        sidebar_title_status: false,
         dsh_reasoning_effort: "low",
         dsh_explorer_reasoning_effort: "max",
       },
@@ -154,13 +158,17 @@ test("HTTP settings exposes and validates dsh reasoning efforts", async () => {
     settings: Record<string, unknown>;
   };
   assert.equal(payload.ok, true);
-  assert.equal(payload.settings.dsh_reasoning_effort, "low");
-  assert.equal(payload.settings.dsh_explorer_reasoning_effort, "max");
+  assert.equal(payload.settings.session_activation_mode, "always_on");
+  assert.equal(payload.settings.default_executor, "codex");
+  assert.equal(payload.settings.language, "en");
+  assert.equal(payload.settings.sidebar_title_status, false);
+  assert.equal("dsh_reasoning_effort" in payload.settings, false);
+  assert.equal("dsh_explorer_reasoning_effort" in payload.settings, false);
 
   const rejected = await fetch(`${base}/api/settings`, {
     method: "POST",
     headers: authHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ settings: { dsh_reasoning_effort: "ultra" } }),
+    body: JSON.stringify({ settings: { default_executor: "ultra" } }),
   });
   assert.equal(rejected.status, 400);
 });
