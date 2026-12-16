@@ -121,7 +121,6 @@ test("openTaskNative posts to /api/tasks/:id/open-native and adapter handles cop
     const notices: string[] = [];
     const adapter = new HttpCockpitAdapter({
       client,
-      dashboard: () => null,
       cockpitState: () => null,
       refresh: async () => undefined,
       notify: (msg) => notices.push(msg),

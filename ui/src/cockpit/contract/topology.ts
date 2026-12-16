@@ -16,7 +16,7 @@ import { executorBadge } from "../../executorRegistry";
 import { normalizeOrbState } from "../../orbs";
 import { t } from "../../i18n";
 import { vendorFrom } from "../../orbs";
-import { vendorLabel } from "../../labels";
+import { executorBadge as vendorLabel } from "../../executorRegistry";
 
 export function attemptFromJob(job: JobView, fallbackIndex: number): CockpitAttempt {
   return {

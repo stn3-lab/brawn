@@ -3,7 +3,6 @@
  * and start real-time refreshes.
  */
 
-import { installRootEventHandlers } from "./actions";
 import { registerPainter } from "./render";
 import {
   applyWorkspaceProjectRoot,
@@ -13,24 +12,12 @@ import {
   subscribeEventStream,
   syncEventStream,
 } from "./session";
-import { client, nodeElapsed, requestFullRender, requestRefresh, root } from "./shell";
-import { graph, state } from "./state";
+import { client, requestFullRender, requestRefresh } from "./shell";
+import { state } from "./state";
 import { applyStoredLanguageOnBoot } from "../cockpit/firstPaint";
-import { formatElapsed } from "../format";
 import { t } from "../i18n";
 
 let bootPromise: Promise<void> | null = null;
-let tickTimer: number | undefined;
-
-export function tick(): void {
-  if (document.hidden) return;
-  for (const node of graph().nodes) {
-    const element = root.querySelector<HTMLElement>(
-      `[data-live-elapsed="node:${CSS.escape(node.id)}"]`,
-    );
-    if (element) element.textContent = formatElapsed(nodeElapsed(node));
-  }
-}
 
 /** Adopt the host's active conversation before the first state fetch. */
 export function adoptHostConversation(): void {
@@ -48,7 +35,6 @@ function connectErrorMessage(error: unknown): string {
 
 async function runBoot(): Promise<void> {
   registerPainter();
-  installRootEventHandlers();
   installCockpitVisibilityRefresh();
   applyStoredLanguageOnBoot();
   requestFullRender();
@@ -97,9 +83,6 @@ async function runBoot(): Promise<void> {
   syncEventStream();
   scheduleCockpitPolling();
   requestRefresh();
-  if (tickTimer === undefined) {
-    tickTimer = window.setInterval(tick, 1000);
-  }
 }
 
 /**

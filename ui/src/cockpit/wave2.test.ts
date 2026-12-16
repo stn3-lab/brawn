@@ -175,21 +175,16 @@ test("SidePanel hides topbar in sidecar mode, renders minimal footer controls, t
 
     let reconnected = 0;
     const baseView = (overrides: Partial<SidePanelView> = {}): SidePanelView => ({
-      jobs: [],
-      visibleJobs: [],
       activeProject: {
         projectRoot: "/workspace/brawn",
         projectName: "brawn",
       },
-      granularity: "balanced",
       hostCanMessage: true,
       hostMode: "sidecar",
       connectionStatus: "connected",
       onReconnect: () => {
         reconnected += 1;
       },
-      busyActions: new Set(),
-      armedAction: null,
       notice: "",
       noticeKind: "info",
       toolError: "",
@@ -1146,15 +1141,10 @@ test("SidePanel renders quiet footer update pill + inline panel for normal updat
     });
 
     const viewWithUpdate = (update: CockpitState["update"]): SidePanelView => ({
-      jobs: [],
-      visibleJobs: [],
       activeProject: { projectRoot: "/workspace/brawn", projectName: "brawn" },
-      granularity: "balanced",
       hostCanMessage: true,
       hostMode: "sidecar",
       connectionStatus: "connected",
-      busyActions: new Set(),
-      armedAction: null,
       notice: "",
       noticeKind: "info",
       toolError: "",

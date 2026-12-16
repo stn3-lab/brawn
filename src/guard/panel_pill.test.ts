@@ -140,12 +140,44 @@ function writeJob(
 function preInvocation(
   conversationId: string,
   prompt = "continue",
+  extra: Record<string, unknown> = {},
 ): Record<string, any> {
   return {
     hookEventName: "PreInvocation",
     conversationId,
     prompt,
+    ...extra,
   };
+}
+
+function stopEvent(
+  conversationId: string,
+  fullyIdle: boolean,
+): Record<string, any> {
+  return {
+    hookEventName: "Stop",
+    conversationId,
+    fullyIdle,
+  };
+}
+
+function appendTranscriptUserInput(
+  artifactDir: string,
+  stepIndex: number,
+  content: string,
+): void {
+  const logDir = path.join(artifactDir, ".system_generated", "logs");
+  fs.mkdirSync(logDir, { recursive: true });
+  fs.appendFileSync(
+    path.join(logDir, "transcript.jsonl"),
+    `${JSON.stringify({
+      step_index: stepIndex,
+      source: "USER_EXPLICIT",
+      type: "USER_INPUT",
+      content,
+    })}\n`,
+    "utf8",
+  );
 }
 
 function expectedPill(): Record<string, unknown> {
@@ -183,10 +215,13 @@ test("sidecar PreInvocation injects the pill whenever an active job exists and t
     assert.deepEqual(Object.keys(first), ["injectSteps"]);
     assert.deepEqual(first, expectedPill());
 
-    // No one-shot lockout: if the panel is still closed on the next turn, pill still injects.
+    // No one-shot lockout: after the turn ends (Stop fullyIdle: true), if the
+    // panel is still closed on the next turn, pill still injects.
+    await run(stopEvent(CONVERSATION, true), env);
     assert.deepEqual(await run(preInvocation(CONVERSATION), env), expectedPill());
 
     // Once panel_presence.json reports this conversation open, stay silent.
+    await run(stopEvent(CONVERSATION, true), env);
     writePanelPresence(stateDir, {
       clients: { [CONVERSATION]: 1 },
       total_clients: 1,
@@ -194,10 +229,12 @@ test("sidecar PreInvocation injects the pill whenever an active job exists and t
     assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
 
     // When the user closes the panel while the job is still running, pill resumes.
+    await run(stopEvent(CONVERSATION, true), env);
     writePanelPresence(stateDir, { clients: {}, total_clients: 0 });
     assert.deepEqual(await run(preInvocation(CONVERSATION), env), expectedPill());
 
     // Once the job reaches a terminal state, stay silent even with panel closed.
+    await run(stopEvent(CONVERSATION, true), env);
     writeJob(stateDir, "dsh-101010-aa11", "completed", CONVERSATION);
     assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
   } finally {
@@ -392,6 +429,10 @@ test("bare /brawn injects brief first-run guidance + sidecar pill, while /brawn 
     );
 
     // Bare `/brawn` when panel IS open does not duplicate the pill.
+    await run(stopEvent(CONVERSATION, true), {
+      ...baseEnv,
+      PLUGIN_DATA: stateDirBare,
+    });
     writePanelPresence(stateDirBare, {
       clients: { [CONVERSATION]: 1 },
       total_clients: 1,
@@ -446,5 +487,180 @@ test("0-agent /brawn guidance includes the sidecar cockpit link and pill in side
     clearCapabilityCache();
     cleanup(stateDir);
     cleanup(emptyDir);
+  }
+});
+
+test("deduplicates sidecar pill to at most once per turn across invocationNum > 0, subagent wakeups, and Stop(fullyIdle: false)", async () => {
+  const stateDir = tmp("brawn-pill-dedup-");
+  try {
+    writeDaemonMode(stateDir, "sidecar");
+    writeJob(stateDir, "dsh-101010-dedup", "running", CONVERSATION);
+    const env = { PLUGIN_DATA: stateDir };
+
+    // Internal continuation (invocationNum > 0) never emits the pill or locks the turn.
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION, "continue", { invocationNum: 1 }), env),
+      {},
+    );
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION, "continue", { invocation_num: 2 }), env),
+      {},
+    );
+
+    // First invocationNum: 0 in the turn emits the pill once.
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION, "continue", { invocationNum: 0 }), env),
+      expectedPill(),
+    );
+
+    // Subsequent tool-loop step and subagent wakeup (invocationNum: 0) before Stop(fullyIdle: true) stay silent.
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION, "continue", { invocationNum: 1 }), env),
+      {},
+    );
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION, "subagent reply", { invocationNum: 0 }), env),
+      {},
+    );
+
+    // Stop(fullyIdle: false) must NOT reset the turn pill lock.
+    await run(stopEvent(CONVERSATION, false), env);
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION, "subagent reply 2", { invocationNum: 0 }), env),
+      {},
+    );
+
+    // Stop(fullyIdle: true) resets the lock so the next turn emits the pill once again.
+    await run(stopEvent(CONVERSATION, true), env);
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION, "next turn", { invocationNum: 0 }), env),
+      expectedPill(),
+    );
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION, "next turn subagent", { invocationNum: 0 }), env),
+      {},
+    );
+  } finally {
+    cleanup(stateDir);
+  }
+});
+
+test("new USER_INPUT step_index resets the turn pill lock even when a prior Stop was missed", async () => {
+  const stateDir = tmp("brawn-pill-step-");
+  const artifactDir = tmp("brawn-pill-brain-");
+  try {
+    writeDaemonMode(stateDir, "sidecar");
+    writeJob(stateDir, "dsh-101010-step", "running", CONVERSATION);
+    const env = { PLUGIN_DATA: stateDir };
+
+    appendTranscriptUserInput(artifactDir, 1, "first human prompt");
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "", {
+          invocationNum: 0,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      expectedPill(),
+    );
+
+    // Same step_index inside the same turn stays silent.
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "", {
+          invocationNum: 0,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      {},
+    );
+
+    // Missed Stop, but a genuinely newer USER_INPUT step_index arrives -> resets lock once.
+    appendTranscriptUserInput(artifactDir, 5, "second human prompt");
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "", {
+          invocationNum: 0,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      expectedPill(),
+    );
+
+    // Repeated invocation on the new step_index stays silent.
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "", {
+          invocationNum: 0,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      {},
+    );
+  } finally {
+    cleanup(stateDir);
+    cleanup(artifactDir);
+  }
+});
+
+test("bare /brawn does not double-emit a pill when an active job exists or on repeated PreInvocation in the same turn", async () => {
+  const stateDir = tmp("brawn-bare-dedup-");
+  const binDir = tmp("brawn-bare-bin-");
+  const emptyHome = tmp("brawn-bare-home-");
+  try {
+    clearCapabilityCache();
+    makeFakeExecutable(binDir, "codex");
+    writeDaemonMode(stateDir, "sidecar");
+    updateUnifiedSettings(
+      stateDir,
+      { default_executor: "codex", disabled_executors: ["dsh", "claude", "agy"] },
+      { env: {} },
+    );
+    const env = {
+      PLUGIN_DATA: stateDir,
+      PATH: binDir,
+      HOME: emptyHome,
+      USERPROFILE: emptyHome,
+      BRAWN_DISABLE_PATH_FALLBACKS: "1",
+    };
+
+    // Even with no active job, bare /brawn marks the turn pill emitted so a
+    // second PreInvocation in the same turn never emits another pill.
+    const first = await run(preInvocation(CONVERSATION, "/brawn", { invocationNum: 0 }), env);
+    const firstPills = (first.injectSteps ?? []).filter(
+      (step: any) => step.systemMessage?.metadata?.user_markdown === PILL,
+    );
+    assert.equal(firstPills.length, 1);
+
+    const repeat = await run(preInvocation(CONVERSATION, "/brawn", { invocationNum: 0 }), env);
+    const repeatPills = (repeat.injectSteps ?? []).filter(
+      (step: any) => step.systemMessage?.metadata?.user_markdown === PILL,
+    );
+    assert.equal(repeatPills.length, 0);
+
+    // On a new turn with an active job, bare /brawn + buildPreInvocationInjection
+    // still emits exactly one pill (not two).
+    await run(stopEvent(CONVERSATION, true), env);
+    writeJob(stateDir, "dsh-101010-bare", "running", CONVERSATION);
+    const withJob = await run(preInvocation(CONVERSATION, "/brawn", { invocationNum: 0 }), env);
+    const withJobPills = (withJob.injectSteps ?? []).filter(
+      (step: any) => step.systemMessage?.metadata?.user_markdown === PILL,
+    );
+    assert.equal(withJobPills.length, 1);
+
+    const withJobRepeat = await run(
+      preInvocation(CONVERSATION, "subagent wakeup", { invocationNum: 0 }),
+      env,
+    );
+    assert.deepEqual(withJobRepeat, {});
+  } finally {
+    clearCapabilityCache();
+    cleanup(stateDir);
+    cleanup(binDir);
+    cleanup(emptyHome);
   }
 });

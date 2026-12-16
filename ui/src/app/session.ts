@@ -16,38 +16,33 @@ import {
   requestFullRender,
   requestRefresh,
 } from "./shell";
+import type { Json } from "./shell";
 import {
-  activeBatchScopeId,
-  disarmAction,
   resetTransientPanelUi,
   setNotice,
   state,
   ui,
-  visibleJobs,
 } from "./state";
-import { commitDashboard, schedulePolling } from "./transport";
 import { normalizeCockpitState } from "../cockpit/cockpitContract";
 import type { CockpitState } from "../cockpit/cockpitContract";
 import { createFetchCoordinator } from "../cockpit/fetchCoordinator";
 import { sanitizeCachedCockpit } from "../cockpit/firstPaint";
 import {
-  applySessionResponseWithTransient,
+  applySessionResponse,
   captureSessionRequest,
   conversationRequestId,
   isSessionRequestCurrent,
 } from "../cockpit/sessionState";
-import { t } from "../i18n";
 import type { SessionRequestToken } from "../cockpit/sessionState";
 import { HttpCockpitAdapter } from "../cockpit/httpAdapter";
 import { errorTabTitle, runningTabTitle } from "../cockpit/tabTitle";
-import type { Json } from "../model";
-import type { InspectorTab, SidePanelView } from "../sidePanel";
+import { t } from "../i18n";
+import type { SidePanelView } from "../sidePanel";
 
 export function cockpitAdapter(): HttpCockpitAdapter {
   if (!ui.sidePanelCockpit) {
     ui.sidePanelCockpit = new HttpCockpitAdapter({
       client,
-      dashboard: () => state.dashboard,
       scope: () => ({
         projectRoot: state.activeProject.projectRoot,
         conversationId: conversationRequestId(state.activeConversationId),
@@ -61,7 +56,6 @@ export function cockpitAdapter(): HttpCockpitAdapter {
       refresh: () => refreshTelemetryAndDashboard(),
       notify: (message, kind) => setNotice(message, kind ?? "info"),
       openFullPanel: () => {
-        state.sideDetailOpen = false;
         requestRefresh();
       },
       refreshDashboard: () => refreshTelemetryAndDashboard(),
@@ -108,31 +102,30 @@ export function applyCockpitSession(
   }
   // Any committed snapshot proves the transport recovered.
   state.toolError = "";
-  const transition = applySessionResponseWithTransient(
+  const response = applySessionResponse(
     {
       activeConversationId: state.activeConversationId,
       displayedConversationId: state.displayedConversationId,
-      sideDetailOpen: state.sideDetailOpen,
-      selectedJobId: state.selectedJobId,
-      drawerOpen: state.drawerOpen,
-      sideTab: state.sideTab,
     },
     {
       conversationId: next.session.conversationId || next.context.conversationId,
     },
   );
-  const response = transition.result;
-  state.sideDetailOpen = transition.state.sideDetailOpen;
-  state.selectedJobId = transition.state.selectedJobId;
-  state.drawerOpen = transition.state.drawerOpen;
-  state.sideTab = transition.state.sideTab as InspectorTab;
-  if (transition.result.resetTransient) {
+  if (response.changed) {
     ui.sidePanel?.resetTransient();
-    disarmAction(false);
   }
   state.displayedConversationId = response.displayedConversationId;
   const previousConversation = state.activeConversationId;
   const previousProject = state.sessionProjectRoot || state.activeProject.projectRoot;
+  if (next.projectRoot && (!state.projectPinned || !state.activeProject.projectRoot)) {
+    state.activeProject = {
+      projectRoot: next.projectRoot,
+      projectName:
+        next.projectName ||
+        next.projectRoot.split(/[\\/]/).filter(Boolean).pop() ||
+        state.activeProject.projectName,
+    };
+  }
   state.cockpitState = next;
   adoptSessionConversation(next);
   writeCachedCockpit(next);
@@ -162,11 +155,6 @@ function updateTabTitle(next: CockpitState): void {
   void client.setTabTitle(nextTitle);
 }
 
-/**
- * Bind one conversation from the picker or the top SessionSwitcher.
- *
- * This is local state only: every later read names the exact id.
- */
 /** Reconcile the host workspace root even when a session was already shown. */
 export function applyWorkspaceProjectRoot(projectRoot: string): void {
   const root = typeof projectRoot === "string" ? projectRoot.trim() : "";
@@ -181,6 +169,11 @@ export function applyWorkspaceProjectRoot(projectRoot: string): void {
   syncEventStream();
 }
 
+/**
+ * Bind one conversation from the picker or the top SessionSwitcher.
+ *
+ * This is local state only: every later read names the exact id.
+ */
 export function focusPanelSession(
   conversationId: string | null,
   projectRoot?: string | null,
@@ -213,20 +206,15 @@ export function focusPanelSession(
 
 export function sidePanelView(): SidePanelView {
   return {
-    jobs: state.dashboard?.jobs ?? [],
-    visibleJobs: visibleJobs(),
     activeProject: state.activeProject,
     projectRoot: state.activeProject.projectRoot,
     projectPinned: state.projectPinned,
-    granularity: state.dashboard?.granularity ?? "balanced",
     hostCanMessage: Boolean(state.hostCapabilities?.message),
     hostMode: client.mode,
     connectionStatus: state.streamStatus,
     onReconnect: () => {
       reconnectEventStream();
     },
-    busyActions: state.busyActions,
-    armedAction: state.armedAction,
     notice: state.notice,
     noticeKind: state.noticeKind,
     toolError: state.toolError,
@@ -270,9 +258,6 @@ export function cockpitRequestArgs(selection?: { activeConversationId: string })
   } else if (state.projectPinned && state.activeProject.projectRoot) {
     args.project_root = state.activeProject.projectRoot;
   }
-  const batchId = activeBatchScopeId();
-  if (!active && batchId) args.batch_id = batchId;
-  if (state.selectedJobId) args.selected_job_id = state.selectedJobId;
   return args;
 }
 
@@ -286,13 +271,9 @@ export const cockpitFetcher = createFetchCoordinator<CockpitState>({
         return state.cockpitState;
       }
       state.toolError = "";
-      const dashboard = asRecord(payload.dashboard);
-      if (Object.keys(dashboard).length > 0) commitDashboard(dashboard, true);
       const raw = asRecord(first(payload.cockpit_state, payload.cockpit, payload.state, payload));
       if (Object.keys(raw).length === 0) return state.cockpitState;
-      const normalized = normalizeCockpitState(
-        state.dashboard ? { ...raw, dashboard: state.dashboard } : raw,
-      );
+      const normalized = normalizeCockpitState(raw);
       const withHostCaps =
         !normalized.hostCapabilities && client.hostCapabilities
           ? { ...normalized, hostCapabilities: client.hostCapabilities }
@@ -307,7 +288,7 @@ export const cockpitFetcher = createFetchCoordinator<CockpitState>({
   },
 });
 
-/** Fetch and cache the real cockpit snapshot, keeping the live dashboard attached. */
+/** Fetch and cache the real cockpit snapshot directly from `/api/state/cockpit`. */
 export async function fetchCockpitState(
   options: { force?: boolean } = {},
 ): Promise<CockpitState | null> {
@@ -323,7 +304,6 @@ export async function refreshTelemetryAndDashboard(): Promise<void> {
     // the banner/Retry button paints over the spinner.
   } finally {
     requestRefresh();
-    schedulePolling();
     scheduleCockpitPolling();
   }
 }
@@ -457,7 +437,6 @@ export function installCockpitVisibilityRefresh(): void {
     // autoRefresh off, a hidden -> visible transition must restore live updates.
     resumeEventStream();
     if (!state.autoRefresh) return;
-    schedulePolling();
     scheduleCockpitPolling();
     if (state.connected) {
       void refreshTelemetryAndDashboard().catch(() => requestRefresh());

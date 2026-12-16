@@ -1,6 +1,4 @@
-import type { Granularity } from "./contract";
 import { escapeHtml } from "./format";
-import type { ActiveProject, Job } from "./model";
 import { CockpitController, SessionSwitcher } from "./cockpit/cockpitView";
 import type {
   CockpitAdapter,
@@ -16,17 +14,15 @@ import type {
 import { onLanguageChange, t } from "./i18n";
 import { SIDE_SETTINGS_ICON } from "./sidePanelIcons";
 
-export type InspectorTab = "overview" | "files" | "logs";
+export interface ActiveProject {
+  projectRoot: string | null;
+  projectName: string | null;
+}
 
 export interface SidePanelView {
-  jobs: Job[];
-  visibleJobs: Job[];
   activeProject: ActiveProject;
   projectRoot?: string | null;
   projectPinned?: boolean;
-  granularity: Granularity;
-  selectedJob?: Job | null;
-  selectedTab?: InspectorTab;
   hostCanMessage: boolean;
   /** Hosting mode: `sidecar` uses a frameless layout without the top bar. */
   hostMode?: UiMode;
@@ -34,8 +30,6 @@ export interface SidePanelView {
   connectionStatus?: EventStreamStatus;
   /** Manual reconnect/refresh trigger shown when WS is disconnected/reconnecting. */
   onReconnect?: () => void;
-  busyActions: ReadonlySet<string>;
-  armedAction: string | null;
   notice: string;
   noticeKind: "info" | "success" | "danger";
   toolError: string;

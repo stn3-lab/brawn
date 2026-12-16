@@ -13,6 +13,10 @@ import * as path from "node:path";
 
 import { ACTIVE_TASK_STATUSES, statusText } from "../jobs/status";
 import { normalizeConversationId } from "./conversation_id";
+import {
+  readConversationState,
+  updateConversationState,
+} from "./conversation_state";
 import { atomicWriteJson, isPidAlive } from "./utils";
 
 /** Exact markdown pill the sidecar understands. */
@@ -44,6 +48,17 @@ export interface PanelPillInjection {
 export interface PanelPresenceReadOptions {
   /** Test seam for PID liveness verification. */
   isPidAlive?: (pid: number) => boolean;
+}
+
+export interface ClaimSidecarPanelPillOptions extends PanelPresenceReadOptions {
+  /** Latest explicit `USER_INPUT` `step_index` observed in the transcript, if any. */
+  userStepIndex?: number | null;
+  /**
+   * Require at least one active Brawn job for this conversation (default `true`).
+   * Set `false` for bare `/brawn` onboarding / 0-agent guidance where the pill
+   * may be attached before any job exists.
+   */
+  requireActiveJob?: boolean;
 }
 
 export interface PanelPresenceWriteOptions {
@@ -232,6 +247,70 @@ export function shouldInjectSidecarPanelPill(
   if (id === null) return false;
   if (!hasActiveJobForConversation(id, stateDir)) return false;
   return !isConversationPanelOpen(id, stateDir, options);
+}
+
+function normalizeStepIndex(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.trunc(value)
+    : null;
+}
+
+function isNewerUserStep(
+  state: Record<string, unknown>,
+  userStepIndex: number | null,
+): boolean {
+  if (userStepIndex === null) return false;
+  const recorded = normalizeStepIndex(state.panel_pill_user_step_idx);
+  return recorded !== null && userStepIndex > recorded;
+}
+
+/**
+ * Claim the sidecar cockpit pill at most once per assistant turn.
+ *
+ * Performs a lockless preflight read so repeated `PreInvocation` calls within
+ * the same turn (e.g., subagent wakeups before `Stop(fullyIdle: true)`) exit
+ * immediately without contention. Resets when `Stop(fullyIdle: true)` clears
+ * `panel_pill_turn_emitted`, or when a strictly newer `USER_INPUT` `step_index`
+ * is observed after a missed `Stop`.
+ */
+export function claimSidecarPanelPillForTurn(
+  conversationId: string,
+  stateDir: string,
+  options: ClaimSidecarPanelPillOptions = {},
+): boolean {
+  const id = normalizeConversationId(conversationId);
+  if (id === null || !stateDir) return false;
+  const eligible =
+    options.requireActiveJob === false
+      ? !isConversationPanelOpen(id, stateDir, options)
+      : shouldInjectSidecarPanelPill(id, stateDir, options);
+  if (!eligible) return false;
+
+  const userStepIndex = normalizeStepIndex(options.userStepIndex);
+  const preflight = readConversationState(id, stateDir);
+  if (
+    preflight.panel_pill_turn_emitted === true &&
+    !isNewerUserStep(preflight, userStepIndex)
+  ) {
+    return false;
+  }
+
+  let claimed = false;
+  const persisted = updateConversationState(id, stateDir, (state) => {
+    if (
+      state.panel_pill_turn_emitted === true &&
+      !isNewerUserStep(state, userStepIndex)
+    ) {
+      return null;
+    }
+    claimed = true;
+    return {
+      conversation_id: id,
+      panel_pill_turn_emitted: true,
+      ...(userStepIndex !== null ? { panel_pill_user_step_idx: userStepIndex } : {}),
+    };
+  });
+  return persisted && claimed;
 }
 
 /**

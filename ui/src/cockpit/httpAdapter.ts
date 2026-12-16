@@ -6,8 +6,6 @@
  * clear toast and clipboard copy when the page runs in a standalone browser.
  */
 
-import type { Granularity } from "../contract";
-import type { DashboardState } from "../model";
 import type {
   CockpitAdapter,
   CockpitExecutorStatus,
@@ -39,7 +37,6 @@ type Json = Record<string, unknown>;
 export interface HttpCockpitHost {
   /** Daemon REST client shared with the shell. */
   client: HttpDaemonClient;
-  dashboard(): DashboardState | null;
   scope?(): {
     projectRoot?: string | null;
     batchId?: string | null;
@@ -58,7 +55,7 @@ export interface HttpCockpitHost {
   refreshDashboard?(): Promise<void> | void;
 }
 
-const GRANULARITY_MAP: Record<CockpitGranularity, Granularity> = {
+const GRANULARITY_MAP: Record<CockpitGranularity, CockpitGranularity> = {
   coarse: "coarse",
   balanced: "balanced",
   fine: "fine",

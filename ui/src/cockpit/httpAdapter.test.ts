@@ -7,7 +7,6 @@ import type { HttpDaemonClient } from "./httpClient";
 function hostWith(client: Record<string, unknown>): HttpCockpitHost {
   return {
     client: client as unknown as HttpDaemonClient,
-    dashboard: () => null,
     cockpitState: () => null,
     refresh: async () => undefined,
     notify: () => undefined,

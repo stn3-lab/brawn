@@ -61,20 +61,6 @@ function ensureFreshUiBundle(force = false) {
   }
 }
 
-function injectSurfaceMeta(html, surface) {
-  const safeSurface = surface === "inline" ? "inline" : "side_panel";
-  const tag = `<meta name="brawn-surface" content="${safeSurface}">`;
-  const existing = /<meta\s+name=["']brawn-surface["'][^>]*>/i.exec(html);
-  if (existing) {
-    return html.slice(0, existing.index) + tag + html.slice(existing.index + existing[0].length);
-  }
-  const head = /<head[^>]*>/i.exec(html);
-  if (head) {
-    return html.slice(0, head.index + head[0].length) + tag + html.slice(head.index + head[0].length);
-  }
-  return tag + html;
-}
-
 export function readJsonBody(req, maxBytes = MAX_BODY_BYTES) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -241,11 +227,11 @@ export function createWorkbenchServer(options = {}) {
       }
       if (url.pathname === "/panel" && req.method === "GET") {
         ensureBundle(url.searchParams.get("rebuild") === "1");
-        const surface = url.searchParams.get("surface") || "side_panel";
         const scenario = url.searchParams.get("scenario") || "v5_showcase";
         const scenarioTag = `<meta name="brawn-workbench-scenario" content="${scenario.replace(/[^a-z0-9_-]/gi, "")}">`;
-        let html = injectSurfaceMeta(fs.readFileSync(distHtmlPath, "utf8"), surface);
-        html = html.replace(/<head([^>]*)>/i, `<head$1>${scenarioTag}`);
+        const html = fs
+          .readFileSync(distHtmlPath, "utf8")
+          .replace(/<head([^>]*)>/i, `<head$1>${scenarioTag}`);
         res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(html);
         return;

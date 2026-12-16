@@ -1,68 +1,20 @@
 /**
  * Shell runtime: the HTTP client, the `#app` mount point, shared
- * types/constants, defensive readers, payload parsing, error copy and the
- * render invalidation channel.
+ * types/constants, defensive readers, error copy and the render invalidation
+ * channel.
  *
- * This module is a leaf: it imports no other app module, so the normalize and
- * state layers can depend on it without forming a cycle.
+ * This module is a leaf: it imports no other app module, so the state and
+ * session layers can depend on it without forming a cycle.
  */
 
-import type { Surface } from "../contract";
-import type { FlowNode } from "../flow";
 import { t } from "../i18n";
-import { jobElapsed } from "../labels";
-import type { Job, Json } from "../model";
-import type { OrbStage, OrbState } from "../orbs";
 import { HttpDaemonClient } from "../cockpit/httpClient";
 
-declare const __BRAWN_APP_VERSION__: string;
-
-export type ActionName = "cancel" | "merge_worktree" | "cleanup_worktree";
-export type AppSurface = Surface;
-
-export interface ViewSnapshot {
-  scrollX: number;
-  scrollY: number;
-  drawerScroll: number;
-}
-
-export interface MountedNode {
-  id: string;
-  element: HTMLElement;
-  orb: HTMLCanvasElement | null;
-  statusEl: HTMLElement | null;
-  metaEl: HTMLElement | null;
-  loopEl: HTMLElement | null;
-}
-
-export interface NodeMetric {
-  orbState: OrbState;
-  activityLabel: string;
-  stageProgress: number;
-  idleSec: number;
-  lastActivityAt: number | null;
-}
+export type Json = Record<string, unknown>;
 
 export const POLL_MS = 45_000;
 /** Micro-debounce for coalescing a burst of WebSocket invalidations. */
 export const REALTIME_DEBOUNCE_MS = 100;
-export const ALL_PROJECTS = "__all__";
-export const ALL_BATCHES = "__all__";
-export const PHASES = ["explore", "plan", "execute", "review", "verify"] as const;
-export const STAGE_LABEL_KEYS: Record<OrbStage, string> = {
-  idle: "main.stage.idle",
-  preparing: "main.stage.preparing",
-  thinking: "main.stage.thinking",
-  working: "main.stage.working",
-  verifying: "main.stage.verifying",
-  done: "main.stage.done",
-  blocked: "main.stage.blocked",
-};
-
-export const APP_VERSION =
-  typeof __BRAWN_APP_VERSION__ === "string" && __BRAWN_APP_VERSION__.trim()
-    ? __BRAWN_APP_VERSION__.trim()
-    : "0.0.0";
 
 export const client = new HttpDaemonClient();
 const rootElement = document.querySelector<HTMLDivElement>("#app");
@@ -71,21 +23,6 @@ export const root: HTMLDivElement = rootElement;
 
 export function asRecord(value: unknown): Json {
   return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
-}
-
-export function asString(value: unknown, fallback = ""): string {
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return fallback;
-}
-
-export function asNumber(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim() !== "") {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
 }
 
 export function asArray(value: unknown): unknown[] {
@@ -97,47 +34,6 @@ export function first(...values: unknown[]): unknown {
     if (value !== undefined && value !== null && value !== "") return value;
   }
   return undefined;
-}
-
-export function timestamp(value: unknown): number | null {
-  const numeric = asNumber(value);
-  if (numeric !== null) return numeric > 10_000_000_000 ? numeric / 1000 : numeric;
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Date.parse(value);
-    if (!Number.isNaN(parsed)) return parsed / 1000;
-  }
-  return null;
-}
-
-export function parsePayload(value: unknown): unknown {
-  if (typeof value !== "string") return value;
-  try {
-    return JSON.parse(value);
-  } catch {
-    return null;
-  }
-}
-
-export function parseStructuredResult(result: unknown): unknown {
-  const record = asRecord(result);
-  const structured = parsePayload(record.structuredContent);
-  if (structured !== undefined && structured !== null) return structured;
-  for (const content of asArray(record.content)) {
-    const text = asRecord(content).text;
-    if (typeof text === "string") {
-      const parsed = parsePayload(text);
-      if (parsed !== null) return parsed;
-    }
-  }
-  return result;
-}
-
-export function basename(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() ?? "";
-}
-
-export function nodeElapsed(node: FlowNode<Job>): number {
-  return node.attempts.reduce((total, attempt) => total + jobElapsed(attempt), 0);
 }
 
 export function toolResultMessage(result: unknown): string {
@@ -164,13 +60,13 @@ export function describeError(error: unknown): string {
  * Render invalidation channel.
  *
  * `render.ts` owns the shell mount and in-place refresh. Lower layers (state,
- * transport, session) must be able to ask for a repaint without importing the
- * renderer, otherwise those modules and `render` would form an import cycle.
- * `boot.ts` calls `render.ts`'s idempotent `registerPainter()` explicitly, so
- * every request below is serviced by the live implementation.
+ * session) must be able to ask for a repaint without importing the renderer,
+ * otherwise those modules and `render` would form an import cycle. `boot.ts`
+ * calls `render.ts`'s idempotent `registerPainter()` explicitly, so every
+ * request below is serviced by the live implementation.
  */
 
-/** Full remount (shell structure / surface change) vs in-place refresh. */
+/** Full remount vs in-place refresh. */
 export type RepaintMode = "full" | "refresh";
 
 let painter: ((mode: RepaintMode) => void) | null = null;

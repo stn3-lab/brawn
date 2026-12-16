@@ -12,7 +12,7 @@ import { firstText, formatCompact, pick, rec, str } from "./schemas";
 import type { Json } from "./schemas";
 import type { CockpitHotspot, CockpitLifecycle, CockpitNode } from "./types";
 import { t } from "../../i18n";
-import { vendorLabel } from "../../labels";
+import { executorBadge as vendorLabel } from "../../executorRegistry";
 
 export function pulseFor(lifecycle: CockpitLifecycle, jobs: readonly JobView[], nodes: readonly CockpitNode[]): { text: string; tip: string } {
   const workers = nodes.filter((node) => node.col === 1);

@@ -24,7 +24,7 @@ import {
 } from "../shared/onboarding";
 import {
   buildPanelPillInjection,
-  isConversationPanelOpen,
+  claimSidecarPanelPillForTurn,
   PANEL_PILL_MARKDOWN,
 } from "../shared/panel_pill";
 import {
@@ -367,10 +367,16 @@ function transcriptPathForPreInvocation(
   );
 }
 
+function preInvocationNumber(payload: Dict): number {
+  const raw = payload.invocationNum ?? payload.invocation_num;
+  return typeof raw === "number" && Number.isFinite(raw) ? Math.trunc(raw) : 0;
+}
+
 function detectPreInvocationSlashDirective(
   payload: Dict,
   conversationId: string,
   env: HookEnv,
+  prefetchedLatestUserInput?: { content: string; stepIndex: number | null } | null,
 ): { directive: BrawnSlashDirective; bare: boolean; stepIndex: number | null } | null {
   if (!validConversationId(conversationId)) return null;
   for (const text of hookPromptTexts(payload)) {
@@ -379,12 +385,12 @@ function detectPreInvocationSlashDirective(
       return { directive: parsed.directive, bare: parsed.bare, stepIndex: null };
     }
   }
-  const rawInvNum = payload.invocationNum ?? payload.invocation_num;
-  const invNum = typeof rawInvNum === "number" ? rawInvNum : 0;
-  if (invNum !== 0) return null;
-  const transcriptPath = transcriptPathForPreInvocation(payload, conversationId, env);
-  if (!transcriptPath) return null;
-  const latest = readLatestUserInputFromTranscript(transcriptPath);
+  if (preInvocationNumber(payload) !== 0) return null;
+  let latest = prefetchedLatestUserInput;
+  if (latest === undefined) {
+    const transcriptPath = transcriptPathForPreInvocation(payload, conversationId, env);
+    latest = transcriptPath ? readLatestUserInputFromTranscript(transcriptPath) : null;
+  }
   if (!latest) return null;
   const parsed = parseBrawnSlashCommand(latest.content);
   if (parsed === null) return null;
@@ -437,24 +443,53 @@ export async function preInvocationPanelPill(
   const stateDir = resolveStateDir(env);
   const daemonMode = resolveDaemonMode(stateDir, env);
   const isSidecar = daemonMode === "sidecar";
-  const shouldAttachSidecarPill =
-    isSidecar &&
-    resolveAutoOpenPanel(stateDir, { env }) &&
-    !isConversationPanelOpen(conversationId, stateDir);
+  const invNum = preInvocationNumber(payload);
+  const transcriptPath =
+    invNum <= 0 ? transcriptPathForPreInvocation(payload, conversationId, env) : null;
+  const latestUserInput = transcriptPath
+    ? readLatestUserInputFromTranscript(transcriptPath)
+    : null;
+  const userStepIndex = latestUserInput?.stepIndex ?? null;
+  const autoOpenPanel = isSidecar && resolveAutoOpenPanel(stateDir, { env });
 
   let injection: PreInvocationHookInjection | null = buildPreInvocationInjection({
     conversationId,
     stateDir,
     daemonMode,
     env,
+    invocationNum: invNum,
+    userStepIndex,
   });
+
+  const tryAttachSidecarPill = (
+    current: PreInvocationHookInjection | null,
+  ): PreInvocationHookInjection | null => {
+    if (!autoOpenPanel || invNum > 0) return current;
+    if (
+      current !== null &&
+      current.injectSteps.some(
+        (step) => step.systemMessage.metadata?.user_markdown === PANEL_PILL_MARKDOWN,
+      )
+    ) {
+      return current;
+    }
+    if (
+      !claimSidecarPanelPillForTurn(conversationId, stateDir, {
+        userStepIndex,
+        requireActiveJob: false,
+      })
+    ) {
+      return current;
+    }
+    return appendPanelPillIfMissing(current);
+  };
 
   const activeBriefIndex =
     injection?.injectSteps.findIndex(
       (step) => step.systemMessage.systemMessage === HIGH_TRUST_ORCHESTRATOR_BRIEF,
     ) ?? -1;
   const detected = !isWakePromptPayload(payload)
-    ? detectPreInvocationSlashDirective(payload, conversationId, env)
+    ? detectPreInvocationSlashDirective(payload, conversationId, env, latestUserInput)
     : null;
   const isSlashActivate = detected?.directive === "activate";
   const isBareSlashActivate = isSlashActivate && detected?.bare === true;
@@ -499,9 +534,7 @@ export async function preInvocationPanelPill(
         };
       }
     }
-    if (shouldAttachSidecarPill) {
-      injection = appendPanelPillIfMissing(injection);
-    }
+    injection = tryAttachSidecarPill(injection);
   } else if (isBareSlashActivate) {
     if (
       readOnboardingState(stateDir).prompt_introduced_at === null &&
@@ -543,9 +576,7 @@ export async function preInvocationPanelPill(
         };
       }
     }
-    if (shouldAttachSidecarPill) {
-      injection = appendPanelPillIfMissing(injection);
-    }
+    injection = tryAttachSidecarPill(injection);
   }
 
   return injection;
@@ -651,6 +682,7 @@ export function recordStopState(
     term: firstNonEmpty(payload.terminationReason, payload.termination_reason) ?? null,
     execution_num: payload.executionNum ?? payload.execution_num ?? null,
     at: Date.now() / 1000,
+    ...(fullyIdle ? { panel_pill_turn_emitted: false } : {}),
   });
 }
 

@@ -18,7 +18,7 @@ import { executorBadge } from "../../executorRegistry";
 import { normalizeExecutor } from "../../executorRegistry";
 import { normalizeProvider } from "../../orbs";
 import { t } from "../../i18n";
-import { vendorLabel } from "../../labels";
+import { executorBadge as vendorLabel } from "../../executorRegistry";
 
 export function reviewFor(job: JobView): CockpitReview | null {
   if (!job.review) return null;

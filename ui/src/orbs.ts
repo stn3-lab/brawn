@@ -12,7 +12,7 @@
  * resets an orb's animation phase.
  */
 
-import { EXECUTORS, normalizeExecutor } from "./executorRegistry";
+import { normalizeExecutor } from "./executorRegistry";
 import { classifyModelProvider } from "../../shared/model_provider";
 import {
   BRAIN_BOOT_DURATION_SEC,
@@ -27,15 +27,6 @@ import {
   type OrbOrchestrationTransition,
 } from "./orbFamily";
 
-export type OrbStage =
-  | "idle"
-  | "preparing"
-  | "thinking"
-  | "working"
-  | "verifying"
-  | "done"
-  | "blocked";
-
 export type OrbState =
   | "queued"
   | "thinking"
@@ -48,13 +39,6 @@ export type OrbState =
 
 export type OrbVendor = "agy" | "dsh" | "claude" | "codex";
 
-export const VENDOR_COLORS: Record<OrbVendor, string> = {
-  agy: EXECUTORS.agy.hue,
-  dsh: EXECUTORS.dsh.hue,
-  claude: EXECUTORS.claude.hue,
-  codex: EXECUTORS.codex.hue,
-};
-
 const STATES: readonly OrbState[] = [
   "queued",
   "thinking",
@@ -65,17 +49,6 @@ const STATES: readonly OrbState[] = [
   "failed",
   "completed",
 ];
-
-
-export function normalizeStage(value: string): OrbStage {
-  const stage = value.trim().toLowerCase();
-  if (stage === "preparing" || stage === "thinking" || stage === "working" || stage === "verifying") {
-    return stage;
-  }
-  if (stage === "done" || stage === "completed" || stage === "success") return "done";
-  if (stage === "blocked" || stage === "failed" || stage === "error") return "blocked";
-  return "idle";
-}
 
 export function normalizeOrbState(value: string): OrbState | null {
   const state = value.trim().toLowerCase().replace(/[\s-]+/g, "_");
@@ -97,10 +70,6 @@ export function vendorFrom(value: string): OrbVendor {
 
 export function normalizeProvider(value: string): OrbModel | "" {
   return classifyModelProvider(value);
-}
-
-export function vendorColor(vendor: OrbVendor): string {
-  return VENDOR_COLORS[vendor];
 }
 
 export interface OrbViewOptions {
@@ -458,8 +427,4 @@ export function mountOrbs(rootNode: ParentNode): void {
     instance.prime();
   }
   schedule();
-}
-
-export function orbCount(): number {
-  return instances.size;
 }

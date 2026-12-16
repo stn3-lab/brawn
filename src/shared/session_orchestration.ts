@@ -19,7 +19,7 @@ import {
 } from "./conversation_state";
 import {
   buildPanelPillInjection,
-  shouldInjectSidecarPanelPill,
+  claimSidecarPanelPillForTurn,
 } from "./panel_pill";
 import {
   areAllExecutorsDisabled,
@@ -409,6 +409,8 @@ export function buildPreInvocationInjection(options: {
   stateDir: string;
   daemonMode: string | null;
   env?: Record<string, string | undefined>;
+  invocationNum?: number;
+  userStepIndex?: number | null;
 }): PreInvocationHookInjection | null {
   const env = options.env ?? process.env;
   const id = normalizeConversationId(options.conversationId);
@@ -424,10 +426,17 @@ export function buildPreInvocationInjection(options: {
     });
   }
 
+  const invNum =
+    typeof options.invocationNum === "number" && Number.isFinite(options.invocationNum)
+      ? Math.trunc(options.invocationNum)
+      : 0;
   if (
+    invNum <= 0 &&
     options.daemonMode === "sidecar" &&
     resolveAutoOpenPanel(options.stateDir, { env }) &&
-    shouldInjectSidecarPanelPill(id, options.stateDir)
+    claimSidecarPanelPillForTurn(id, options.stateDir, {
+      userStepIndex: options.userStepIndex ?? null,
+    })
   ) {
     injectSteps.push(...buildPanelPillInjection().injectSteps);
   }

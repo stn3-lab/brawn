@@ -108,7 +108,6 @@ test("hidden -> visible resumes the WebSocket even when autoRefresh is off", asy
     state.autoRefresh = false;
     state.activeConversationId = "conv-a";
     state.sessionProjectRoot = "/work/a";
-    state.pollTimer = undefined;
     state.cockpitPollTimer = undefined;
     FakeWebSocket.instances = [];
 
@@ -131,7 +130,6 @@ test("hidden -> visible resumes the WebSocket even when autoRefresh is off", asy
     assert.ok(resumed);
     assert.equal(resumed.closed, false);
     // Polling stays off, but real-time invalidation is restored.
-    assert.equal(state.pollTimer, undefined);
     assert.equal(state.cockpitPollTimer, undefined);
     session.pauseEventStream();
   } finally {
@@ -162,7 +160,6 @@ test("a failed cockpit read exits loading with a retry action and recovers", asy
     const { SidePanel } = await import("../sidePanel");
     state.connected = true;
     state.autoRefresh = false;
-    state.surface = "side_panel";
     state.activeConversationId = "conv-a";
     state.sessionProjectRoot = "/work/a";
     state.cockpitState = null;

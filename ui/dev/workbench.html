@@ -96,12 +96,6 @@
         <option value="custom_json" hidden>自定义 JSON 数据集</option>
       </select>
     </label>
-    <label class="wb-ctrl">视图
-      <select id="surface">
-        <option value="side_panel">Side Panel 侧栏</option>
-        <option value="inline">Inline 卡片</option>
-      </select>
-    </label>
     <label class="wb-ctrl">宽度
       <select id="width">
         <option value="390px">390px 窄栏</option>
@@ -164,7 +158,6 @@
     import { createFixtureResponder } from "/fixtures.mjs";
 
     const scenarioEl = document.getElementById("scenario");
-    const surfaceEl = document.getElementById("surface");
     const widthEl = document.getElementById("width");
     const themeEl = document.getElementById("theme");
     const languageEl = document.getElementById("language");
@@ -209,7 +202,7 @@
     }
 
     async function handleToolCall(name, args) {
-      return responder(scenarioEl.value, surfaceEl.value, name, args);
+      return responder(scenarioEl.value, "side_panel", name, args);
     }
 
     window.addEventListener("message", async (event) => {
@@ -269,7 +262,7 @@
       frameWrap.style.width = widthEl.value;
       frameWrap.classList.toggle("is-light", themeEl.value === "light");
       const q = new URLSearchParams({
-        surface: surfaceEl.value,
+        scenario: scenarioEl.value,
         ts: String(Date.now()),
         ...(rebuild ? { rebuild: "1" } : {}),
       });
@@ -277,14 +270,6 @@
     }
 
     scenarioEl.addEventListener("change", () => reloadPanel(false));
-    surfaceEl.addEventListener("change", () => {
-      if (surfaceEl.value === "inline" && parseInt(widthEl.value, 10) < 640) {
-        widthEl.value = "960px";
-      } else if (surfaceEl.value === "side_panel" && parseInt(widthEl.value, 10) > 640) {
-        widthEl.value = "440px";
-      }
-      reloadPanel(false);
-    });
     widthEl.addEventListener("change", () => {
       frameWrap.style.width = widthEl.value;
     });
