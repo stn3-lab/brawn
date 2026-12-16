@@ -685,7 +685,9 @@ test("cockpit and settings render with zero leftover Chinese in EN mode", () => 
     // The language switcher intentionally shows the Chinese language name.
     const withoutLanguageName = settingsMarkup.replaceAll("简体中文", "");
     assert.doesNotMatch(withoutLanguageName, /[\u4e00-\u9fff]/u);
-    assert.match(settingsMarkup, /Hook Safety Guards/);
+    assert.match(settingsMarkup, /Orchestration &amp; Executors/);
+    assert.match(settingsMarkup, /Default Session Mode/);
+    assert.match(settingsMarkup, /Maintenance &amp; Diagnostics/);
     assert.match(settingsMarkup, /Reset to defaults/);
 
     // The Cockpit and the Context ledger surface must also be CJK-free in EN.
@@ -749,15 +751,15 @@ test("SettingsView renders save failures and never reports Settings saved", asyn
   const { host, cleanup } = createHappyDom();
   const view = new SettingsView(host, {
     updateSettings: async () => {
-      throw new Error("ttl_warning_minutes must be between 1 and 30.");
+      throw new Error("Invalid default executor: bogus.");
     },
     notify: (message) => notices.push(message),
   }) as unknown as { state: Dict; show(state: unknown): void; persist(patch: Dict): Promise<void>; dispose(): void };
   try {
     view.show(emptyState());
-    await view.persist({ ttl_warning_minutes: 0 });
+    await view.persist({ default_executor: "bogus" });
     assert.ok(
-      notices.some((message) => message.includes("ttl_warning_minutes must be between 1 and 30")),
+      notices.some((message) => message.includes("Invalid default executor: bogus")),
       `error must be visible, got: ${notices.join(" | ")}`,
     );
     assert.equal(
@@ -765,10 +767,10 @@ test("SettingsView renders save failures and never reports Settings saved", asyn
       false,
       "a rejected save must never report Saved",
     );
-    assert.equal(view.state.settings.ttlWarningMinutes, 5, "optimistic value rolled back");
+    assert.equal(view.state.settings.defaultExecutor, "dsh", "optimistic value rolled back");
     assert.match(
       String(host.innerHTML),
-      /data-settings-error[^>]*>ttl_warning_minutes must be between 1 and 30\./,
+      /data-settings-error[^>]*>Invalid default executor: bogus\./,
       "the drawer renders an inline error, not just a toast",
     );
   } finally {
@@ -788,12 +790,14 @@ test("SettingsView reset control restores defaults with visible feedback", async
       notify: (message) => notices.push(message),
     }) as unknown as { state: Dict; resetToDefaults(): Promise<void>; dispose(): void };
     view.state = emptyState() as unknown as Dict;
-    view.state.settings.ttlWarningMinutes = 22;
+    view.state.settings.sessionActivationMode = "always_on";
+    view.state.settings.sidebarTitleStatus = false;
     view.state.settings.language = "zh";
     setLanguage("en");
     await view.resetToDefaults();
     assert.ok(notices.includes("Defaults restored"), `reset feedback missing: ${notices.join(" | ")}`);
-    assert.equal(view.state.settings.ttlWarningMinutes, 5);
+    assert.equal(view.state.settings.sessionActivationMode, "opt_in");
+    assert.equal(view.state.settings.sidebarTitleStatus, true);
     assert.equal(view.state.settings.language, "auto");
     view.dispose();
 
@@ -974,37 +978,38 @@ test("Reset prefers authoritative state.settings and normalizes partial patches"
           ...base,
           settings: {
             ...base.settings,
-            ttlWarningMinutes: 7,
-            strictDelegate: false,
+            sessionActivationMode: "always_on",
+            sidebarTitleStatus: false,
           },
         },
         // A stale/raw patch must never win over `state.settings`.
-        settings: { ttlWarningMinutes: 99 },
+        settings: { sessionActivationMode: "opt_in" },
       }),
       notify: () => undefined,
     }) as unknown as { state: Dict; resetToDefaults(): Promise<void>; dispose(): void };
     authoritative.state = emptyState() as unknown as Dict;
-    authoritative.state.settings.ttlWarningMinutes = 22;
+    authoritative.state.settings.sessionActivationMode = "opt_in";
+    authoritative.state.settings.sidebarTitleStatus = true;
     await authoritative.resetToDefaults();
-    assert.equal(authoritative.state.settings.ttlWarningMinutes, 7);
-    assert.equal(authoritative.state.settings.strictDelegate, false);
+    assert.equal(authoritative.state.settings.sessionActivationMode, "always_on");
+    assert.equal(authoritative.state.settings.sidebarTitleStatus, false);
     authoritative.dispose();
 
     const partial = new SettingsView(host, {
       resetSettings: async () => ({
         // snake_case partial response, no authoritative state
-        settings: { ttl_warning_minutes: 4, strict_delegate: true } as unknown as Dict,
+        settings: { session_activation_mode: "always_on", sidebar_title_status: false } as unknown as Dict,
       }),
       notify: () => undefined,
     }) as unknown as { state: Dict; resetToDefaults(): Promise<void>; dispose(): void };
     partial.state = emptyState() as unknown as Dict;
-    partial.state.settings.ttlWarningMinutes = 22;
-    partial.state.settings.strictDelegate = false;
+    partial.state.settings.sessionActivationMode = "opt_in";
+    partial.state.settings.sidebarTitleStatus = true;
     await partial.resetToDefaults();
-    assert.equal(partial.state.settings.ttlWarningMinutes, 4);
-    assert.equal(partial.state.settings.strictDelegate, true);
+    assert.equal(partial.state.settings.sessionActivationMode, "always_on");
+    assert.equal(partial.state.settings.sidebarTitleStatus, false);
     assert.equal(
-      "ttl_warning_minutes" in partial.state.settings,
+      "session_activation_mode" in partial.state.settings,
       false,
       "raw snake_case keys must not pollute CockpitUiSettings",
     );
@@ -1176,76 +1181,36 @@ test("every Settings control dispatches its own payload inside an ancestor data-
       q(selector).click();
       await flush();
     };
-    const emitChange = (el: HTMLElement): void => {
-      el.dispatchEvent(new dom.window.Event("change", { bubbles: true }) as unknown as Event);
-    };
+    // 1. Removed legacy controls stay completely absent from the lean drawer.
+    for (const removed of [
+      "[data-gran-opt]",
+      'button[data-setting="strict-delegate"]',
+      'button[data-setting="poll-guard"]',
+      'button[data-setting="ttl"]',
+      'button[data-setting="developer-tools"]',
+      '[data-range="warn"]',
+      '[data-sidebar-mode]',
+    ]) {
+      assert.equal(host.querySelector(removed), null, `legacy control must not render: ${removed}`);
+    }
 
-    // 1. Granularity selector was intentionally removed from Settings UI.
-    assert.equal(host.querySelector("[data-gran-opt]"), null, "granularity controls must not render");
+    // 2. Session activation mode + Sidebar title boolean toggle + Per-agent toggle.
+    await click('button[data-session-activation-mode="always_on"]');
+    assert.deepEqual(payloads.at(-1), { session_activation_mode: "always_on" });
+    await click('button[data-session-activation-mode="opt_in"]');
+    assert.deepEqual(payloads.at(-1), { session_activation_mode: "opt_in" });
 
-    // 2. Toggle switches (poll guard is backend/env-only now).
-    await click('button[data-setting="strict-delegate"]');
-    assert.deepEqual(payloads.at(-1), { strict_delegate: false });
-    assert.equal(host.querySelector('button[data-setting="poll-guard"]'), null);
-    await click('button[data-setting="ttl"]');
-    assert.deepEqual(payloads.at(-1), { ttl_warning_enabled: false });
-    assert.equal(
-      host.querySelector<HTMLElement>("[data-ttl-minutes-row]")?.hidden,
-      true,
-    );
-    await click('button[data-setting="ttl"]');
-    assert.deepEqual(payloads.at(-1), { ttl_warning_enabled: true });
-    await click('button[data-sidebar-mode="symbols"]');
-    assert.deepEqual(payloads.at(-1), {
-      sidebar_title_status: true,
-      sidebar_title_style: "symbols",
-    });
-    await click('button[data-sidebar-mode="off"]');
+    await click('button[data-setting="sidebar-title"]');
     assert.deepEqual(payloads.at(-1), { sidebar_title_status: false });
-    await click('button[data-sidebar-mode="emoji"]');
-    assert.deepEqual(payloads.at(-1), {
-      sidebar_title_status: true,
-      sidebar_title_style: "emoji",
-    });
+    await click('button[data-setting="sidebar-title"]');
+    assert.deepEqual(payloads.at(-1), { sidebar_title_status: true });
+
     await click('button[data-executor-toggle="codex"]');
     assert.deepEqual(payloads.at(-1), { disabled_executors: ["codex"] });
     await click('button[data-executor-toggle="codex"]');
     assert.deepEqual(payloads.at(-1), { disabled_executors: [] });
-    assert.equal(host.querySelector('button[data-setting="developer-tools"]'), null);
 
-    // 3. Sliders (change events, not clicks).
-    const warn = q<HTMLInputElement>('[data-range="warn"]');
-    warn.value = "70";
-    emitChange(warn);
-    await flush();
-    assert.deepEqual(payloads.at(-1), { context_warn_pct: 70, context_critical_pct: 80 });
-
-    const critical = q<HTMLInputElement>('[data-range="critical"]');
-    critical.value = "90";
-    emitChange(critical);
-    await flush();
-    assert.deepEqual(payloads.at(-1), { context_warn_pct: 70, context_critical_pct: 90 });
-
-    const ttlMinutes = q<HTMLInputElement>('[data-range="ttl-minutes"]');
-    ttlMinutes.value = "12";
-    emitChange(ttlMinutes);
-    await flush();
-    assert.deepEqual(payloads.at(-1), { ttl_warning_minutes: 12 });
-
-    await click('button[data-setting="interjected-auto"]');
-    assert.deepEqual(payloads.at(-1), { interjected_wake_mode: "manual" });
-    assert.equal(
-      host.querySelector<HTMLElement>("[data-grace-group]")?.hidden,
-      true,
-    );
-    await click('button[data-setting="interjected-auto"]');
-    assert.deepEqual(payloads.at(-1), {
-      interjected_wake_mode: "auto_after_grace",
-    });
-    await click('button[data-grace-preset="30"]');
-    assert.deepEqual(payloads.at(-1), { interjected_wake_grace_sec: 30 });
-
-    // 4. Executor selection + Re-check.
+    // 3. Executor selection + Re-check.
     // The active executor renders as a badge, so start from the non-default
     // ones and finish by re-selecting dsh (which becomes a button again).
     for (const executor of ["claude", "codex", "dsh"] as const) {
@@ -1257,7 +1222,7 @@ test("every Settings control dispatches its own payload inside an ancestor data-
     assert.equal(probeCalls, 1, "Re-check must probe executors");
     assert.equal(payloads.length, beforeProbe, "Re-check must not persist a setting");
 
-    // 5. Language switch emits exactly its own payload, and the saved toast
+    // 4. Language switch emits exactly its own payload, and the saved toast
     //    is rendered in the NEW language (never a stale Chinese "设置已保存").
     const noticesBeforeLanguage = notices.length;
     await click('button[data-language="en"]');

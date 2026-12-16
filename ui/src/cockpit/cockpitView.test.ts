@@ -445,38 +445,31 @@ test("settings exposes every section and switches zh/en live", async () => {
   assert.doesNotMatch(zh, /data-effort="dsh"/);
   assert.doesNotMatch(zh, /调度粒度/);
   assert.doesNotMatch(zh, /data-gran-opt/);
-  assert.match(zh, /Hook 安全护栏/);
   assert.match(zh, /会话默认模式/);
   assert.match(zh, /data-session-activation-mode="opt_in"/);
   assert.match(zh, /data-session-activation-mode="always_on"/);
-  assert.match(zh, /data-setting="strict-delegate"/);
-  assert.match(zh, /data-guard-hint="strict-delegate"/);
+  assert.doesNotMatch(zh, /data-setting="strict-delegate"/);
   assert.doesNotMatch(zh, /data-setting="poll-guard"/);
   assert.match(zh, /<details class="gi-settings-advanced" data-settings-advanced(?:="(?:true)?")?>/);
-  assert.match(zh, /高级设置/);
+  assert.match(zh, /维护与诊断/);
   assert.match(zh, /data-reset-defaults/);
-  assert.match(zh, /上下文预警/);
-  assert.match(zh, /TTL 缓存预警/);
   assert.match(zh, /本地 Agent 状态/);
   assert.match(zh, /data-executor-toggle="dsh"/);
-  assert.match(zh, /环境自检/);
   assert.match(zh, /data-cleanup/);
   assert.match(zh, /data-copy-diagnostics/);
-  assert.match(zh, /data-health-executor="dsh"/);
-  assert.match(zh, /<details class="gi-health-details">/);
+  assert.doesNotMatch(zh, /data-health-executor=/);
+  assert.doesNotMatch(zh, /<details class="gi-health-details">/);
   assert.match(zh, /界面语言/);
   assert.doesNotMatch(zh, /data-appearance-auto/);
-  assert.match(zh, /data-range="warn"/);
-  assert.match(zh, /data-range="critical"/);
-  assert.match(zh, /data-setting="ttl"/);
+  assert.doesNotMatch(zh, /data-range="warn"/);
+  assert.doesNotMatch(zh, /data-range="critical"/);
+  assert.doesNotMatch(zh, /data-setting="ttl"/);
   assert.match(zh, /data-probe/);
   assert.match(zh, /data-language="auto"/);
   assert.doesNotMatch(zh, /data-setting="developer-tools"/);
   assert.match(zh, /左侧会话标题/);
-  assert.match(zh, /data-sidebar-mode="off"/);
-  assert.match(zh, /data-sidebar-mode="emoji"/);
-  assert.match(zh, /data-sidebar-mode="symbols"/);
-  assert.doesNotMatch(zh, /data-setting="sidebar-title"/);
+  assert.match(zh, /data-setting="sidebar-title"/);
+  assert.doesNotMatch(zh, /data-sidebar-mode=/);
   assert.match(zh, /role="switch"[^>]*aria-checked="true"/);
   assert.match(zh, /gi-settings-secondary/);
   assert.equal((zh.match(/>✓ 默认</g) ?? []).length, 1, "only the active executor gets the filled default badge");
@@ -488,16 +481,14 @@ test("settings exposes every section and switches zh/en live", async () => {
   assert.match(en, /Orchestration &amp; Executors/);
   assert.doesNotMatch(en, /DSH Reasoning Effort/);
   assert.doesNotMatch(en, /data-effort="explorer"/);
-  assert.match(en, /Advanced Settings/);
-  assert.match(en, /Saves main session context by delegating edits/);
+  assert.match(en, /Default Session Mode/);
+  assert.match(en, /Maintenance &amp; Diagnostics/);
   assert.doesNotMatch(en, /Delegation granularity/);
-  assert.match(en, /Context alerts/);
-  assert.match(en, /Cache TTL alert \(Est\.\)/);
   assert.match(en, /Local agents/);
-  assert.match(en, /Environment &amp; Health/);
   assert.match(en, /Copy diagnostics/);
   assert.match(en, /Clean up/);
   assert.match(en, /Language/);
+  assert.match(en, /Sidebar Conversation Titles/);
   assert.doesNotMatch(en, /Developer Tools/);
   assert.match(en, /Re-check/);
   setLanguage("auto");
@@ -508,13 +499,13 @@ test("environment card renders doctor health and copies sanitized diagnostics", 
   assert.ok(state.doctor, "fixture must include realistic doctor data");
   setLanguage("zh");
   const zh = renderSettingsHtml(state);
-  assert.match(zh, /环境自检/);
+  assert.match(zh, /维护与诊断/);
   assert.match(zh, /data-health-row="0"/);
-  assert.match(zh, /data-health-executor="claude"/);
+  assert.doesNotMatch(zh, /data-health-executor=/);
   assert.match(zh, /孤儿工作树/);
   setLanguage("en");
   const en = renderSettingsHtml(state);
-  assert.match(en, /Environment &amp; Health/);
+  assert.match(en, /Maintenance &amp; Diagnostics/);
   assert.match(en, /orphan worktrees/);
   assert.match(en, /data-copy-diagnostics/);
   assert.match(en, /data-cleanup/);
@@ -536,28 +527,33 @@ test("environment card renders doctor health and copies sanitized diagnostics", 
 test("environment card escapes hostile doctor fields and disables cleanup while busy", async () => {
   const state = await fixtureState();
   assert.ok(state.doctor);
-  const hostile = {
-    ...state.doctor,
-    platform: "<img src=x onerror=alert(1)>",
-    arch: "\"><script>alert(2)</script>",
-    wake_detail: "<svg onload=alert(3)>",
-    executors: [
-      {
-        name: "dsh" as const,
-        available: true,
-        version: "<b onmouseover=alert(4)>",
-        path_redacted: "<iframe src=javascript:alert(5)>",
-      },
-    ],
-  };
-  const html = renderSettingsHtml({ ...state, doctor: hostile });
-  assert.doesNotMatch(html, /<img src=x|<script>alert|<svg onload|<b onmouseover|<iframe src=javascript/);
-  assert.match(html, /&lt;img src=x/);
-  assert.match(html, /&lt;svg onload/);
+  setLanguage("en");
+  try {
+    const hostile = {
+      ...state.doctor,
+      platform: "<img src=x onerror=alert(1)>",
+      arch: "\"><script>alert(2)</script>",
+      wake_detail: "<svg onload=alert(3)>",
+      executors: [
+        {
+          name: "dsh" as const,
+          available: true,
+          version: "<b onmouseover=alert(4)>",
+          path_redacted: "<iframe src=javascript:alert(5)>",
+        },
+      ],
+    };
+    const html = renderSettingsHtml({ ...state, doctor: hostile });
+    assert.doesNotMatch(html, /<img src=x|<script>alert|<svg onload|<b onmouseover|<iframe src=javascript/);
+    assert.match(html, /&lt;img src=x/);
+    assert.match(html, /&lt;svg onload/);
 
-  const busy = renderSettingsHtml(state, "", null, { cleanupBusy: true });
-  assert.match(busy, /data-cleanup(?:="(?:true)?")? disabled/);
-  assert.match(busy, /Cleaning…/);
+    const busy = renderSettingsHtml(state, "", null, { cleanupBusy: true });
+    assert.match(busy, /data-cleanup(?:="(?:true)?")? disabled/);
+    assert.match(busy, /Cleaning…/);
+  } finally {
+    setLanguage("auto");
+  }
 });
 
 test("auto language follows host locale then falls back to zh for Chinese", () => {
@@ -611,9 +607,11 @@ test("toggle-aux-pane file URIs join cwd and encode every segment", () => {
 
 test("contract preserves settings, executors, attention, cwd and comparison", async () => {
   const state = await fixtureState();
-  assert.equal(state.settings.delegationGranularity, "balanced");
+  assert.equal(state.granularity, "balanced");
+  assert.equal(state.settings.sessionActivationMode, "opt_in");
   assert.equal(state.settings.defaultExecutor, "dsh");
-  assert.equal(state.settings.ttlWarningEnabled, true);
+  assert.equal(state.settings.sidebarTitleStatus, true);
+  assert.equal(state.context.ttlWarningEnabled, true);
   assert.equal(state.executors.length, 3);
   assert.equal(state.attentionOpenCount, 1);
   const alert = state.nodes.find((node) => node.id === "claude-3104-d4");
@@ -1372,10 +1370,10 @@ function settingsHost(): HTMLElement {
 test("env-overridden settings controls lock with a bilingual hint", () => {
   const state = normalizeCockpitState({
     settings: {
-      delegation_granularity: "fine",
+      session_activation_mode: "always_on",
       default_executor: "codex",
       env_overrides: {
-        delegation_granularity: "BRAWN_GRANULARITY",
+        session_activation_mode: "BRAWN_SESSION_ACTIVATION_MODE",
         default_executor: "BRAWN_DEFAULT_EXECUTOR",
       },
     },
@@ -1386,18 +1384,20 @@ test("env-overridden settings controls lock with a bilingual hint", () => {
     ],
   });
   assert.deepEqual(state.settings.envOverrides, {
-    delegationGranularity: "BRAWN_GRANULARITY",
+    sessionActivationMode: "BRAWN_SESSION_ACTIVATION_MODE",
     defaultExecutor: "BRAWN_DEFAULT_EXECUTOR",
   });
 
   setLanguage("zh");
   const zh = renderSettingsHtml(state);
   assert.doesNotMatch(zh, /data-gran-opt/);
+  assert.match(zh, /由环境变量 BRAWN_SESSION_ACTIVATION_MODE 锁定/);
   assert.match(zh, /由环境变量 BRAWN_DEFAULT_EXECUTOR 锁定/);
   assert.match(zh, /data-executor="claude"[^>]*disabled/);
 
   setLanguage("en");
   const en = renderSettingsHtml(state);
+  assert.match(en, /Locked by env BRAWN_SESSION_ACTIVATION_MODE/);
   assert.match(en, /Locked by env BRAWN_DEFAULT_EXECUTOR/);
   setLanguage("auto");
 });
@@ -1416,9 +1416,9 @@ test("failed mutations roll back optimistic fields and language", async () => {
   view.state.settings.language = "zh";
   setLanguage("zh");
 
-  await view.persist({ context_warn_pct: 75, context_critical_pct: 80 });
-  assert.equal(view.state.settings.contextWarnPct, 60);
-  assert.equal(view.state.settings.contextCriticalPct, 80);
+  await view.persist({ session_activation_mode: "always_on", sidebar_title_status: false });
+  assert.equal(view.state.settings.sessionActivationMode, "opt_in");
+  assert.equal(view.state.settings.sidebarTitleStatus, true);
 
   await view.persist({ language: "en" });
   assert.equal(view.state.settings.language, "zh");
@@ -1431,7 +1431,7 @@ test("out-of-order save responses cannot overwrite a newer mutation", async () =
   const view = new SettingsView(settingsHost(), {
     updateSettings: (patch) =>
       new Promise((resolve) => {
-        pending.set(String(patch.delegation_granularity), resolve);
+        pending.set(String(patch.default_executor), resolve);
       }),
   }) as unknown as {
     state: CockpitState;
@@ -1439,14 +1439,14 @@ test("out-of-order save responses cannot overwrite a newer mutation", async () =
   };
   view.state = emptyState();
 
-  const older = view.persist({ delegation_granularity: "fine" });
-  const newer = view.persist({ delegation_granularity: "coarse" });
-  pending.get("coarse")?.({ settings: { delegationGranularity: "coarse" } });
+  const older = view.persist({ default_executor: "claude" });
+  const newer = view.persist({ default_executor: "codex" });
+  pending.get("codex")?.({ settings: { defaultExecutor: "codex" } });
   await newer;
-  pending.get("fine")?.({ settings: { delegationGranularity: "fine" } });
+  pending.get("claude")?.({ settings: { defaultExecutor: "claude" } });
   await older;
 
-  assert.equal(view.state.settings.delegationGranularity, "coarse");
+  assert.equal(view.state.settings.defaultExecutor, "codex");
 });
 
 test("frontend threshold clamp matches the backend 5% gap", () => {

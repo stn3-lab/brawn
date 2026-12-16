@@ -20,26 +20,22 @@ function stateWithPanel(enabled: boolean): CockpitState {
   } as CockpitState;
 }
 
-test("settings render the compact auto_open_panel toggle", () => {
+test("auto_open_panel toggle and hints stay omitted from lean Settings UI", () => {
   setLanguage("en");
-  const enabled = renderSettingsHtml(stateWithPanel(true));
-  assert.match(enabled, /Auto-open Cockpit/);
-  assert.match(enabled, /data-setting="auto-open-panel"/);
-  assert.match(enabled, /aria-checked="true" data-setting="auto-open-panel"/);
-  // The old sidecar/browser explanatory hint paragraphs were removed.
-  assert.doesNotMatch(enabled, /Antigravity Sidecar mode/);
-  assert.doesNotMatch(enabled, /Standalone browser mode/);
-
-  const disabled = renderSettingsHtml(stateWithPanel(false));
-  assert.match(disabled, /aria-checked="false" data-setting="auto-open-panel"/);
+  const en = renderSettingsHtml(stateWithPanel(true));
+  assert.doesNotMatch(en, /Auto-open Cockpit/);
+  assert.doesNotMatch(en, /data-setting="auto-open-panel"/);
+  assert.doesNotMatch(en, /Antigravity Sidecar mode/);
+  assert.doesNotMatch(en, /Standalone browser mode/);
 
   setLanguage("zh");
-  const zh = renderSettingsHtml(stateWithPanel(true));
-  assert.match(zh, /自动打开驾驶舱/);
+  const zh = renderSettingsHtml(stateWithPanel(false));
+  assert.doesNotMatch(zh, /自动打开驾驶舱/);
+  assert.doesNotMatch(zh, /data-setting="auto-open-panel"/);
   assert.doesNotMatch(zh, /独立浏览器模式/);
 });
 
-test("auto_open_panel env lock disables the toggle and names the variable", () => {
+test("auto_open_panel env override stays omitted from Settings UI", () => {
   setLanguage("en");
   const state = stateWithPanel(true);
   state.settings.envOverrides = {
@@ -47,30 +43,20 @@ test("auto_open_panel env lock disables the toggle and names the variable", () =
     autoOpenPanel: "BRAWN_AUTO_OPEN_PANEL",
   };
   const markup = renderSettingsHtml(state);
-  assert.match(markup, /BRAWN_AUTO_OPEN_PANEL/);
-  assert.match(markup, /data-setting="auto-open-panel" aria-label="[^"]*" disabled/);
+  assert.doesNotMatch(markup, /BRAWN_AUTO_OPEN_PANEL/);
+  assert.doesNotMatch(markup, /data-setting="auto-open-panel"/);
 });
 
-test("auto_open_panel normalizes from snake_case settings", () => {
+test("auto_open_panel is ignored by lean settings normalization and patches", () => {
   const base = emptyState();
   const normalized = normalizeSettings(
     { settings: { auto_open_panel: false } },
     base.context,
   );
-  assert.equal(normalized.autoOpenPanel, false);
-  assert.equal(
-    normalizeSettings({ settings: {} }, base.context).autoOpenPanel,
-    true,
-  );
-  assert.equal(SETTINGS_PATCH_TO_FIELD.auto_open_panel, "autoOpenPanel");
-  assert.deepEqual(normalizeSettingsPatch({ auto_open_panel: false }), {
-    autoOpenPanel: false,
-  });
+  assert.equal(normalized.autoOpenPanel, undefined);
+  assert.equal(SETTINGS_PATCH_TO_FIELD.auto_open_panel, undefined);
+  assert.deepEqual(normalizeSettingsPatch({ auto_open_panel: false }), {});
   assert.deepEqual(normalizeSettingsPatch({ auto_open_panel: "nope" }), {});
-  assert.deepEqual(
-    normalizeSettingsPatch({ auto_open_panel: false }).autoOpenPanel,
-    false,
-  );
 });
 
 test("dsh effort UI stays omitted even when env overrides are present", () => {

@@ -443,6 +443,7 @@ function emptyState(): CockpitState {
       },
     },
     settings: {
+      sessionActivationMode: "opt_in",
       delegationGranularity: "balanced",
       defaultExecutor: "dsh",
       disabledExecutors: [],

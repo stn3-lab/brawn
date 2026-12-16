@@ -20,15 +20,22 @@ test("settings reset accepts the wrapped { ok, settings } response", async () =>
     hostWith({
       resetSettings: async () => ({
         ok: true,
-        settings: { delegation_granularity: "coarse", context_warn_pct: 60 },
+        settings: {
+          default_executor: "codex",
+          language: "en",
+          sidebar_title_status: false,
+          session_activation_mode: "always_on",
+        },
       }),
     }),
   );
   const result = await adapter.resetSettings();
   assert.equal(result.state, null);
   assert.ok(result.settings);
-  assert.equal(result.settings.delegationGranularity, "coarse");
-  assert.equal(result.settings.contextWarnPct, 60);
+  assert.equal(result.settings.defaultExecutor, "codex");
+  assert.equal(result.settings.language, "en");
+  assert.equal(result.settings.sidebarTitleStatus, false);
+  assert.equal(result.settings.sessionActivationMode, "always_on");
 });
 
 test("job details and pending actions use their REST methods", async () => {
@@ -66,14 +73,21 @@ test("job details and pending actions use their REST methods", async () => {
 test("settings update tolerates a flat settings response as well", async () => {
   const adapter = new HttpCockpitAdapter(
     hostWith({
-      settings: async () => ({ delegation_granularity: "fine", context_warn_pct: 70 }),
+      settings: async () => ({
+        default_executor: "claude",
+        language: "zh",
+        sidebar_title_status: true,
+        session_activation_mode: "opt_in",
+      }),
     }),
   );
-  const result = await adapter.updateSettings({ context_warn_pct: 70 });
+  const result = await adapter.updateSettings({ default_executor: "claude", language: "zh" });
   assert.equal(result.state, null);
   assert.ok(result.settings);
-  assert.equal(result.settings.delegationGranularity, "fine");
-  assert.equal(result.settings.contextWarnPct, 70);
+  assert.equal(result.settings.defaultExecutor, "claude");
+  assert.equal(result.settings.language, "zh");
+  assert.equal(result.settings.sidebarTitleStatus, true);
+  assert.equal(result.settings.sessionActivationMode, "opt_in");
 });
 
 test("openTaskNative maps raw launch_target tokens to human-readable app names in toasts", async () => {

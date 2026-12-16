@@ -98,7 +98,8 @@ test("SettingsView footer prefers backend metadata and hides the hint on a match
   try {
     view.show(state);
     assert.ok(host.querySelector("footer.gr-settings-footer[data-settings-build-footer]"));
-    assert.match(host.innerHTML, /Brawn v0\.2\.0 · 575cd25 · 2026-12-10 03:26/);
+    assert.match(host.innerHTML, /Brawn v0\.2\.0/);
+    assert.doesNotMatch(host.innerHTML, /575cd25/);
     assert.doesNotMatch(host.innerHTML, /data-build-mismatch/);
   } finally {
     view.dispose();
@@ -140,7 +141,8 @@ test("Settings footer falls back to UI metadata and is omitted when both sides a
   setLanguage("en");
   const ui = buildInfo({ version: "9.9.9", gitSha: "ui-sha", buildId: "ui-build" });
   const withUi = renderSettingsHtml(null, "", ui);
-  assert.match(withUi, /Brawn v9\.9\.9 · ui-sha · 2026-12-10 03:26/);
+  assert.match(withUi, /Brawn v9\.9\.9/);
+  assert.doesNotMatch(withUi, /ui-sha/);
   assert.doesNotMatch(withUi, /data-build-mismatch/);
 
   const withoutBuildInfo = renderSettingsHtml(null, "", null);
@@ -163,7 +165,8 @@ test("SettingsView footer escapes hostile version and git sha characters", async
     assert.equal(host.querySelector("img"), null);
     assert.equal(host.querySelector("script"), null);
     assert.match(host.innerHTML, /&lt;img src=x onerror=(?:&quot;|")alert\(1\)(?:&quot;|")&gt;/);
-    assert.match(host.innerHTML, /(?:&quot;|")&gt;&lt;script&gt;alert\(2\)&lt;\/script&gt;/);
+    // Full git sha is omitted from the lean footer (lives in Copy Diagnostics).
+    assert.doesNotMatch(host.innerHTML, /alert\(2\)/);
   } finally {
     view.dispose();
     await cleanup();
