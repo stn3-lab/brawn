@@ -1,7 +1,7 @@
 /**
  * Canonical executor identity.
  *
- * Every surface (dashboard, side panel, cockpit, orbs, stats, trajectory) reads
+ * Every surface (dashboard, side panel, cockpit, orbs) reads
  * display names, badge text, vendor/provider mapping, and brand colours from
  * here. `dsh` (DeepSeek Harness) is the default subagent executor; `claude` and
  * `codex` remain explicit choices and independent reviewers.

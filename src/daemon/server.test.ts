@@ -320,27 +320,7 @@ async function buildFixture(): Promise<Fixture> {
     runRetentionSweep: () => ({ removedJobs: 0 }),
   } as unknown as JobManager;
 
-  const monitor = {
-    trajectorySnapshot: (options: Dict) => ({
-      surface: "trajectory",
-      generated_at: "2026-01-01T00:00:00.000Z",
-      conversation_id: options.conversationId ?? null,
-      title: "Demo conversation",
-      project_name: "project-a",
-      project_root: "/tmp/project-a",
-      model: "gemini-3",
-      total_steps: 5,
-      returned_steps: 5,
-      truncated: false,
-      turns: [],
-      stats: { turns: 2, steps: 5, llm_ms: 10, tool_ms: 20 },
-      executors: [],
-    }),
-    trajectoryStepDetail: (conversationId: string, stepIndex: number) =>
-      stepIndex === 1 ? { conversation_id: conversationId, step_index: 1 } : null,
-    trajectoryExecutorDetail: (jobId: string) =>
-      jobId === "job-1" ? { job_id: jobId, stdout: "" } : null,
-  } as unknown as ContextMonitor;
+  const monitor = {} as unknown as ContextMonitor;
 
   const adapter = makeAdapter({ adapterCalls, hookEvents });
   const server = createDaemonServer({
@@ -983,7 +963,7 @@ test("dispatch accepts bounded supersedes ids and rejects malformed lists", asyn
   }
 });
 
-test("cockpit, trajectory, step/executor detail, and stats payloads stay intact", async () => {
+test("cockpit payload stays intact and removed debug routes return 404", async () => {
   const cockpit = await json(
     await fetch(`${fixture.base}/api/state/cockpit?conversation_id=c-1`, {
       headers: auth(),
@@ -993,88 +973,14 @@ test("cockpit, trajectory, step/executor detail, and stats payloads stay intact"
   assert.equal(cockpit.ok, true);
   assert.equal((cockpit.dashboard as Dict).summary !== undefined, true);
 
-  const trajectory = await json(
-    await fetch(`${fixture.base}/api/trajectory?conversation_id=c-1&limit=10`, {
-      headers: auth(),
-    }),
-  );
-  assert.equal(trajectory.surface, "trajectory");
-  assert.deepEqual(trajectory.stats, {
-    turns: 2,
-    steps: 5,
-    llm_ms: 10,
-    tool_ms: 20,
-  });
-
-  const step = await json(
-    await fetch(`${fixture.base}/api/trajectory/step?conversation_id=c-1&step_index=1`, {
-      headers: auth(),
-    }),
-  );
-  assert.equal(step.step_index, 1);
-  assert.equal(
-    (await fetch(`${fixture.base}/api/trajectory/step?conversation_id=c-1&step_index=9`, {
-      headers: auth(),
-    })).status,
-    404,
-  );
-
-  const executor = await json(
-    await fetch(`${fixture.base}/api/trajectory/executor?job_id=job-1`, { headers: auth() }),
-  );
-  assert.equal(executor.job_id, "job-1");
-
-  const stats = await json(
-    await fetch(`${fixture.base}/api/stats?conversation_id=c-1`, { headers: auth() }),
-  );
-  assert.equal(stats.ok, true);
-  assert.equal(stats.surface, "trajectory");
-  assert.equal(stats.conversation_id, "c-1");
-  assert.equal(stats.title, "Demo conversation");
-  assert.equal(stats.project_name, "project-a");
-  assert.equal(stats.turns, 2);
-  assert.deepEqual(stats.steps, []);
-  assert.ok(Array.isArray(stats.executors), "/api/stats must expose executor aggregates");
-  assert.deepEqual(stats.executors, []);
-  assert.deepEqual(stats.stats, {
-    turns: 2,
-    steps: 5,
-    llm_ms: 10,
-    tool_ms: 20,
-  });
-});
-
-test("debug trajectory/stats routes fail-isolate unexpected crashes without poisoning cockpit", async () => {
-  const original = (fixture.monitor as unknown as Dict).trajectorySnapshot;
-  (fixture.monitor as unknown as Dict).trajectorySnapshot = () => {
-    throw new Error("corrupt protobuf metadata");
-  };
-  try {
-    const failedTrajectory = await fetch(`${fixture.base}/api/trajectory?conversation_id=c-1`, {
-      headers: auth(),
-    });
-    assert.equal(failedTrajectory.status, 500);
-    const trajBody = await json(failedTrajectory);
-    assert.equal(trajBody.ok, false);
-    assert.match(String(trajBody.error), /corrupt protobuf metadata/);
-
-    const failedStats = await fetch(`${fixture.base}/api/stats?conversation_id=c-1`, {
-      headers: auth(),
-    });
-    assert.equal(failedStats.status, 500);
-    const statsBody = await json(failedStats);
-    assert.equal(statsBody.ok, false);
-    assert.match(String(statsBody.error), /corrupt protobuf metadata/);
-
-    const cockpit = await json(
-      await fetch(`${fixture.base}/api/state/cockpit?conversation_id=c-1`, {
-        headers: auth(),
-      }),
-    );
-    assert.equal(cockpit.ok, true);
-    assert.equal(cockpit.priority_state, "calm");
-  } finally {
-    (fixture.monitor as unknown as Dict).trajectorySnapshot = original;
+  for (const removed of [
+    "/api/trajectory?conversation_id=c-1",
+    "/api/trajectory/step?conversation_id=c-1&step_index=1",
+    "/api/trajectory/executor?job_id=job-1",
+    "/api/stats?conversation_id=c-1",
+  ]) {
+    const res = await fetch(`${fixture.base}${removed}`, { headers: auth() });
+    assert.equal(res.status, 404, `${removed} should return 404`);
   }
 });
 

@@ -473,7 +473,6 @@ export interface CockpitSettingsWire {
   ttl_warning_enabled: boolean;
   ttl_warning_minutes: number;
   language: "auto" | "zh" | "en";
-  developer_tools_enabled: boolean;
   sidebar_title_status: boolean;
   /** Prefix style for sidebar status indicators: `emoji` (⚡/🔴/🔔) or `symbols` (◉/✕/◎). */
   sidebar_title_style?: SidebarTitleStyle;

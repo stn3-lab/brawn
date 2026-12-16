@@ -25,7 +25,6 @@ export const SETTINGS_SECTION_KEYS = [
   "context",
   "ttl",
   "language",
-  "developer",
   "update",
   "environment",
 ] as const;

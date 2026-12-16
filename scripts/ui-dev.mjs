@@ -172,31 +172,6 @@ function fixtureTool(scenario, url, method, body) {
       action: "get_cockpit_state",
     });
   }
-  if (pathname === "/api/trajectory") {
-    return fixtureResponder(scenario, "side_panel", "trajectory_action", {
-      ...args,
-      action: "refresh",
-    });
-  }
-  if (pathname === "/api/trajectory/step") {
-    return fixtureResponder(scenario, "side_panel", "trajectory_action", {
-      ...args,
-      action: "step_detail",
-    });
-  }
-  if (pathname === "/api/trajectory/executor") {
-    return fixtureResponder(scenario, "side_panel", "trajectory_action", {
-      ...args,
-      action: "executor_detail",
-    });
-  }
-  if (pathname === "/api/stats") {
-    return fixtureResponder(scenario, "side_panel", "trajectory_action", {
-      ...args,
-      action: "refresh",
-      limit: 1,
-    });
-  }
   if (pathname === "/api/settings") {
     const cockpit = fixtureResponder(scenario, "side_panel", "job_action", {
       ...args,

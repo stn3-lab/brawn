@@ -194,7 +194,6 @@ test("every unified setting saves, reloads from disk, and resets to defaults", (
     { key: "ttl_warning_enabled", value: false, verify: { ttl_warning_enabled: false } },
     { key: "ttl_warning_minutes", value: 1, verify: { ttl_warning_minutes: 1 } },
     { key: "language", value: "en", verify: { language: "en" } },
-    { key: "developer_tools_enabled", value: true, verify: { developer_tools_enabled: true } },
     { key: "sidebar_title_status", value: false, verify: { sidebar_title_status: false } },
     { key: "sidebar_title_style", value: "symbols", verify: { sidebar_title_style: "symbols" } },
   ];
@@ -234,7 +233,6 @@ test("every unified setting saves, reloads from disk, and resets to defaults", (
       "ttl_warning_enabled",
       "ttl_warning_minutes",
       "language",
-      "developer_tools_enabled",
       "sidebar_title_status",
       "sidebar_title_style",
     ] as const) {
@@ -732,22 +730,19 @@ test("stored language initializes first paint and a stale cache never overrides 
     applyStoredLanguageOnBoot();
     assert.equal(getLanguage(), "en");
 
-    // A stale cockpit cache carrying zh/developer-tools=false must not win.
+    // A stale cockpit cache carrying zh/strictDelegate=false must not win.
     const cached = emptyState();
     cached.settings.language = "zh";
-    cached.settings.developerToolsEnabled = false;
     cached.settings.strictDelegate = false;
     const sanitized = sanitizeCachedCockpit(cached);
     assert.ok(sanitized);
     assert.equal(sanitized.settings.language, "auto");
-    assert.equal(sanitized.settings.developerToolsEnabled, false);
     assert.equal(sanitized.settings.strictDelegate, true);
 
-    // A fresh backend snapshot (en + developer tools) then wins cleanly.
+    // A fresh backend snapshot (en) then wins cleanly.
     setLanguage("zh");
     const fresh = emptyState();
     fresh.settings.language = "en";
-    fresh.settings.developerToolsEnabled = true;
     setLanguage(fresh.settings.language);
     assert.equal(getLanguage(), "en");
   } finally {
@@ -756,7 +751,7 @@ test("stored language initializes first paint and a stale cache never overrides 
   }
 });
 
-test("developer views and settings render with zero leftover Chinese in EN mode", () => {
+test("cockpit and settings render with zero leftover Chinese in EN mode", () => {
   setLanguage("en");
   try {
     const settingsMarkup = renderSettingsHtml(emptyState());
@@ -765,15 +760,6 @@ test("developer views and settings render with zero leftover Chinese in EN mode"
     assert.doesNotMatch(withoutLanguageName, /[\u4e00-\u9fff]/u);
     assert.match(settingsMarkup, /Hook Safety Guards/);
     assert.match(settingsMarkup, /Reset to defaults/);
-
-    // The active Developer Tools views must contain no hardcoded Chinese at all
-    // (all copy goes through t()); a language switch can then translate the
-    // entire panel. Matchers/comments are irrelevant to rendered text, so the
-    // files are required to be fully CJK-free.
-    for (const relative of ["ui/src/debug/trajectoryView.ts", "ui/src/debug/statsView.ts"]) {
-      const source = fs.readFileSync(path.join(ROOT, relative), "utf8");
-      assert.doesNotMatch(source, /[\u4e00-\u9fff]/u, `${relative} has hardcoded Chinese`);
-    }
 
     // The Cockpit and the Context ledger surface must also be CJK-free in EN.
     const cockpitState = normalizeCockpitState({
@@ -811,16 +797,6 @@ test("developer views and settings render with zero leftover Chinese in EN mode"
     });
     assert.doesNotMatch(visibleCockpit, /[\u4e00-\u9fff]/u, "Cockpit copy leaked Chinese in EN mode");
 
-    // Every static `t("...")` key used by those views exists in both dictionaries.
-    for (const relative of ["ui/src/debug/trajectoryView.ts", "ui/src/debug/statsView.ts"]) {
-      const source = fs.readFileSync(path.join(ROOT, relative), "utf8");
-      for (const match of source.matchAll(/(?<![A-Za-z0-9_.])t\("([^"$]+)"/g)) {
-        const key = match[1];
-        assert.ok(key in ZH, `${relative}: missing ZH key ${key}`);
-        assert.ok(key in EN, `${relative}: missing EN key ${key}`);
-      }
-    }
-
     // The English dictionary itself must stay CJK-free (the language name is
     // the single intentional exception).
     for (const [key, value] of Object.entries(EN)) {
@@ -833,59 +809,6 @@ test("developer views and settings render with zero leftover Chinese in EN mode"
     );
   } finally {
     setLanguage("auto");
-  }
-});
-
-test("developer_tools_enabled persists and gates the developer views", async () => {
-  const fixture = setup();
-  const enabled = updateUnifiedSettings(
-    fixture.state,
-    { developer_tools_enabled: true },
-    { env: {}, pluginRoot: fixture.plugins },
-  );
-  assert.equal(enabled.developer_tools_enabled, true);
-  const cockpit = buildCockpitState(fixture.manager, fixture.monitor, {});
-  assert.equal(cockpit.settings.developer_tools_enabled, true);
-  const markup = renderSettingsHtml({
-    settings: {
-      delegationGranularity: cockpit.settings.delegation_granularity as "balanced",
-      defaultExecutor: String(cockpit.settings.default_executor),
-      strictDelegate: cockpit.settings.strict_delegate !== false,
-      pollGuardEnabled: cockpit.settings.poll_guard_enabled !== false,
-      contextWarnPct: Number(cockpit.settings.context_warn_pct),
-      contextCriticalPct: Number(cockpit.settings.context_critical_pct),
-      ttlWarningEnabled: cockpit.settings.ttl_warning_enabled !== false,
-      ttlWarningMinutes: Number(cockpit.settings.ttl_warning_minutes),
-      language: cockpit.settings.language as "auto",
-      theme: "auto",
-      developerToolsEnabled: cockpit.settings.developer_tools_enabled === true,
-      sidebarTitleStatus: cockpit.settings.sidebar_title_status !== false,
-      envOverrides: {},
-    },
-    executors: [],
-  } as unknown as Parameters<typeof renderSettingsHtml>[0]);
-  assert.match(
-    markup,
-    /(?:data-setting="developer-tools"[^>]*aria-checked="true"|aria-checked="true"[^>]*data-setting="developer-tools")/,
-  );
-
-  // SettingsView applies the toggle locally and persists it.
-  const { host, cleanup } = createHappyDom();
-  const patches: Dict[] = [];
-  try {
-    const view = new SettingsView(host, {
-      updateSettings: async (patch) => {
-        patches.push(patch);
-        return { settings: patch };
-      },
-      notify: () => undefined,
-    }) as unknown as { state: Dict; persist(patch: Dict): Promise<void> };
-    view.state = emptyState() as unknown as Dict;
-    await view.persist({ developer_tools_enabled: true });
-    assert.deepEqual(patches[0], { developer_tools_enabled: true });
-    assert.equal(view.state.settings.developerToolsEnabled, true);
-  } finally {
-    await cleanup();
   }
 });
 
@@ -1334,8 +1257,7 @@ test("every Settings control dispatches its own payload inside an ancestor data-
     assert.deepEqual(payloads.at(-1), { disabled_executors: ["codex"] });
     await click('button[data-executor-toggle="codex"]');
     assert.deepEqual(payloads.at(-1), { disabled_executors: [] });
-    await click('button[data-setting="developer-tools"]');
-    assert.deepEqual(payloads.at(-1), { developer_tools_enabled: true });
+    assert.equal(host.querySelector('button[data-setting="developer-tools"]'), null);
 
     // 3. Sliders (change events, not clicks).
     const warn = q<HTMLInputElement>('[data-range="warn"]');

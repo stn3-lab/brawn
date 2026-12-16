@@ -125,12 +125,6 @@
         <option value="en">English</option>
       </select>
     </label>
-    <label class="wb-ctrl">开发者工具
-      <select id="devtools">
-        <option value="off">关（隐藏轨迹/统计）</option>
-        <option value="on">开（显示轨迹/统计）</option>
-      </select>
-    </label>
     <label class="wb-ctrl">模拟延迟
       <select id="delay">
         <option value="0">0 ms</option>
@@ -175,7 +169,6 @@
     const themeEl = document.getElementById("theme");
     const languageEl = document.getElementById("language");
     const delayEl = document.getElementById("delay");
-    const devtoolsEl = document.getElementById("devtools");
     const frameWrap = document.getElementById("frame-wrap");
     const frame = document.getElementById("panel-frame");
     const rpcDrawer = document.getElementById("rpc-drawer");
@@ -284,13 +277,6 @@
     }
 
     scenarioEl.addEventListener("change", () => reloadPanel(false));
-    devtoolsEl.addEventListener("change", () => {
-      responder(scenarioEl.value, surfaceEl.value, "app_job_action", {
-        action: "update_settings",
-        settings: { developer_tools_enabled: devtoolsEl.value === "on" },
-      });
-      reloadPanel(false);
-    });
     surfaceEl.addEventListener("change", () => {
       if (surfaceEl.value === "inline" && parseInt(widthEl.value, 10) < 640) {
         widthEl.value = "960px";

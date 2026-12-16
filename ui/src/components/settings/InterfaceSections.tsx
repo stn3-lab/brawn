@@ -1,6 +1,6 @@
 /** @jsxImportSource preact */
 /**
- * Preact sections for the Interface group: language, developer tools,
+ * Preact sections for the Interface group: language,
  * update checks, environment diagnostics/cleanup, and reset defaults.
  */
 
@@ -230,31 +230,6 @@ export function EnvironmentSection({
           {card.cleanupMessage}
         </p>
       ) : null}
-    </SettingsSection>
-  );
-}
-
-export function DeveloperSection({
-  settings,
-}: {
-  settings: CockpitUiSettings;
-}): VNode {
-  const enabled = settings.developerToolsEnabled === true;
-  return (
-    <SettingsSection title={t("settings.developer.title")}>
-      <div class="gi-settings-line gi-settings-developer">
-        <span>{t("settings.developer.showTabs")}</span>
-        <button
-          class={`gi-switch${enabled ? " is-on" : ""}`}
-          type="button"
-          role="switch"
-          aria-checked={enabled ? "true" : "false"}
-          data-setting="developer-tools"
-          aria-label={t("settings.developer.showTabs")}
-        >
-          <span />
-        </button>
-      </div>
     </SettingsSection>
   );
 }

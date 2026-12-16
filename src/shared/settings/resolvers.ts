@@ -589,10 +589,6 @@ export function readUnifiedSettings(
     ttl_warning_minutes: ttlMinutes,
     language:
       normalizeLanguage(config.language) ?? DEFAULT_UNIFIED_SETTINGS.language,
-    developer_tools_enabled:
-      typeof config.developer_tools_enabled === "boolean"
-        ? config.developer_tools_enabled
-        : DEFAULT_UNIFIED_SETTINGS.developer_tools_enabled,
     sidebar_title_status: resolveSidebarTitleStatus(stateDir, options),
     sidebar_title_style: resolveSidebarTitleStyle(stateDir, options),
     interjected_wake_mode:
@@ -770,12 +766,6 @@ export function validateSettingsPatch(
       );
     }
     updated.language = value;
-  }
-  if ("developer_tools_enabled" in patch) {
-    updated.developer_tools_enabled = requireBoolean(
-      patch.developer_tools_enabled,
-      "developer_tools_enabled",
-    );
   }
   if ("sidebar_title_status" in patch) {
     updated.sidebar_title_status = requireBoolean(

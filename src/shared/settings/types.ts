@@ -87,7 +87,6 @@ export interface UnifiedSettings {
   ttl_warning_enabled: boolean;
   ttl_warning_minutes: number;
   language: Language;
-  developer_tools_enabled: boolean;
   /** Prefix managed conversation titles with live job status (default on). */
   sidebar_title_status: boolean;
   /** Prefix style for sidebar status indicators (`emoji` or `symbols`). */
@@ -128,7 +127,6 @@ export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
   ttl_warning_enabled: true,
   ttl_warning_minutes: 5,
   language: "auto",
-  developer_tools_enabled: false,
   sidebar_title_status: true,
   sidebar_title_style: "emoji",
   interjected_wake_mode: "auto_after_grace",
@@ -174,7 +172,6 @@ export interface SettingsPatch {
   ttl_warning_enabled?: unknown;
   ttl_warning_minutes?: unknown;
   language?: unknown;
-  developer_tools_enabled?: unknown;
   sidebar_title_status?: unknown;
   sidebar_title_style?: unknown;
   interjected_wake_mode?: unknown;
@@ -207,7 +204,6 @@ export const UNIFIED_KEYS = new Set([
   "ttl_warning_enabled",
   "ttl_warning_minutes",
   "language",
-  "developer_tools_enabled",
   "sidebar_title_status",
   "sidebar_title_style",
   "interjected_wake_mode",

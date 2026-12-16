@@ -30,7 +30,6 @@ export const DEFAULT_SETTINGS: MonitorSettingsV2 = {
   ttl_warning_enabled: DEFAULT_UNIFIED_SETTINGS.ttl_warning_enabled,
   ttl_warning_minutes: DEFAULT_UNIFIED_SETTINGS.ttl_warning_minutes,
   language: DEFAULT_UNIFIED_SETTINGS.language,
-  developer_tools_enabled: DEFAULT_UNIFIED_SETTINGS.developer_tools_enabled,
   sidebar_title_status: DEFAULT_UNIFIED_SETTINGS.sidebar_title_status,
   sidebar_title_style: DEFAULT_UNIFIED_SETTINGS.sidebar_title_style,
   interjected_wake_mode: DEFAULT_UNIFIED_SETTINGS.interjected_wake_mode,

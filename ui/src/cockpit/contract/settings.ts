@@ -156,10 +156,6 @@ export function normalizeSettings(source: Json, context: CockpitContext): Cockpi
     ttlWarningMinutes: Math.round(clamp(ttlMinutesRaw, 1, 30)),
     language: languageRaw === "zh" || languageRaw === "en" ? languageRaw : "auto",
     theme: themeRaw === "light" || themeRaw === "dark" ? themeRaw : "auto",
-    developerToolsEnabled:
-      raw.developer_tools_enabled === undefined
-        ? bool(pick(source, "developer_tools_enabled", "developerToolsEnabled"))
-        : bool(pick(raw, "developer_tools_enabled", "developerToolsEnabled")),
     sidebarTitleStatus:
       raw.sidebar_title_status === undefined
         ? bool(
@@ -257,8 +253,6 @@ export function normalizeSettingsPatch(value: unknown): Partial<CockpitUiSetting
   if (ttlMinutes !== null) out.ttlWarningMinutes = Math.round(ttlMinutes);
   const language = str(pick(raw, "language"));
   if (language === "auto" || language === "zh" || language === "en") out.language = language;
-  const developer = pick(raw, "developer_tools_enabled", "developerToolsEnabled");
-  if (typeof developer === "boolean") out.developerToolsEnabled = developer;
   const sidebar = pick(raw, "sidebar_title_status", "sidebarTitleStatus");
   if (typeof sidebar === "boolean") out.sidebarTitleStatus = sidebar;
   const sidebarStyle = normalizeSidebarTitleStyle(

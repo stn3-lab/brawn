@@ -106,7 +106,7 @@ test("full-stack MCP stdio -> Daemon -> JobManager -> FakeCLI worktree dispatch,
 
   const daemon = createDaemonServer({
     manager,
-    monitor: { trajectorySnapshot: () => ({}) } as unknown as ContextMonitor,
+    monitor: {} as unknown as ContextMonitor,
     adapter: new GenericHostAdapter(),
     mode: "standalone",
     token,

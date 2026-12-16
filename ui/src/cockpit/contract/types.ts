@@ -412,8 +412,6 @@ export interface CockpitUiSettings {
   ttlWarningMinutes: number;
   language: "auto" | "zh" | "en";
   theme: "auto" | "light" | "dark";
-  /** Developer Tools gate for Trajectory/Statistics; defaults to false. */
-  developerToolsEnabled: boolean;
   /** Live job-status prefix on left-sidebar conversation titles; default true. */
   sidebarTitleStatus: boolean;
   /** Prefix style for sidebar conversation titles (`emoji` or `symbols`). */

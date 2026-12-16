@@ -148,9 +148,7 @@ async function withBridge(
   const manager = new FakeManager(stateDir);
   const server = createDaemonServer({
     manager: manager as unknown as JobManager,
-    monitor: {
-      trajectorySnapshot: () => ({}),
-    } as any,
+    monitor: {} as any,
     adapter,
     mode: "standalone",
     token: "bridge-token",

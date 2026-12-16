@@ -3,8 +3,7 @@
 // Public facade for the context monitor. The implementation lives in
 // `src/cockpit/context/` (types, helpers, transcript/metadata readers, caches,
 // resources, context builder, usage windows and the `ContextMonitor`
-// orchestration class). Debug trajectory/stats projections live separately in
-// `src/debug/`. Every symbol exported here is stable, so callers and tests
+// orchestration class). Every symbol exported here is stable, so callers and tests
 // need no updates.
 //
 // Optional cold-start diagnostics: set `BRAWN_PROFILE_TIMING=1` to emit one

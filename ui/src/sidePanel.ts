@@ -11,16 +11,12 @@ import type {
 import { copyText } from "./cockpit/httpClient";
 import type {
   EventStreamStatus,
-  TelemetrySource,
   UiMode,
 } from "./cockpit/httpClient";
-import { StatsView } from "./debug/statsView";
 import { onLanguageChange, t } from "./i18n";
-import { TrajectoryView } from "./debug/trajectoryView";
 import { SIDE_SETTINGS_ICON } from "./sidePanelIcons";
 
 export type InspectorTab = "overview" | "files" | "logs";
-export type SidePanelTab = "flow" | "trajectory" | "stats";
 
 export interface SidePanelView {
   jobs: Job[];
@@ -47,12 +43,6 @@ export interface SidePanelView {
   cockpitState?: CockpitState | null;
   /** Adapter that lets the embedded cockpit drive the host (0-Token actions). */
   cockpitAdapter?: CockpitAdapter;
-  /** Top-level side-panel tab: the cockpit, trajectory ledger, or stats. */
-  activeTab?: SidePanelTab;
-  /** Host callback when the user switches top-level tabs. */
-  onTabChange?: (tab: SidePanelTab) => void;
-  /** HTTP telemetry channel shared by Trajectory and Statistics. */
-  telemetry?: TelemetrySource | null;
   /** Exact active conversation; empty means this manual panel is unbound. */
   activeConversationId?: string;
   /** Session switcher/card selection: focus an id, null returns to unbound. */
@@ -82,18 +72,11 @@ function shellMarkup(): string {
         <div class="side-update-banners" data-side-update-banners hidden></div>
         <section class="side-cockpit" data-side-cockpit aria-label="${escapeHtml(t("side.detail.cockpitAria"))}"></section>
         <div class="side-loading" data-side-loading>${t("common.loading")}</div>
-        <div class="side-view side-trajectory" data-side-trajectory hidden></div>
-        <div class="side-view side-stats" data-side-stats hidden></div>
       </div>
       <div class="side-update-panel" data-update-panel hidden></div>
       <footer class="side-footer" data-side-footer>
         <div class="side-footer-left">
           <button class="side-conn-btn" type="button" data-side-reconnect hidden></button>
-          <nav class="side-tabs" data-side-tabs role="tablist" aria-label="${t("view.settings")}" hidden>
-            <button type="button" class="side-tab is-active" role="tab" aria-selected="true" data-side-tab="flow">${t("tab.cockpit")}</button>
-            <button type="button" class="side-tab" role="tab" aria-selected="false" data-side-tab="trajectory">${t("tab.trajectory")}</button>
-            <button type="button" class="side-tab" role="tab" aria-selected="false" data-side-tab="stats">${t("tab.stats")}</button>
-          </nav>
         </div>
         <div class="side-footer-right">
           <button class="side-update-pill mono" type="button" data-update-pill hidden></button>
@@ -150,24 +133,12 @@ export class SidePanel {
   private upgradedVersion = "";
   private migrationStep: "idle" | "confirm" | "busy" | "ready" = "idle";
   private migrationResult: { deepLink: string; cliCommand: string } | null = null;
-  private readonly tabBar: HTMLElement;
-  private readonly trajectorySlot: HTMLElement;
-  private readonly statsSlot: HTMLElement;
   private cockpit: CockpitController | null = null;
   private cockpitAdapter: CockpitAdapter | null = null;
-  /** Shared telemetry channel for trajectory/stats; context telemetry lives on the Brain Orb. */
-  private panelTelemetry: TelemetrySource | null = null;
   private panelRoot: string | null = null;
   private panelProjectPinned = false;
-  private panelConversationId: string | null = null;
-  private currentTab: SidePanelTab = "flow";
-  private developerToolsEnabled = false;
-  private settingsOpen = false;
-  private onTabChange: ((tab: SidePanelTab) => void) | undefined;
   private onRetry: (() => void) | undefined;
   private onReconnect: (() => void) | undefined;
-  private trajectory: TrajectoryView | null = null;
-  private stats: StatsView | null = null;
   private lastView: SidePanelView | null = null;
   private lastNotice = "";
   private toastTimer: ReturnType<typeof setTimeout> | undefined;
@@ -188,9 +159,6 @@ export class SidePanel {
     const sessionModeBtn = root.querySelector<HTMLButtonElement>("[data-session-mode]");
     const reconnectBtn = root.querySelector<HTMLButtonElement>("[data-side-reconnect]");
     const settingsBtn = root.querySelector<HTMLButtonElement>("[data-side-settings]");
-    const tabBar = root.querySelector<HTMLElement>("[data-side-tabs]");
-    const trajectorySlot = root.querySelector<HTMLElement>("[data-side-trajectory]");
-    const statsSlot = root.querySelector<HTMLElement>("[data-side-stats]");
     const toast = root.querySelector<HTMLElement>("[data-side-toast]");
     if (
       !shell ||
@@ -206,9 +174,6 @@ export class SidePanel {
       !sessionModeBtn ||
       !reconnectBtn ||
       !settingsBtn ||
-      !tabBar ||
-      !trajectorySlot ||
-      !statsSlot ||
       !toast
     ) {
       throw new Error("Side panel shell could not be mounted");
@@ -230,9 +195,6 @@ export class SidePanel {
     this.sessionModeBtn = sessionModeBtn;
     this.reconnectBtn = reconnectBtn;
     this.settingsBtn = settingsBtn;
-    this.tabBar = tabBar;
-    this.trajectorySlot = trajectorySlot;
-    this.statsSlot = statsSlot;
     this.toast = toast;
     sessionModeBtn.addEventListener("click", () => void this.toggleSessionMode());
     reconnectBtn.addEventListener("click", () => this.onReconnect?.());
@@ -251,39 +213,18 @@ export class SidePanel {
       this.onRetry?.();
     });
     this.unsubscribeLanguage = onLanguageChange(() => this.syncChromeLanguage());
-    tabBar.addEventListener("click", (event) => {
-      const button = (event.target as HTMLElement | null)?.closest<HTMLElement>("[data-side-tab]");
-      const tab = button?.dataset.sideTab;
-      if (tab !== "flow" && tab !== "trajectory" && tab !== "stats") return;
-      this.setTab(tab);
-      this.onTabChange?.(tab);
-    });
   }
 
   /* --------------------------- cockpit ----------------------------- */
 
   private syncCockpit(view: SidePanelView): void {
-    this.onTabChange = view.onTabChange;
-    if (view.telemetry) {
-      this.panelTelemetry = view.telemetry;
-      this.trajectory?.setSource(view.telemetry);
-      this.stats?.setSource(view.telemetry);
-    }
     const projectRoot = view.projectRoot ?? view.activeProject.projectRoot ?? null;
     const projectPinned = Boolean(view.projectPinned);
-    const session = view.cockpitState?.session;
-    const conversationId = session?.conversationId ?? null;
-    this.panelConversationId = conversationId;
-    this.trajectory?.setConversation(conversationId);
-    this.stats?.setConversation(conversationId);
     if (projectRoot !== this.panelRoot || projectPinned !== this.panelProjectPinned) {
       this.panelRoot = projectRoot;
       this.panelProjectPinned = projectPinned;
       this.cockpit?.setProjectRoot(projectRoot);
-      this.trajectory?.setProjectRoot(projectRoot);
-      this.stats?.setProjectRoot(projectRoot);
     }
-    this.setTab(view.activeTab ?? this.currentTab);
     if (view.cockpitAdapter && view.cockpitState) {
       this.loading.hidden = true;
       if (!this.cockpit || this.cockpitAdapter !== view.cockpitAdapter) {
@@ -300,15 +241,9 @@ export class SidePanel {
           notify: (message) => this.showToast(message),
           onSelectConversation: (conversationId, root) =>
             this.sessionSelectHandler?.(conversationId, root),
-          onSettingsChanged: (patch) => this.applySettingsPatch(patch),
-          onSettingsVisibilityChange: (open) => {
-            this.settingsOpen = open;
-            this.applyCockpitVisibility();
-          },
           onOpenSettings: () => this.cockpit?.toggleSettings(true),
         });
       }
-      this.developerToolsEnabled = view.cockpitState.settings.developerToolsEnabled === true;
       this.cockpit.update(view.cockpitState);
       this.applyCockpitVisibility();
       return;
@@ -324,15 +259,6 @@ export class SidePanel {
   private syncChromeLanguage(): void {
     this.settingsBtn.title = t("view.settings");
     this.settingsBtn.setAttribute("aria-label", t("view.settings"));
-    const tabLabels: Record<string, string> = {
-      flow: t("tab.cockpit"),
-      trajectory: t("tab.trajectory"),
-      stats: t("tab.stats"),
-    };
-    for (const button of this.tabBar.querySelectorAll<HTMLButtonElement>("[data-side-tab]")) {
-      const key = button.dataset.sideTab ?? "";
-      if (tabLabels[key]) button.textContent = tabLabels[key];
-    }
     if (this.lastView) {
       this.syncTopbar(this.lastView);
       this.syncFooterConnection(this.lastView);
@@ -340,74 +266,12 @@ export class SidePanel {
     }
   }
 
-  /** Developer Tools gates the whole Trajectory/Statistics tab bar. */
   private applyCockpitVisibility(): void {
-    const flow = this.currentTab === "flow";
-    this.shell.classList.toggle("is-cockpit-only", flow && this.cockpitAdapter !== null);
-    // Settings is a fixed overlay inside the cockpit slot; keep the slot
-    // mounted even on Trajectory/Statistics so the gear always works there.
-    this.cockpitSlot.hidden =
-      (!flow && !this.settingsOpen) || this.cockpitAdapter === null;
-    // Settings stay reachable from every tab so Developer Tools can be turned
-    // back off while the user is on Trajectory/Statistics.
-    this.settingsBtn.hidden = this.cockpitAdapter === null;
-    this.tabBar.hidden = !this.developerToolsEnabled || this.cockpitAdapter === null;
-    this.tabBar.style.display = this.developerToolsEnabled && this.cockpitAdapter !== null ? "" : "none";
-  }
-
-  /** Apply a settings toggle locally so the tab bar reacts before the host poll. */
-  private applySettingsPatch(patch: Record<string, unknown>): void {
-    if (!("developer_tools_enabled" in patch)) return;
-    this.developerToolsEnabled = patch.developer_tools_enabled === true;
-    if (!this.developerToolsEnabled && this.currentTab !== "flow") {
-      this.setTab("flow");
-    }
-    this.applyCockpitVisibility();
-  }
-
-  /**
-   * Switch the top-level tab without unmounting the others. The cockpit keeps
-   * its poller and scroll state; trajectory/stats are created lazily and then
-   * only refreshed when they become visible.
-   */
-  private setTab(requested: SidePanelTab): void {
-    const tab: SidePanelTab =
-      !this.developerToolsEnabled && requested !== "flow" ? "flow" : requested;
-    const changed = tab !== this.currentTab;
-    if (changed) {
-      if (tab === "trajectory" && !this.trajectory) {
-        this.trajectory = new TrajectoryView(this.trajectorySlot, {
-          source: this.panelTelemetry,
-          projectRoot: this.panelRoot,
-          conversationId: this.panelConversationId,
-        });
-      }
-      if (tab === "stats" && !this.stats) {
-        this.stats = new StatsView(this.statsSlot, {
-          source: this.panelTelemetry,
-          projectRoot: this.panelRoot,
-          conversationId: this.panelConversationId,
-        });
-      }
-    }
-    this.currentTab = tab;
-    this.shell.dataset.topTab = tab;
-    this.shell.classList.toggle("is-trajectory-tab", tab === "trajectory");
-    this.shell.classList.toggle("is-stats-tab", tab === "stats");
-    for (const button of this.tabBar.querySelectorAll<HTMLButtonElement>("[data-side-tab]")) {
-      const active = button.dataset.sideTab === tab;
-      button.classList.toggle("is-active", active);
-      button.setAttribute("aria-selected", String(active));
-      button.tabIndex = active ? 0 : -1;
-    }
-    const flow = tab === "flow";
-    this.applyCockpitVisibility();
-    this.messages.hidden = !flow || !this.lastView?.toolError;
-    this.trajectorySlot.hidden = tab !== "trajectory";
-    this.statsSlot.hidden = tab !== "stats";
-    this.body.dataset.tab = tab;
-    if (changed && tab === "trajectory") void this.trajectory?.refresh();
-    if (changed && tab === "stats") void this.stats?.refresh();
+    const hasAdapter = this.cockpitAdapter !== null;
+    this.shell.classList.toggle("is-cockpit-only", hasAdapter);
+    this.cockpitSlot.hidden = !hasAdapter;
+    this.settingsBtn.hidden = !hasAdapter;
+    this.body.dataset.tab = "flow";
   }
 
   /** Show the single unified fixed-position toast above Settings and Cockpit. */
@@ -432,10 +296,6 @@ export class SidePanel {
     this.sessionSwitcher.dispose();
     this.cockpit?.dispose();
     this.cockpit = null;
-    this.trajectory?.dispose();
-    this.trajectory = null;
-    this.stats?.dispose();
-    this.stats = null;
   }
 
   /** Reset conversation-scoped graph/star transient state (session switch). */
@@ -447,7 +307,6 @@ export class SidePanel {
     this.lastView = view;
     this.onRetry = view.onRetry;
     this.onReconnect = view.onReconnect;
-    this.developerToolsEnabled = view.cockpitState?.settings.developerToolsEnabled === true;
     const hostMode: UiMode = view.hostMode === "sidecar" ? "sidecar" : "standalone";
     const isSidecar = hostMode === "sidecar";
     this.shell.dataset.hostMode = hostMode;
@@ -459,7 +318,6 @@ export class SidePanel {
     this.syncFooterConnection(view);
     this.syncUpdates(view);
     this.applyCockpitVisibility();
-    this.setTab(this.currentTab);
   }
 
   /* ---------------------------- updates & migration ---------------------------- */
@@ -545,7 +403,7 @@ export class SidePanel {
     if (this.updateBanners.innerHTML !== bannersHtml) {
       this.updateBanners.innerHTML = bannersHtml;
     }
-    this.updateBanners.hidden = bannerParts.length === 0 || this.currentTab !== "flow";
+    this.updateBanners.hidden = bannerParts.length === 0;
 
     // Quiet footer pill for normal updates (non-critical, non-dismissed).
     const showPill = isNormalAvailable && Boolean(update?.latestVersion);
@@ -803,6 +661,6 @@ export class SidePanel {
       ? `<div class="canvas-banner danger" role="alert">${escapeHtml(view.toolError)}${retry}</div>`
       : "";
     if (this.messages.innerHTML !== html) this.messages.innerHTML = html;
-    this.messages.hidden = !view.toolError || this.currentTab !== "flow";
+    this.messages.hidden = !view.toolError;
   }
 }

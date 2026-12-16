@@ -1,4 +1,4 @@
-// Conversation selection rules shared by snapshots and trajectory payloads.
+// Conversation selection rules for context monitor snapshots.
 
 import type { PanelConversationScope } from "../../shared/panel_session";
 import { Dict } from "./types";
@@ -7,8 +7,8 @@ import { projectMatches } from "./helpers";
 /**
  * Pick the conversation the panel should focus on.
  *
- * Kept as a pure function so both the trajectory projections and the snapshot
- * API share exactly the same selection rules.
+ * Kept as a pure function so the snapshot API has deterministic, testable
+ * conversation selection rules.
  */
 export function selectActive(
   conversations: Dict[],

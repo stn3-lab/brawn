@@ -598,7 +598,7 @@ export function projectMatches(left: string | null, right: string | null): boole
 }
 
 /** Strip host wrapper tags and local-time suffixes from a user prompt step. */
-export function userRequestText(step: Dict): string {
+function userRequestText(step: Dict): string {
   let source = text(step.content)
     .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, " ")
     .replace(/The current local time is:[^\n]*/gi, " ");

@@ -70,10 +70,6 @@ const sidePanel = await build({
 const javascript = sidePanel.outputFiles.map((file) => file.text).join("\n");
 const stylesheetPath = path.join(root, "src", "styles.css");
 const cockpitStylesheetPath = path.join(root, "src", "cockpit", "cockpit.css");
-// Telemetry now lives on the Cockpit's Brain Orb.
-// The trajectory ledger and statistics table are only mounted inside the side
-// panel, but their styles ship in the same single-file bundle.
-const trajectoryStylesheetPath = path.join(root, "src", "debug", "trajectory.css");
 
 // Bundle & minify CSS through esbuild so the single-file side-panel bundle
 // resolves local `@import` sheets and keeps headroom under the performance budget.
@@ -93,7 +89,6 @@ async function minifyCss(text, resolveDir = root) {
 const inlineCssSheets = await Promise.all([
   ["styles.css", stylesheetPath],
   ["cockpit/cockpit.css", cockpitStylesheetPath],
-  ["debug/trajectory.css", trajectoryStylesheetPath],
 ].map(async ([name, sheetPath]) => {
   const source = await readFile(sheetPath, "utf8");
   return { name, minified: await minifyCss(source, path.dirname(sheetPath)) };

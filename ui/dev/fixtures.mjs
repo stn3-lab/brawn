@@ -1,8 +1,8 @@
 /**
  * Curated offline datasets and stateful mock MCP responder for the standalone
  * UI Workbench. Scenarios declare only the values that make them interesting;
- * the factories below build the full dashboard, cockpit, monitor, and
- * trajectory payload shapes used by the real UI.
+ * the factories below build the full dashboard, cockpit, and monitor payload
+ * shapes used by the real UI.
  */
 const BASE_NOW = new Date("2026-11-29T17:30:00+08:00");
 const NOW_SEC = BASE_NOW.getTime() / 1000;
@@ -168,194 +168,6 @@ const CONVERSATION_BANK = {
     ],
   }),
 };
-function trajectoryUsage(uncached, cached, output) {
-  const prompt = uncached + cached;
-  return { input_tokens: uncached, cache_read_tokens: cached, output_tokens: output, total_prompt_tokens: prompt, cache_hit_rate: cached / Math.max(1, prompt) };
-}
-function trajectoryCall(name, label, status, durationMs, extra = {}) {
-  return {
-    name, label, server: "agy", tool: name, args_preview: extra.args ?? label, has_detail: true,
-    call_id: extra.callId ?? null, call_index: extra.callIndex ?? 0, parent_call_id: extra.parentCallId ?? null,
-    depth: extra.depth ?? 0, status, result_step_index: extra.resultStep ?? null, result_preview: extra.result ?? "",
-    duration_ms: durationMs, duration_estimated: false, subtools: extra.subtools ?? [],
-  };
-}
-function trajectoryStep(spec) {
-  const duration = spec.duration ?? 0;
-  const kind = spec.kind;
-  return {
-    step_index: spec.index, kind, type: spec.type ?? kind, source: "agy", label: spec.label, preview: spec.preview ?? spec.detail ?? spec.label,
-    created_at: isoMinus(spec.minutesAgo), ended_at: isoMinus(spec.minutesAgo - duration / 60_000), duration_ms: duration, duration_estimated: false,
-    ttft_ms: spec.ttft ?? null, model_ms: spec.modelMs ?? null, decode_ms: spec.decodeMs ?? null,
-    decode_tokens: spec.decodeTokens ?? 0, timing_native: spec.ttft !== undefined || spec.modelMs !== undefined,
-    model: spec.model ?? "", status: spec.status ?? "completed", usage: spec.usage ?? null,
-    tool_calls: spec.calls ?? [], text_len: (spec.detail ?? "").length, thinking_len: (spec.thinking ?? "").length,
-    has_detail: true, source_step_index: spec.index, parent_step_index: spec.parent ?? null,
-    depth: spec.depth ?? (kind === "subtool" ? 2 : kind === "tool" ? 1 : 0),
-    call_id: spec.callId ?? null, call_index: spec.callIndex ?? null, detail_text: spec.detail ?? "",
-    thinking_text: spec.thinking ?? "", tool_details: spec.toolDetails ?? [],
-  };
-}
-function trajectoryStepStat(entry) {
-  const calls = entry.kind === "assistant"
-    ? entry.tool_calls.map((call) => ({ name: call.name, count: 1 }))
-    : entry.kind === "tool" || entry.kind === "subtool"
-      ? [{ name: entry.label.split(" · ")[0] || "执行器", count: 1 }] : [];
-  const usage = entry.usage;
-  return {
-    step_index: entry.step_index, kind: entry.kind, label: entry.label, detail: entry.preview, status: entry.status, started_at: entry.created_at,
-    context_tokens: usage?.total_prompt_tokens ?? 0, output_tokens: usage?.output_tokens ?? 0, cache_read_tokens: usage?.cache_read_tokens ?? 0, cache_hit_rate: usage?.cache_hit_rate ?? 0,
-    ttft_ms: entry.ttft_ms, model_ms: entry.model_ms, decode_ms: entry.decode_ms, decode_tokens: entry.decode_tokens, tps: entry.decode_ms && entry.decode_tokens ? (entry.decode_tokens / entry.decode_ms) * 1000 : null,
-    timing_native: entry.timing_native, tool_ms: entry.kind === "tool" || entry.kind === "subtool" ? entry.duration_ms : null,
-    wall_ms: entry.duration_ms, tool_calls: calls, tool_errors: entry.kind === "error" ? 1 : 0, tool_pending: entry.status === "running" ? 1 : 0,
-  };
-}
-const step = (index, kind, label, minutesAgo, extra = {}) =>
-  trajectoryStep({ index, kind, label, minutesAgo, ...extra });
-const taskCall = (label, status, durationMs, extra) =>
-  trajectoryCall("task.dispatch", label, status, durationMs, extra);
-function makeTrajectoryTurns(model) {
-  return [
-    {
-      id: "turn-9", turn_number: 9, kind: "turn", label: "拆解退款账本重构为五段执行链",
-      started_at: isoMinus(40), ended_at: isoMinus(32.5),
-      steps: [
-        step(180, "user", "提出退款账本重构目标", 40, { detail: "把退款、账本和日终对账拆成可独立验收的子任务，并保留跨执行器审查。" }),
-        step(181, "assistant", "拆解为探索 → 并行实现 → 回归/审查", 39.7, {
-          duration: 6800, ttft: 850, modelMs: 5100, decodeMs: 4250, decodeTokens: 320, model,
-          usage: trajectoryUsage(8_600, 168_000, 1_240),
-          detail: "先把边界探索交给 DSH；探索完成后再让幂等入账与日终对账并行，最后在两条实现支线汇合处启动回归与跨执行器审查。",
-          thinking: "需要保留一条可追溯到每个执行器的证据链，避免主会话承载所有中间日志。",
-          calls: [
-            taskCall("派发 DSH 探索退款账本", "completed", 41_000, { callId: "call-a1", callIndex: 0, resultStep: 182, result: "已输出调用链与 3 处跨服务事务边界。" }),
-            taskCall("派发 Claude 实现幂等入账", "completed", 62_000, { callId: "call-b2", callIndex: 1, resultStep: 183, result: "单测 36/36 通过，等待对账任务接手。" }),
-          ],
-        }),
-        step(182, "tool", "codex-3101-a1 · 退款账本探索", 38.5, { duration: 41_000, parent: 181, callId: "call-a1", callIndex: 0, detail: "梳理退款申请、账本记账、日终对账三条链路，标出 3 处跨服务事务边界。" }),
-        step(183, "tool", "claude-3102-b2 · 幂等入账实现", 35, { duration: 62_000, parent: 181, callId: "call-b2", callIndex: 1, detail: "以退款单号做幂等键，新增冲正分录，补齐重复投递与并发入账测试。" }),
-        step(184, "compaction", "整理执行器回传，保留验收证据", 33, { duration: 900, detail: "回传摘要替换完整的工具输出，保留文件、测试结果和风险清单。" }),
-      ],
-    },
-    {
-      id: "turn-11", turn_number: 11, kind: "turn", label: "两条实现支线完成后，并行启动回归与审查",
-      started_at: isoMinus(19), ended_at: isoMinus(10),
-      steps: [
-        step(190, "user", "两条实现支线完成后，如何安排回归与审查？", 19, { detail: "幂等入账与日终对账都已完成；回归和审查是否可以并行推进。" }),
-        step(191, "assistant", "并行启动回归与跨执行器审查", 18.7, {
-          duration: 3900, ttft: 640, modelMs: 3200, decodeMs: 3100, decodeTokens: 260, model,
-          usage: trajectoryUsage(5_900, 180_500, 860),
-          detail: "幂等入账与日终对账已交付；回归和审查共享上游产物，现在并行推进。",
-          thinking: "两条实现支线互不阻塞；回归依赖已稳定的账本产物，审查可以同步进行，只在有数据依赖处收敛。",
-          calls: [
-            taskCall("派发 Codex 日终对账", "completed", 93_000, { callId: "call-c3", callIndex: 2, resultStep: 192, result: "日终对账完成，18/18 单测通过。" }),
-            taskCall("派发 Claude 端到端回归", "warning", 126_000, { callId: "call-d4", callIndex: 3, resultStep: 194, result: "等待隔离数据库快照。" }),
-            taskCall("并行派发 DSH 跨执行器审查", "running", 720_000, { callId: "call-e5", callIndex: 4, resultStep: 195, result: "正在核对 DSH、Codex 与 Claude 的实现一致性。" }),
-          ],
-        }),
-        step(192, "tool", "codex-3103-c3 · 日终对账", 17.4, { duration: 93_000, parent: 191, callId: "call-c3", callIndex: 2, detail: "按批次重放退款流水，生成借方、贷方与冲正汇总，18/18 单测通过。" }),
-        step(193, "subtool", "migration-check · 校验账本 schema", 16, { duration: 22_000, parent: 192, callId: "call-c3-sub", callIndex: 0, detail: "确认 refund_ledger_v3 索引与幂等键约束已就位。" }),
-        step(194, "tool", "claude-3104-d4 · 端到端回归", 14, { duration: 126_000, parent: 191, callId: "call-d4", callIndex: 3, status: "stalled", detail: "等待隔离数据库快照就绪，已超过 90 秒无新输出。" }),
-        step(195, "tool", "dsh-3105-e5 · 跨执行器审查", 12, { duration: 720_000, parent: 191, callId: "call-e5", callIndex: 4, status: "running", detail: "对比两个执行器的 diff、测试证据和事务边界说明。" }),
-        step(196, "error", "等待隔离数据库快照超时", 11, { parent: 194, status: "failed", detail: "sandbox snapshot not ready · retry suppressed by loop guard" }),
-      ],
-    },
-    {
-      id: "turn-12", turn_number: 12, kind: "turn", label: "汇总卡顿原因并准备向用户汇报",
-      started_at: isoMinus(5), ended_at: isoMinus(0.5),
-      steps: [
-        step(200, "user", "先别重试，确认是否能安全接管", 5, { detail: "不要继续重试回归；先判断能否让 AGY 接管审查。" }),
-        step(201, "assistant", "确认不重试，回归保留现场", 4.7, {
-          duration: 2600, ttft: 520, modelMs: 2600, decodeMs: 2100, decodeTokens: 180, model,
-          usage: trajectoryUsage(3_400, 186_400, 420),
-          detail: "回归保留现场，不自动重试；审查继续核对已完成的账本变更。",
-          thinking: "重试会制造无意义噪音；回归保持等待，其他可独立推进的支线继续。",
-        }),
-        step(203, "assistant", "向用户汇报：一个卡点，两个任务仍在推进", 1.2, {
-          duration: 1800, ttft: 410, modelMs: 1800, decodeMs: 1450, decodeTokens: 150, model,
-          usage: trajectoryUsage(2_800, 189_000, 190),
-          detail: "回归卡在隔离数据库快照；日终对账和跨执行器审查仍在推进，暂不需要主会话拉取日志。",
-          thinking: "主会话只保留状态、风险和下一步，不复述执行器细节。",
-        }),
-      ],
-    },
-  ];
-}
-function makeTrajectoryStat(turn) {
-  const assistants = turn.steps.filter((entry) => entry.kind === "assistant");
-  const tools = turn.steps.filter((entry) => entry.kind === "tool" || entry.kind === "subtool");
-  const measured = turn.steps.filter((entry) => ["assistant", "tool", "subtool", "error"].includes(entry.kind));
-  const events = turn.steps.filter((entry) => ["compaction", "system"].includes(entry.kind));
-  const usage = assistants.reduce(
-    (acc, entry) => ({
-      input: acc.input + (entry.usage?.input_tokens ?? 0),
-      cache: acc.cache + (entry.usage?.cache_read_tokens ?? 0),
-      output: acc.output + (entry.usage?.output_tokens ?? 0),
-      prompt: acc.prompt + (entry.usage?.total_prompt_tokens ?? 0),
-    }),
-    { input: 0, cache: 0, output: 0, prompt: 0 },
-  );
-  const ttftSteps = assistants.filter((entry) => entry.ttft_ms !== null).length;
-  const decodeMs = sum(assistants, (entry) => entry.decode_ms), decodeTokens = sum(assistants, (entry) => entry.decode_tokens);
-  const calls = new Map();
-  for (const entry of assistants) for (const call of entry.tool_calls) calls.set(call.name, (calls.get(call.name) ?? 0) + 1);
-  return {
-    turn_number: turn.turn_number, kind: turn.kind, label: turn.label, started_at: turn.started_at, ended_at: turn.ended_at,
-    wall_ms: Date.parse(turn.ended_at) - Date.parse(turn.started_at), steps: turn.steps.length,
-    context_tokens: assistants.at(-1)?.usage?.total_prompt_tokens ?? 0, context_cumulative_tokens: usage.prompt,
-    input_tokens: usage.input, cache_read_tokens: usage.cache, output_tokens: usage.output, total_prompt_tokens: usage.prompt,
-    cache_hit_rate: usage.cache / Math.max(1, usage.input + usage.cache), llm_ms: sum(assistants, (entry) => entry.model_ms),
-    tool_ms: sum(tools, (entry) => entry.duration_ms), ttft_ms: ttftSteps > 0 ? sum(assistants, (entry) => entry.ttft_ms) : null,
-    ttft_steps: ttftSteps, decode_ms: decodeMs > 0 ? decodeMs : null, decode_tokens: decodeTokens,
-    tps: decodeMs > 0 ? (decodeTokens / decodeMs) * 1000 : null, tool_calls: [...calls.entries()].map(([name, count]) => ({ name, count })),
-    tool_errors: turn.steps.filter((entry) => entry.kind === "error").length,
-    events: events.map(trajectoryStepStat), step_details: measured.map(trajectoryStepStat),
-  };
-}
-function makeExecutorTrace(job) {
-  const stdout = job.logs.stdout_tail ?? [];
-  const stderr = job.logs.stderr_tail ?? [];
-  return {
-    job_id: job.job_id, title: job.task_title, executor: job.executor, model: job.resolved_model, status: job.status, project_name: job.project_name, project_root: job.project_root,
-    created_at: job.created_at, finished_at: job.finished_at ?? "",
-    duration_ms: job.finished_at ? Date.parse(job.finished_at) - Date.parse(job.created_at) : null, exit_code: job.status === "completed" ? 0 : null,
-    input_tokens: job.telemetry.input_tokens, cache_read_tokens: job.telemetry.cached_input_tokens, cache_creation_tokens: job.telemetry.cache_creation_tokens,
-    output_tokens: job.telemetry.output_tokens, total_tokens: job.telemetry.total_tokens, stdout_preview: stdout.join("\n"), stderr_preview: stderr.join("\n"),
-    stdout_lines: stdout.length, stderr_lines: stderr.length, event_count: job.telemetry.tool_calls,
-  };
-}
-function buildComplexTrajectory() {
-  const model = MODEL_NEON;
-  const turns = makeTrajectoryTurns(model);
-  const statsTurns = turns.map(makeTrajectoryStat);
-  const totals = statsTurns.reduce(
-    (acc, turn) => {
-      for (const key of ["llm_ms", "tool_ms", "ttft_ms", "ttft_steps", "decode_ms", "decode_tokens", "input_tokens", "cache_read_tokens", "output_tokens", "total_prompt_tokens", "steps"]) {
-        acc[key] ??= 0;
-        acc[key] += turn[key] ?? 0;
-      }
-      for (const entry of [...turn.step_details, ...turn.events]) acc.kinds[entry.kind] = (acc.kinds[entry.kind] ?? 0) + 1;
-      return acc;
-    },
-    { kinds: {} },
-  );
-  return {
-    surface: "trajectory", generated_at: BASE_NOW.toISOString(), conversation_id: "conv-complex",
-    title: CONVERSATION_BANK["conv-complex"].title, project_name: PROJECT_PAY.name, project_root: PROJECT_PAY.root,
-    model, total_steps: totals.steps, returned_steps: totals.steps, truncated: false, turns,
-    stats: {
-      turns: turns.length, steps: totals.steps, llm_ms: totals.llm_ms, tool_ms: totals.tool_ms, ttft_ms: totals.ttft_steps > 0 ? totals.ttft_ms : null, ttft_steps: totals.ttft_steps,
-      decode_ms: totals.decode_ms > 0 ? totals.decode_ms : null, decode_tokens: totals.decode_tokens,
-      input_tokens: totals.input_tokens, cache_read_tokens: totals.cache_read_tokens, output_tokens: totals.output_tokens,
-      total_prompt_tokens: totals.total_prompt_tokens, cache_hit_rate: totals.cache_read_tokens / Math.max(1, totals.input_tokens + totals.cache_read_tokens),
-      estimated: false, by_kind: totals.kinds, by_turn: statsTurns,
-    },
-    conversations: Object.values(CONVERSATION_BANK).map((conv) => ({
-      id: conv.id, title: conv.title, project_name: conv.project_name,
-      updated_at: conv.turns.at(-1)?.created_at ?? BASE_NOW.toISOString(), turns_count: conv.turns.length,
-    })),
-    executors: makeJobs("complex_swarm").map(makeExecutorTrace),
-  };
-}
 const jobTelemetry = ({ input, cached, creation = 0, output, turns, calls, errors = 0, cost, hit }) => ({
   input_tokens: input, cached_input_tokens: cached, cache_creation_tokens: creation,
   output_tokens: output, total_tokens: input + output,
@@ -794,7 +606,7 @@ function makeCockpitSnapshot(scenario, windowKey, convId, surface, runtimeState)
     settings: {
       delegation_granularity: runtimeState.granularity, default_executor: runtimeState.defaultExecutor || "dsh", context_warn_pct: runtimeState.settings.context_warn_pct ?? 60,
       context_critical_pct: runtimeState.settings.context_critical_pct ?? 80, ttl_warning_enabled: runtimeState.settings.ttl_warning_enabled ?? true,
-      ttl_warning_minutes: runtimeState.settings.ttl_warning_minutes ?? 5, language: runtimeState.settings.language ?? "auto", developer_tools_enabled: runtimeState.settings.developer_tools_enabled ?? false,
+      ttl_warning_minutes: runtimeState.settings.ttl_warning_minutes ?? 5, language: runtimeState.settings.language ?? "auto",
     },
     executors: runtimeState.executors || [
       { name: "dsh", available: true, path: "/usr/local/bin/dsh", version: "4.1.2", is_default: runtimeState.defaultExecutor === "dsh" }, { name: "claude", available: true, path: "/usr/local/bin/claude", version: "2.1.0", is_default: runtimeState.defaultExecutor === "claude" },
@@ -819,23 +631,6 @@ function makeCockpitSnapshot(scenario, windowKey, convId, surface, runtimeState)
   };
 }
 const ok = (structuredContent, text = structuredContent) => ({ content: [{ type: "text", text: JSON.stringify(text) }], structuredContent, isError: false });
-function emptyTrajectory() {
-  return {
-    surface: "trajectory", generated_at: BASE_NOW.toISOString(), conversation_id: null, title: "", project_name: "", project_root: null, model: "", total_steps: 0, returned_steps: 0, truncated: false, turns: [], conversations: [], executors: [],
-    stats: { turns: 0, steps: 0, llm_ms: 0, tool_ms: 0, ttft_ms: null, ttft_steps: 0, decode_ms: null, decode_tokens: 0, input_tokens: 0, cache_read_tokens: 0, output_tokens: 0, total_prompt_tokens: 0, cache_hit_rate: 0, estimated: true, by_kind: {}, by_turn: [] },
-  };
-}
-const toolDetail = (call) => ({
-  name: call.name, server: call.server, tool: call.tool, args: {}, args_text: call.args_preview, args_truncated: false,
-  result_text: call.result_preview, result_truncated: false, error: null, duration_ms: call.duration_ms, duration_estimated: false,
-  subtools: call.subtools.map((sub) => ({ name: sub.name, server: sub.server, tool: sub.tool, args: {}, args_text: sub.args_preview, args_truncated: false, result_text: sub.result_preview, result_truncated: false, error: null, duration_ms: sub.duration_ms, duration_estimated: false, subtools: [] })),
-});
-const stepPayload = (step) => ({
-  surface: "trajectory_step", conversation_id: "conv-complex", step_index: step.step_index, kind: step.kind, type: step.type, label: step.label, created_at: step.created_at,
-  duration_ms: step.duration_ms, duration_estimated: false, model: step.model, status: step.status, usage: step.usage, text: step.detail_text, text_truncated: false,
-  thinking: step.thinking_text, thinking_truncated: false, tool_calls: step.tool_calls.map(toolDetail), has_more: false, source_step_index: step.step_index,
-  parent_step_index: step.parent_step_index, depth: step.depth, call_id: step.call_id,
-});
 export function createFixtureResponder(customPayload = null) {
   const runtimeState = { granularity: "balanced", settings: {}, dismissed: new Set(), defaultExecutor: "dsh", executors: null };
   return function handleTool(scenario, surface, rawToolName, args = {}) {
@@ -844,11 +639,9 @@ export function createFixtureResponder(customPayload = null) {
         ? "app_job_action"
         : rawToolName === "job_action"
           ? "app_job_action"
-          : rawToolName === "trajectory_action"
-            ? "app_trajectory_action"
-            : rawToolName === "context_monitor_action"
-              ? "app_context_monitor_action"
-              : rawToolName;
+          : rawToolName === "context_monitor_action"
+            ? "app_context_monitor_action"
+            : rawToolName;
     if (scenario === "custom_json" && customPayload) {
       if (toolName === "app_context_monitor_action" && customPayload.context) return ok(customPayload, { ok: true });
       if (customPayload.dashboard && customPayload.topology) return ok(customPayload, { ok: true });
@@ -900,28 +693,6 @@ export function createFixtureResponder(customPayload = null) {
       }
       const dash = makeDashboardSnapshot(scenario, surface, runtimeState.granularity);
       return ok(dash, { jobs: dash.summary.total });
-    }
-    if (toolName === "app_trajectory_action") {
-      if (scenario === "complex_swarm" && (convId === "conv-complex" || !convId)) {
-        const trajectory = buildComplexTrajectory();
-        if (args.action === "step_detail") {
-          const found = trajectory.turns.flatMap((turn) => turn.steps).find((entry) => entry.step_index === args.step_index);
-          return found
-            ? ok(stepPayload(found), { step_index: found.step_index })
-            : { content: [{ type: "text", text: "step not found" }], isError: true };
-        }
-        if (args.action === "executor_detail") {
-          const executor = trajectory.executors.find((entry) => entry.job_id === args.job_id);
-          if (!executor) return { content: [{ type: "text", text: "executor not found" }], isError: true };
-          return {
-            content: [{ type: "text", text: executor.job_id }],
-            structuredContent: { surface: "trajectory_executor", job_id: executor.job_id, stdout: executor.stdout_preview, stderr: executor.stderr_preview, truncated: false },
-            isError: false,
-          };
-        }
-        return ok(trajectory, { turns: trajectory.stats.turns });
-      }
-      return ok(emptyTrajectory(), { turns: 0 });
     }
     if (["app_get_dashboard_state", "open_side_panel"].includes(toolName)) {
       const dash = makeDashboardSnapshot(scenario, surface, runtimeState.granularity);

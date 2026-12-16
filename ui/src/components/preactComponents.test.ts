@@ -46,7 +46,6 @@ function makeSettingsState(overrides: Record<string, unknown> = {}) {
       ttl_warning_enabled: true,
       ttl_warning_minutes: 5,
       language: "en",
-      developer_tools_enabled: false,
       sidebar_title_status: true,
       sidebar_title_style: "emoji",
       auto_open_panel: true,

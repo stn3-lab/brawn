@@ -452,7 +452,6 @@ function emptyState(): CockpitState {
       ttlWarningMinutes: 5,
       language: "auto",
       theme: "auto",
-      developerToolsEnabled: false,
       sidebarTitleStatus: true,
       sidebarTitleStyle: "emoji",
       dshReasoningEffort: "inherit",
@@ -671,13 +670,6 @@ export class CockpitController {
 
   private handleSettingsChange(patch: Record<string, unknown>): void {
     if (!this.state) return;
-    if ("developer_tools_enabled" in patch) {
-      const enabled = patch.developer_tools_enabled === true;
-      this.state = {
-        ...this.state,
-        settings: { ...this.state.settings, developerToolsEnabled: enabled },
-      };
-    }
     if ("sidebar_title_status" in patch) {
       const enabled = patch.sidebar_title_status === true;
       this.state = {

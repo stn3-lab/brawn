@@ -1,6 +1,6 @@
 // Declarative zero-dependency HTTP route table for the local Brawn Daemon.
 //
-// Each domain owns its own handler file (`tasks.ts`, `cockpit.ts`, `debug.ts`,
+// Each domain owns its own handler file (`tasks.ts`, `cockpit.ts`,
 // `settings.ts`, `actions.ts`, `sidecar.ts`, `static.ts`, `handoff.ts`).
 
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -16,12 +16,6 @@ import {
 } from "../auth";
 import { handleActions, handleHookEvent, handleShutdown } from "./actions";
 import { handleBenchmark, handleCockpitState } from "./cockpit";
-import {
-  handleStats,
-  handleTrajectory,
-  handleTrajectoryExecutor,
-  handleTrajectoryStep,
-} from "./debug";
 import { proxyToHandoff } from "./handoff";
 import { handleSettings } from "./settings";
 import {
@@ -161,14 +155,6 @@ const ROUTES: readonly RouteEntry[] = [
     pattern: "/api/tasks/:id/:action",
     handler: (ctx, p) => handleTasks(ctx, { jobId: p.id, action: p.action }),
   },
-  { methods: ["GET"], pattern: "/api/trajectory", handler: (ctx) => handleTrajectory(ctx) },
-  { methods: ["GET"], pattern: "/api/trajectory/step", handler: (ctx) => handleTrajectoryStep(ctx) },
-  {
-    methods: ["GET"],
-    pattern: "/api/trajectory/executor",
-    handler: (ctx) => handleTrajectoryExecutor(ctx),
-  },
-  { methods: ["GET"], pattern: "/api/stats", handler: (ctx) => handleStats(ctx) },
   { methods: ["GET"], pattern: "/api/benchmark", handler: (ctx) => handleBenchmark(ctx) },
   {
     methods: ["GET", "POST", "PATCH"],

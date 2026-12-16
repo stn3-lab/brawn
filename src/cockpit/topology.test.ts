@@ -205,7 +205,6 @@ test("cockpit nodes expose effective_cwd and context exposes project/settings fi
       "context_warn_pct",
       "default_executor",
       "delegation_granularity",
-      "developer_tools_enabled",
       "disabled_executors",
       "dsh_explorer_reasoning_effort",
       "dsh_reasoning_effort",

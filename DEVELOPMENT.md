@@ -54,11 +54,11 @@ opt-in only.
   settings, utils) — with tests co-located next to the module they cover
   (`src/**/*.test.ts`, `ui/src/**/*.test.ts`). `src/daemon/` never imports `src/mcp/`.
 - `shared/contracts/`: the **single source of truth for every wire DTO** exchanged between the
-  backend and the panel. `monitor.ts` owns Context & Usage payloads, `trajectory.ts` owns the
-  Trajectory surface, and `cockpit.ts` owns the snake_case Cockpit Bridge payload. These modules
+  backend and the panel. `monitor.ts` owns Context & Usage payloads and `cockpit.ts` owns the
+  snake_case Cockpit Bridge payload. These modules
   contain pure TypeScript declarations with zero runtime imports,
   zero `node:*`/`src/`/`ui/`/DOM dependencies, and therefore cost **0 bytes** in both bundles.
-  `src/cockpit/bridge/types.ts`, `ui/src/trajectoryContract.ts`, and
+  `src/cockpit/bridge/types.ts` and
   `ui/src/cockpit/contract/types.ts` re-export these shapes instead of redefining them. A contract
   test (`shared/contracts/contracts.test.ts`) enforces the boundaries: no non-test file under `src/`
   may import from `ui/`, no shared module may import `src/`, `ui/`, or `node:*`, and a live
@@ -517,7 +517,7 @@ Tests are organised by *module*, not by development phase or version:
 | Location | What lives there |
 | --- | --- |
 | `src/**/<module>.test.ts` | Backend unit tests, co-located with the module they cover: `src/jobs/`, `src/telemetry/`, `src/wake/`, `src/guard/`, `src/cockpit/`, `src/mcp/`, `src/shared/`. |
-| `ui/src/**/<module>.test.ts` | Frontend unit tests next to their module: `ui/src/cockpit/cockpitContract.test.ts`, `topology.test.ts`, `gitGraph.test.ts`, `gitGraphMerge.test.ts`, `cockpitView.test.ts`, `ui/src/trajectoryTimeline.test.ts`, … |
+| `ui/src/**/<module>.test.ts` | Frontend unit tests next to their module: `ui/src/cockpit/cockpitContract.test.ts`, `topology.test.ts`, `gitGraph.test.ts`, `gitGraphMerge.test.ts`, `cockpitView.test.ts`, … |
 | `shared/contracts/contracts.test.ts` | Wire-contract integrity: static import-boundary enforcement plus a live backend -> panel normalization round-trip. |
 | `tests/e2e/` | End-to-end and cross-subsystem contracts: the real stdio MCP session, settings persistence across the host boundary, plugin packaging/publish, prompt contract, UI workbench. |
 | `tests/helpers/` | Shared, non-test fixtures (`serverHarness.ts`, `fakeCli.ts`, `pluginRoot.ts`, `happyDom.ts`). |

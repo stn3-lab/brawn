@@ -199,13 +199,12 @@ test("SidePanel hides topbar in sidecar mode, renders minimal footer controls, t
     });
 
     // Sidecar mode: frameless (topbar hidden), reconnect hidden while connected,
-    // dev tabs hidden when developerToolsEnabled === false, no dead side-detail.
+    // no dead side-detail or legacy dev tabs.
     panel.update(baseView());
     const shell = root.querySelector<HTMLElement>(".side-shell")!;
     const topbar = root.querySelector<HTMLElement>("[data-side-topbar]")!;
     const footer = root.querySelector<HTMLElement>("[data-side-footer]")!;
     const reconnect = root.querySelector<HTMLElement>("[data-side-reconnect]")!;
-    const tabs = root.querySelector<HTMLElement>("[data-side-tabs]")!;
     const settings = root.querySelector<HTMLElement>("[data-side-settings]")!;
     const toast = root.querySelector<HTMLElement>("[data-side-toast]")!;
 
@@ -213,10 +212,9 @@ test("SidePanel hides topbar in sidecar mode, renders minimal footer controls, t
     assert.equal(shell.classList.contains("is-sidecar"), true);
     assert.equal(topbar.hidden, true);
     assert.ok(footer.contains(reconnect));
-    assert.ok(footer.contains(tabs));
     assert.ok(footer.contains(settings));
+    assert.equal(root.querySelector<HTMLElement>("[data-side-tabs]"), null);
     assert.equal(reconnect.hidden, true);
-    assert.equal(tabs.hidden, true);
     assert.equal(shell.classList.contains("is-cockpit-only"), true);
     assert.equal(root.classList.contains("is-cockpit-only"), false);
     assert.equal(root.querySelector<HTMLElement>("[data-side-detail]"), null);
@@ -228,28 +226,19 @@ test("SidePanel hides topbar in sidecar mode, renders minimal footer controls, t
     reconnect.click();
     assert.equal(reconnected, 1);
 
-    // Standalone mode shows topbar; dev tools enabled reveals footer tabs & toggles shell classes.
-    const devState = makeBaseState({
-      settings: {
-        ...emptyState().settings,
-        developerToolsEnabled: true,
-      },
-    });
+    // Standalone mode shows topbar and toast notice.
     panel.update(
       baseView({
         hostMode: "standalone",
         connectionStatus: "connected",
-        cockpitState: devState,
-        activeTab: "trajectory",
+        cockpitState: makeBaseState(),
         notice: "设置已保存",
       }),
     );
     assert.equal(topbar.hidden, false);
     assert.equal(shell.classList.contains("is-sidecar"), false);
     assert.equal(reconnect.hidden, true);
-    assert.equal(tabs.hidden, false);
-    assert.equal(shell.classList.contains("is-trajectory-tab"), true);
-    assert.equal(shell.classList.contains("is-cockpit-only"), false);
+    assert.equal(shell.classList.contains("is-cockpit-only"), true);
     assert.equal(toast.hidden, false);
     assert.equal(toast.textContent, "设置已保存");
 

@@ -65,53 +65,6 @@ test("standalone client bootstraps the cookie and maps REST endpoints", async ()
 
   await client.taskAction("merge_worktree", "job-1", { cleanup: false });
   assert.equal(calls[2]?.path, "/api/tasks/job-1/merge");
-
-  const stats = await client.stats({ action: "refresh" });
-  assert.equal(calls[3]?.path, "/api/stats");
-  assert.deepEqual(stats, { surface: "trajectory", stats: { turns: 1 } });
-});
-
-test("stats() preserves top-level envelope fields and defaults surface to trajectory", async () => {
-  const calls: Call[] = [];
-  const client = new HttpDaemonClient({
-    sidecar: null,
-    fetchImpl: fakeFetch(calls, [
-      { ok: true },
-      {
-        surface: "trajectory",
-        conversation_id: "conv-1",
-        title: "Refactor checkout",
-        project_name: "acme",
-        stats: { turns: 3, steps: 9 },
-        steps: [{ step_index: 1 }],
-      },
-      {
-        conversation_id: "conv-2",
-        title: "Legacy envelope",
-        project_name: "beta",
-        stats: { turns: 2 },
-      },
-    ]),
-  });
-  await client.connect();
-  const full = await client.stats({ action: "refresh", conversation_id: "conv-1" });
-  assert.deepEqual(full, {
-    surface: "trajectory",
-    conversation_id: "conv-1",
-    title: "Refactor checkout",
-    project_name: "acme",
-    stats: { turns: 3, steps: 9 },
-    steps: [{ step_index: 1 }],
-  });
-
-  const legacyEnvelope = await client.stats({ action: "refresh", conversation_id: "conv-2" });
-  assert.deepEqual(legacyEnvelope, {
-    surface: "trajectory",
-    conversation_id: "conv-2",
-    title: "Legacy envelope",
-    project_name: "beta",
-    stats: { turns: 2 },
-  });
 });
 
 test("openTaskNative posts to /api/tasks/:id/open-native and adapter handles copy fallbacks", async () => {
@@ -536,7 +489,7 @@ test("opaque documents without a Daemon origin fail cleanly instead of retrying 
   }
 });
 
-test("task, trajectory, and pending actions map to their REST endpoints", async () => {
+test("task and pending actions map to their REST endpoints", async () => {
   const calls: Call[] = [];
   const client = new HttpDaemonClient({
     sidecar: null,
@@ -546,8 +499,6 @@ test("task, trajectory, and pending actions map to their REST endpoints", async 
       { ok: true },
       { ok: true },
       { ok: true },
-      { steps: [] },
-      { job_id: "job-1" },
       { ok: true },
     ]),
   });
@@ -560,14 +511,10 @@ test("task, trajectory, and pending actions map to their REST endpoints", async 
   assert.equal(calls[3]?.path, "/api/tasks/job-1/cleanup");
   await client.taskActionList("report-pending", { pending_ids: ["a", "b"] });
   assert.equal(calls[4]?.path, "/api/actions/report-pending");
-  await client.trajectoryStep({ action: "step_detail", conversation_id: "c-1", step_index: 2 });
-  assert.equal(calls[5]?.path, "/api/trajectory/step?conversation_id=c-1&step_index=2");
-  await client.trajectoryExecutor({ action: "executor_detail", job_id: "job-1" });
-  assert.equal(calls[6]?.path, "/api/trajectory/executor?job_id=job-1");
   await client.resetSettings();
-  assert.equal(calls[7]?.path, "/api/settings");
-  assert.equal(calls[7]?.init.method, "POST");
-  assert.equal(calls[7]?.init.body, JSON.stringify({ reset: true }));
+  assert.equal(calls[5]?.path, "/api/settings");
+  assert.equal(calls[5]?.init.method, "POST");
+  assert.equal(calls[5]?.init.body, JSON.stringify({ reset: true }));
 });
 
 test("standalone host-only actions degrade without throwing", async () => {

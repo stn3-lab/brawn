@@ -885,14 +885,6 @@ export class SettingsView {
       await this.persist({ auto_open_panel: enabled });
       return;
     }
-    if (setting?.dataset.setting === "developer-tools") {
-      const enabled = setting.getAttribute("aria-checked") !== "true";
-      setting.setAttribute("aria-checked", String(enabled));
-      setting.classList.toggle("is-on", enabled);
-      this.options.onSettingChange?.({ developer_tools_enabled: enabled });
-      await this.persist({ developer_tools_enabled: enabled });
-      return;
-    }
     if (setting?.dataset.setting === "update-check") {
       if (
         this.state?.settings.envOverrides?.updateCheckEnabled ||

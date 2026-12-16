@@ -59,7 +59,6 @@ export const state = {
   noticeKind: "info" as "info" | "success" | "danger",
   toolError: "",
   drawerOpen: false,
-  sidePanelTab: "flow" as "flow" | "trajectory" | "stats",
 };
 
 export function projectJobs(): Job[] {

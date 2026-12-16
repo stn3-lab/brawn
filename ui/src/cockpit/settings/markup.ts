@@ -71,7 +71,6 @@ export const SETTINGS_PATCH_TO_FIELD: Record<string, keyof CockpitUiSettings> = 
   disabled_executors: "disabledExecutors",
   strict_delegate: "strictDelegate",
   poll_guard_enabled: "pollGuardEnabled",
-  developer_tools_enabled: "developerToolsEnabled",
   context_warn_pct: "contextWarnPct",
   context_critical_pct: "contextCriticalPct",
   ttl_warning_enabled: "ttlWarningEnabled",

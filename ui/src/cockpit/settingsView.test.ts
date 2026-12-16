@@ -47,7 +47,6 @@ function baseState() {
       ttl_warning_enabled: true,
       ttl_warning_minutes: 5,
       language: "auto",
-      developer_tools_enabled: false,
       sidebar_title_status: true,
       auto_open_panel: true,
       session_activation_mode: "opt_in",
@@ -98,7 +97,7 @@ test("SettingsView renders 4 compact groups without legacy controls or verbose h
     assert.doesNotMatch(html, /<details class="gi-settings-advanced" data-settings-advanced(?:="(?:true)?")? open/);
     assert.match(html, /高级设置/);
     assert.match(html, /data-setting="interjected-auto"/);
-    assert.match(html, /data-setting="developer-tools"/);
+    assert.doesNotMatch(html, /data-setting="developer-tools"/);
     assert.match(html, /data-reset-defaults/);
     // Per-agent enable/disable switches render on each agent row.
     assert.match(html, /data-executor-toggle="dsh"/);
@@ -108,7 +107,6 @@ test("SettingsView renders 4 compact groups without legacy controls or verbose h
       "strict-delegate",
       "auto-open-panel",
       "ttl",
-      "developer-tools",
       "interjected-auto",
     ]) {
       assert.match(html, new RegExp(`data-setting="${key}"`));
@@ -260,13 +258,6 @@ test("SettingsView handles 3-way sidebar titles, per-agent disable switches, and
     );
     assert.match(host.innerHTML, /Disabled/);
 
-    click('button[data-setting="developer-tools"]');
-    await flush();
-    assert.equal(
-      host.querySelector<HTMLDetailsElement>("[data-settings-advanced]")?.open,
-      true,
-    );
-
     click('button[data-setting="interjected-auto"]');
     await flush();
     assert.equal(host.querySelector<HTMLElement>("[data-grace-group]")?.hidden, true);
@@ -377,7 +368,6 @@ test("new i18n keys exist in ZH and EN, stay CJK-free in EN, and omit copy /comp
     "scorecard.legend.cached",
     "scorecard.legend.uncached",
     "scorecard.legend.output",
-    "trajectory.sequenceTitle",
   ];
   for (const key of expectedKeys) {
     assert.ok(key in ZH, `missing ZH key ${key}`);

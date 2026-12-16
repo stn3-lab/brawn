@@ -26,7 +26,6 @@ import {
 } from "./AutomationSections";
 import { ContextSection, TtlSection } from "./ContextSections";
 import {
-  DeveloperSection,
   EnvironmentSection,
   LanguageSection,
   UpdateSection,
@@ -59,7 +58,6 @@ const FALLBACK_SETTINGS: CockpitUiSettings = {
   ttlWarningMinutes: 5,
   language: "auto",
   theme: "auto",
-  developerToolsEnabled: false,
   sidebarTitleStatus: true,
   sidebarTitleStyle: "emoji",
   interjectedWakeMode: "auto_after_grace",
@@ -201,7 +199,6 @@ export function SettingsPanel({
               title={t("settings.group.interface")}
               items={[
                 <LanguageSection key="language" settings={settings} />,
-                <DeveloperSection key="developer" settings={settings} />,
                 <UpdateSection
                   key="update"
                   state={safeState}

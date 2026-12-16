@@ -235,11 +235,6 @@ export function sidePanelView(): SidePanelView {
     activeConversationId: state.activeConversationId,
     onSelectConversation: (conversationId, projectRoot) =>
       focusPanelSession(conversationId, projectRoot),
-    activeTab: state.sidePanelTab,
-    onTabChange: (tab) => {
-      state.sidePanelTab = tab;
-    },
-    telemetry: client,
     onRetry: () => {
       void retryPanel();
     },

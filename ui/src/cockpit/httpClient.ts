@@ -91,28 +91,6 @@ export interface EventFilter {
   projectRoot?: string | null;
 }
 
-export interface TelemetryRequest {
-  action: string;
-  conversation_id?: string | null;
-  project_root?: string | null;
-  limit?: number;
-  before_step?: number;
-  step_index?: number;
-  job_id?: string;
-}
-
-/**
- * Data channel consumed by the Trajectory and Statistics tabs. The views stay
- * transport-agnostic; this contract is the only seam they need.
- */
-export interface TelemetrySource {
-  readonly available: boolean;
-  trajectory(request: TelemetryRequest): Promise<unknown>;
-  trajectoryStep(request: TelemetryRequest): Promise<unknown>;
-  trajectoryExecutor(request: TelemetryRequest): Promise<unknown>;
-  stats(request: TelemetryRequest): Promise<unknown>;
-}
-
 export interface SendInstructionResult {
   delivered: boolean;
   copied: boolean;
@@ -296,7 +274,7 @@ export async function copyText(text: string): Promise<boolean> {
   }
 }
 
-export class HttpDaemonClient implements TelemetrySource {
+export class HttpDaemonClient {
   readonly mode: UiMode;
   readonly capabilities: UiCapabilities;
   private readonly sidecar: SidecarApi | null;
@@ -898,62 +876,6 @@ export class HttpDaemonClient implements TelemetrySource {
     } catch {
       // Tab decoration is cosmetic.
     }
-  }
-
-  async trajectory(request: TelemetryRequest): Promise<unknown> {
-    return this.json(
-      `/api/trajectory${queryString({
-        conversation_id: request.conversation_id,
-        project_root: request.project_root,
-        limit: request.limit,
-        before_step: request.before_step,
-      })}`,
-    );
-  }
-
-  trajectoryStep(request: TelemetryRequest): Promise<unknown> {
-    return this.json(
-      `/api/trajectory/step${queryString({
-        conversation_id: request.conversation_id,
-        step_index: request.step_index,
-      })}`,
-    );
-  }
-
-  trajectoryExecutor(request: TelemetryRequest): Promise<unknown> {
-    return this.json(
-      `/api/trajectory/executor${queryString({ job_id: request.job_id })}`,
-    );
-  }
-
-  async stats(request: TelemetryRequest): Promise<unknown> {
-    const raw = await this.json<Json>(
-      `/api/stats${queryString({
-        conversation_id: request.conversation_id,
-        project_root: request.project_root,
-      })}`,
-    );
-    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-      const surface =
-        typeof raw.surface === "string" && raw.surface.trim()
-          ? raw.surface
-          : "trajectory";
-      if (raw.stats && typeof raw.stats === "object" && !Array.isArray(raw.stats)) {
-        return {
-          ...raw,
-          surface,
-          ...(raw.conversation_id === undefined && request.conversation_id
-            ? { conversation_id: request.conversation_id }
-            : {}),
-        };
-      }
-      return {
-        surface,
-        ...(request.conversation_id ? { conversation_id: request.conversation_id } : {}),
-        stats: raw,
-      };
-    }
-    return { surface: "trajectory", stats: raw };
   }
 }
 

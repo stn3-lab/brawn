@@ -471,14 +471,13 @@ test("settings exposes every section and switches zh/en live", async () => {
   assert.match(zh, /data-setting="ttl"/);
   assert.match(zh, /data-probe/);
   assert.match(zh, /data-language="auto"/);
-  assert.match(zh, /开发者工具/);
-  assert.match(zh, /data-setting="developer-tools"/);
+  assert.doesNotMatch(zh, /data-setting="developer-tools"/);
   assert.match(zh, /左侧会话标题/);
   assert.match(zh, /data-sidebar-mode="off"/);
   assert.match(zh, /data-sidebar-mode="emoji"/);
   assert.match(zh, /data-sidebar-mode="symbols"/);
   assert.doesNotMatch(zh, /data-setting="sidebar-title"/);
-  assert.match(zh, /role="switch"[^>]*aria-checked="false"/);
+  assert.match(zh, /role="switch"[^>]*aria-checked="true"/);
   assert.match(zh, /gi-settings-secondary/);
   assert.equal((zh.match(/>✓ 默认</g) ?? []).length, 1, "only the active executor gets the filled default badge");
   assert.equal((zh.match(/>设为默认</g) ?? []).length, 2, "the other available executors get a Set-default action");
@@ -499,8 +498,7 @@ test("settings exposes every section and switches zh/en live", async () => {
   assert.match(en, /Copy diagnostics/);
   assert.match(en, /Clean up/);
   assert.match(en, /Language/);
-  assert.match(en, /Developer Tools/);
-  assert.match(en, /Show Trajectory &amp; Statistics tabs/);
+  assert.doesNotMatch(en, /Developer Tools/);
   assert.match(en, /Re-check/);
   setLanguage("auto");
 });
@@ -757,40 +755,6 @@ test("zh and en dictionaries keep 100% key parity and natural English", () => {
   assert.equal(t("star.openGraph"), "Toggle graph ›");
   assert.equal(t("graph.title"), "Execution graph");
   assert.equal(t("graph.brainWorking"), "Brain · Working");
-  setLanguage("auto");
-});
-
-/* ------------------------------------------------------------------ *
- * 3. Developer Tools gate
- * ------------------------------------------------------------------ */
-
-test("Developer Tools switch hides or reveals Trajectory/Statistics tabs", async () => {
-  const { state, respond } = await fixtureState();
-  setLanguage("zh");
-  assert.equal(state.settings.developerToolsEnabled, false, "defaults to hidden");
-  const off = renderSettingsHtml(state);
-  assert.match(off, /开发者工具/);
-  assert.match(off, /data-setting="developer-tools"/);
-  assert.match(off, /<button class="gi-switch"[^>]*role="switch" aria-checked="false"[^>]*data-setting="developer-tools"/);
-  assert.match(off, /显示「轨迹」与「统计」标签页/);
-
-  const onState = {
-    ...state,
-    settings: { ...state.settings, developerToolsEnabled: true },
-  };
-  const on = renderSettingsHtml(onState);
-  assert.match(on, /<button class="gi-switch is-on"[^>]*role="switch" aria-checked="true"[^>]*data-setting="developer-tools"/);
-  assert.match(on, /class="gi-switch is-on"/);
-
-  respond("v5_showcase", "side_panel", "app_job_action", {
-    action: "update_settings",
-    settings: { developer_tools_enabled: true },
-  });
-  const next = respond("v5_showcase", "side_panel", "app_job_action", { action: "get_cockpit_state" });
-  assert.equal(normalizeCockpitState(next.structuredContent).settings.developerToolsEnabled, true);
-
-  setLanguage("en");
-  assert.match(renderSettingsHtml(onState), /Show Trajectory &amp; Statistics tabs/);
   setLanguage("auto");
 });
 
@@ -1371,7 +1335,6 @@ test("settings guard blocks stale poll rollbacks during save and the hold window
     ttlWarningMinutes: 5,
     language: "auto",
     theme: "auto",
-    developerToolsEnabled: false,
     sidebarTitleStatus: true,
     dshReasoningEffort: "inherit",
     dshExplorerReasoningEffort: "inherit",

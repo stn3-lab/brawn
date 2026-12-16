@@ -5,8 +5,8 @@
  *   1. no backend non-test module may import from `ui/`;
  *   2. no shared module may import from `src/`, `ui/`, `node:*`, or a package,
  *      and every relative import must stay inside `shared/`;
- *   3. literal monitor/trajectory fixtures + live backend payloads must
- *      normalize through the panel contracts without losing fidelity.
+ *   3. live backend payloads must normalize through the panel contracts
+ *      without losing fidelity.
  *
  * Test files themselves are exempt from the static import scans: they are the
  * integration harness, so they are allowed to import both sides plus `node:*`.
@@ -21,13 +21,10 @@ import { fileURLToPath } from "node:url";
 
 import { buildCockpitState } from "../../src/cockpit/cockpit_bridge";
 import { ContextMonitor } from "../../src/cockpit/context_monitor";
-import { createTrajectoryMonitor } from "../../src/debug/trajectory";
 import { JobManager } from "../../src/jobs/jobs";
 import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
-import { normalizeTrajectoryPayload } from "../../ui/src/debug/trajectoryContract";
 import type { CockpitStateWire } from "./cockpit";
 import type { ContextMonitorPayload } from "./monitor";
-import type { TrajectoryPayload } from "./trajectory";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const SHARED_ROOT = path.join(REPO_ROOT, "shared");
@@ -121,241 +118,6 @@ test("no shared module escapes shared/ or imports src/ui/node packages", () => {
 });
 
 /* ------------------------------------------------------------------ *
- * Literal wire fixtures
- *
- * These are intentionally written as object literals with sentinel values.
- * If a shared field is renamed or retyped, the object literal fails to compile
- * or the normalizer returns the fallback instead of the sentinel — a same-type
- * assignment alone could hide that drift.
- * ------------------------------------------------------------------ */
-
-const FIXTURE_TIME = "2026-11-29T04:00:00.000Z";
-const FIXTURE_START = "2026-11-29T00:00:00.000Z";
-
-function literalTrajectoryPayload(): TrajectoryPayload {
-  return {
-    surface: "trajectory",
-    generated_at: FIXTURE_TIME,
-    conversation_id: "22222222-2222-4222-8222-222222222222",
-    title: "Literal trajectory",
-    project_name: "literal-project",
-    project_root: "/tmp/literal-project",
-    model: "gemini-3-pro",
-    total_steps: 2,
-    returned_steps: 2,
-    truncated: false,
-    turns: [
-      {
-        id: "turn-1",
-        turn_number: 1,
-        kind: "turn",
-        label: "Turn 1",
-        started_at: FIXTURE_START,
-        ended_at: FIXTURE_TIME,
-        steps: [
-          {
-            step_index: 0,
-            kind: "user",
-            type: "USER_INPUT",
-            source: "USER",
-            label: "User",
-            preview: "hello",
-            created_at: FIXTURE_START,
-            ended_at: null,
-            duration_ms: null,
-            duration_estimated: false,
-            ttft_ms: null,
-            model_ms: null,
-            decode_ms: null,
-            decode_tokens: 0,
-            timing_native: false,
-            model: "",
-            status: "DONE",
-            usage: null,
-            tool_calls: [],
-            text_len: 5,
-            thinking_len: 0,
-            has_detail: false,
-            source_step_index: 0,
-            parent_step_index: null,
-            depth: 0,
-            call_id: null,
-            call_index: null,
-          },
-          {
-            step_index: 1,
-            kind: "assistant",
-            type: "PLANNER_RESPONSE",
-            source: "MODEL",
-            label: "Assistant",
-            preview: "done",
-            created_at: FIXTURE_START,
-            ended_at: FIXTURE_TIME,
-            duration_ms: 500,
-            duration_estimated: false,
-            ttft_ms: 100,
-            model_ms: 400,
-            decode_ms: 400,
-            decode_tokens: 200,
-            timing_native: true,
-            model: "gemini-3-pro",
-            status: "DONE",
-            usage: {
-              input_tokens: 1_000,
-              cache_read_tokens: 4_000,
-              output_tokens: 200,
-              total_prompt_tokens: 5_000,
-              cache_hit_rate: 0.8,
-            },
-            tool_calls: [
-              {
-                name: "read_file",
-                label: "read_file",
-                server: null,
-                tool: "read_file",
-                args_preview: "{}",
-                has_detail: true,
-                call_id: "call-1",
-                call_index: 0,
-                parent_call_id: null,
-                depth: 0,
-                status: "DONE",
-                result_step_index: null,
-                result_preview: "",
-                duration_ms: 10,
-                duration_estimated: false,
-                subtools: [],
-              },
-            ],
-            text_len: 4,
-            thinking_len: 0,
-            has_detail: true,
-            source_step_index: 1,
-            parent_step_index: null,
-            depth: 0,
-            call_id: null,
-            call_index: null,
-          },
-        ],
-        usage: {
-          input_tokens: 1_000,
-          cache_read_tokens: 4_000,
-          output_tokens: 200,
-          total_prompt_tokens: 5_000,
-          cache_hit_rate: 0.8,
-        },
-        llm_ms: 500,
-        tool_ms: 10,
-        step_count: 2,
-        wall_ms: 1_000,
-      },
-    ],
-    stats: {
-      turns: 1,
-      steps: 2,
-      llm_ms: 500,
-      tool_ms: 10,
-      ttft_ms: 100,
-      ttft_steps: 1,
-      decode_ms: 400,
-      decode_tokens: 200,
-      input_tokens: 1_000,
-      cache_read_tokens: 4_000,
-      output_tokens: 200,
-      total_prompt_tokens: 5_000,
-      cache_hit_rate: 0.8,
-      estimated: false,
-      by_kind: { user: 1, assistant: 1 },
-      by_turn: [
-        {
-          turn_number: 1,
-          kind: "turn",
-          label: "Turn 1",
-          started_at: FIXTURE_START,
-          ended_at: FIXTURE_TIME,
-          wall_ms: 1_000,
-          steps: 2,
-          context_tokens: 5_000,
-          context_cumulative_tokens: 5_000,
-          input_tokens: 1_000,
-          cache_read_tokens: 4_000,
-          output_tokens: 200,
-          total_prompt_tokens: 5_000,
-          cache_hit_rate: 0.8,
-          llm_ms: 500,
-          tool_ms: 10,
-          ttft_ms: 100,
-          ttft_steps: 1,
-          decode_ms: 400,
-          decode_tokens: 200,
-          tps: 0.5,
-          tool_calls: [{ name: "read_file", count: 1 }],
-          tool_errors: 0,
-          events: [],
-          step_details: [],
-        },
-      ],
-    },
-    conversations: [
-      {
-        id: "22222222-2222-4222-8222-222222222222",
-        title: "Literal trajectory",
-        project_name: "literal-project",
-        updated_at: FIXTURE_TIME,
-        turns_count: 1,
-      },
-    ],
-    executors: [
-      {
-        job_id: "job-literal",
-        title: "Literal job",
-        executor: "codex",
-        model: "gpt-5-codex",
-        status: "completed",
-        project_name: "literal-project",
-        project_root: "/tmp/literal-project",
-        created_at: FIXTURE_START,
-        finished_at: FIXTURE_TIME,
-        duration_ms: 1_000,
-        exit_code: 0,
-        input_tokens: 1_000,
-        cache_read_tokens: 4_000,
-        cache_creation_tokens: 100,
-        output_tokens: 200,
-        total_tokens: 5_300,
-        stdout_preview: "done",
-        stderr_preview: "",
-        stdout_lines: 1,
-        stderr_lines: 0,
-        event_count: 2,
-      },
-    ],
-  };
-}
-
-
-test("literal trajectory wire fixture preserves every field through the UI normalizer", () => {
-  const wire = literalTrajectoryPayload();
-  const normalized = normalizeTrajectoryPayload(wire);
-
-  assert.equal(normalized.surface, "trajectory");
-  assert.equal(normalized.conversation_id, wire.conversation_id);
-  assert.equal(normalized.title, "Literal trajectory");
-  assert.equal(normalized.total_steps, 2);
-  assert.equal(normalized.returned_steps, 2);
-  assert.equal(normalized.truncated, false);
-  assert.equal(normalized.turns[0].id, "turn-1");
-  assert.equal(normalized.turns[0].steps.length, 2);
-  assert.equal(normalized.turns[0].steps[1].kind, "assistant");
-  assert.equal(normalized.turns[0].steps[1].tool_calls[0].call_id, "call-1");
-  assert.equal(normalized.stats.steps, 2);
-  assert.equal(normalized.stats.by_kind.assistant, 1);
-  assert.equal(normalized.stats.by_turn[0].turn_number, 1);
-  assert.equal(normalized.conversations[0].id, wire.conversations[0].id);
-  assert.equal(normalized.executors[0].job_id, "job-literal");
-});
-
-/* ------------------------------------------------------------------ *
  * Live backend round-trips
  * ------------------------------------------------------------------ */
 
@@ -377,7 +139,6 @@ interface LiveFixture {
   fixture: Fixture;
   wire: CockpitStateWire;
   monitorPayload: ContextMonitorPayload;
-  trajectoryPayload: TrajectoryPayload;
 }
 
 function setup(): Fixture {
@@ -516,25 +277,19 @@ function buildLiveFixture(): LiveFixture {
       ttl_warning_enabled: true,
       ttl_warning_minutes: 7,
       language: "en",
-      developer_tools_enabled: true,
       sidebar_title_status: false,
     }),
     "utf8",
   );
   seedJob(fixture);
   const monitorPayload = fixture.monitor.snapshot(CONVERSATION, "5h", fixture.project);
-  const trajectoryPayload = createTrajectoryMonitor(fixture.monitor).trajectorySnapshot({
-    conversationId: CONVERSATION,
-    projectRoot: fixture.project,
-    limit: 50,
-  });
   const wire = buildCockpitState(fixture.manager, fixture.monitor, {
     projectRoot: fixture.project,
     conversationId: CONVERSATION,
     scope: "session",
     limit: 10,
   });
-  return { fixture, wire, monitorPayload, trajectoryPayload };
+  return { fixture, wire, monitorPayload };
 }
 
 test("live buildCockpitState wire payload normalizes through the UI contract with fidelity", () => {
@@ -634,27 +389,4 @@ test("live ContextMonitor payload preserves its wire contract", () => {
   assert.equal(wire.usage.gemini.calls, live.monitorPayload.usage.gemini.calls);
   assert.ok(wire.usage.executors.total_jobs >= 1, "live monitor lost the seeded executor job");
   assert.equal(wire.conversations[0].id, CONVERSATION);
-});
-
-test("live Trajectory payload normalizes through the trajectory contract", () => {
-  const live = buildLiveFixture();
-  const wire: TrajectoryPayload = live.trajectoryPayload;
-  const normalized = normalizeTrajectoryPayload(wire);
-
-  assert.equal(normalized.surface, "trajectory");
-  assert.equal(normalized.conversation_id, CONVERSATION);
-  assert.equal(normalized.title, wire.title);
-  assert.equal(normalized.total_steps, wire.total_steps);
-  assert.equal(normalized.returned_steps, wire.returned_steps);
-  assert.equal(normalized.turns.length, wire.turns.length);
-  assert.ok(normalized.turns.length >= 1, "live trajectory produced no turns");
-  assert.equal(normalized.turns[0].steps.length, wire.turns[0].steps.length);
-  assert.ok(normalized.turns[0].steps.some((step) => step.kind === "assistant"));
-  assert.equal(normalized.stats.steps, wire.stats.steps);
-  assert.equal(normalized.stats.turns, wire.stats.turns);
-  assert.equal(normalized.stats.input_tokens, wire.stats.input_tokens);
-  assert.equal(normalized.stats.output_tokens, wire.stats.output_tokens);
-  assert.deepEqual(normalized.stats.by_kind, wire.stats.by_kind);
-  assert.equal(normalized.executors[0].job_id, "contract-worker");
-  assert.equal(normalized.conversations[0].id, CONVERSATION);
 });

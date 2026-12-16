@@ -82,19 +82,6 @@ export class ContextMonitor {
     this._usage = new UsageMonitor(this.state);
   }
 
-  /** Core collaborators exposed for lazy debug consumers outside `src/cockpit/`. */
-  get jobs(): JobTelemetryMonitor {
-    return this._jobs;
-  }
-
-  get transcript(): TranscriptMonitor {
-    return this._transcript;
-  }
-
-  get cache(): ContextMonitorCache {
-    return this._cache;
-  }
-
   /** Clock seam shared by the facade and every collaborator. */
   protected get _clock(): () => Date {
     return this.state._clock;

@@ -1257,53 +1257,6 @@ body[data-surface="side_panel"] .app-shell {
   animation: dot-blink 1.5s var(--ease) infinite;
 }
 
-/* --- dev-mode top-level tabs inside footer: flow / trajectory / stats --- */
-
-.side-tabs[hidden] {
-  display: none;
-}
-
-.side-tabs {
-  display: inline-flex;
-  min-width: 0;
-  flex: 0 1 auto;
-  align-items: center;
-  gap: 2px;
-}
-
-.side-tab {
-  position: relative;
-  height: 22px;
-  padding: 0 7px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--ink-faint);
-  cursor: pointer;
-  font: inherit;
-  font-size: var(--gi-text-xs);
-  letter-spacing: 0.01em;
-  white-space: nowrap;
-  transition: background 140ms var(--ease), color 140ms var(--ease);
-}
-
-.side-tab:hover {
-  background: color-mix(in srgb, var(--ink) 5%, transparent);
-  color: var(--ink-soft);
-}
-
-.side-tab.is-active {
-  background: color-mix(in srgb, var(--ink) 9%, transparent);
-  color: var(--ink);
-  font-weight: 560;
-}
-
-.side-tab:focus-visible {
-  border-radius: 6px;
-  outline: 1px solid var(--accent);
-  outline-offset: -1px;
-}
-
 /* --- body: the only scroller --- */
 
 .side-body {
@@ -1416,21 +1369,6 @@ body[data-surface="side_panel"] .app-shell {
 
 .side-shell.is-sidecar .side-cockpit {
   padding-top: 8px;
-}
-
-/* Trajectory and Statistics own the full body height and scroll internally. */
-.side-shell.is-trajectory-tab .side-body,
-.side-shell.is-stats-tab .side-body {
-  overflow: hidden;
-  padding-bottom: 0;
-}
-
-.side-trajectory,
-.side-stats {
-  display: flex;
-  min-height: 0;
-  flex: 1 1 auto;
-  flex-direction: column;
 }
 
 /* --- standalone session top bar --- */

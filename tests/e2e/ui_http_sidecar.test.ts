@@ -180,11 +180,6 @@ test("HTTP contract covers settings reset, tasks, telemetry, and pending actions
   assert.equal(tasks.status, 200);
   assert.equal(((await tasks.json()) as Record<string, unknown>).ok, true);
 
-  const trajectory = await fetch(`${base}/api/trajectory`, { headers: authHeaders() });
-  assert.equal(trajectory.status, 200);
-  const stats = await fetch(`${base}/api/stats`, { headers: authHeaders() });
-  assert.equal(stats.status, 200);
-
   const pending = await fetch(`${base}/api/actions/report-pending`, {
     method: "POST",
     headers: authHeaders({ "Content-Type": "application/json" }),
