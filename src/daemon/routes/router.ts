@@ -1,12 +1,9 @@
-// Hono-backed HTTP route table for the local Brawn Daemon.
+// Declarative zero-dependency HTTP route table for the local Brawn Daemon.
 //
 // Each domain owns its own handler file (`tasks.ts`, `cockpit.ts`,
 // `settings.ts`, `actions.ts`, `sidecar.ts`, `static.ts`, `handoff.ts`).
-// Hono provides declarative path matching and error propagation while keeping
-// zero native dependencies and full streaming/cookie parity with Node's HTTP server.
 
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { Hono } from "hono";
 
 import { getHostCapabilities } from "../../adapters/types";
 import {
@@ -40,210 +37,154 @@ import { handleSidecarRoute } from "./sidecar";
 import { healthPayload, servePreload, serveStaticUi } from "./static";
 import { handleTasks, handleTasksCollection } from "./tasks";
 
-interface DaemonHonoEnv {
-  Bindings: {
-    ctx: RouteContext;
-  };
+type RouteParams = Record<string, string>;
+type RouteHandler = (ctx: RouteContext, params: RouteParams) => void | Promise<void>;
+
+interface RouteEntry {
+  methods: readonly string[] | "*";
+  pattern: string;
+  handler: RouteHandler;
 }
 
-function createDaemonApp(): Hono<DaemonHonoEnv> {
-  const app = new Hono<DaemonHonoEnv>({ strict: false });
-  const ok = () => new Response(null, { status: 204 });
-
-  app.all("/preload.js", (c) => {
-    servePreload(c.env.ctx);
-    return ok();
-  });
-
-  app.all("/favicon.ico", (c) => {
-    c.env.ctx.res.statusCode = 204;
-    c.env.ctx.res.end();
-    return ok();
-  });
-
-  app.use("/_sidecar/*", async (c, next) => {
-    requireAuthorized(c.env.ctx);
-    await next();
-  });
-
-  app.use("/api/*", async (c, next) => {
-    const pathname = c.env.ctx.url.pathname.replace(/\/+$/, "") || "/";
-    if (pathname !== "/api/health") {
-      requireAuthorized(c.env.ctx);
-    }
-    await next();
-  });
-
-  app.get("/api/health", (c) => {
-    sendJson(c.env.ctx.res, 200, healthPayload(c.env.ctx.deps));
-    return ok();
-  });
-
-  app.post("/_sidecar/*", async (c) => {
-    const ctx = c.env.ctx;
-    const handled = await handleSidecarRoute(ctx, ctx.url.pathname);
-    if (!handled) {
-      sendJson(ctx.res, 404, { ok: false, error: "not found" });
-    }
-    return ok();
-  });
-
-  app.post("/api/auth/session", (c) => {
-    const ctx = c.env.ctx;
-    const presented =
-      presentedDaemonToken(ctx.req, ctx.url) ||
-      presentedSidecarToken(ctx.req, ctx.url);
-    if (
-      !constantTimeTokenEqual(presented, ctx.deps.token) &&
-      !constantTimeTokenEqual(presented, ctx.deps.sidecarToken ?? "")
-    ) {
-      throw new HttpError(401, "unauthorized");
-    }
-    ctx.res.setHeader("Set-Cookie", sessionCookie(presented));
-    sendJson(ctx.res, 200, {
-      ok: true,
-      mode: ctx.deps.mode,
-      host_adapter: ctx.deps.adapter.name,
-      host_capabilities: getHostCapabilities(ctx.deps.adapter),
-      daemon_origin: daemonOrigin(ctx.req),
-    });
-    return ok();
-  });
-
-  app.get("/api/events", (c) => {
-    const ctx = c.env.ctx;
-    ctx.res.setHeader("Connection", "Upgrade");
-    ctx.res.setHeader("Upgrade", "websocket");
-    sendJson(ctx.res, 426, {
-      ok: false,
-      error: "WebSocket upgrade required",
-    });
-    return ok();
-  });
-
-  app.post("/api/daemon/shutdown", async (c) => {
-    await handleShutdown(c.env.ctx);
-    return ok();
-  });
-
-  app.get("/api/state/cockpit", async (c) => {
-    await handleCockpitState(c.env.ctx);
-    return ok();
-  });
-
-  app.get("/api/tasks", async (c) => {
-    await handleTasksCollection(c.env.ctx);
-    return ok();
-  });
-
-  app.post("/api/tasks", async (c) => {
-    await handleTasksCollection(c.env.ctx);
-    return ok();
-  });
-
-  app.get("/api/tasks/:id", async (c) => {
-    await handleTasks(c.env.ctx, { jobId: c.req.param("id"), action: null });
-    return ok();
-  });
-
-  app.get("/api/tasks/:id/details", async (c) => {
-    await handleTasks(c.env.ctx, { jobId: c.req.param("id"), action: "details" });
-    return ok();
-  });
-
-  app.post("/api/tasks/:id/:action", async (c) => {
-    await handleTasks(c.env.ctx, {
-      jobId: c.req.param("id"),
-      action: c.req.param("action"),
-    });
-    return ok();
-  });
-
-  app.get("/api/trajectory", (c) => {
-    handleTrajectory(c.env.ctx);
-    return ok();
-  });
-
-  app.get("/api/trajectory/step", (c) => {
-    handleTrajectoryStep(c.env.ctx);
-    return ok();
-  });
-
-  app.get("/api/trajectory/executor", (c) => {
-    handleTrajectoryExecutor(c.env.ctx);
-    return ok();
-  });
-
-  app.get("/api/stats", (c) => {
-    handleStats(c.env.ctx);
-    return ok();
-  });
-
-  app.get("/api/benchmark", (c) => {
-    handleBenchmark(c.env.ctx);
-    return ok();
-  });
-
-  app.get("/api/settings", async (c) => {
-    await handleSettings(c.env.ctx);
-    return ok();
-  });
-
-  app.on(["POST", "PATCH"], "/api/settings", async (c) => {
-    await handleSettings(c.env.ctx);
-    return ok();
-  });
-
-  app.post("/api/actions/:action", async (c) => {
-    await handleActions(c.env.ctx, c.req.param("action"));
-    return ok();
-  });
-
-  app.post("/api/host/hook-event", async (c) => {
-    await handleHookEvent(c.env.ctx);
-    return ok();
-  });
-
-  // Existing paths answer unsupported methods with 405 instead of 404.
-  for (const path of [
-    "/_sidecar/*",
-    "/api/health",
-    "/api/auth/session",
-    "/api/events",
-    "/api/daemon/shutdown",
-    "/api/state/cockpit",
-    "/api/tasks",
-    "/api/tasks/:id",
-    "/api/tasks/:id/:action",
-    "/api/trajectory",
-    "/api/trajectory/step",
-    "/api/trajectory/executor",
-    "/api/stats",
-    "/api/benchmark",
-    "/api/settings",
-    "/api/actions/:action",
-    "/api/host/hook-event",
-  ]) {
-    app.all(path, () => {
-      throw new HttpError(405, "method not allowed");
-    });
+function decodeParam(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
   }
-
-  app.notFound((c) => {
-    sendJson(c.env.ctx.res, 404, { ok: false, error: "not found" });
-    return ok();
-  });
-
-  app.onError((error) => {
-    throw error;
-  });
-
-  return app;
 }
 
-const daemonApp = createDaemonApp();
+function matchPattern(pattern: string, pathname: string): RouteParams | null {
+  if (pattern.endsWith("/*")) {
+    const prefix = pattern.slice(0, -2);
+    return pathname === prefix || pathname.startsWith(`${prefix}/`) ? {} : null;
+  }
+  if (!pattern.includes(":")) {
+    return pathname === pattern ? {} : null;
+  }
+  const patternParts = pattern.split("/");
+  const pathParts = pathname.split("/");
+  if (patternParts.length !== pathParts.length) return null;
+  const params: RouteParams = {};
+  for (let i = 0; i < patternParts.length; i += 1) {
+    const expected = patternParts[i];
+    const actual = pathParts[i];
+    if (expected.startsWith(":")) {
+      if (!actual) return null;
+      params[expected.slice(1)] = decodeParam(actual);
+    } else if (expected !== actual) {
+      return null;
+    }
+  }
+  return params;
+}
 
-/** Route one Daemon HTTP request through the modular Hono router. */
+function requiresAuth(normalizedPath: string): boolean {
+  if (normalizedPath === "/_sidecar" || normalizedPath.startsWith("/_sidecar/")) {
+    return true;
+  }
+  return (
+    (normalizedPath === "/api" || normalizedPath.startsWith("/api/")) &&
+    normalizedPath !== "/api/health"
+  );
+}
+
+const ROUTES: readonly RouteEntry[] = [
+  { methods: "*", pattern: "/preload.js", handler: (ctx) => servePreload(ctx) },
+  {
+    methods: "*",
+    pattern: "/favicon.ico",
+    handler: (ctx) => {
+      ctx.res.statusCode = 204;
+      ctx.res.end();
+    },
+  },
+  {
+    methods: ["GET"],
+    pattern: "/api/health",
+    handler: (ctx) => sendJson(ctx.res, 200, healthPayload(ctx.deps)),
+  },
+  {
+    methods: ["POST"],
+    pattern: "/_sidecar/*",
+    handler: async (ctx) => {
+      const handled = await handleSidecarRoute(ctx, ctx.url.pathname);
+      if (!handled) sendJson(ctx.res, 404, { ok: false, error: "not found" });
+    },
+  },
+  {
+    methods: ["POST"],
+    pattern: "/api/auth/session",
+    handler: (ctx) => {
+      const presented =
+        presentedDaemonToken(ctx.req, ctx.url) ||
+        presentedSidecarToken(ctx.req, ctx.url);
+      if (
+        !constantTimeTokenEqual(presented, ctx.deps.token) &&
+        !constantTimeTokenEqual(presented, ctx.deps.sidecarToken ?? "")
+      ) {
+        throw new HttpError(401, "unauthorized");
+      }
+      ctx.res.setHeader("Set-Cookie", sessionCookie(presented));
+      sendJson(ctx.res, 200, {
+        ok: true,
+        mode: ctx.deps.mode,
+        host_adapter: ctx.deps.adapter.name,
+        host_capabilities: getHostCapabilities(ctx.deps.adapter),
+        daemon_origin: daemonOrigin(ctx.req),
+      });
+    },
+  },
+  {
+    methods: ["GET"],
+    pattern: "/api/events",
+    handler: (ctx) => {
+      ctx.res.setHeader("Connection", "Upgrade");
+      ctx.res.setHeader("Upgrade", "websocket");
+      sendJson(ctx.res, 426, { ok: false, error: "WebSocket upgrade required" });
+    },
+  },
+  { methods: ["POST"], pattern: "/api/daemon/shutdown", handler: (ctx) => handleShutdown(ctx) },
+  { methods: ["GET"], pattern: "/api/state/cockpit", handler: (ctx) => handleCockpitState(ctx) },
+  { methods: ["GET", "POST"], pattern: "/api/tasks", handler: (ctx) => handleTasksCollection(ctx) },
+  {
+    methods: ["GET"],
+    pattern: "/api/tasks/:id",
+    handler: (ctx, p) => handleTasks(ctx, { jobId: p.id, action: null }),
+  },
+  {
+    methods: ["GET"],
+    pattern: "/api/tasks/:id/details",
+    handler: (ctx, p) => handleTasks(ctx, { jobId: p.id, action: "details" }),
+  },
+  {
+    methods: ["POST"],
+    pattern: "/api/tasks/:id/:action",
+    handler: (ctx, p) => handleTasks(ctx, { jobId: p.id, action: p.action }),
+  },
+  { methods: ["GET"], pattern: "/api/trajectory", handler: (ctx) => handleTrajectory(ctx) },
+  { methods: ["GET"], pattern: "/api/trajectory/step", handler: (ctx) => handleTrajectoryStep(ctx) },
+  {
+    methods: ["GET"],
+    pattern: "/api/trajectory/executor",
+    handler: (ctx) => handleTrajectoryExecutor(ctx),
+  },
+  { methods: ["GET"], pattern: "/api/stats", handler: (ctx) => handleStats(ctx) },
+  { methods: ["GET"], pattern: "/api/benchmark", handler: (ctx) => handleBenchmark(ctx) },
+  {
+    methods: ["GET", "POST", "PATCH"],
+    pattern: "/api/settings",
+    handler: (ctx) => handleSettings(ctx),
+  },
+  {
+    methods: ["POST"],
+    pattern: "/api/actions/:action",
+    handler: (ctx, p) => handleActions(ctx, p.action),
+  },
+  { methods: ["POST"], pattern: "/api/host/hook-event", handler: (ctx) => handleHookEvent(ctx) },
+];
+
+/** Route one Daemon HTTP request through the declarative route table. */
 export async function handleDaemonRequest(
   deps: DaemonServerDeps,
   req: IncomingMessage,
@@ -261,28 +202,41 @@ export async function handleDaemonRequest(
   const auth = { token: deps.token, sidecarToken: deps.sidecarToken };
 
   if (pathname === "/" || pathname.startsWith("/assets/")) {
-    const bootstrap = handleBrowserSessionBootstrap(
-      req,
-      res,
-      url,
-      auth,
-      deps.mode,
-    );
+    const bootstrap = handleBrowserSessionBootstrap(req, res, url, auth, deps.mode);
     if (bootstrap === "redirected") return;
     if (serveStaticUi(ctx, pathname)) return;
   }
 
+  const normalizedPath = pathname.replace(/\/+$/, "") || "/";
+
   if (
     deps.handoff &&
     pathname.startsWith("/api/") &&
-    pathname !== "/api/health"
+    normalizedPath !== "/api/health"
   ) {
     requireAuthorized(ctx);
     await proxyToHandoff(ctx, deps.handoff);
     return;
   }
 
-  const method = req.method ?? "GET";
-  const request = new Request(url.toString(), { method });
-  await daemonApp.fetch(request, { ctx });
+  if (requiresAuth(normalizedPath)) {
+    requireAuthorized(ctx);
+  }
+
+  const method = (req.method ?? "GET").toUpperCase();
+  let pathMatched = false;
+  for (const route of ROUTES) {
+    const params = matchPattern(route.pattern, normalizedPath);
+    if (params === null) continue;
+    pathMatched = true;
+    if (route.methods === "*" || route.methods.includes(method)) {
+      await route.handler(ctx, params);
+      return;
+    }
+  }
+
+  if (pathMatched) {
+    throw new HttpError(405, "method not allowed");
+  }
+  sendJson(ctx.res, 404, { ok: false, error: "not found" });
 }

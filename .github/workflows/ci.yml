@@ -56,3 +56,6 @@ jobs:
 
       - name: Test
         run: npm test
+
+      - name: Packaging tests
+        run: npm run test:packaging

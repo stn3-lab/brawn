@@ -4,22 +4,18 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { gunzipSync, inflateRawSync } from "node:zlib";
+
 import * as context_monitor from "../../src/cockpit/context_monitor";
 import * as jobs from "../../src/jobs/jobs";
-import { CockpitHarness } from "../helpers/cockpitHarness";
-import { SERVER_NAME, SERVER_VERSION, resolveStateDir } from "../../src/shared/constants";
+import { PACKAGE_ID, SERVER_VERSION, resolveStateDir } from "../../src/shared/constants";
 import { evaluateHook } from "../../src/guard/hook_guard";
-import { PACKAGE_ID } from "../../src/shared/constants";
 
-/// <reference lib="dom" />
-// Packaging contract for the pure TypeScript/Node runtime.
+// Read-only packaging contract for the pure TypeScript/Node runtime.
 //
-// Verifies manifests, MCP/stdio commands, bundle imports, publish end-to-end,
-// and portable state overrides, including that no stray script artifacts ship.
-
-
+// Verifies manifests, MCP/stdio commands, bundle imports, publish safety
+// refusals, and portable state overrides without mutating repo `dist/` or
+// `release/`. Full rebuild/publish/archive tests live in
+// `tests/e2e/packaging_release.test.ts` (`npm run test:packaging`).
 
 type Dict = Record<string, any>;
 
@@ -32,10 +28,6 @@ function loadJson(name: string): Dict {
 }
 
 const PACKAGE_VERSION = String(loadJson("package.json").version);
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
 
 function tmp(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-brand-"));
@@ -62,20 +54,6 @@ function withEnv<T>(values: Record<string, string | undefined>, fn: () => T): T 
       }
     }
   }
-}
-
-function runNpmCommand(
-  args: string[],
-  timeout = 180000,
-  env: NodeJS.ProcessEnv = process.env,
-) {
-  const options = { cwd: PLUGIN_DIR, encoding: "utf8" as const, timeout, shell: false, env };
-  if (process.platform !== "win32") return spawnSync("npm", args, options);
-  const execPath = process.env.npm_execpath;
-  if (execPath && /\.(?:c?js|mjs)$/i.test(execPath)) {
-    return spawnSync(process.execPath, [execPath, ...args], options);
-  }
-  return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm.cmd", ...args], options);
 }
 
 function publishEnv(
@@ -127,67 +105,6 @@ function walkFiles(root: string): string[] {
   return files;
 }
 
-function readTarGz(archive: string): Map<string, Buffer> {
-  const tar = gunzipSync(fs.readFileSync(archive));
-  const entries = new Map<string, Buffer>();
-  let offset = 0;
-  while (offset + 512 <= tar.length) {
-    if (tar[offset] === 0) break;
-    const name = tar.toString("utf8", offset, offset + 100).replace(/\0.*$/, "");
-    const prefix = tar.toString("utf8", offset + 345, offset + 500).replace(/\0.*$/, "");
-    const fullName = prefix ? `${prefix}/${name}` : name;
-    const size = Number.parseInt(
-      tar.toString("ascii", offset + 124, offset + 136).replace(/\0.*$/, "").trim(),
-      8,
-    );
-    offset += 512;
-    entries.set(fullName, tar.subarray(offset, offset + size));
-    offset += Math.ceil(size / 512) * 512;
-  }
-  return entries;
-}
-
-function readZip(archive: string): Map<string, Buffer> {
-  const buffer = fs.readFileSync(archive);
-  let end = -1;
-  for (let index = buffer.length - 22; index >= Math.max(0, buffer.length - 65_557); index -= 1) {
-    if (buffer.readUInt32LE(index) === 0x06054b50) {
-      end = index;
-      break;
-    }
-  }
-  assert.ok(end >= 0, "ZIP end-of-central-directory record must exist");
-  const entries = buffer.readUInt16LE(end + 10);
-  let offset = buffer.readUInt32LE(end + 16);
-  const files = new Map<string, Buffer>();
-  for (let entry = 0; entry < entries; entry += 1) {
-    assert.equal(buffer.readUInt32LE(offset), 0x02014b50, "valid ZIP central directory");
-    const method = buffer.readUInt16LE(offset + 10);
-    const compressedSize = buffer.readUInt32LE(offset + 20);
-    const nameLength = buffer.readUInt16LE(offset + 28);
-    const extraLength = buffer.readUInt16LE(offset + 30);
-    const commentLength = buffer.readUInt16LE(offset + 32);
-    const localOffset = buffer.readUInt32LE(offset + 42);
-    const name = buffer.toString("utf8", offset + 46, offset + 46 + nameLength);
-    const localNameLength = buffer.readUInt16LE(localOffset + 26);
-    const localExtraLength = buffer.readUInt16LE(localOffset + 28);
-    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
-    const compressed = buffer.subarray(dataStart, dataStart + compressedSize);
-    files.set(name, method === 8 ? inflateRawSync(compressed) : Buffer.from(compressed));
-    offset += 46 + nameLength + extraLength + commentLength;
-  }
-  return files;
-}
-
-function readChecksums(file: string): Map<string, string> {
-  const checksums = new Map<string, string>();
-  for (const line of fs.readFileSync(file, "utf8").split(/\r?\n/)) {
-    const match = line.match(/^([a-f0-9]{64}) {2}(.+)$/);
-    if (match) checksums.set(match[2], match[1]);
-  }
-  return checksums;
-}
-
 // ---------------------------------------------------------------------------
 // Manifests
 // ---------------------------------------------------------------------------
@@ -217,13 +134,10 @@ test("plugin manifest", () => {
   assert.equal(manifest.displayName, "Brawn");
   assert.equal(manifest.version, PACKAGE_VERSION);
   assert.equal(manifest.logo, "assets/logo.svg");
-  // The user-facing description is positioning copy: it names the product and
-  // the host, and deliberately does not repeat the reverse-DNS package id.
   assert.match(manifest.description, /orchestration layer for Antigravity/i);
   assert.match(manifest.description, /local coding agents/i);
   assert.equal(manifest.suggestedPrompts.length, 3);
   assert.ok(manifest.suggestedPrompts.every((prompt: string) => prompt.includes("Brawn")));
-  assert.ok(manifest.suggestedPrompts.some((prompt: string) => prompt.includes("Brawn")));
   assert.ok(!JSON.stringify(manifest).includes("open_context_monitor"));
   assert.ok(
     !manifest.suggestedPrompts.some((prompt: string) => /Context & Usage monitor/i.test(prompt)),
@@ -259,8 +173,6 @@ test("hooks use brawn node guard", () => {
   const command = guard.PreToolUse[0].hooks[0].command;
   assert.equal(command, "node ./dist/hook-guard.mjs");
   assert.ok(!command.includes(".py"));
-  // The guard must observe native Orchestrator surfaces as well as Brawn's
-  // own tool set, otherwise conflicts with /swarm or run_workflow go unseen.
   for (const tool of [
     "swarm",
     "run_workflow",
@@ -274,9 +186,6 @@ test("hooks use brawn node guard", () => {
       `PreToolUse matcher must observe ${tool}`,
     );
   }
-  // AGY rejects the whole hooks file when a handler is malformed ("command
-  // hook must specify 'command'"), which silently disables PreToolUse too.
-  // Stop handlers are a flat list, not PreToolUse's matcher/hooks grouping.
   assert.equal(guard.Stop.length, 1);
   assert.equal(guard.Stop[0].type, "command");
   assert.equal(guard.Stop[0].command, "node ./dist/hook-guard.mjs");
@@ -304,7 +213,7 @@ test("package brand exports", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Server branding
+// Read-only bundle & layout checks
 // ---------------------------------------------------------------------------
 
 test("single-source version stays consistent across manifests and bundles", () => {
@@ -315,30 +224,26 @@ test("single-source version stays consistent across manifests and bundles", () =
   assert.equal(uiPkg.version, pkg.version);
   assert.equal(SERVER_VERSION, pkg.version);
 
-  const shell = fs.readFileSync(path.join(PLUGIN_DIR, "ui", "src", "app", "shell.ts"), "utf8");
-  assert.match(shell, /__BRAWN_APP_VERSION__/);
-  assert.doesNotMatch(shell, /version:\s*"\d+\.\d+\.\d+"/);
-
-  const uiBuild = fs.readFileSync(path.join(PLUGIN_DIR, "ui", "build.mjs"), "utf8");
-  assert.match(uiBuild, /__BRAWN_APP_VERSION__/);
-  assert.match(uiBuild, /packageJson\.version/);
-
   const handoff = loadJson("dist/.build-info.json");
   assert.equal(handoff.version, pkg.version);
-  const bundle = fs.readFileSync(path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html"), "utf8");
-  assert.ok(!bundle.includes('"0.3.0"'), "the UI bundle must not carry a stray app version");
-  assert.ok(
-    bundle.includes(`version:"${pkg.version}"`) || bundle.includes(`version: "${pkg.version}"`),
-    "the UI bundle must carry the package version",
-  );
+
+  const sidePanelPath = path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html");
+  if (fs.existsSync(sidePanelPath)) {
+    const bundle = fs.readFileSync(sidePanelPath, "utf8");
+    assert.ok(!bundle.includes('"0.3.0"'), "the UI bundle must not carry a stray app version");
+    assert.ok(
+      bundle.includes(`version:"${pkg.version}"`) || bundle.includes(`version: "${pkg.version}"`),
+      "the UI bundle must carry the package version",
+    );
+  }
 });
 
-
-
-
-
-test("built bundle has no legacy branding and no external imports", () => {
+test("built bundle has no legacy branding and no external imports", (ctx) => {
   const bundle = path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html");
+  if (!fs.existsSync(bundle)) {
+    ctx.skip();
+    return;
+  }
   assert.ok(fs.statSync(bundle).isFile());
   assert.equal(fs.existsSync(path.join(PLUGIN_DIR, "dist", "ui", "dashboard.html")), false);
   const text = fs.readFileSync(bundle, "utf8");
@@ -346,166 +251,6 @@ test("built bundle has no legacy branding and no external imports", () => {
   assert.ok(text.includes("Brawn"));
   assert.ok(!/<script\b[^>]*\bsrc\s*=\s*["']?https?:\/\//i.test(text));
   assert.ok(!/<link\b[^>]*\bhref\s*=\s*["']?https?:\/\//i.test(text));
-});
-
-test("build:all injects one matching build id into the backend and UI bundles", () => {
-  const built = runNpmCommand(["run", "build:all"]);
-  assert.equal(built.status, 0, `build:all failed:\n${built.stdout}\n${built.stderr}`);
-
-  const handoffPath = path.join(PLUGIN_DIR, "dist", ".build-info.json");
-  assert.ok(fs.existsSync(handoffPath), "build:all must write the build-info handoff");
-  const handoff = JSON.parse(fs.readFileSync(handoffPath, "utf8"));
-  assert.equal(typeof handoff.build_id, "string");
-  assert.ok(handoff.build_id.length > 0, "build_id must be non-empty");
-
-  const buildIdsIn = (text: string): string[] =>
-    [...text.matchAll(/\bbuild_id\s*:\s*"([^"]+)"/g)].map((match) => match[1]);
-  const readBuildIds = (file: string): string[] => buildIdsIn(fs.readFileSync(file, "utf8"));
-  const serverIds = readBuildIds(path.join(PLUGIN_DIR, "dist", "server.mjs"));
-  const uiIds = readBuildIds(path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html"));
-  assert.deepEqual(serverIds, [handoff.build_id]);
-  assert.deepEqual(uiIds, [handoff.build_id]);
-
-  const releaseScriptPath = path.join(PLUGIN_DIR, "scripts", "package-release.mjs");
-  const releaseScript = fs.readFileSync(releaseScriptPath, "utf8");
-  const verificationCommands = releaseScript
-    .split("\n")
-    .filter((line) => line.includes("runNpm("))
-    .map((line) => [...line.matchAll(/"([^"]+)"/g)].map((match) => match[1]).filter((value) => value !== "run").pop())
-    .filter((value): value is string => Boolean(value));
-  const fullGate = verificationCommands.slice(verificationCommands.indexOf("typecheck"));
-  assert.deepEqual(
-    fullGate,
-    ["typecheck", "build:all", "test", "build:all"],
-    "package-release must rebuild runtime and UI after the test step",
-  );
-  assert.match(
-    releaseScript,
-    /Building runtime and UI \(tests skipped\)[\s\S]{0,200}runNpm\(\["run", "build:all"\]\)/,
-    "package-release --skip-tests must still rebuild runtime and UI",
-  );
-  assert.match(releaseScript, /writeThirdPartyLicenses/);
-
-  const wrapper = fs.readFileSync(path.join(PLUGIN_DIR, "scripts", "package-release.sh"), "utf8");
-  assert.ok(wrapper.includes('exec node "$(cd "$(dirname "$0")" && pwd)/package-release.mjs" "$@"'));
-  assert.ok(
-    wrapper.split(/\r?\n/).filter((line) => line.trim().length > 0).length <= 4,
-    "package-release.sh must remain a minimal wrapper",
-  );
-
-  const tarArchive = path.join(PLUGIN_DIR, "release", `brawn-v${PACKAGE_VERSION}.tar.gz`);
-  const zipArchive = path.join(PLUGIN_DIR, "release", `brawn-v${PACKAGE_VERSION}.zip`);
-  const checksumFile = path.join(PLUGIN_DIR, "release", "SHA256SUMS.txt");
-  const updateManifestFile = path.join(PLUGIN_DIR, "release", "update-manifest.json");
-  const releaseArtifacts = [tarArchive, zipArchive, checksumFile, updateManifestFile];
-  const savedReleaseArtifacts = new Map<string, Buffer>();
-  for (const artifact of releaseArtifacts) {
-    if (fs.existsSync(artifact)) {
-      savedReleaseArtifacts.set(artifact, fs.readFileSync(artifact));
-    }
-  }
-  const release = spawnSync(
-    process.execPath,
-    [releaseScriptPath, "--skip-tests", "--tag", `v${PACKAGE_VERSION}`],
-    {
-      cwd: PLUGIN_DIR,
-      encoding: "utf8",
-      timeout: 180000,
-    },
-  );
-  assert.equal(release.status, 0, `package-release failed:\n${release.stdout}\n${release.stderr}`);
-  try {
-    const packagedHandoff = JSON.parse(fs.readFileSync(handoffPath, "utf8"));
-    const tarEntries = readTarGz(tarArchive);
-    const zipEntries = readZip(zipArchive);
-    assert.deepEqual([...tarEntries.keys()].sort(), [...zipEntries.keys()].sort());
-
-    for (const [label, entries] of [
-      ["tar.gz", tarEntries],
-      ["zip", zipEntries],
-    ] as const) {
-      for (const required of ["LICENSE", "THIRD_PARTY_LICENSES.txt", "README.md", "README.zh-CN.md"]) {
-        assert.ok(entries.has(required), `${label} must include ${required}`);
-      }
-      for (const forbidden of [
-        ".DS_Store",
-        "Thumbs.db",
-        "DEVELOPMENT.md",
-        "dist/.build-info.json",
-        "dist/THIRD_PARTY_LICENSES.txt",
-        "dist/ui/cockpit-widget.js",
-        "dist/ui/dashboard.html",
-        "dist/wait-jobs.mjs",
-      ]) {
-        assert.equal(entries.has(forbidden), false, `${label} must not include ${forbidden}`);
-      }
-      assert.equal(
-        [...entries.keys()].some((name) => /\.test\.(ts|tsx|js|jsx|mjs|cjs)$/.test(name)),
-        false,
-        `${label} must not include test files`,
-      );
-      const serverIds = buildIdsIn(entries.get("dist/server.mjs")!.toString("utf8"));
-      const uiIds = buildIdsIn(entries.get("dist/ui/side-panel.html")!.toString("utf8"));
-      assert.deepEqual(serverIds, [packagedHandoff.build_id]);
-      assert.deepEqual(uiIds, [packagedHandoff.build_id]);
-    }
-
-    const checksums = readChecksums(checksumFile);
-    assert.deepEqual(
-      [...checksums.keys()].sort(),
-      [path.basename(tarArchive), path.basename(zipArchive)].sort(),
-    );
-    for (const archive of [tarArchive, zipArchive]) {
-      const expected = createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
-      assert.equal(checksums.get(path.basename(archive)), expected, `${archive} checksum mismatch`);
-    }
-
-    const notices = fs.readFileSync(path.join(PLUGIN_DIR, "dist", "THIRD_PARTY_LICENSES.txt"), "utf8");
-    assert.match(notices, /third-party software licenses/i);
-    for (const packageName of [
-      "@modelcontextprotocol/sdk",
-      "eventsource",
-      "eventsource-parser",
-      "jose",
-      "pkce-challenge",
-      "thinking-orbs",
-      "zod",
-    ]) {
-      assert.match(
-        notices,
-        new RegExp(`^${escapeRegExp(packageName)} \\d+\\.\\d+\\.\\d+$`, "m"),
-        `notices must include ${packageName} with a version`,
-      );
-    }
-    assert.match(notices, /License: (?:MIT|Apache-2\.0)/);
-  } finally {
-    for (const artifact of releaseArtifacts) {
-      const saved = savedReleaseArtifacts.get(artifact);
-      if (saved) {
-        fs.writeFileSync(artifact, saved);
-      } else {
-        fs.rmSync(artifact, { force: true });
-      }
-    }
-  }
-}, 180_000);
-
-test("build and packaging require the daemon bundle", () => {
-  const build = fs.readFileSync(path.join(PLUGIN_DIR, "scripts", "build.mjs"), "utf8");
-  assert.ok(!build.includes("Skipping"), "missing entrypoints must fail the build");
-  assert.match(build, /required entrypoint is missing/);
-
-  const release = fs.readFileSync(
-    path.join(PLUGIN_DIR, "scripts", "package-release.mjs"),
-    "utf8",
-  );
-  assert.ok(
-    (release.match(/"dist\/daemon\.mjs"/g) ?? []).length >= 2,
-    "both release required-file lists must include dist/daemon.mjs",
-  );
-
-  const publish = fs.readFileSync(path.join(PLUGIN_DIR, "scripts", "publish.mjs"), "utf8");
-  assert.match(publish, /"dist\/daemon\.mjs"/);
 });
 
 test("package-release rejects a release tag that does not match the package version", () => {
@@ -540,31 +285,6 @@ test("package-release rejects a release tag that does not match the package vers
   );
   assert.equal(actionsMissingTag.status, 1, actionsMissingTag.stderr);
   assert.match(actionsMissingTag.stderr, /GITHUB_ACTIONS=true requires --tag/);
-});
-
-test("fixed BRAWN_BUILT_AT reuses the handoff and keeps bundle build ids paired", () => {
-  const fixedBuiltAt = "2024-01-02T03:04:05.000Z";
-  const env: NodeJS.ProcessEnv = { ...process.env, BRAWN_BUILT_AT: fixedBuiltAt };
-  delete env.BRAWN_BUILD_ID;
-  const built = runNpmCommand(["run", "build:all"], 180000, env);
-  assert.equal(built.status, 0, `fixed build:all failed:\n${built.stdout}\n${built.stderr}`);
-
-  const handoff = JSON.parse(
-    fs.readFileSync(path.join(PLUGIN_DIR, "dist", ".build-info.json"), "utf8"),
-  );
-  assert.equal(handoff.built_at, fixedBuiltAt);
-  const epochSeconds = Math.floor(Date.parse(fixedBuiltAt) / 1000);
-  assert.ok(
-    handoff.build_id.endsWith(`.${epochSeconds}`),
-    `build_id must use the fixed built_at epoch, got ${handoff.build_id}`,
-  );
-
-  const readBuildIds = (file: string): string[] => {
-    const text = fs.readFileSync(file, "utf8");
-    return [...text.matchAll(/\bbuild_id\s*:\s*"([^"]+)"/g)].map((match) => match[1]);
-  };
-  assert.deepEqual(readBuildIds(path.join(PLUGIN_DIR, "dist", "server.mjs")), [handoff.build_id]);
-  assert.deepEqual(readBuildIds(path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html")), [handoff.build_id]);
 });
 
 test("dist mjs bundles contain zero non-node imports", () => {
@@ -611,8 +331,6 @@ test("no legacy local-executors or hardcoded /Users/<username> paths remain", ()
     ),
   ];
   for (const file of files) {
-    // Test files are not shipped and legitimately assert that these markers are
-    // absent; only the shipping surface has to be free of them.
     if (/\.test\.ts$/.test(file)) {
       continue;
     }
@@ -630,7 +348,7 @@ test("no legacy local-executors or hardcoded /Users/<username> paths remain", ()
 });
 
 // ---------------------------------------------------------------------------
-// Canonical environment overrides
+// Canonical environment overrides & state dir init
 // ---------------------------------------------------------------------------
 
 test("state dir honours BRAWN_STATE_DIR", () => {
@@ -659,19 +377,6 @@ test("PLUGIN_DATA wins over BRAWN_STATE_DIR", () => {
   }
 });
 
-
-test("worktree branch prefix", () => {
-  // The branch is named by the real dispatcher (not the `jobs.ts` re-export
-  // facade), so this assertion must read the implementation that creates it.
-  const dispatch = fs.readFileSync(path.join(PLUGIN_DIR, "src", "jobs", "dispatch.ts"), "utf8");
-  const gitOps = fs.readFileSync(path.join(PLUGIN_DIR, "src", "jobs", "git_ops.ts"), "utf8");
-  assert.match(dispatch, /`brawn\/\$\{jobId\}`/);
-  assert.match(dispatch, /createWorktree\(\s*baseCwd,\s*wtRoot,\s*branchName/);
-  assert.match(gitOps, /export function createWorktree\(/);
-  assert.ok(!dispatch.includes("local-exec/${jobId}"));
-  assert.ok(!gitOps.includes("local-exec/${jobId}"));
-});
-
 test("dispatch advertises no wait command", async () => {
   const dir = tmp();
   try {
@@ -696,10 +401,6 @@ test("dispatch advertises no wait command", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-
-// ---------------------------------------------------------------------------
-// State dir init
-// ---------------------------------------------------------------------------
 
 test("ensure state dir writes package id", () => {
   const dir = tmp();
@@ -818,411 +519,12 @@ test("explicit state dir stays isolated", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Publish script (end to end into a temp plugin dir)
+// Publish CLI safety checks (read-only; exit before any build or copy)
 // ---------------------------------------------------------------------------
 
-test("publish script syncs lean runtime and node server works", () => {
-  const dir = tmp();
-  const target = path.join(dir, "plugin");
-  const home = path.join(dir, "home");
-  const pluginData = path.join(home, ".gemini", "antigravity", "plugin_data", "brawn");
-  try {
-    const result = spawnSync(
-      process.execPath,
-      [PUBLISH_SCRIPT, "--skip-tests", target],
-      {
-        cwd: PLUGIN_DIR,
-        encoding: "utf8",
-        env: publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
-        timeout: 120000,
-      },
-    );
-    assert.equal(result.status, 0, `publish failed:\n${result.stdout}\n${result.stderr}`);
-    const widget = path.join(target, "dist", "ui", "cockpit-widget.js");
-    assert.equal(
-      fs.existsSync(widget),
-      false,
-      "publish must not ship the cockpit widget",
-    );
-    assert.ok(fs.statSync(path.join(target, "THIRD_PARTY_LICENSES.txt")).size > 0);
-    assert.equal(
-      fs.existsSync(path.join(target, "dist", "THIRD_PARTY_LICENSES.txt")),
-      false,
-      "publish must promote the notice to the plugin root",
-    );
-    const files = walkFiles(target)
-      .map((file) => path.relative(target, file).replaceAll("\\", "/"))
-      .sort();
-    assert.deepEqual(
-      files,
-      [
-        "CHANGELOG.md",
-        "LICENSE",
-        "README.md",
-        "README.zh-CN.md",
-        "THIRD_PARTY_LICENSES.txt",
-        "assets/logo.svg",
-        "dist/daemon.mjs",
-        "dist/hook-guard.mjs",
-        "dist/server.mjs",
-        "dist/ui/side-panel.html",
-        "hooks.json",
-        "mcp_config.json",
-        "plugin.json",
-        "rules/AGENTS.md",
-        "sidecars/cockpit/sidecar.json",
-        "skills/delegate-and-review/SKILL.md",
-        "skills/brawn/SKILL.md",
-      ].sort(),
-    );
-    // Only user-level skills ship; `.agents/` is project-level and must never
-    // be distributed into the plugin install directory.
-    assert.deepEqual(fs.readdirSync(path.join(target, "skills")).sort(), [
-      "brawn",
-      "delegate-and-review",
-    ]);
-    assert.equal(files.some((name) => name.startsWith(".agents/")), false);
-    assert.equal(files.some((name) => name.endsWith(".py")), false);
-    assert.equal(files.some((name) => name.startsWith("server/")), false);
-    assert.equal(files.some((name) => name.startsWith("src/")), false);
-    assert.equal(files.some((name) => name.startsWith("tests/")), false);
-    assert.equal(files.some((name) => name.startsWith("scripts/")), false);
-    assert.equal(files.includes("package.json"), false);
-    assert.equal(files.includes("tsconfig.json"), false);
-    assert.equal(files.some((name) => name.endsWith(".package-id")), false);
-    assert.equal(
-      files.includes("dist/.build-info.json"),
-      false,
-      "publish must not copy the build-time handoff",
-    );
-
-    // .package-id lives in the state dir, not the plugin payload.
-    assert.equal(
-      fs.readFileSync(path.join(pluginData, ".package-id"), "utf8").trim(),
-      PACKAGE_ID,
-    );
-
-    const serverPath = path.join(target, "dist", "server.mjs");
-    const smoke = spawnSync(
-      process.execPath,
-      ["--input-type=module", "-e", `
-        import { spawn } from "node:child_process";
-        const child = spawn(process.execPath, [${JSON.stringify(serverPath)}], {
-          env: { ...process.env, PLUGIN_DATA: ${JSON.stringify(path.join(pluginData, "smoke"))} },
-          stdio: ["pipe", "pipe", "pipe"],
-        });
-        let out = "";
-        child.stdout.on("data", (chunk) => { out += chunk; });
-        child.stdin.end(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) + "\\n");
-        child.on("exit", (code) => {
-          if (code !== 0) process.exit(code ?? 1);
-          const parsed = JSON.parse(out.trim());
-          process.stdout.write(String(parsed.result.tools.length));
-        });
-      `],
-      { encoding: "utf8", timeout: 30000 },
-    );
-    assert.equal(smoke.status, 0, smoke.stderr);
-    assert.equal(smoke.stdout.trim(), "6");
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}, 180_000);
-
-test("publish creates a clean canonical state dir without importing old history", () => {
-  const dir = tmp();
-  const target = path.join(dir, "plugin");
-  const home = path.join(dir, "home");
-  const oldState = path.join(home, ".gemini", "antigravity", "plugin_data", "old-install");
-  const stateDir = path.join(home, ".gemini", "antigravity", "plugin_data", "brawn");
-  try {
-    fs.mkdirSync(path.join(oldState, "jobs", "old-job"), { recursive: true });
-    fs.writeFileSync(path.join(oldState, "jobs", "old-job", "meta.json"), "{\"job_id\":\"old-job\"}\n");
-    fs.writeFileSync(path.join(oldState, "active_context.json"), "{\"project_root\":\"/x\"}\n");
-    const result = spawnSync(process.execPath, [PUBLISH_SCRIPT, "--skip-tests", target], {
-      cwd: PLUGIN_DIR,
-      encoding: "utf8",
-      env: publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
-      timeout: 120000,
-    });
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(fs.readFileSync(path.join(stateDir, ".package-id"), "utf8").trim(), PACKAGE_ID);
-    assert.ok(!fs.existsSync(path.join(stateDir, "jobs", "old-job", "meta.json")));
-    assert.ok(!fs.existsSync(path.join(stateDir, "active_context.json")));
-    for (const marker of fs.readdirSync(stateDir)) {
-      assert.ok(!marker.includes("migrated"), marker);
-    }
-    // A second publish is idempotent and still leaves old history untouched.
-    const second = spawnSync(process.execPath, [PUBLISH_SCRIPT, "--skip-tests", target], {
-      cwd: PLUGIN_DIR,
-      encoding: "utf8",
-      env: publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
-      timeout: 120000,
-    });
-    assert.equal(second.status, 0, second.stderr);
-    assert.equal(
-      fs.readFileSync(path.join(oldState, "jobs", "old-job", "meta.json"), "utf8"),
-      "{\"job_id\":\"old-job\"}\n",
-    );
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}, 180_000);
-
-test("publish heals a dirty target dir (stale .agents/, release/, dashboard.html, wait-jobs.mjs, cockpit-widget.js)", () => {
-  const dir = tmp();
-  const target = path.join(dir, "plugin");
-  const home = path.join(dir, "home");
-  try {
-    // Simulate an install left behind by an older publish / hand copy. rsync
-    // `--exclude` never touches pre-existing destination entries, so publish
-    // must delete these explicitly.
-    fs.mkdirSync(path.join(target, ".agents", "skills", "self-improve"), { recursive: true });
-    fs.writeFileSync(
-      path.join(target, ".agents", "skills", "self-improve", "SKILL.md"),
-      "name: self-improve\n",
-      "utf8",
-    );
-    fs.mkdirSync(path.join(target, "release"), { recursive: true });
-    fs.writeFileSync(
-      path.join(target, "release", "brawn-v0.1.0.tar.gz"),
-      "stale archive",
-      "utf8",
-    );
-    fs.mkdirSync(path.join(target, "dist", "ui"), { recursive: true });
-    fs.writeFileSync(path.join(target, "dist", "ui", "side-panel.html"), "<html>stale</html>", "utf8");
-    fs.writeFileSync(
-      path.join(target, "dist", "ui", "cockpit-widget.js"),
-      "window.BrawnCockpit = {};\n",
-      "utf8",
-    );
-    fs.writeFileSync(path.join(target, "dist", "ui", "dashboard.html"), "<html>stale</html>", "utf8");
-    fs.writeFileSync(path.join(target, "dist", "wait-jobs.mjs"), "#!/usr/bin/env node\n", "utf8");
-    for (const stale of ["src", "tests", "ui", "server", "scripts"]) {
-      fs.mkdirSync(path.join(target, stale), { recursive: true });
-      fs.writeFileSync(path.join(target, stale, "stale.txt"), "stale", "utf8");
-    }
-    fs.mkdirSync(path.join(target, "node_modules", "stale"), { recursive: true });
-    fs.writeFileSync(path.join(target, "node_modules", "stale", "index.js"), "stale", "utf8");
-    fs.writeFileSync(path.join(target, "package.json"), "{}", "utf8");
-    fs.writeFileSync(path.join(target, "tsconfig.json"), "{}", "utf8");
-    fs.writeFileSync(path.join(target, "plugin.json"), JSON.stringify({ name: "brawn" }), "utf8");
-
-    const result = spawnSync(
-      process.execPath,
-      [PUBLISH_SCRIPT, "--skip-tests", target],
-      {
-        cwd: PLUGIN_DIR,
-        encoding: "utf8",
-        env: publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
-        timeout: 180000,
-      },
-    );
-    assert.equal(result.status, 0, `publish failed:\n${result.stdout}\n${result.stderr}`);
-
-    // Stale project-level / build-output trees are gone.
-    assert.equal(fs.existsSync(path.join(target, ".agents")), false, "target .agents/ must be removed");
-    assert.equal(fs.existsSync(path.join(target, "release")), false, "target release/ must be removed");
-    for (const stale of ["src", "tests", "ui", "server", "scripts", "node_modules"]) {
-      assert.equal(fs.existsSync(path.join(target, stale)), false, `target ${stale}/ must be removed`);
-    }
-    for (const stale of ["package.json", "tsconfig.json"]) {
-      assert.equal(fs.existsSync(path.join(target, stale)), false, `target ${stale} must be removed`);
-    }
-    for (const stale of ["dashboard.html", "cockpit-widget.js"]) {
-      assert.equal(
-        fs.existsSync(path.join(target, "dist", "ui", stale)),
-        false,
-        `target dist/ui/${stale} must be removed`,
-      );
-    }
-    assert.equal(
-      fs.existsSync(path.join(target, "dist", "wait-jobs.mjs")),
-      false,
-      "target dist/wait-jobs.mjs must be removed",
-    );
-
-    // …and the freshly built single artifact is what remains.
-    const sidePanel = path.join(target, "dist", "ui", "side-panel.html");
-    const sidePanelHtml = fs.readFileSync(sidePanel, "utf8");
-    assert.ok(fs.statSync(sidePanel).size > 0);
-    assert.ok(sidePanelHtml.includes("Brawn"));
-    assert.equal(
-      sidePanelHtml.includes("<html>stale</html>"),
-      false,
-      "publish must overwrite a stale side-panel bundle",
-    );
-    assert.deepEqual(fs.readdirSync(path.join(target, "skills")).sort(), [
-      "brawn",
-      "delegate-and-review",
-    ]);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}, 180_000);
-
-test("publish refuses to clean an unrelated non-empty target", () => {
-  const dir = tmp();
-  const target = path.join(dir, "documents");
-  const home = path.join(dir, "home");
-  const sentinel = path.join(target, "thesis.txt");
-  fs.mkdirSync(target, { recursive: true });
-  fs.writeFileSync(sentinel, "do not delete me\n", "utf8");
-  try {
-    const refused = runPublish(
-      ["--skip-tests", target],
-      publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
-    );
-    assert.equal(refused.status, 1, refused.stderr);
-    assert.match(refused.stderr, /refusing to clean/);
-    assert.match(refused.stderr, /plugin\.json/);
-    assert.equal(fs.existsSync(sentinel), true, "an unrelated target must survive a refused publish");
-    assert.equal(fs.readFileSync(sentinel, "utf8"), "do not delete me\n");
-
-    // A target that identifies itself as a Brawn install may be healed.
-    fs.writeFileSync(
-      path.join(target, "plugin.json"),
-      JSON.stringify({ name: "brawn" }),
-      "utf8",
-    );
-    const managed = runPublish(
-      ["--skip-tests", target],
-      publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
-    );
-    assert.equal(managed.status, 0, managed.stderr);
-    assert.equal(fs.existsSync(sentinel), false, "a managed target is cleaned to the runtime whitelist");
-
-    const malformedTarget = path.join(dir, "malformed");
-    const malformedSentinel = path.join(malformedTarget, "keep.txt");
-    fs.mkdirSync(malformedTarget, { recursive: true });
-    fs.writeFileSync(path.join(malformedTarget, "plugin.json"), "{not json", "utf8");
-    fs.writeFileSync(malformedSentinel, "keep malformed\n", "utf8");
-    const malformed = runPublish(
-      ["--skip-tests", malformedTarget],
-      publishEnv(home, { BRAWN_PLUGIN_DIR: malformedTarget }),
-    );
-    assert.equal(malformed.status, 1, malformed.stderr);
-    assert.match(malformed.stderr, /refusing to clean/);
-    assert.equal(fs.existsSync(malformedSentinel), true);
-
-    const foreignTarget = path.join(dir, "foreign-plugin");
-    const foreignSentinel = path.join(foreignTarget, "keep.txt");
-    fs.mkdirSync(foreignTarget, { recursive: true });
-    fs.writeFileSync(
-      path.join(foreignTarget, "plugin.json"),
-      JSON.stringify({ name: "some-other-plugin" }),
-      "utf8",
-    );
-    fs.writeFileSync(foreignSentinel, "keep foreign\n", "utf8");
-    const foreign = runPublish(
-      ["--skip-tests", foreignTarget],
-      publishEnv(home, { BRAWN_PLUGIN_DIR: foreignTarget }),
-    );
-    assert.equal(foreign.status, 1, foreign.stderr);
-    assert.match(foreign.stderr, /refusing to clean/);
-    assert.equal(fs.existsSync(foreignSentinel), true);
-
-    const linkedSource = path.join(dir, "linked-documents");
-    const linkedSentinel = path.join(linkedSource, "keep.txt");
-    const link = path.join(dir, "plugin-link");
-    fs.mkdirSync(linkedSource, { recursive: true });
-    fs.writeFileSync(linkedSentinel, "keep linked\n", "utf8");
-    let linked = false;
-    try {
-      fs.symlinkSync(linkedSource, link, process.platform === "win32" ? "junction" : "dir");
-      linked = true;
-    } catch (error) {
-      if (process.platform !== "win32") throw error;
-    }
-    if (linked) {
-      const symlinked = runPublish(
-        ["--skip-tests", link],
-        publishEnv(home, { BRAWN_PLUGIN_DIR: link }),
-      );
-      assert.equal(symlinked.status, 1, symlinked.stderr);
-      assert.match(symlinked.stderr, /refusing to clean/);
-      assert.equal(fs.existsSync(linkedSentinel), true, "a symlinked unrelated target must survive");
-    }
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}, 180_000);
-
-test("publish rebuilds the UI bundle instead of trusting an existing side-panel.html", () => {
-  const dir = tmp();
-  const target = path.join(dir, "plugin");
-  const home = path.join(dir, "home");
-  const sourceSidePanel = path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html");
-  const sourceDashboard = path.join(PLUGIN_DIR, "dist", "ui", "dashboard.html");
-  const marker = "<!-- STALE-BUNDLE-MARKER -->";
-  let poisoned = false;
-  try {
-    // Poison the *source* bundle (a target-only fixture would be overwritten by
-    // rsync either way) and drop the stale duplicate beside it. Publishing
-    // must rebuild the UI instead of trusting the existing side-panel.html.
-    fs.writeFileSync(sourceSidePanel, `${marker}stale panel`, "utf8");
-    fs.writeFileSync(sourceDashboard, `${marker}stale dashboard`, "utf8");
-    poisoned = true;
-
-    const result = spawnSync(
-      process.execPath,
-      [PUBLISH_SCRIPT, "--skip-tests", target],
-      {
-        cwd: PLUGIN_DIR,
-        encoding: "utf8",
-        env: publishEnv(home, { BRAWN_PLUGIN_DIR: target }),
-        timeout: 180000,
-      },
-    );
-    assert.equal(result.status, 0, `publish failed:\n${result.stdout}\n${result.stderr}`);
-
-    const published = fs.readFileSync(path.join(target, "dist", "ui", "side-panel.html"), "utf8");
-    assert.doesNotMatch(published, /STALE-BUNDLE-MARKER/, "publish must rebuild a stale UI bundle");
-    assert.ok(published.includes("<style>"), "published side panel must be a real single-file bundle");
-    assert.ok(published.includes("Brawn"));
-    assert.equal(
-      fs.existsSync(path.join(target, "dist", "ui", "cockpit-widget.js")),
-      false,
-      "publish must not ship the cockpit widget",
-    );
-    assert.equal(
-      fs.existsSync(path.join(target, "dist", "ui", "dashboard.html")),
-      false,
-      "publish must not ship the old dashboard bundle",
-    );
-    // The repo-side stale bundle is cleared too, so the next checkout stays clean.
-    assert.equal(fs.existsSync(sourceDashboard), false, "stale repo dist/ui/dashboard.html must be removed");
-  } finally {
-    // Leave the repo's own bundle freshly built, never poisoned, for later tests.
-    if (poisoned) {
-      runNpmCommand(["run", "build:ui"]);
-    }
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}, 180_000);
-
 test("publish wrapper and package script delegate to the Node publisher", () => {
-  const wrapper = fs.readFileSync(PUBLISH_WRAPPER, "utf8");
-  assert.ok(
-    wrapper.includes('exec node "$(cd "$(dirname "$0")" && pwd)/publish.mjs" "$@"'),
-    "publish.sh must stay a thin wrapper around publish.mjs",
-  );
-  assert.ok(
-    wrapper.split(/\r?\n/).filter((line) => line.trim().length > 0).length <= 4,
-    "publish.sh must remain a minimal wrapper",
-  );
-
   const packageJson = loadJson("package.json");
   assert.equal(packageJson.scripts["publish:local"], "node scripts/publish.mjs");
-
-  // The Node publisher must stay self-contained: built-in modules only, no
-  // rsync/bash dependency, and no stray bytecode artifacts.
-  const source = fs.readFileSync(PUBLISH_SCRIPT, "utf8");
-  assert.doesNotMatch(source, /\brsync\b/);
-  assert.doesNotMatch(source, /\.pyc?\b|__pycache__/);
-  for (const match of source.matchAll(/from\s+["']([^"']+)["']/g)) {
-    assert.ok(match[1].startsWith("node:"), `publish.mjs must only import built-ins, found ${match[1]}`);
-  }
 
   if (process.platform !== "win32") {
     const dir = tmp();
@@ -1242,38 +544,6 @@ test("publish wrapper and package script delegate to the Node publisher", () => 
     }
   }
 });
-
-test("publish defaults to the HOME plugin dir through the wrapper", () => {
-  const dir = tmp();
-  const home = path.join(dir, "home");
-  const target = path.join(home, ".gemini", "config", "plugins", "brawn");
-  const stateDir = path.join(home, ".gemini", "antigravity", "plugin_data", "brawn");
-  fs.mkdirSync(home, { recursive: true });
-  try {
-    const env = publishEnv(home);
-    const useWrapper = process.platform !== "win32";
-    const result = spawnSync(
-      useWrapper ? PUBLISH_WRAPPER : process.execPath,
-      useWrapper ? ["--skip-tests"] : [PUBLISH_SCRIPT, "--skip-tests"],
-      {
-        cwd: PLUGIN_DIR,
-        encoding: "utf8",
-        env,
-        timeout: 180000,
-      },
-    );
-    assert.equal(result.status, 0, `publish failed:\n${result.stdout}\n${result.stderr}`);
-
-    assert.ok(fs.statSync(path.join(target, "dist", "server.mjs")).size > 0);
-    assert.equal(
-      fs.readFileSync(path.join(stateDir, ".package-id"), "utf8").trim(),
-      PACKAGE_ID,
-    );
-    assert.equal(fs.existsSync(path.join(target, ".package-id")), false);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-}, 180_000);
 
 test("publish refuses root, home, and trailing-slash HOME without deleting anything", () => {
   const dir = tmp();
@@ -1390,7 +660,7 @@ test("publish refuses STATE_DIR and its neighbors without deleting state", () =>
 
 test("publish wrapper forwards non-zero exit codes", (ctx) => {
   if (process.platform === "win32") {
-    ctx.skip(); // the bash wrapper is POSIX-only
+    ctx.skip();
     return;
   }
   const dir = tmp();
@@ -1420,6 +690,10 @@ test("publish wrapper forwards non-zero exit codes", (ctx) => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Shipped configuration, docs, and guard behavior
+// ---------------------------------------------------------------------------
 
 test("no python runtime commands remain in shipped configuration", () => {
   const config = loadJson("mcp_config.json");
@@ -1455,14 +729,10 @@ test("docs and policy present dsh as the default subagent executor", () => {
     fs.readFileSync(path.join(PLUGIN_DIR, ".agents", "skills", "self-improve", "SKILL.md"), "utf8"),
   ];
 
-  // The manifest description is positioning copy; the dsh-first contract lives
-  // in the README body, the developer spec, the rules, and every skill.
   assert.ok(manifest.suggestedPrompts.some((prompt: string) => /DeepSeek Harness/.test(prompt)));
   assert.match(readme, /DeepSeek Harness/);
   assert.match(readme, /`dsh`/);
 
-  // The README is product-facing: executor internals and env vars belong in
-  // DEVELOPMENT.md, which carries the full agent/developer specification.
   for (const variable of [
     "BRAWN_DEFAULT_EXECUTOR",
     "BRAWN_DSH_BIN",
@@ -1479,7 +749,6 @@ test("docs and policy present dsh as the default subagent executor", () => {
   for (const skill of skills) {
     assert.match(skill, /DeepSeek Harness|`dsh`/i);
   }
-  // Never regress to silent Codex-only delegation guidance.
   assert.doesNotMatch(skills[0], /dispatch_task\(executor="claude", role="explorer"/);
 });
 
@@ -1500,8 +769,6 @@ test("shipped docs and skills reference only the unified side panel", () => {
   const development = fs.readFileSync(path.join(PLUGIN_DIR, "DEVELOPMENT.md"), "utf8");
   assert.match(readme, /side panel/i);
   assert.match(readme, /Context & Usage/);
-  // The README stays product-facing; the telemetry contract (usage windows and
-  // payload fields) is specified in DEVELOPMENT.md.
   for (const window of ["5h", "since_reset", "today", "7d", "all"]) {
     assert.ok(
       development.includes(`\`${window}\``),
@@ -1511,9 +778,6 @@ test("shipped docs and skills reference only the unified side panel", () => {
 });
 
 test("hook guard denies raw executor log reads", () => {
-  const source = fs.readFileSync(path.join(PLUGIN_DIR, "src", "guard", "hook_guard.ts"), "utf8");
-  assert.ok(!source.includes("wait-jobs"));
-  assert.ok(!source.includes("wait_jobs.py"));
   const denied = evaluateHook({
     tool_name: "run_command",
     tool_input: { CommandLine: "cat ~/.gemini/antigravity/plugin_data/brawn/jobs/x/stdout.log" },

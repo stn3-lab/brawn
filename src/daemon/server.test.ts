@@ -2329,6 +2329,41 @@ test("POST /api/tasks broadcasts resolved superseded tasks over WebSocket", asyn
   }
 });
 
+test("router preserves 204, 404, and automatic 405 status codes across routes", async () => {
+  const favicon = await fetch(`${fixture.base}/favicon.ico`);
+  assert.equal(favicon.status, 204);
+
+  const healthWrongMethod = await fetch(`${fixture.base}/api/health`, { method: "POST" });
+  assert.equal(healthWrongMethod.status, 405);
+
+  const tasksWrongMethod = await fetch(`${fixture.base}/api/tasks`, {
+    method: "DELETE",
+    headers: auth(),
+  });
+  assert.equal(tasksWrongMethod.status, 405);
+
+  const taskActionWrongMethod = await fetch(`${fixture.base}/api/tasks/job-1/resume`, {
+    method: "GET",
+    headers: auth(),
+  });
+  assert.equal(taskActionWrongMethod.status, 405);
+
+  const sidecarWrongMethod = await fetch(`${fixture.base}/_sidecar/send-message`, {
+    method: "GET",
+    headers: { "X-Sidecar-Token": "sidecar-secret" },
+  });
+  assert.equal(sidecarWrongMethod.status, 405);
+
+  const unknownApiUnauth = await fetch(`${fixture.base}/api/does-not-exist`);
+  assert.equal(unknownApiUnauth.status, 401);
+
+  const unknownApi = await fetch(`${fixture.base}/api/does-not-exist`, { headers: auth() });
+  assert.equal(unknownApi.status, 404);
+
+  const unknownPublic = await fetch(`${fixture.base}/does-not-exist`);
+  assert.equal(unknownPublic.status, 404);
+});
+
 test("graceful shutdown refuses active jobs and closes when idle", async () => {
   const blocked = await fetch(`${fixture.base}/api/daemon/shutdown`, {
     method: "POST",
