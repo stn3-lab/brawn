@@ -13,7 +13,6 @@ import * as git_ops from "../jobs/git_ops";
 import * as jobs from "../jobs/jobs";
 import * as pending from "./pending_completions";
 import * as notifier from "./notifier";
-import * as server from "../../tests/helpers/cockpitHarness";
 import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import * as wake from "./wake_anchor";
 import { buildCockpitState } from "../cockpit/cockpit_bridge";
@@ -142,7 +141,7 @@ function pendingItem(id: string, conversationId: string, createdAt = 1000): pend
 }
 
 async function callTool(
-  srv: server.CockpitHarness,
+  srv: CockpitHarness,
   name: string,
   args: Dict = {},
 ): Promise<Dict> {

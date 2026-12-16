@@ -13,7 +13,6 @@ import * as dsh from "./dsh";
 import * as git_ops from "./git_ops";
 import * as stream_parser from "../telemetry/stream_parser";
 import * as server from "../../tests/helpers/cockpitHarness";
-import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import { ContextMonitor } from "../cockpit/context_monitor";
 import * as pending from "../wake/pending_completions";
 import { safeRealpath } from "../shared/utils";

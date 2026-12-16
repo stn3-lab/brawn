@@ -15,7 +15,6 @@ import {
 } from "../cockpit/cockpit_bridge";
 import { ContextMonitor } from "../cockpit/context_monitor";
 import * as server from "../../tests/helpers/cockpitHarness";
-import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import * as dsh from "./dsh";
 import { classifyDshEvents } from "./dsh";
 import * as pending from "../wake/pending_completions";
@@ -501,7 +500,7 @@ test("a reviewer may still be resolved explicitly via depends_on or manage_job(r
     assert.equal(explicitEntry.resolved_by, "downstream");
 
     // Brain verdict path still works too.
-    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
+    const srv = new server.CockpitHarness(fixture.manager, fixture.monitor);
     const resolved = await srv.handleRequest({
       jsonrpc: "2.0",
       id: 1,
@@ -625,7 +624,7 @@ test("manage_job(resolve) persists the brain verdict and clears attention", asyn
       changed_files_count: 0,
       exit_code: 2,
     });
-    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
+    const srv = new server.CockpitHarness(fixture.manager, fixture.monitor);
 
     const before = attention(fixture).get("write-fail")!;
     assert.equal(before.active, true);
@@ -683,7 +682,7 @@ test("manage_job(resolve) refuses a running or already-completed job", async () 
   try {
     seedJob(fixture, { job_id: "live", status: "running", finished_at: null, exit_code: null });
     seedJob(fixture, { job_id: "done", status: "completed" });
-    const srv = new CockpitHarness(fixture.manager, fixture.monitor);
+    const srv = new server.CockpitHarness(fixture.manager, fixture.monitor);
 
     for (const jobId of ["live", "done"]) {
       const response = await srv.handleRequest({
@@ -710,7 +709,7 @@ test("manage_job(resolve) refuses a running or already-completed job", async () 
 test("bridge schemas expose the task actions used by the cockpit", async () => {
   const stateDir = tmp();
   try {
-    const srv = new CockpitHarness(new jobs.JobManager(stateDir));
+    const srv = new server.CockpitHarness(new jobs.JobManager(stateDir));
     const listed = await srv.handleRequest({
       jsonrpc: "2.0",
       id: 1,

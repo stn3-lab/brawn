@@ -1,4 +1,4 @@
-import { test } from "vitest";
+import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
 
 import {
@@ -11,6 +11,14 @@ import {
 interface Call {
   path: string;
   init: RequestInit;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function advance(ms: number): Promise<void> {
+  await vi.advanceTimersByTimeAsync(ms);
 }
 
 function response(payload: unknown, status = 200): Response {
@@ -189,6 +197,7 @@ test("openTaskNative posts to /api/tasks/:id/open-native and adapter handles cop
 });
 
 test("subscribeEvents reports connected, reconnecting, and disconnected status changes", async () => {
+  vi.useFakeTimers();
   FakeWebSocket.instances = [];
   const client = new HttpDaemonClient({
     sidecar: null,
@@ -209,7 +218,7 @@ test("subscribeEvents reports connected, reconnecting, and disconnected status c
   const first = FakeWebSocket.instances[0];
   first.emitOpen();
   first.emitError();
-  await new Promise((resolve) => setTimeout(resolve, 25));
+  await advance(25);
   const second = FakeWebSocket.instances[1];
   assert.ok(second);
   second.emitOpen();
@@ -312,6 +321,7 @@ class FakeWebSocket {
 }
 
 test("WebSocket opens, delivers events, backs off on error, and always closes", async () => {
+  vi.useFakeTimers();
   FakeWebSocket.instances = [];
   const client = new HttpDaemonClient({
     sidecar: null,
@@ -354,14 +364,14 @@ test("WebSocket opens, delivers events, backs off on error, and always closes", 
   first.emitError();
   assert.equal(first.closed, true);
   assert.equal(errors, 1);
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await advance(30);
   assert.equal(FakeWebSocket.instances.length, 2, "error reconnects after bounded backoff");
 
   const second = FakeWebSocket.instances[1];
   assert.match(second.url, /last_event_id=7/, "reconnect asks for lossless replay");
   second.emitOpen();
   second.emitError();
-  await new Promise((resolve) => setTimeout(resolve, 30));
+  await advance(30);
   assert.equal(FakeWebSocket.instances.length, 3, "open resets the backoff before the next error");
 
   const third = FakeWebSocket.instances[2];
@@ -379,6 +389,7 @@ test("WebSocket opens, delivers events, backs off on error, and always closes", 
 });
 
 test("pagehide closes the socket immediately and pageshow reconnects", async () => {
+  vi.useFakeTimers();
   FakeWebSocket.instances = [];
   const listeners = new Map<string, EventListener>();
   const removed: string[] = [];
@@ -415,7 +426,7 @@ test("pagehide closes the socket immediately and pageshow reconnects", async () 
     assert.equal(first.closed, true);
     assert.equal(first.closeCode, 1000);
     assert.equal(first.closeReason, "pagehide");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await advance(20);
     assert.equal(FakeWebSocket.instances.length, 1, "pagehide must not schedule a reconnect");
 
     listeners.get("pageshow")?.(new Event("pageshow"));
@@ -436,6 +447,7 @@ test("pagehide closes the socket immediately and pageshow reconnects", async () 
 });
 
 test("in-flight reopen is superseded by a pagehide/pageshow flip", async () => {
+  vi.useFakeTimers();
   FakeWebSocket.instances = [];
   const listeners = new Map<string, EventListener>();
   const pending: Array<(value: Response) => void> = [];
@@ -468,21 +480,17 @@ test("in-flight reopen is superseded by a pagehide/pageshow flip", async () => {
     });
     FakeWebSocket.instances[0]?.emitError();
 
-    for (let attempt = 0; attempt < 50 && pending.length < 1; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    }
+    await advance(5);
     assert.equal(pending.length, 1, "the reconnect is awaiting the session bootstrap");
 
     listeners.get("pagehide")?.(new Event("pagehide"));
     listeners.get("pageshow")?.(new Event("pageshow"));
-    for (let attempt = 0; attempt < 50 && pending.length < 2; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    }
+    await advance(0);
     assert.equal(pending.length, 2, "pageshow starts a second reopen while the first is pending");
 
     pending[0]?.(response({ ok: true }));
     pending[1]?.(response({ ok: true }));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await advance(20);
 
     assert.equal(FakeWebSocket.instances.length, 2, "the superseded attempt must not open a socket");
     assert.equal(
@@ -497,6 +505,7 @@ test("in-flight reopen is superseded by a pagehide/pageshow flip", async () => {
 });
 
 test("opaque documents without a Daemon origin fail cleanly instead of retrying port 80", async () => {
+  vi.useFakeTimers();
   FakeWebSocket.instances = [];
   const originalWindow = (globalThis as { window?: unknown }).window;
   (globalThis as { window?: unknown }).window = {
@@ -516,10 +525,10 @@ test("opaque documents without a Daemon origin fail cleanly instead of retrying 
         errors += 1;
       },
     });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await advance(20);
     assert.equal(FakeWebSocket.instances.length, 0);
     assert.equal(errors, 1, "the missing origin surfaces one diagnostic");
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await advance(20);
     assert.equal(FakeWebSocket.instances.length, 0, "no endless port-80 reconnect loop");
     stream.close();
   } finally {
@@ -701,6 +710,7 @@ test("sidecar host globals without window.sidecar surface an explicit diagnostic
 });
 
 test("sidecar client adopts daemon_origin and reports polling when the sandbox blocks WebSockets", async () => {
+  vi.useFakeTimers();
   FakeWebSocket.instances = [];
   let attemptedUrl = "";
   const client = new HttpDaemonClient({
@@ -722,7 +732,7 @@ test("sidecar client adopts daemon_origin and reports polling when the sandbox b
       onStatusChange: (status) => statuses.push(status),
     },
   );
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await advance(0);
   assert.match(attemptedUrl, /^ws:\/\/127\.0\.0\.1:4567\/api\/events/);
   assert.ok(statuses.includes("polling"), `expected polling, got ${statuses.join(",")}`);
   assert.ok(!statuses.includes("disconnected"), "a blocked WS must not look offline");

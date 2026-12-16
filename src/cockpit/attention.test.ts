@@ -19,7 +19,6 @@ import {
 } from "./context_monitor";
 import { dismissAttention } from "../wake/attention";
 import { JobManager } from "../jobs/jobs";
-import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,

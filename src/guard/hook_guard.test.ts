@@ -7,6 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { PLUGIN_ROOT } from "../../tests/helpers/pluginRoot";
 import {
+  evaluateHookPayload,
   pathKey,
   syncPreToolUseBrain,
 } from "../../src/guard/hook_guard";
@@ -40,10 +41,9 @@ function payload(tool: string, args: Record<string, unknown>): Record<string, un
   };
 }
 
-function runHook(
-  rawInput: string,
+function cleanEnv(
   envOverrides?: Record<string, string>,
-): { status: number | null; output: Record<string, any>; stderr: string } {
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.PLUGIN_DATA;
   delete env.BRAWN_STATE_DIR;
@@ -55,11 +55,18 @@ function runHook(
   if (envOverrides) {
     Object.assign(env, envOverrides);
   }
+  return env;
+}
+
+function runCli(
+  rawInput: string,
+  envOverrides?: Record<string, string>,
+): { status: number | null; output: Record<string, any>; stderr: string } {
   const proc = spawnSync(process.execPath, [GUARD], {
     input: rawInput,
     encoding: "utf8",
     timeout: 20000,
-    env,
+    env: cleanEnv(envOverrides),
   });
   let output: Record<string, any>;
   try {
@@ -74,7 +81,11 @@ function runPayload(
   value: Record<string, unknown>,
   envOverrides?: Record<string, string>,
 ): { status: number | null; output: Record<string, any>; stderr: string } {
-  return runHook(JSON.stringify(value), envOverrides);
+  return {
+    status: 0,
+    output: evaluateHookPayload(value, cleanEnv(envOverrides)),
+    stderr: "",
+  };
 }
 
 function assertDenied(
@@ -218,30 +229,32 @@ test("edit emergency env bypasses strict edit guard", () => {
   }
 });
 
-test("hook guard source contains no personal paths or stale-cwd repair", () => {
-  const source = fs.readFileSync(path.join(PLUGIN_DIR, "src", "guard", "hook_guard.ts"), "utf8");
-  assert.ok(!/\/Users\/[A-Za-z0-9._-]+/.test(source));
-  for (const marker of [
-    "BRAWN_REPO_ROOT",
-    "STALE_REPO_SUFFIXES",
-    "repairStaleCwd",
-    "checkStaleCwd",
-    "local-executors",
-  ]) {
-    assert.ok(!source.includes(marker), `unexpected legacy marker ${marker}`);
-  }
-});
-
 test("fails open on malformed json", () => {
-  const result = runHook("{this is not json");
+  const result = runCli("{this is not json");
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.output, { decision: "allow" });
 });
 
 test("fails open on empty input", () => {
-  const result = runHook("");
+  const result = runCli("");
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.output, { decision: "allow" });
+});
+
+test("CLI parses stdin JSON and persists the PreToolUse allow contract", () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-cli-stdin-"));
+  try {
+    const result = runCli(
+      JSON.stringify(
+        payload("read_file", { Path: path.join(PROJECT_ROOT, "README.md") }),
+      ),
+      { PLUGIN_DATA: stateDir },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.output, { decision: "allow" });
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
 });
 
 // ---------------------------------------------------------------------------

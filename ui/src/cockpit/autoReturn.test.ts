@@ -1,11 +1,10 @@
 import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
-import fs from "node:fs";
-import path from "node:path";
 
 import { normalizeCockpitState } from "./cockpitContract";
 import { emptyState } from "./cockpitView";
 import {
+  MiniTopology,
   PendingCountdownTicker,
   pendingCapsuleMarkup,
 } from "./miniTopo";
@@ -26,24 +25,6 @@ import type {
 afterEach(() => {
   setLanguage("auto");
 });
-
-function read(file: string): string {
-  const content = fs.readFileSync(path.join(process.cwd(), file), "utf8");
-  const subDir =
-    file === "ui/src/cockpit/miniTopo.ts"
-      ? "ui/src/cockpit/starmap"
-      : file === "ui/src/cockpit/settingsView.ts"
-        ? "ui/src/cockpit/settings"
-        : null;
-  if (!subDir) return content;
-  const dirPath = path.join(process.cwd(), subDir);
-  const parts = fs
-    .readdirSync(dirPath)
-    .filter((entry) => entry.endsWith(".ts"))
-    .sort()
-    .map((entry) => fs.readFileSync(path.join(dirPath, entry), "utf8"));
-  return [content, ...parts].join("\n");
-}
 
 function pending(
   overrides: Partial<CockpitPendingCompletion> = {},
@@ -327,17 +308,143 @@ test("mixed countdown ticks keep the manual suffix and clean up timers", () => {
 });
 
 test("the pending countdown timer is cleared on empty state and dispose", () => {
-  const source = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(source, /class PendingCountdownTicker/);
-  assert.match(source, /private stopPendingCountdown\(\): void/);
-  assert.match(
-    source,
-    /dispose\(\): void \{[\s\S]{0,1200}?this\.stopPendingCountdown\(\)/,
+  const dom = installMiniDom();
+  const originalAppendChild = Object.getOwnPropertyDescriptor(
+    dom.document.documentElement.constructor.prototype,
+    "appendChild",
   );
-  assert.match(source, /this\.pendingCountdown\.sync\(active\)/);
-  assert.match(source, /globalThis\.clearInterval/);
-  assert.match(source, /\[data-pending-countdown\]/);
-  assert.match(source, /data-pending-manual-count/);
+  Object.defineProperty(
+    dom.document.documentElement.constructor.prototype,
+    "appendChild",
+    {
+      configurable: true,
+      value(this: { append: (child: unknown) => void }, child: unknown): void {
+        this.append(child);
+      },
+    },
+  );
+  const documentWithListeners = dom.document as unknown as {
+    addEventListener?: (type: string, listener: unknown) => void;
+    removeEventListener?: (type: string, listener: unknown) => void;
+  };
+  documentWithListeners.addEventListener = () => undefined;
+  documentWithListeners.removeEventListener = () => undefined;
+  const canvasProto = dom.document.createElement("canvas").constructor
+    .prototype as { getContext?: (id: string) => null };
+  canvasProto.getContext = () => null;
+  const windowWithListeners = globalThis.window as unknown as {
+    addEventListener?: (type: string, listener: unknown) => void;
+    removeEventListener?: (type: string, listener: unknown) => void;
+  };
+  windowWithListeners.addEventListener = () => undefined;
+  windowWithListeners.removeEventListener = () => undefined;
+  const elementProto = dom.document.documentElement.constructor.prototype as {
+    style?: {
+      setProperty(name: string, value: string): void;
+      getPropertyValue(name: string): string;
+      removeProperty(name: string): string;
+    };
+    getBoundingClientRect?: () => {
+      top: number;
+      left: number;
+      right: number;
+      bottom: number;
+      width: number;
+      height: number;
+    };
+  };
+  const styleValues = new Map<string, string>();
+  elementProto.style = {
+    setProperty(name, value) {
+      styleValues.set(name, value);
+    },
+    getPropertyValue(name) {
+      return styleValues.get(name) ?? "";
+    },
+    removeProperty(name) {
+      const previous = styleValues.get(name) ?? "";
+      styleValues.delete(name);
+      return previous;
+    },
+  };
+  elementProto.getBoundingClientRect = () => ({
+    top: 0,
+    left: 0,
+    right: 440,
+    bottom: 40,
+    width: 440,
+    height: 40,
+  });
+  const windowWithStyles = globalThis.window as unknown as {
+    getComputedStyle?: () => { borderWidth: string };
+    innerWidth?: number;
+    requestAnimationFrame?: (callback: () => void) => number;
+    cancelAnimationFrame?: (id: number) => void;
+  };
+  windowWithStyles.getComputedStyle = () => ({ borderWidth: "0px" });
+  windowWithStyles.innerWidth = 440;
+  windowWithStyles.requestAnimationFrame = () => 1;
+  windowWithStyles.cancelAnimationFrame = () => undefined;
+  const base = 1_700_000_000_000;
+  vi.useFakeTimers({ now: base });
+  try {
+    const root = dom.document.createElement("div");
+    dom.document.body.append(root);
+    const topo = new MiniTopology(root as unknown as HTMLElement);
+    const countdown = root.querySelector(
+      "[data-pending-countdown]",
+    ) as unknown as { textContent: string } | null;
+
+    topo.update({
+      ...emptyState(),
+      pendingCompletions: [pending({ autoReturnAt: base + 12_000 })],
+    });
+    const node = root.querySelector(
+      "[data-pending-countdown]",
+    ) as unknown as { textContent: string } | null;
+    assert.ok(node);
+    assert.match(node.textContent, /12s/);
+    assert.equal(vi.getTimerCount(), 1);
+    vi.advanceTimersByTime(1000);
+    assert.match(node.textContent, /11s/);
+
+    topo.update({ ...emptyState(), pendingCompletions: [] });
+    assert.equal(vi.getTimerCount(), 0, "an empty inbox clears the interval");
+
+    topo.update({
+      ...emptyState(),
+      pendingCompletions: [pending({ autoReturnAt: base + 12_000 })],
+    });
+    assert.equal(vi.getTimerCount(), 1);
+    topo.dispose();
+    assert.equal(vi.getTimerCount(), 0, "dispose clears the countdown interval");
+    assert.equal(countdown, null);
+  } finally {
+    vi.useRealTimers();
+    delete windowWithStyles.requestAnimationFrame;
+    delete windowWithStyles.cancelAnimationFrame;
+    delete windowWithStyles.getComputedStyle;
+    delete windowWithStyles.innerWidth;
+    delete elementProto.getBoundingClientRect;
+    delete elementProto.style;
+    delete windowWithListeners.addEventListener;
+    delete windowWithListeners.removeEventListener;
+    delete canvasProto.getContext;
+    delete documentWithListeners.addEventListener;
+    delete documentWithListeners.removeEventListener;
+    if (originalAppendChild) {
+      Object.defineProperty(
+        dom.document.documentElement.constructor.prototype,
+        "appendChild",
+        originalAppendChild,
+      );
+    } else {
+      delete (dom.document.documentElement.constructor.prototype as {
+        appendChild?: unknown;
+      }).appendChild;
+    }
+    dom.restore();
+  }
 });
 
 test("settings build footer uses the requested mismatch copy in zh and en", () => {
@@ -405,8 +512,6 @@ test("pendingSignature ignores live countdown seconds", () => {
   const liveB = pendingCapsuleMarkup([item], { now: now + 5_000 });
   assert.notEqual(liveA, liveB);
 
-  const source = read("ui/src/cockpit/miniTopo.ts");
-  assert.match(source, /countdownPlaceholder: true/);
-  assert.match(source, /signature !== this\.pendingSignature/);
-  assert.match(source, /data-pending-auto-only/);
+  assert.match(stableA, /…s/);
+  assert.doesNotMatch(stableA, /12s|7s/);
 });

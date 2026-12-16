@@ -8,7 +8,6 @@ import * as pending from "./pending_completions";
 import * as jobs from "../jobs/jobs";
 import * as dsh from "../jobs/dsh";
 import * as wake from "./wake_anchor";
-import * as server from "../../tests/helpers/cockpitHarness";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 

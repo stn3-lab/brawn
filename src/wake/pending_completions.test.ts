@@ -12,7 +12,6 @@ import { classifyDshEvents } from "../jobs/dsh";
 import * as git_ops from "../jobs/git_ops";
 import * as notifier from "./notifier";
 import * as server from "../../tests/helpers/cockpitHarness";
-import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import * as wake from "./wake_anchor";
 import { callTool, initRepo } from "../../tests/helpers/serverHarness";
 

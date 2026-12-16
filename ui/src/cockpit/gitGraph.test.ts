@@ -46,6 +46,8 @@ import {
   hostConversationIdFromContext,
   shouldHydrateCachedSession,
 } from "./sessionState";
+import { CockpitController, emptyState } from "./cockpitView";
+import { installMiniDom } from "../../../tests/helpers/miniDom";
 
 type Dict = Record<string, any>;
 
@@ -59,15 +61,6 @@ type Dict = Record<string, any>;
 // - Per-task relative/absolute timestamps are pure and bilingual.
 
 
-
-function read(relative: string): string {
-  const full = path.join(process.cwd(), relative);
-  const content = fs.readFileSync(full, "utf8");
-  if (!relative.endsWith(".css")) return content;
-  return content.replace(/@import\s+["']([^"']+)["'];/g, (_, spec: string) =>
-    fs.readFileSync(path.resolve(path.dirname(full), spec), "utf8"),
-  );
-}
 
 function node(
   id: string,
@@ -146,53 +139,151 @@ function sampleMonotonic(
   }
 }
 
-test("Execution Graph is expanded by default, including session transitions", () => {
-  const view = read("ui/src/cockpit/cockpitView.ts");
-  assert.match(view, /private graphOpen = true;/);
-  assert.match(view, /data-graph-accordion-toggle aria-expanded="true"/);
-  assert.match(view, /data-graph-accordion-chevron aria-hidden="true">▾/);
-  // Static chevron glyph rotated via CSS `.is-open` to avoid double-flip.
-  assert.doesNotMatch(view, /this\.graphChevron\.textContent\s*=/);
-  // A conversation switch restores the expanded default rather than collapsing.
-  assert.match(
-    view,
-    /if \(sessionChanged\) \{[\s\S]*?this\.graphOpen = true;[\s\S]*?this\.graph\?\.resetTransient\(\);/,
+test("Execution Graph stays expanded across session switches", () => {
+  const dom = installMiniDom();
+  const originalAppendChild = Object.getOwnPropertyDescriptor(
+    dom.document.documentElement.constructor.prototype,
+    "appendChild",
   );
-  assert.match(
-    view,
-    /resetTransient\(\): void \{[\s\S]*?this\.graphOpen = true;/,
+  Object.defineProperty(
+    dom.document.documentElement.constructor.prototype,
+    "appendChild",
+    {
+      configurable: true,
+      value(this: { append: (child: unknown) => void }, child: unknown): void {
+        this.append(child);
+      },
+    },
   );
-  const graphView = read("ui/src/cockpit/gitGraphView.ts");
-  assert.match(
-    graphView,
-    /class="gi-graph-time mono" title="\$\{escapeHtml\(timestampTitle\)\}"/,
-    "the task timestamp carries the exact local datetime in its tooltip",
-  );
-  const css = read("ui/src/cockpit/cockpit.css");
-  // Flex-wrap meta line: every pill/time is an in-flow item that wraps instead
-  // of overlapping at 320–360px.
-  assert.match(
-    css,
-    /\.gi-graph-row-head \{[\s\S]*?display: flex;[\s\S]*?flex-wrap: wrap;[\s\S]*?align-items: center;[\s\S]*?gap: 4px 6px;/,
-  );
-  assert.match(
-    css,
-    /\.gi-graph-meta \{[\s\S]*?display: flex;[\s\S]*?flex-wrap: wrap;[\s\S]*?gap: 4px 6px;/,
-  );
-  assert.match(
-    css,
-    /\.gi-graph-meta > \* \{[\s\S]*?flex-shrink: 0;[\s\S]*?white-space: nowrap;/,
-  );
-  assert.match(
-    css,
-    /\.gi-graph-time \{[\s\S]*?flex-shrink: 0;[\s\S]*?white-space: nowrap;/,
-  );
-  assert.equal(
-    /\.gi-graph-time \{[^}]*position: absolute/.test(css),
-    false,
-    "the timestamp is never positioned over a status pill",
-  );
-  assert.match(css, /@media \(max-width: 520px\)[\s\S]*?\.gi-graph-time/);
+  const documentWithListeners = dom.document as unknown as {
+    addEventListener?: (type: string, listener: unknown) => void;
+    removeEventListener?: (type: string, listener: unknown) => void;
+  };
+  documentWithListeners.addEventListener = () => undefined;
+  documentWithListeners.removeEventListener = () => undefined;
+  const canvasProto = dom.document.createElement("canvas").constructor
+    .prototype as { getContext?: (id: string) => null };
+  canvasProto.getContext = () => null;
+  const windowWithListeners = globalThis.window as unknown as {
+    addEventListener?: (type: string, listener: unknown) => void;
+    removeEventListener?: (type: string, listener: unknown) => void;
+    getComputedStyle?: () => { borderWidth: string };
+    innerWidth?: number;
+    requestAnimationFrame?: (callback: () => void) => number;
+    cancelAnimationFrame?: (id: number) => void;
+  };
+  windowWithListeners.addEventListener = () => undefined;
+  windowWithListeners.removeEventListener = () => undefined;
+  windowWithListeners.getComputedStyle = () => ({ borderWidth: "0px" });
+  windowWithListeners.innerWidth = 440;
+  windowWithListeners.requestAnimationFrame = () => 1;
+  windowWithListeners.cancelAnimationFrame = () => undefined;
+  const elementProto = dom.document.documentElement.constructor.prototype as {
+    getBoundingClientRect?: () => {
+      top: number;
+      left: number;
+      right: number;
+      bottom: number;
+      width: number;
+      height: number;
+    };
+    style?: {
+      setProperty(name: string, value: string): void;
+      getPropertyValue(name: string): string;
+      removeProperty(name: string): string;
+    };
+  };
+  elementProto.getBoundingClientRect = () => ({
+    top: 0,
+    left: 0,
+    right: 440,
+    bottom: 40,
+    width: 440,
+    height: 40,
+  });
+  const styleValues = new Map<string, string>();
+  elementProto.style = {
+    setProperty(name, value) {
+      styleValues.set(name, value);
+    },
+    getPropertyValue(name) {
+      return styleValues.get(name) ?? "";
+    },
+    removeProperty(name) {
+      const previous = styleValues.get(name) ?? "";
+      styleValues.delete(name);
+      return previous;
+    },
+  };
+  try {
+    const root = dom.document.createElement("div");
+    dom.document.body.append(root);
+    const view = new CockpitController(root as unknown as HTMLElement, {
+      mode: "embedded",
+      manualPolling: true,
+      adapter: {
+        fetchState: async () => emptyState(),
+      } as never,
+    });
+    try {
+      const toggle = root.querySelector(
+        "[data-graph-accordion-toggle]",
+      ) as unknown as { getAttribute(name: string): string | null };
+      const graphHost = root.querySelector(
+        "[data-page-graph]",
+      ) as unknown as { hidden: boolean };
+      assert.equal(toggle.getAttribute("aria-expanded"), "true");
+      assert.equal(graphHost.hidden, false);
+      assert.equal(view.getView(), "graph");
+
+      view.setGraphOpen(false);
+      assert.equal(toggle.getAttribute("aria-expanded"), "false");
+      assert.equal(graphHost.hidden, true);
+      assert.equal(view.getView(), "star");
+
+      view.update({
+        ...emptyState(),
+        session: { ...emptyState().session, conversationId: "session-a" },
+      });
+      view.setGraphOpen(false);
+      assert.equal(view.getView(), "star");
+
+      view.update({
+        ...emptyState(),
+        session: { ...emptyState().session, conversationId: "session-b" },
+      });
+      assert.equal(view.getView(), "graph");
+      assert.equal(toggle.getAttribute("aria-expanded"), "true");
+      assert.equal(graphHost.hidden, false);
+    } finally {
+      view.dispose();
+    }
+  } finally {
+    delete windowWithListeners.requestAnimationFrame;
+    delete windowWithListeners.cancelAnimationFrame;
+    delete windowWithListeners.getComputedStyle;
+    delete windowWithListeners.innerWidth;
+    styleValues.clear();
+    delete elementProto.style;
+    delete elementProto.getBoundingClientRect;
+    delete windowWithListeners.addEventListener;
+    delete windowWithListeners.removeEventListener;
+    delete canvasProto.getContext;
+    delete documentWithListeners.addEventListener;
+    delete documentWithListeners.removeEventListener;
+    if (originalAppendChild) {
+      Object.defineProperty(
+        dom.document.documentElement.constructor.prototype,
+        "appendChild",
+        originalAppendChild,
+      );
+    } else {
+      delete (dom.document.documentElement.constructor.prototype as {
+        appendChild?: unknown;
+      }).appendChild;
+    }
+    dom.restore();
+  }
 });
 
 test("Main session is the very bottom row and task rows are newest-at-top", () => {

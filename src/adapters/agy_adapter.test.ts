@@ -1,4 +1,4 @@
-import { test } from "vitest";
+import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -29,6 +29,14 @@ interface RecordedExec {
   file: string;
   args: readonly string[];
   options: AgentApiExecOptions;
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+async function advance(ms: number): Promise<void> {
+  await vi.advanceTimersByTimeAsync(ms);
 }
 
 function tmp(prefix = "brawn-adapter-"): string {
@@ -275,6 +283,7 @@ test("sidebar title is a no-op without LS address or CSRF token", async () => {
 });
 
 test("brain state is cached and in-flight requests are deduplicated", async () => {
+  vi.useFakeTimers();
   let requests = 0;
   const fetchImpl: FetchLike = async (url) => {
     if (url.endsWith("GetConversation")) {
@@ -301,7 +310,7 @@ test("brain state is cached and in-flight requests are deduplicated", async () =
   assert.equal(second, first);
   assert.equal(await adapter.getBrainState("c-1"), first);
   assert.equal(requests, 1);
-  await new Promise((resolve) => setTimeout(resolve, 60));
+  await advance(60);
   await adapter.getBrainState("c-1");
   assert.equal(requests, 2);
   adapter.dispose();
@@ -390,6 +399,7 @@ test("generic adapter is inert and the factory selects by environment or overrid
 });
 
 test("coalescing debounce is not starved by rapid updates", async () => {
+  vi.useFakeTimers();
   const titles: string[] = [];
   const fetchImpl: FetchLike = async (url, init) => {
     if (url.endsWith("GetConversation")) {
@@ -415,10 +425,10 @@ test("coalescing debounce is not starved by rapid updates", async () => {
         runningCount: index % 2 === 0 ? 1 : 0,
         failedCount: index % 2 === 0 ? 0 : 1,
       });
-      await new Promise((resolve) => setTimeout(resolve, 5));
+      await advance(5);
     }
     assert.equal(titles.length, 0);
-    await new Promise((resolve) => setTimeout(resolve, 130));
+    await advance(130);
     assert.deepEqual(titles, ["🔴 Base"]);
   } finally {
     adapter.dispose();
@@ -660,6 +670,7 @@ test("sidebar title precedence: running > unresolved failure > pending bell > cl
 });
 
 test("clearSidebarTitles cancels a queued update so it cannot re-add a prefix", async () => {
+  vi.useFakeTimers();
   const titles: string[] = [];
   const fetchImpl: FetchLike = async (url, init) => {
     if (url.endsWith("GetConversation")) {
@@ -682,7 +693,7 @@ test("clearSidebarTitles cancels a queued update so it cannot re-add a prefix", 
   try {
     await adapter.updateSidebarTitle("c-1", { runningCount: 1, failedCount: 0 });
     await adapter.clearSidebarTitles(["c-1"]);
-    await new Promise((resolve) => setTimeout(resolve, 120));
+    await advance(120);
     assert.deepEqual(titles, [], "the canceled timer must not write a stale prefix");
   } finally {
     adapter.dispose();

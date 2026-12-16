@@ -6,6 +6,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { PLUGIN_ROOT } from "../../tests/helpers/pluginRoot";
+import { evaluateHookPayload } from "../../src/guard/hook_guard";
 
 const GUARD = path.join(PLUGIN_ROOT, "dist", "hook-guard.mjs");
 const PILL = "[Brawn](sidecar://brawn/cockpit/)";
@@ -38,18 +39,7 @@ function run(
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.BRAWN_DAEMON_MODE;
   Object.assign(env, envOverrides);
-  const proc = spawnSync(process.execPath, [GUARD], {
-    input: JSON.stringify(value),
-    encoding: "utf8",
-    timeout: 20000,
-    env,
-  });
-  assert.equal(proc.status, 0, proc.stderr);
-  try {
-    return JSON.parse(proc.stdout || "{}") as Record<string, any>;
-  } catch {
-    throw new Error(`unparsable hook output: ${proc.stdout}`);
-  }
+  return evaluateHookPayload(value, env);
 }
 
 
@@ -186,6 +176,25 @@ function expectedPill(): Record<string, unknown> {
     ],
   };
 }
+
+test("CLI parses a sidecar PreToolUse dispatch and returns the allow contract", () => {
+  const stateDir = tmp();
+  try {
+    writeDaemonMode(stateDir, "sidecar");
+    const proc = spawnSync(process.execPath, [GUARD], {
+      input: JSON.stringify(dispatch(CONVERSATION)),
+      encoding: "utf8",
+      timeout: 20000,
+      env: { ...process.env, PLUGIN_DATA: stateDir, BRAWN_DAEMON_MODE: "sidecar" },
+    });
+    assert.equal(proc.status, 0, proc.stderr);
+    assert.equal(JSON.parse(proc.stdout || "{}").decision, "allow");
+    assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, true);
+    assert.deepEqual(run(preInvocation(CONVERSATION), { PLUGIN_DATA: stateDir }), expectedPill());
+  } finally {
+    cleanup(stateDir);
+  }
+});
 
 test("sidecar dispatch arms the pill and the next PreInvocation emits it exactly once", () => {
   const stateDir = tmp();

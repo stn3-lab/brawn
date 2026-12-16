@@ -13,7 +13,6 @@ import { dshBundleCandidates, resolveDshBin, resolveDshProfile } from "./dsh";
 import { attentionForJobs, buildCockpitState, lifecycleFor } from "../cockpit/cockpit_bridge";
 import { ContextMonitor, sessionUsageFromSteps } from "../cockpit/context_monitor";
 import { dismissAttention } from "../wake/attention";
-import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import { DEFAULT_UNIFIED_SETTINGS, readConfig, readUnifiedSettings, setDefaultExecutor, updateUnifiedSettings } from "../shared/settings";
 import { atomicWriteJson, withFileLock } from "../shared/utils";
 import { cleanup } from "../../tests/helpers/serverHarness";

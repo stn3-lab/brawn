@@ -327,6 +327,37 @@ export function evaluateHook(
   }
 }
 
+/**
+ * In-process equivalent of the hook CLI's JSON response contract.
+ *
+ * Tests use this for pure rule evaluation; `main()` remains responsible for
+ * stdin/stdout and awaiting lifecycle daemon pushes.
+ */
+export function evaluateHookPayload(
+  payload: unknown,
+  env: HookEnv = process.env,
+): Dict {
+  try {
+    const safePayload = isDict(payload) ? payload : {};
+    if (isStopHook(safePayload)) {
+      recordStopState(safePayload, env);
+      recordBrainLifecycle(safePayload, "idle", env);
+      return {};
+    }
+    if (isPreInvocationHook(safePayload)) {
+      processPreInvocation(safePayload, env);
+      return preInvocationPanelPill(safePayload, env) ?? {};
+    }
+    if (isSessionStartHook(safePayload)) {
+      recordBrainLifecycle(safePayload, "running", env);
+      return {};
+    }
+    return evaluateHook(safePayload, env);
+  } catch {
+    return { decision: "allow" };
+  }
+}
+
 export async function main(): Promise<number> {
   let output: Dict;
   let lifecyclePayload: Dict | null = null;

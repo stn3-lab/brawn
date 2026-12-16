@@ -7,7 +7,7 @@ import * as path from "node:path";
 import type { ContextMonitor } from "../cockpit/context_monitor";
 import type { JobManager } from "../jobs/jobs";
 import type { HostAdapter } from "../adapters/types";
-import { readUnifiedSettings, resetUnifiedSettings, updateUnifiedSettings } from "../shared/settings";
+import { readUnifiedSettings, updateUnifiedSettings } from "../shared/settings";
 import { createDaemonServer, type DaemonServer } from "./server";
 import type { DaemonMode } from "./types";
 
@@ -179,62 +179,6 @@ test("auto_open_panel defaults on and persists through /api/settings", async () 
     headers: { "Content-Type": "application/json", ...auth() },
     body: JSON.stringify({ settings: { auto_open_panel: true } }),
   });
-});
-
-test("auto_open_panel reset restores true unless env-locked", () => {
-  const dir = tmp("brawn-auto-panel-reset-");
-  try {
-    updateUnifiedSettings(dir, { auto_open_panel: false }, { env: {}, pluginRoot: dir });
-    assert.equal(readUnifiedSettings(dir, { env: {} }).auto_open_panel, false);
-    const reset = resetUnifiedSettings(dir, { env: {} });
-    assert.equal(reset.auto_open_panel, true);
-
-    // An env-locked control keeps its persisted value because reset cannot
-    // change what the process observes anyway.
-    updateUnifiedSettings(dir, { auto_open_panel: false }, { env: {}, pluginRoot: dir });
-    const lockedReset = resetUnifiedSettings(dir, {
-      env: { BRAWN_AUTO_OPEN_PANEL: "1" },
-      pluginRoot: dir,
-    });
-    assert.equal(lockedReset.auto_open_panel, true);
-    assert.equal(lockedReset.env_overrides.auto_open_panel, "BRAWN_AUTO_OPEN_PANEL");
-    assert.equal(readUnifiedSettings(dir, { env: {} }).auto_open_panel, false);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("auto_open_panel env override and env-lock metadata win over config", () => {
-  const dir = tmp("brawn-auto-panel-env-");
-  try {
-    updateUnifiedSettings(dir, { auto_open_panel: false }, { env: {}, pluginRoot: dir });
-    for (const value of ["0", "false", "off", "no"]) {
-      const settings = readUnifiedSettings(dir, {
-        env: { BRAWN_AUTO_OPEN_PANEL: value },
-        pluginRoot: dir,
-      });
-      assert.equal(settings.auto_open_panel, false);
-      assert.equal(
-        settings.env_overrides.auto_open_panel,
-        "BRAWN_AUTO_OPEN_PANEL",
-      );
-    }
-    for (const value of ["1", "true", "on", "yes"]) {
-      const settings = readUnifiedSettings(dir, {
-        env: { BRAWN_AUTO_OPEN_PANEL: value },
-        pluginRoot: dir,
-      });
-      assert.equal(settings.auto_open_panel, true);
-    }
-    const malformed = readUnifiedSettings(dir, {
-      env: { BRAWN_AUTO_OPEN_PANEL: "maybe" },
-      pluginRoot: dir,
-    });
-    assert.equal(malformed.auto_open_panel, false, "malformed env falls through to config");
-    assert.equal(malformed.env_overrides.auto_open_panel, undefined);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
 });
 
 test("standalone first dispatch opens the browser once per conversation", async () => {

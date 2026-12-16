@@ -29,7 +29,6 @@ import {
   probeEnvironmentCapabilities,
   probeEnvironmentCapabilitiesAsync,
 } from "../jobs/capabilities";
-import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,
