@@ -7,7 +7,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 
 /** Owner-only directory mode for plugin state (ignored by Node on Windows). */
 export const PRIVATE_DIR_MODE = 0o700;
@@ -637,6 +637,26 @@ export function rmWithRetry(
   }
 }
 
+/** Non-blocking variant of `rmWithRetry` for async daemon and worktree paths. */
+export async function rmWithRetryAsync(
+  target: string,
+  options: FsRetryOptions & { recursive?: boolean } = {},
+): Promise<void> {
+  const retries = options.retries ?? 6;
+  const recursive = options.recursive ?? true;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await fs.promises.rm(target, { recursive, force: true, maxRetries: 0 });
+      return;
+    } catch (error) {
+      if (!isTransientFsError(error) || attempt >= retries) {
+        throw error;
+      }
+      await sleep((options.delayMs ?? 50) * (attempt + 1));
+    }
+  }
+}
+
 /** Rename a file or directory, retrying transient Windows sharing violations. */
 export function renameWithRetry(
   from: string,
@@ -692,7 +712,14 @@ export async function terminateProcessGroup(pid: number, graceMs = 5000): Promis
     return;
   }
   if (process.platform === "win32") {
-    spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
+    await new Promise<void>((resolve) => {
+      execFile(
+        "taskkill",
+        ["/pid", String(pid), "/T", "/F"],
+        { windowsHide: true },
+        () => resolve(),
+      );
+    });
     return;
   }
 

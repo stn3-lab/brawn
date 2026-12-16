@@ -180,28 +180,82 @@ function readLockPid(dataDir: string): number | null {
   }
 }
 
-/** Take the advisory lock file; stale owners are replaced. */
-export function acquireDaemonLock(dataDir: string, pid = process.pid): boolean {
+const MAX_LOCK_ATTEMPTS = 5;
+
+/** Take the advisory lock file; stale owners are replaced exclusively. */
+export function acquireDaemonLock(
+  dataDir: string,
+  pid = process.pid,
+  alive: (candidatePid: number) => boolean = isPidAlive,
+): boolean {
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  applyPrivateDirMode(dataDir);
   const target = daemonLockPath(dataDir);
   const payload = `${JSON.stringify({ pid, at: Date.now() })}\n`;
-  try {
-    fs.writeFileSync(target, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
-    applyPrivateFileMode(target);
-    return true;
-  } catch {
-    const owner = readLockPid(dataDir);
-    if (owner !== null && owner !== pid && isPidAlive(owner)) {
-      return false;
-    }
+
+  for (let attempt = 0; attempt < MAX_LOCK_ATTEMPTS; attempt += 1) {
     try {
-      fs.writeFileSync(target, payload, { encoding: "utf8", mode: 0o600 });
+      fs.writeFileSync(target, payload, { encoding: "utf8", mode: 0o600, flag: "wx" });
       applyPrivateFileMode(target);
-      return true;
-    } catch {
-      return false;
+      return readLockPid(dataDir) === pid;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code !== "EEXIST") {
+        return false;
+      }
+      const owner = readLockPid(dataDir);
+      if (owner === pid) {
+        return true;
+      }
+      if (owner !== null && alive(owner)) {
+        return false;
+      }
+      // Serialize stale-lock unlinking via an exclusive reclaim guard so two
+      // contenders seeing the same stale lock cannot unlink each other's
+      // newly created lock.
+      const guardPath = `${target}.reclaim`;
+      let guardAcquired = false;
+      try {
+        fs.writeFileSync(guardPath, `${pid}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+        guardAcquired = true;
+        const currentOwner = readLockPid(dataDir);
+        if (currentOwner === pid) {
+          return true;
+        }
+        if (currentOwner !== null && alive(currentOwner)) {
+          return false;
+        }
+        try {
+          fs.unlinkSync(target);
+        } catch (unlinkErr) {
+          if ((unlinkErr as NodeJS.ErrnoException)?.code !== "ENOENT") {
+            return false;
+          }
+        }
+      } catch (guardErr) {
+        if ((guardErr as NodeJS.ErrnoException)?.code !== "EEXIST") {
+          return false;
+        }
+        try {
+          const guardPid = positiveInteger(fs.readFileSync(guardPath, "utf8").trim());
+          if (guardPid === null || !alive(guardPid)) {
+            fs.unlinkSync(guardPath);
+          }
+        } catch {
+          // Guard vanished; retry the outer loop.
+        }
+      } finally {
+        if (guardAcquired) {
+          try {
+            fs.unlinkSync(guardPath);
+          } catch {
+            // ignore
+          }
+        }
+      }
     }
   }
+  return false;
 }
 
 export function releaseDaemonLock(dataDir: string, pid = process.pid): void {
@@ -417,7 +471,7 @@ export async function acquireSingletonDaemon(
     cleanStaleDaemonState(dataDir, alive);
   }
 
-  if (!acquireDaemonLock(dataDir)) {
+  if (!acquireDaemonLock(dataDir, process.pid, alive)) {
     const owner = readDaemonMetadata(dataDir);
     if (owner !== null) {
       return { acquired: false, alreadyRunning: true, meta: owner };

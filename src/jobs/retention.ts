@@ -456,6 +456,100 @@ interface OrphanInspectionInput {
   immediate?: boolean;
 }
 
+function createEmptyRetentionReport(): RetentionReport {
+  return {
+    removedJobs: 0,
+    removedWorktrees: 0,
+    reclaimedBytes: 0,
+    removedJobIds: [],
+    removedWorktreeIds: [],
+    skippedWorktrees: [],
+    errors: [],
+  };
+}
+
+function mergeRetentionPolicy(policy?: Partial<RetentionPolicy>): RetentionPolicy {
+  return {
+    ...DEFAULT_RETENTION_POLICY,
+    ...(policy ?? {}),
+  };
+}
+
+function appendSkippedWorktrees(
+  report: RetentionReport,
+  skipped: ReadonlyArray<{ jobId: string; reason: string }>,
+): void {
+  for (const item of skipped) {
+    if (!report.skippedWorktrees.includes(item.jobId)) {
+      report.skippedWorktrees.push(item.jobId);
+    }
+  }
+}
+
+function selectPrunableJobDirs(
+  entries: JobEntry[],
+  jobsDir: string,
+  policy: RetentionPolicy,
+  nowSec: number,
+): Array<{ dirName: string; dir: string }> {
+  const terminal = entries
+    .filter((entry) => {
+      if (entry.meta === null) return false;
+      if (!isTerminalJobStatus(entry.meta.status)) return false;
+      if (isJobProcessAlive(entry.meta)) return false;
+      if (isProtectedWorktreeJob(entry.meta)) return false;
+      return true;
+    })
+    .sort((left, right) => {
+      const leftStamp = jobTimestamp(left.meta!) ?? 0;
+      const rightStamp = jobTimestamp(right.meta!) ?? 0;
+      return rightStamp - leftStamp;
+    });
+  const maxAgeSec = policy.maxDays * 24 * 60 * 60;
+  const prunable: Array<{ dirName: string; dir: string }> = [];
+  terminal.forEach((entry, index) => {
+    const meta = entry.meta!;
+    const stamp = jobTimestamp(meta);
+    const ageSec = stamp === null ? null : Math.max(0, nowSec - stamp);
+    const tooOld = ageSec !== null && ageSec > maxAgeSec;
+    const excess = index >= policy.maxJobs;
+    if (!tooOld && !excess) {
+      return;
+    }
+    if (!isSafeChildName(entry.dirName)) {
+      return;
+    }
+    const dir = path.join(jobsDir, entry.dirName);
+    if (!pathInside(jobsDir, dir) || !fs.existsSync(dir)) {
+      return;
+    }
+    prunable.push({ dirName: entry.dirName, dir });
+  });
+  return prunable;
+}
+
+type OrphanPrecheck =
+  | { action: "skip"; reason: string }
+  | { action: "ignore" }
+  | { action: "audit" }
+  | { action: "keep" };
+
+function precheckOrphanMeta(meta: Dict | null): OrphanPrecheck {
+  if (meta === null) {
+    return { action: "audit" };
+  }
+  if (isJobProcessAlive(meta)) {
+    return { action: "skip", reason: "job process still alive" };
+  }
+  if (!isTerminalJobStatus(meta.status)) {
+    return { action: "ignore" };
+  }
+  if (!isRemovableWorktreeStatus(meta)) {
+    return { action: "skip", reason: "unmerged isolated worktree" };
+  }
+  return { action: "keep" };
+}
+
 /**
  * Classify worktree directories by the hard safety contract:
  *   - explicit merged/cleaned/discarded status, or
@@ -480,19 +574,15 @@ export function inspectOrphanWorktrees(input: OrphanInspectionInput): OrphanInsp
   for (const name of names) {
     const dir = path.join(input.worktreesDir, name);
     const meta = byDir.get(name) ?? null;
-    if (meta !== null && isJobProcessAlive(meta)) {
-      skipped.push({ jobId: name, reason: "job process still alive" });
+    const precheck = precheckOrphanMeta(meta);
+    if (precheck.action === "skip") {
+      skipped.push({ jobId: name, reason: precheck.reason });
       continue;
     }
-    if (meta !== null && !isTerminalJobStatus(meta.status)) {
+    if (precheck.action === "ignore") {
       continue;
     }
-    if (meta !== null) {
-      if (!isRemovableWorktreeStatus(meta)) {
-        skipped.push({ jobId: name, reason: "unmerged isolated worktree" });
-        continue;
-      }
-    } else {
+    if (precheck.action === "audit") {
       const audit = auditOrphanWorktree(dir);
       if (!audit.safe) {
         skipped.push({ jobId: name, reason: audit.reason });
@@ -591,20 +681,9 @@ export async function inspectStorageAsync(input: {
  * uses the actual directory entry name, never `meta.job_id`.
  */
 export function runRetention(input: RetentionInput): RetentionReport {
-  const policy: RetentionPolicy = {
-    ...DEFAULT_RETENTION_POLICY,
-    ...(input.policy ?? {}),
-  };
+  const policy = mergeRetentionPolicy(input.policy);
   const entries = readRetentionEntries(input.jobsDir);
-  const report: RetentionReport = {
-    removedJobs: 0,
-    removedWorktrees: 0,
-    reclaimedBytes: 0,
-    removedJobIds: [],
-    removedWorktreeIds: [],
-    skippedWorktrees: [],
-    errors: [],
-  };
+  const report = createEmptyRetentionReport();
   const inspection = inspectOrphanWorktrees({
     worktreesDir: input.worktreesDir,
     entries,
@@ -612,11 +691,7 @@ export function runRetention(input: RetentionInput): RetentionReport {
     orphanGraceSec: policy.orphanGraceSec,
     immediate: input.immediate === true,
   });
-  for (const skipped of inspection.skipped) {
-    if (!report.skippedWorktrees.includes(skipped.jobId)) {
-      report.skippedWorktrees.push(skipped.jobId);
-    }
-  }
+  appendSkippedWorktrees(report, inspection.skipped);
   for (const orphan of inspection.candidates) {
     const bytes = directoryBytes(orphan.dir);
     if (!pathInside(input.worktreesDir, orphan.dir)) {
@@ -631,45 +706,16 @@ export function runRetention(input: RetentionInput): RetentionReport {
     }
   }
 
-  const terminal = entries
-    .filter((entry) => {
-      if (entry.meta === null) return false;
-      if (!isTerminalJobStatus(entry.meta.status)) return false;
-      if (isJobProcessAlive(entry.meta)) return false;
-      if (isProtectedWorktreeJob(entry.meta)) return false;
-      return true;
-    })
-    .sort((left, right) => {
-      const leftStamp = jobTimestamp(left.meta!) ?? 0;
-      const rightStamp = jobTimestamp(right.meta!) ?? 0;
-      return rightStamp - leftStamp;
-    });
-  const maxAgeSec = policy.maxDays * 24 * 60 * 60;
-  terminal.forEach((entry, index) => {
-    const meta = entry.meta!;
-    const stamp = jobTimestamp(meta);
-    const ageSec = stamp === null ? null : Math.max(0, input.nowSec - stamp);
-    const tooOld = ageSec !== null && ageSec > maxAgeSec;
-    const excess = index >= policy.maxJobs;
-    if (!tooOld && !excess) {
-      return;
-    }
-    if (!isSafeChildName(entry.dirName)) {
-      return;
-    }
-    const dir = path.join(input.jobsDir, entry.dirName);
-    if (!pathInside(input.jobsDir, dir) || !fs.existsSync(dir)) {
-      return;
-    }
+  for (const { dirName, dir } of selectPrunableJobDirs(entries, input.jobsDir, policy, input.nowSec)) {
     const bytes = directoryBytes(dir);
     if (removeDirectory(dir)) {
       report.removedJobs += 1;
       report.reclaimedBytes += bytes;
-      report.removedJobIds.push(entry.dirName);
+      report.removedJobIds.push(dirName);
     } else {
-      report.errors.push(`Could not remove job directory ${entry.dirName}`);
+      report.errors.push(`Could not remove job directory ${dirName}`);
     }
-  });
+  }
 
   return report;
 }
@@ -770,19 +816,15 @@ async function inspectOrphanWorktreesAsync(
   for (const name of names) {
     const dir = path.join(input.worktreesDir, name);
     const meta = byDir.get(name) ?? null;
-    if (meta !== null && isJobProcessAlive(meta)) {
-      skipped.push({ jobId: name, reason: "job process still alive" });
+    const precheck = precheckOrphanMeta(meta);
+    if (precheck.action === "skip") {
+      skipped.push({ jobId: name, reason: precheck.reason });
       continue;
     }
-    if (meta !== null && !isTerminalJobStatus(meta.status)) {
+    if (precheck.action === "ignore") {
       continue;
     }
-    if (meta !== null) {
-      if (!isRemovableWorktreeStatus(meta)) {
-        skipped.push({ jobId: name, reason: "unmerged isolated worktree" });
-        continue;
-      }
-    } else {
+    if (precheck.action === "audit") {
       const audit = await auditOrphanWorktreeAsync(dir);
       if (!audit.safe) {
         skipped.push({ jobId: name, reason: audit.reason });
@@ -804,20 +846,9 @@ async function inspectOrphanWorktreesAsync(
 
 /** Non-blocking variant of `runRetention` using `removeWorktreeAsync` and async Git audits. */
 export async function runRetentionAsync(input: RetentionInput): Promise<RetentionReport> {
-  const policy: RetentionPolicy = {
-    ...DEFAULT_RETENTION_POLICY,
-    ...(input.policy ?? {}),
-  };
+  const policy = mergeRetentionPolicy(input.policy);
   const entries = await readRetentionEntriesAsync(input.jobsDir);
-  const report: RetentionReport = {
-    removedJobs: 0,
-    removedWorktrees: 0,
-    reclaimedBytes: 0,
-    removedJobIds: [],
-    removedWorktreeIds: [],
-    skippedWorktrees: [],
-    errors: [],
-  };
+  const report = createEmptyRetentionReport();
   const inspection = await inspectOrphanWorktreesAsync({
     worktreesDir: input.worktreesDir,
     entries,
@@ -825,11 +856,7 @@ export async function runRetentionAsync(input: RetentionInput): Promise<Retentio
     orphanGraceSec: policy.orphanGraceSec,
     immediate: input.immediate === true,
   });
-  for (const skipped of inspection.skipped) {
-    if (!report.skippedWorktrees.includes(skipped.jobId)) {
-      report.skippedWorktrees.push(skipped.jobId);
-    }
-  }
+  appendSkippedWorktrees(report, inspection.skipped);
   for (const orphan of inspection.candidates) {
     const bytes = await directoryBytesAsync(orphan.dir);
     if (!pathInside(input.worktreesDir, orphan.dir)) {
@@ -844,44 +871,14 @@ export async function runRetentionAsync(input: RetentionInput): Promise<Retentio
     }
   }
 
-  const terminal = entries
-    .filter((entry) => {
-      if (entry.meta === null) return false;
-      if (!isTerminalJobStatus(entry.meta.status)) return false;
-      if (isJobProcessAlive(entry.meta)) return false;
-      if (isProtectedWorktreeJob(entry.meta)) return false;
-      return true;
-    })
-    .sort((left, right) => {
-      const leftStamp = jobTimestamp(left.meta!) ?? 0;
-      const rightStamp = jobTimestamp(right.meta!) ?? 0;
-      return rightStamp - leftStamp;
-    });
-  const maxAgeSec = policy.maxDays * 24 * 60 * 60;
-  for (let index = 0; index < terminal.length; index += 1) {
-    const entry = terminal[index]!;
-    const meta = entry.meta!;
-    const stamp = jobTimestamp(meta);
-    const ageSec = stamp === null ? null : Math.max(0, input.nowSec - stamp);
-    const tooOld = ageSec !== null && ageSec > maxAgeSec;
-    const excess = index >= policy.maxJobs;
-    if (!tooOld && !excess) {
-      continue;
-    }
-    if (!isSafeChildName(entry.dirName)) {
-      continue;
-    }
-    const dir = path.join(input.jobsDir, entry.dirName);
-    if (!pathInside(input.jobsDir, dir) || !fs.existsSync(dir)) {
-      continue;
-    }
+  for (const { dirName, dir } of selectPrunableJobDirs(entries, input.jobsDir, policy, input.nowSec)) {
     const bytes = await directoryBytesAsync(dir);
     if (await removeDirectoryAsync(dir)) {
       report.removedJobs += 1;
       report.reclaimedBytes += bytes;
-      report.removedJobIds.push(entry.dirName);
+      report.removedJobIds.push(dirName);
     } else {
-      report.errors.push(`Could not remove job directory ${entry.dirName}`);
+      report.errors.push(`Could not remove job directory ${dirName}`);
     }
   }
 

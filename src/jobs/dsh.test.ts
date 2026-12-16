@@ -11,10 +11,12 @@ import {
   formatLocalIso,
   isPidAlive,
   parseIsoTimestamp,
+  resolveSpawnCommand,
   roundHalfEven,
   safeRealpath,
   shlexSplit,
 } from "../shared/utils";
+import { JobManager } from "./jobs";
 import {
   applyWorktreeToRepo,
   createWorktree,
@@ -691,5 +693,191 @@ test("classifyDshEvents preserves MISSING_CREDENTIAL and DeepSeek account provid
   assert.equal(codeOnly.failed, true);
   assert.equal(codeOnly.failureReason, "final:error: MISSING_CREDENTIAL");
   assert.equal(codeOnly.summary, "MISSING_CREDENTIAL");
+});
+
+test("dshAdapter.buildResumeCommand emits --session-id, writes model patch, and unwraps Windows .cmd shim", () => {
+  const root = tmpDir("brawn-dsh-resume-cmd-");
+  try {
+    const jobDir = path.join(root, "job-resume");
+    fs.mkdirSync(jobDir, { recursive: true });
+    const shimDir = path.join(root, "bin");
+    fs.mkdirSync(shimDir, { recursive: true });
+    const entryJs = path.join(shimDir, "dsh-cli.mjs");
+    const cmdShim = path.join(shimDir, "dsh.cmd");
+    fs.writeFileSync(entryJs, "console.log('ok');\n", "utf8");
+    fs.writeFileSync(
+      cmdShim,
+      [
+        "@ECHO off",
+        'IF EXIST "%~dp0\\node.exe" (',
+        '  SET "_prog=%~dp0\\node.exe"',
+        ") ELSE (",
+        '  SET "_prog=node"',
+        ")",
+        '"%_prog%" "%~dp0\\dsh-cli.mjs" %*',
+        "",
+      ].join("\r\n"),
+      "utf8",
+    );
+
+    const [cmd, stdinText] = dshAdapter.buildResumeCommand(
+      {
+        prompt: "Continue fixing the tests",
+        effectiveCwd: root,
+        mode: "read_only",
+        lastMsgPath: path.join(jobDir, "last_message.md"),
+        model: "magpie::deepseek-reasoner",
+        reasoningEffort: "high",
+        env: { HOME: root, BRAWN_DSH_BIN: process.execPath },
+      },
+      "sess-resume-42",
+    );
+
+    assert.equal(stdinText, "Continue fixing the tests");
+    const sessionIdx = cmd.indexOf("--session-id");
+    assert.ok(sessionIdx > 0, `expected --session-id in ${JSON.stringify(cmd)}`);
+    assert.equal(cmd[sessionIdx + 1], "sess-resume-42");
+
+    const patchIdx = cmd.indexOf("--patch");
+    assert.ok(patchIdx > 0, `expected --patch in ${JSON.stringify(cmd)}`);
+    assert.equal(
+      fs.readFileSync(cmd[patchIdx + 1], "utf8"),
+      [
+        "- id: agent-default-model",
+        "  config:",
+        '    provider: "magpie"',
+        '    model: "deepseek-reasoner"',
+        '    reasoningEffort: "high"',
+        "",
+      ].join("\n"),
+    );
+
+    // Windows npm .cmd shim resolution unwraps cleanly via resolveSpawnCommand with shell: false.
+    const winResolved = resolveSpawnCommand(cmdShim, cmd.slice(1), "win32", { HOME: root });
+    assert.equal(winResolved.shell, false);
+    assert.equal(winResolved.command, process.execPath);
+    assert.equal(winResolved.args[0], entryJs);
+    assert.ok(winResolved.args.includes("--session-id"));
+    assert.ok(winResolved.args.includes("sess-resume-42"));
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("JobManager end-to-end dsh dispatch -> stream -> resume_task -> completion with fake Node dsh binary", async () => {
+  const root = tmpDir("brawn-dsh-e2e-");
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    const binDir = path.join(root, "bin");
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.mkdirSync(binDir, { recursive: true });
+
+    const callsLog = path.join(root, "calls.jsonl");
+    const fakeScript = path.join(binDir, "fake-dsh.cjs");
+    fs.writeFileSync(
+      fakeScript,
+      [
+        '"use strict";',
+        'const fs = require("node:fs");',
+        `const callsLog = ${JSON.stringify(callsLog)};`,
+        'const args = process.argv.slice(2);',
+        'if (args.includes("--version")) { console.log("dsh 0.2.2-rc.5"); process.exit(0); }',
+        'let prompt = "";',
+        'process.stdin.setEncoding("utf8");',
+        'process.stdin.on("data", (c) => { prompt += c; });',
+        'process.stdin.on("end", () => {',
+        '  const sidIdx = args.indexOf("--session-id");',
+        '  const resumedSid = sidIdx >= 0 ? args[sidIdx + 1] : null;',
+        '  const sessionId = resumedSid || "dsh-sess-e2e-1";',
+        '  fs.appendFileSync(callsLog, JSON.stringify({ args, prompt: prompt.trim(), sessionId }) + "\\n");',
+        '  const text = resumedSid ? "Resumed turn complete." : "Initial turn complete.";',
+        '  const events = [',
+        '    { type: "session", sessionId, cwd: process.cwd() },',
+        '    { type: "status", phase: "turn_start", turn: 1 },',
+        '    { type: "text", text },',
+        '    { type: "status", phase: "turn_end", turn: 1, reason: { kind: "completed" } },',
+        '    { type: "final", sessionId, reason: { kind: "completed" }, text },',
+        '  ];',
+        '  for (const ev of events) process.stdout.write(JSON.stringify(ev) + "\\n");',
+        '});',
+      ].join("\n"),
+      "utf8",
+    );
+
+    let fakeBin: string;
+    if (process.platform === "win32") {
+      fakeBin = path.join(binDir, "dsh.cmd");
+      fs.writeFileSync(
+        fakeBin,
+        [
+          "@ECHO off",
+          'SET "_prog=node"',
+          '"%_prog%" "%~dp0\\fake-dsh.cjs" %*',
+          "",
+        ].join("\r\n"),
+        "utf8",
+      );
+    } else {
+      fakeBin = path.join(binDir, "dsh");
+      fs.writeFileSync(
+        fakeBin,
+        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(fakeScript)} "$@"\n`,
+        { mode: 0o755 },
+      );
+      fs.chmodSync(fakeBin, 0o755);
+    }
+
+    const manager = new JobManager(stateDir, {
+      env: {
+        ...process.env,
+        HOME: root,
+        BRAWN_DSH_BIN: fakeBin,
+        DEEPSEEK_API_KEY: "test-key",
+      },
+      probeCapabilities: () => ({
+        dsh: true,
+        claude: false,
+        codex: false,
+        agy: false,
+        agentapi: false,
+      }),
+    });
+
+    const first = manager.dispatchTask({
+      executor: "dsh",
+      prompt: "First pass",
+      cwd: projectDir,
+      role: "explorer",
+    });
+    const [firstStatus] = await manager.waitOrPoll([String(first.job_id)], 10, 25);
+    assert.equal(firstStatus.status, "completed");
+    assert.equal(firstStatus.session_id, "dsh-sess-e2e-1");
+    assert.match(String(firstStatus.summary), /Initial turn complete/);
+
+    const resumed = manager.resumeTask({
+      jobId: String(first.job_id),
+      prompt: "Second pass",
+    });
+    const [resumedStatus] = await manager.waitOrPoll([String(resumed.job_id)], 10, 25);
+    assert.equal(resumedStatus.status, "completed");
+    assert.equal(resumedStatus.session_id, "dsh-sess-e2e-1");
+    assert.match(String(resumedStatus.summary), /Resumed turn complete/);
+
+    const recordedCalls = fs
+      .readFileSync(callsLog, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    assert.equal(recordedCalls.length, 2);
+    assert.equal(recordedCalls[0].args.includes("--session-id"), false);
+    assert.ok(recordedCalls[1].args.includes("--session-id"));
+    assert.equal(
+      recordedCalls[1].args[recordedCalls[1].args.indexOf("--session-id") + 1],
+      "dsh-sess-e2e-1",
+    );
+  } finally {
+    cleanup(root);
+  }
 });
 })();

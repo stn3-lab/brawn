@@ -3,7 +3,11 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { gunzipSync, unzipSync } from "fflate";
+import { gunzipSync } from "node:zlib";
+import { unzipSync } from "fflate";
+
+/** Maximum cumulative uncompressed payload allowed from a single release archive (256 MiB). */
+export const MAX_EXTRACTED_BYTES = 256 * 1024 * 1024;
 
 export function parseSha256Sums(text: string): Map<string, string> {
   const sums = new Map<string, string>();
@@ -80,10 +84,26 @@ function isZeroBlock(buf: Buffer, offset: number): boolean {
   return true;
 }
 
-export function extractTarGzToDir(archiveBuffer: Buffer, destDir: string): void {
-  const tar = Buffer.from(gunzipSync(archiveBuffer));
+export function extractTarGzToDir(
+  archiveBuffer: Buffer,
+  destDir: string,
+  maxBytes = MAX_EXTRACTED_BYTES,
+): void {
+  // Bound native gzip inflation so a decompression bomb cannot exhaust memory
+  // before the tar entry loop inspects header sizes.
+  const maxTarBytes = maxBytes + Math.min(maxBytes, 64 * 1024 * 1024) + 64 * 1024;
+  let tar: Buffer;
+  try {
+    tar = gunzipSync(archiveBuffer, { maxOutputLength: maxTarBytes });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ERR_BUFFER_OUT_OF_BOUNDS") {
+      throw new Error(`Archive exceeds maximum extracted size of ${maxBytes} bytes`);
+    }
+    throw error;
+  }
   let offset = 0;
   let nextEntryPath: string | null = null;
+  let totalExtractedBytes = 0;
   while (offset + 512 <= tar.length) {
     if (isZeroBlock(tar, offset)) break;
     const name = tar.toString("utf8", offset, offset + 100).replace(/\0.*$/, "");
@@ -131,17 +151,45 @@ export function extractTarGzToDir(archiveBuffer: Buffer, destDir: string): void 
     }
     const target = safeExtractPath(destDir, entryPath);
     if (!target) continue;
+    totalExtractedBytes += size;
+    if (totalExtractedBytes > maxBytes) {
+      throw new Error(`Archive exceeds maximum extracted size of ${maxBytes} bytes`);
+    }
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, content);
   }
 }
 
-export function extractZipToDir(archiveBuffer: Buffer, destDir: string): void {
-  const entries = unzipSync(archiveBuffer);
+export function extractZipToDir(
+  archiveBuffer: Buffer,
+  destDir: string,
+  maxBytes = MAX_EXTRACTED_BYTES,
+): void {
+  let declaredBytes = 0;
+  const entries = unzipSync(archiveBuffer, {
+    filter(file) {
+      if (file.name.endsWith("/")) return false;
+      safeExtractPath(destDir, file.name);
+      declaredBytes += file.originalSize;
+      if (declaredBytes > maxBytes) {
+        throw new Error(`Archive exceeds maximum extracted size of ${maxBytes} bytes`);
+      }
+      return true;
+    },
+  });
+  let totalExtractedBytes = 0;
+  const validated: Array<{ target: string; data: Uint8Array }> = [];
   for (const [name, data] of Object.entries(entries)) {
     if (name.endsWith("/")) continue;
     const target = safeExtractPath(destDir, name);
     if (!target) continue;
+    totalExtractedBytes += data.byteLength;
+    if (totalExtractedBytes > maxBytes) {
+      throw new Error(`Archive exceeds maximum extracted size of ${maxBytes} bytes`);
+    }
+    validated.push({ target, data });
+  }
+  for (const { target, data } of validated) {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     fs.writeFileSync(target, data);
   }

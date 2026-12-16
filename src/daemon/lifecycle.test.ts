@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { spawn } from "node:child_process";
 
 import {
+  acquireDaemonLock,
   acquireSingletonDaemon,
   cleanStaleDaemonState,
   createDaemonToken,
@@ -15,6 +16,7 @@ import {
   isPidAlive,
   probeDaemonHealth,
   readDaemonMetadata,
+  releaseDaemonLock,
   removeDaemonMetadata,
   writeDaemonMetadata,
   type LifecycleFetch,
@@ -362,6 +364,60 @@ test("ensureDaemonRunning reports stderr diagnostics on startup timeout", async 
       }),
       /did not become healthy.*still warming the language server/s,
     );
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("acquireDaemonLock recovers stale locks exclusively without racing live contenders", async () => {
+  const dir = tmp("brawn-lock-race-");
+  try {
+    const lockPath = daemonLockPath(dir);
+    const guardPath = `${lockPath}.reclaim`;
+
+    // 1. Stale lock held by dead PID 999999: concurrent contenders compete, exactly one wins.
+    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 999_999, at: Date.now() - 60_000 })}\n`);
+    const contenders = [10_001, 10_002, 10_003, 10_004, 10_005, 10_006];
+    const livePids = new Set<number>(contenders);
+    const alive = (pid: number) => livePids.has(pid);
+
+    const outcomes = await Promise.all(
+      contenders.map((pid) =>
+        Promise.resolve().then(() => ({ pid, ok: acquireDaemonLock(dir, pid, alive) })),
+      ),
+    );
+    const winners = outcomes.filter((item) => item.ok);
+    assert.equal(winners.length, 1, `expected exactly one winner, got ${JSON.stringify(outcomes)}`);
+    const winnerPid = winners[0]!.pid;
+    const onDisk = JSON.parse(fs.readFileSync(lockPath, "utf8")) as { pid: number };
+    assert.equal(onDisk.pid, winnerPid);
+    assert.equal(fs.existsSync(guardPath), false);
+
+    // Losing PIDs cannot release or overwrite the winner's live lock.
+    const loserPid = contenders.find((pid) => pid !== winnerPid)!;
+    releaseDaemonLock(dir, loserPid);
+    assert.equal(fs.existsSync(lockPath), true);
+    assert.equal(acquireDaemonLock(dir, loserPid, alive), false);
+    assert.equal((JSON.parse(fs.readFileSync(lockPath, "utf8")) as { pid: number }).pid, winnerPid);
+
+    // Winner can release its own lock cleanly.
+    releaseDaemonLock(dir, winnerPid);
+    assert.equal(fs.existsSync(lockPath), false);
+
+    // 2. An active reclaim guard owned by a live contender blocks another contender from clobbering.
+    fs.writeFileSync(lockPath, `${JSON.stringify({ pid: 999_999, at: Date.now() - 60_000 })}\n`);
+    fs.writeFileSync(guardPath, `${contenders[0]}\n`);
+    assert.equal(acquireDaemonLock(dir, contenders[1]!, alive), false);
+    assert.equal(fs.existsSync(guardPath), true);
+
+    // 3. Once the reclaim guard owner is dead, a live contender cleans both stale guard and stale lock.
+    livePids.delete(contenders[0]!);
+    assert.equal(acquireDaemonLock(dir, contenders[1]!, alive), true);
+    assert.equal(
+      (JSON.parse(fs.readFileSync(lockPath, "utf8")) as { pid: number }).pid,
+      contenders[1],
+    );
+    assert.equal(fs.existsSync(guardPath), false);
   } finally {
     cleanup(dir);
   }

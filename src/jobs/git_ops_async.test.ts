@@ -135,4 +135,52 @@ describe("git_ops_async", () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });
+
+  test("applyWorktreeToRepoAsync merges worker commits and rejects conflicts without touching target repo", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-git-async-commit-"));
+    try {
+      const repo = path.join(root, "repo");
+      const wt1Root = path.join(root, "wt", "committed");
+      const wt2Root = path.join(root, "wt", "conflicting");
+      fs.mkdirSync(repo, { recursive: true });
+      execFileSync("git", ["init", "-q"], { cwd: repo });
+      execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+      execFileSync("git", ["config", "user.name", "Test User"], { cwd: repo });
+      fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 1;\n");
+      execFileSync("git", ["add", "app.ts"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+
+      const wt1 = await createWorktreeAsync(repo, wt1Root, "brawn/async-committed");
+      const wt2 = await createWorktreeAsync(repo, wt2Root, "brawn/async-conflicting");
+      assert.ok(wt1.base_commit && /^[0-9a-f]{40,64}$/i.test(wt1.base_commit));
+
+      // Worker 1 commits changes inside its worktree.
+      fs.writeFileSync(path.join(wt1.worktree_root, "app.ts"), "export const v = 42;\n");
+      fs.writeFileSync(path.join(wt1.worktree_root, "committed.ts"), "export const c = true;\n");
+      execFileSync("git", ["add", "-A"], { cwd: wt1.worktree_root });
+      execFileSync("git", ["commit", "-q", "-m", "worker commit"], { cwd: wt1.worktree_root });
+
+      const merged1 = await applyWorktreeToRepoAsync(wt1.worktree_root, repo, wt1.base_commit);
+      assert.equal(merged1.applied, true, JSON.stringify(merged1));
+      assert.equal(fs.readFileSync(path.join(repo, "app.ts"), "utf8"), "export const v = 42;\n");
+      assert.equal(
+        fs.readFileSync(path.join(repo, "committed.ts"), "utf8"),
+        "export const c = true;\n",
+      );
+
+      // Worker 2 edits the same line -> conflict leaves target repo untouched.
+      fs.writeFileSync(path.join(wt2.worktree_root, "app.ts"), "export const v = 99;\n");
+      fs.writeFileSync(path.join(wt2.worktree_root, "should-not-exist.ts"), "nope\n");
+      const merged2 = await applyWorktreeToRepoAsync(wt2.worktree_root, repo, wt2.base_commit);
+      assert.equal(merged2.applied, false);
+      assert.match(String(merged2.error), /git apply --check; target repo left untouched/);
+      assert.equal(fs.readFileSync(path.join(repo, "app.ts"), "utf8"), "export const v = 42;\n");
+      assert.equal(fs.existsSync(path.join(repo, "should-not-exist.ts")), false);
+
+      await removeWorktreeAsync(repo, wt1.worktree_root, wt1.branch);
+      await removeWorktreeAsync(repo, wt2.worktree_root, wt2.branch);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

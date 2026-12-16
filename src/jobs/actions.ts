@@ -53,6 +53,37 @@ import { extractDshResult } from "./dsh";
 // App actions
 // ---------------------------------------------------------------------------
 
+function buildCockpitOrDashboardState(
+  host: JobManagerHost,
+  options: AppJobActionOptions,
+  conversationId: string | null,
+): Dict {
+  const projectRootOpt = options.projectRoot ?? options.project_root ?? null;
+  const batchIdOpt = options.batchId ?? options.batch_id ?? null;
+  const selectedJobIdOpt =
+    options.selectedJobId ?? options.selected_job_id ?? options.jobId ?? options.job_id ?? null;
+  try {
+    return host.buildCockpitState({
+      projectRoot: projectRootOpt,
+      batchId: batchIdOpt,
+      window: options.window ?? null,
+      conversationId,
+      scope: options.scope ?? null,
+      limit: options.limit ?? 40,
+      selectedJobId: selectedJobIdOpt,
+    });
+  } catch {
+    return host.getDashboardState({
+      limit: options.limit ?? 40,
+      selectedJobId: selectedJobIdOpt,
+      batchId: batchIdOpt,
+      projectRoot: projectRootOpt,
+      scope: options.scope ?? null,
+      conversationId: options.conversationId ?? options.conversation_id ?? null,
+    });
+  }
+}
+
 export function appJobAction(host: JobManagerHost, options: AppJobActionOptions): Dict {
   const surface = options.surface === "inline" ? "inline" : "side_panel";
   const action = options.action;
@@ -103,27 +134,11 @@ export function appJobAction(host: JobManagerHost, options: AppJobActionOptions)
         skippedWorktrees: [],
         errors: [],
       };
-      let state: Dict;
-      try {
-        state = host.buildCockpitState({
-          projectRoot: projectRootOpt,
-          batchId: batchIdOpt,
-          window: options.window ?? null,
-          conversationId: options.conversationId ?? options.conversation_id ?? null,
-          scope: options.scope ?? null,
-          limit: options.limit ?? 40,
-          selectedJobId: selectedJobIdOpt || jobIdOpt,
-        });
-      } catch {
-        state = host.getDashboardState({
-          limit: options.limit ?? 40,
-          selectedJobId: selectedJobIdOpt || jobIdOpt,
-          batchId: batchIdOpt,
-          projectRoot: projectRootOpt,
-          scope: options.scope ?? null,
-          conversationId: options.conversationId ?? options.conversation_id ?? null,
-        });
-      }
+      const state = buildCockpitOrDashboardState(
+        host,
+        options,
+        options.conversationId ?? options.conversation_id ?? null,
+      );
       state.surface = surface;
       // The cached doctor is stale after deleting disk state. Keep the current
       // snapshot object for the immediate response, overwrite its storage with
@@ -198,27 +213,11 @@ export function appJobAction(host: JobManagerHost, options: AppJobActionOptions)
         throw new Error("settings must be an object.");
       }
       const settings = host.updateSettings(options.settings);
-      let state: Dict;
-      try {
-        state = host.buildCockpitState({
-          projectRoot: projectRootOpt,
-          batchId: batchIdOpt,
-          window: options.window ?? null,
-          conversationId: options.conversationId ?? options.conversation_id ?? null,
-          scope: options.scope ?? null,
-          limit: options.limit ?? 40,
-          selectedJobId: selectedJobIdOpt || jobIdOpt,
-        });
-      } catch {
-        state = host.getDashboardState({
-          limit: options.limit ?? 40,
-          selectedJobId: selectedJobIdOpt || jobIdOpt,
-          batchId: batchIdOpt,
-          projectRoot: projectRootOpt,
-          scope: options.scope ?? null,
-          conversationId: options.conversationId ?? options.conversation_id ?? null,
-        });
-      }
+      const state = buildCockpitOrDashboardState(
+        host,
+        options,
+        options.conversationId ?? options.conversation_id ?? null,
+      );
       state.surface = surface;
       return {
         ok: true,
@@ -281,27 +280,7 @@ export function appJobAction(host: JobManagerHost, options: AppJobActionOptions)
         conversationId,
         dismissedAt: host.clock(),
       });
-      let state: Dict;
-      try {
-        state = host.buildCockpitState({
-          projectRoot: projectRootOpt,
-          batchId: batchIdOpt,
-          window: options.window ?? null,
-          conversationId,
-          scope: options.scope ?? null,
-          limit: options.limit ?? 40,
-          selectedJobId: selectedJobIdOpt || jobIdOpt,
-        });
-      } catch {
-        state = host.getDashboardState({
-          limit: options.limit ?? 40,
-          selectedJobId: selectedJobIdOpt || jobIdOpt,
-          batchId: batchIdOpt,
-          projectRoot: projectRootOpt,
-          scope: options.scope ?? null,
-          conversationId: options.conversationId ?? options.conversation_id ?? null,
-        });
-      }
+      const state = buildCockpitOrDashboardState(host, options, conversationId);
       state.surface = surface;
       return {
         ok: true,
@@ -587,22 +566,38 @@ export async function getTaskDetailsAsync(
   return assembleTaskDetails(host, jobId, meta, parsed, diffInfo, gitInfo);
 }
 
-export function mergeWorktree(host: JobManagerHost, jobId: string, cleanup = false): Dict {
+interface WorktreeTarget {
+  wtRoot: string;
+  repoRoot: string;
+  branch: string | null;
+  baseCommit: string | null;
+}
+
+function resolveWorktreeForMerge(host: JobManagerHost, jobId: string): WorktreeTarget {
   const meta = host.loadMeta(jobId);
   if (meta.status === "running") {
     throw new Error(`Job ${jobId} is still running.`);
   }
   const wt = meta.worktree;
   if (!isDict(wt) || Object.keys(wt).length === 0) {
-    throw new Error(`Job ${jobId} did not use an isolated worktree; edits are already in ${meta.effective_cwd}.`);
+    throw new Error(
+      `Job ${jobId} did not use an isolated worktree; edits are already in ${meta.effective_cwd}.`,
+    );
   }
+  return {
+    wtRoot: String(wt.worktree_root),
+    repoRoot: String(wt.repo_root),
+    branch: typeof wt.branch === "string" && wt.branch ? wt.branch : null,
+    baseCommit: typeof wt.base_commit === "string" && wt.base_commit ? wt.base_commit : null,
+  };
+}
 
-  const wtRoot = String(wt.worktree_root);
-  const repoRoot = String(wt.repo_root);
-  const result = git_ops.applyWorktreeToRepo(wtRoot, repoRoot) as Dict;
-  if (result.applied && cleanup) {
-    result.cleanup = git_ops.removeWorktree(repoRoot, wtRoot, wt.branch ?? null) as Dict;
-  }
+function recordMergedWorktreeStatus(
+  host: JobManagerHost,
+  jobId: string,
+  result: Dict,
+  cleanup: boolean,
+): Dict {
   if (result.applied) {
     const latest = host.loadMeta(jobId);
     latest.worktree_status =
@@ -612,33 +607,56 @@ export function mergeWorktree(host: JobManagerHost, jobId: string, cleanup = fal
   return result;
 }
 
+function resolveWorktreeForCleanup(
+  meta: Dict,
+  jobId: string,
+): { target: WorktreeTarget } | { earlyResult: Dict } {
+  const wt = meta.worktree;
+  if (!isDict(wt) || Object.keys(wt).length === 0) {
+    return { earlyResult: { job_id: jobId, cleaned: false, message: "Job has no worktree." } };
+  }
+  if (meta.status === "running") {
+    throw new Error("Cannot cleanup worktree while job is running; cancel it first.");
+  }
+  return {
+    target: {
+      wtRoot: String(wt.worktree_root),
+      repoRoot: String(wt.repo_root),
+      branch: typeof wt.branch === "string" && wt.branch ? wt.branch : null,
+      baseCommit: typeof wt.base_commit === "string" && wt.base_commit ? wt.base_commit : null,
+    },
+  };
+}
+
+function recordCleanedWorktreeStatus(host: JobManagerHost, jobId: string, result: Dict): Dict {
+  if (result.cleaned) {
+    const latest = host.loadMeta(jobId);
+    latest.worktree_status = "cleaned";
+    host._save_meta(latest);
+  }
+  return result;
+}
+
+export function mergeWorktree(host: JobManagerHost, jobId: string, cleanup = false): Dict {
+  const { wtRoot, repoRoot, branch, baseCommit } = resolveWorktreeForMerge(host, jobId);
+  const result = git_ops.applyWorktreeToRepo(wtRoot, repoRoot, baseCommit) as Dict;
+  if (result.applied && cleanup) {
+    result.cleanup = git_ops.removeWorktree(repoRoot, wtRoot, branch) as Dict;
+  }
+  return recordMergedWorktreeStatus(host, jobId, result, cleanup);
+}
+
 export async function mergeWorktreeAsync(
   host: JobManagerHost,
   jobId: string,
   cleanup = false,
 ): Promise<Dict> {
-  const meta = host.loadMeta(jobId);
-  if (meta.status === "running") {
-    throw new Error(`Job ${jobId} is still running.`);
-  }
-  const wt = meta.worktree;
-  if (!isDict(wt) || Object.keys(wt).length === 0) {
-    throw new Error(`Job ${jobId} did not use an isolated worktree; edits are already in ${meta.effective_cwd}.`);
-  }
-
-  const wtRoot = String(wt.worktree_root);
-  const repoRoot = String(wt.repo_root);
-  const result = (await applyWorktreeToRepoAsync(wtRoot, repoRoot)) as Dict;
+  const { wtRoot, repoRoot, branch, baseCommit } = resolveWorktreeForMerge(host, jobId);
+  const result = (await applyWorktreeToRepoAsync(wtRoot, repoRoot, baseCommit)) as Dict;
   if (result.applied && cleanup) {
-    result.cleanup = (await removeWorktreeAsync(repoRoot, wtRoot, wt.branch ?? null)) as Dict;
+    result.cleanup = (await removeWorktreeAsync(repoRoot, wtRoot, branch)) as Dict;
   }
-  if (result.applied) {
-    const latest = host.loadMeta(jobId);
-    latest.worktree_status =
-      cleanup && result.cleanup && result.cleanup.cleaned ? "cleaned" : "merged";
-    host._save_meta(latest);
-  }
-  return result;
+  return recordMergedWorktreeStatus(host, jobId, result, cleanup);
 }
 
 export function manageJob(
@@ -741,24 +759,13 @@ export function manageJob(
   }
 
   if (action === "cleanup_worktree") {
-    const wt = meta.worktree;
-    if (!isDict(wt) || Object.keys(wt).length === 0) {
-      return { job_id: jobId, cleaned: false, message: "Job has no worktree." };
+    const resolved = resolveWorktreeForCleanup(meta, jobId);
+    if ("earlyResult" in resolved) {
+      return resolved.earlyResult;
     }
-    if (meta.status === "running") {
-      throw new Error("Cannot cleanup worktree while job is running; cancel it first.");
-    }
-    const result = git_ops.removeWorktree(
-      String(wt.repo_root),
-      String(wt.worktree_root),
-      wt.branch ?? null,
-    ) as Dict;
-    if (result.cleaned) {
-      const latest = host.loadMeta(jobId);
-      latest.worktree_status = "cleaned";
-      host._save_meta(latest);
-    }
-    return result;
+    const { repoRoot, wtRoot, branch } = resolved.target;
+    const result = git_ops.removeWorktree(repoRoot, wtRoot, branch) as Dict;
+    return recordCleanedWorktreeStatus(host, jobId, result);
   }
 
   if (action === "resolve") {
@@ -826,24 +833,13 @@ export async function manageJobAsync(
     throw new Error(`job_id is required for action '${action}'.`);
   }
   const meta = host.loadMeta(jobId);
-  const wt = meta.worktree;
-  if (!isDict(wt) || Object.keys(wt).length === 0) {
-    return { job_id: jobId, cleaned: false, message: "Job has no worktree." };
+  const resolved = resolveWorktreeForCleanup(meta, jobId);
+  if ("earlyResult" in resolved) {
+    return resolved.earlyResult;
   }
-  if (meta.status === "running") {
-    throw new Error("Cannot cleanup worktree while job is running; cancel it first.");
-  }
-  const result = (await removeWorktreeAsync(
-    String(wt.repo_root),
-    String(wt.worktree_root),
-    wt.branch ?? null,
-  )) as Dict;
-  if (result.cleaned) {
-    const latest = host.loadMeta(jobId);
-    latest.worktree_status = "cleaned";
-    host._save_meta(latest);
-  }
-  return result;
+  const { repoRoot, wtRoot, branch } = resolved.target;
+  const result = (await removeWorktreeAsync(repoRoot, wtRoot, branch)) as Dict;
+  return recordCleanedWorktreeStatus(host, jobId, result);
 }
 
 // ---------------------------------------------------------------------------

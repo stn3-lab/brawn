@@ -25,6 +25,7 @@ import {
   conversationIdFrom,
   delay,
   findTask,
+  isRecord,
   numberFrom,
   optionalInt,
   publish,
@@ -400,7 +401,7 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
       }
       const saved = findTask(manager, String(result.job_id ?? ""));
       publishTask(deps, saved ?? result);
-      const superseded = Array.isArray((result as Dict).superseded)
+      const superseded = isRecord((result as Dict).superseded)
         ? ((result as Dict).superseded as Dict)
         : null;
       const resolvedIds = Array.isArray(superseded?.resolved)

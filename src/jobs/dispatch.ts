@@ -768,7 +768,7 @@ export function dispatchTask(host: JobManagerHost, opts: DispatchTaskOptions): D
   if (prep.useWorktree && !prep.resumeSessionId) {
     const branchName = `brawn/${jobId}`;
     const wtRoot = path.join(host.worktreesDir, jobId);
-    worktreeInfo = git_ops.createWorktree(baseCwd, wtRoot, branchName) as Dict;
+    worktreeInfo = git_ops.createWorktree(baseCwd, wtRoot, branchName, host.env) as Dict;
     effectiveCwd = String(worktreeInfo.effective_cwd);
   }
   const isGit = git_ops.isGitRepo(effectiveCwd);

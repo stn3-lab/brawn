@@ -304,4 +304,96 @@ test("applyWorktreeToRepo preserves tracked symlinks without dereferencing", () 
     cleanup(repo, worktreeParent);
   }
 });
+
+test("applyWorktreeToRepo includes worker-committed edits when base_commit is recorded", () => {
+  const repo = initRepo();
+  const worktreeParent = tmpDir("brawn-wt-commit-");
+  const worktreePath = path.join(worktreeParent, "wt");
+  const branch = `brawn/committed-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  let created: ReturnType<typeof createWorktree> | null = null;
+  try {
+    created = createWorktree(repo, worktreePath, branch);
+    assert.ok(created.base_commit && /^[0-9a-f]{40,64}$/i.test(created.base_commit));
+
+    fs.writeFileSync(path.join(created.worktree_root, "a.txt"), "committed-edit\n", "utf8");
+    fs.writeFileSync(path.join(created.worktree_root, "committed-new.txt"), "new-commit\n", "utf8");
+    git(created.worktree_root, ["add", "-A"]);
+    git(created.worktree_root, ["commit", "-q", "-m", "worker commit"]);
+
+    const summary = getDiffSummary(created.worktree_root, true, 250, 0, created.base_commit);
+    assert.equal(summary.is_git_repo, true);
+    assert.ok(summary.changed_files.includes("a.txt"));
+    assert.ok(summary.changed_files.includes("committed-new.txt"));
+    assert.match(summary.diff ?? "", /\+committed-edit/);
+
+    const applied = applyWorktreeToRepo(created.worktree_root, repo, created.base_commit);
+    assert.equal(applied.applied, true, JSON.stringify(applied));
+    assert.equal(fs.readFileSync(path.join(repo, "a.txt"), "utf8"), "committed-edit\n");
+    assert.equal(fs.readFileSync(path.join(repo, "committed-new.txt"), "utf8"), "new-commit\n");
+  } finally {
+    if (created) {
+      removeWorktree(created.repo_root, created.worktree_root, branch);
+    }
+    cleanup(repo, worktreeParent);
+  }
+});
+
+test("applyWorktreeToRepo leaves target repo untouched on merge conflict and handles parallel conflicting worktrees", () => {
+  const repo = initRepo();
+  const worktreeParent = tmpDir("brawn-wt-conflict-");
+  const wt1Path = path.join(worktreeParent, "wt1");
+  const wt2Path = path.join(worktreeParent, "wt2");
+  const suffix = `${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  const branch1 = `brawn/conflict-1-${suffix}`;
+  const branch2 = `brawn/conflict-2-${suffix}`;
+  let wt1: ReturnType<typeof createWorktree> | null = null;
+  let wt2: ReturnType<typeof createWorktree> | null = null;
+  try {
+    wt1 = createWorktree(repo, wt1Path, branch1);
+    wt2 = createWorktree(repo, wt2Path, branch2);
+
+    fs.writeFileSync(path.join(wt1.worktree_root, "a.txt"), "winner-edit\n", "utf8");
+    fs.writeFileSync(path.join(wt2.worktree_root, "a.txt"), "conflicting-edit\n", "utf8");
+    fs.writeFileSync(path.join(wt2.worktree_root, "collateral.txt"), "must-not-land\n", "utf8");
+
+    const first = applyWorktreeToRepo(wt1.worktree_root, repo, wt1.base_commit);
+    assert.equal(first.applied, true);
+    assert.equal(fs.readFileSync(path.join(repo, "a.txt"), "utf8"), "winner-edit\n");
+
+    const second = applyWorktreeToRepo(wt2.worktree_root, repo, wt2.base_commit);
+    assert.equal(second.applied, false);
+    assert.match(String(second.error), /git apply --check; target repo left untouched/);
+    // Target repo remains untouched: winner's edit stays intact and collateral file is NOT created.
+    assert.equal(fs.readFileSync(path.join(repo, "a.txt"), "utf8"), "winner-edit\n");
+    assert.equal(fs.existsSync(path.join(repo, "collateral.txt")), false);
+  } finally {
+    if (wt1) removeWorktree(wt1.repo_root, wt1.worktree_root, branch1);
+    if (wt2) removeWorktree(wt2.repo_root, wt2.worktree_root, branch2);
+    cleanup(repo, worktreeParent);
+  }
+});
+
+test("applyWorktreeToRepo applies binary files and file deletions accurately", () => {
+  const repo = initRepo();
+  const worktreeParent = tmpDir("brawn-wt-bindel-");
+  const worktreePath = path.join(worktreeParent, "wt");
+  const branch = `brawn/bindel-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  let created: ReturnType<typeof createWorktree> | null = null;
+  try {
+    created = createWorktree(repo, worktreePath, branch);
+    const binaryPayload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0xff, 0x00, 0x7f]);
+    fs.writeFileSync(path.join(created.worktree_root, "icon.bin"), binaryPayload);
+    fs.rmSync(path.join(created.worktree_root, "sub", "inner.txt"));
+
+    const applied = applyWorktreeToRepo(created.worktree_root, repo, created.base_commit);
+    assert.equal(applied.applied, true, JSON.stringify(applied));
+    assert.deepEqual(fs.readFileSync(path.join(repo, "icon.bin")), binaryPayload);
+    assert.equal(fs.existsSync(path.join(repo, "sub", "inner.txt")), false);
+  } finally {
+    if (created) {
+      removeWorktree(created.repo_root, created.worktree_root, branch);
+    }
+    cleanup(repo, worktreeParent);
+  }
+});
 })();

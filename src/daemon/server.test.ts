@@ -2246,6 +2246,89 @@ test("GET /api/benchmark requires auth and returns benchmark envelope", async ()
   }
 });
 
+test("static UI and preload responses include X-Content-Type-Options: nosniff", async () => {
+  const rootRes = await fetch(`${fixture.base}/`);
+  assert.equal(rootRes.status, 200);
+  assert.equal(rootRes.headers.get("x-content-type-options"), "nosniff");
+
+  const assetRes = await fetch(`${fixture.base}/assets/app.js`);
+  assert.equal(assetRes.status, 200);
+  assert.equal(assetRes.headers.get("x-content-type-options"), "nosniff");
+
+  const preloadRes = await fetch(`${fixture.base}/preload.js`);
+  assert.equal(preloadRes.status, 200);
+  assert.equal(preloadRes.headers.get("x-content-type-options"), "nosniff");
+});
+
+test("POST /api/tasks broadcasts resolved superseded tasks over WebSocket", async () => {
+  const dir = tmp("brawn-superseded-ws-");
+  const projectDir = path.join(dir, "proj");
+  fs.mkdirSync(projectDir, { recursive: true });
+  const realManager = new JobManager(path.join(dir, "state"), {
+    env: {},
+    buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
+  });
+  // Seed a failed task that the new dispatch will supersede.
+  realManager._save_meta({
+    job_id: "failed-old-1",
+    executor: "codex",
+    role: "implementer",
+    mode: "workspace_write",
+    status: "failed",
+    created_at: 1_700_000_000,
+    finished_at: 1_700_000_010,
+    exit_code: 1,
+    original_cwd: projectDir,
+    effective_cwd: projectDir,
+    project_root: projectDir,
+    origin_conversation_id: "conv-sup-1",
+  });
+  const local = createDaemonServer({
+    manager: realManager,
+    monitor: fixture.monitor,
+    adapter: new GenericHostAdapter(),
+    mode: "standalone",
+    token: "superseded-token",
+    uiDir: fixture.uiDir,
+  });
+  const bound = await local.start(0);
+  const client = await connectEvents(wsUrl(bound.url, "/api/events"), {
+    Authorization: "Bearer superseded-token",
+  });
+  try {
+    const res = await fetch(`${bound.url}/api/tasks`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer superseded-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        executor: "codex",
+        prompt: "Retry with fix",
+        cwd: projectDir,
+        conversation_id: "conv-sup-1",
+        supersedes: ["failed-old-1"],
+      }),
+    });
+    assert.equal(res.status, 201);
+    const body = await json(res);
+    assert.equal(body.ok, true);
+    const supersededFrame = await client.next(
+      (frame) =>
+        frame.type === "task" &&
+        (frame.data as Dict | undefined)?.job_id === "failed-old-1",
+    );
+    const supersededData = supersededFrame.data as Dict;
+    assert.equal(supersededData.job_id, "failed-old-1");
+    assert.equal((supersededData.resolution as Dict | undefined)?.kind, "superseded");
+    await realManager.waitOrPoll([String(body.job_id)], 5, 25);
+  } finally {
+    await client.close();
+    await local.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("graceful shutdown refuses active jobs and closes when idle", async () => {
   const blocked = await fetch(`${fixture.base}/api/daemon/shutdown`, {
     method: "POST",

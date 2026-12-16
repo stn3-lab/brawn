@@ -10,17 +10,25 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { PRIVATE_DIR_MODE, rmWithRetry, safeRealpath } from "../shared/utils";
+import { PRIVATE_DIR_MODE, rmWithRetryAsync, safeRealpath } from "../shared/utils";
 import type {
   ApplyWorktreeResult,
-  ChangedFileStat,
   CreateWorktreeResult,
   DiffSummary,
   GitResult,
   IncrementalDiffSummary,
   RemoveWorktreeResult,
 } from "./git_ops";
-import { invalidateDiffCache } from "./git_ops";
+import {
+  buildIncrementalDiffSummary,
+  invalidateDiffCache,
+  isGitSha,
+  normalizeBaseCommit,
+  parseNumstatOutput,
+  relativeInside,
+  splitLines,
+  truncatePatchText,
+} from "./git_ops";
 import { warmupWorktreeAsync, type WorktreeWarmupReport } from "./worktree_warmup";
 
 export function runGitAsync(
@@ -111,42 +119,25 @@ function runGitBufferAsync(
   });
 }
 
-function splitLines(text: string): string[] {
-  if (text === "") return [];
-  const lines = text.split("\n");
-  if (lines[lines.length - 1] === "") lines.pop();
-  return lines.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
-}
-
-function parseNumstat(output: string): {
-  stats: ChangedFileStat[];
-  insertions: number;
-  deletions: number;
-} {
-  const stats: ChangedFileStat[] = [];
-  let insertions = 0;
-  let deletions = 0;
-  for (const line of splitLines(output)) {
-    const parts = line.split("\t");
-    if (parts.length < 3) continue;
-    const rawIns = parts[0];
-    const rawDel = parts[1];
-    const filePath = parts.slice(2).join("\t");
-    const binary = rawIns === "-" || rawDel === "-";
-    const ins = binary ? 0 : Number.parseInt(rawIns, 10) || 0;
-    const del = binary ? 0 : Number.parseInt(rawDel, 10) || 0;
-    insertions += ins;
-    deletions += del;
-    stats.push({ path: filePath, additions: ins, deletions: del });
-  }
-  return { stats, insertions, deletions };
-}
-
 export async function getRepoRootAsync(cwd: string): Promise<string | null> {
   const res = await runGitAsync(cwd, ["rev-parse", "--show-toplevel"]);
   if (res.returncode !== 0) return null;
   const top = res.stdout.trim();
   return top ? safeRealpath(top) : null;
+}
+
+async function resolveWorktreeBaseRefAsync(
+  worktreeRoot: string,
+  baseCommit?: string | null,
+): Promise<string> {
+  const candidate = normalizeBaseCommit(baseCommit);
+  if (candidate !== null) {
+    const check = await runGitAsync(worktreeRoot, ["cat-file", "-e", `${candidate}^{commit}`]);
+    if (check.returncode === 0) {
+      return candidate;
+    }
+  }
+  return "HEAD";
 }
 
 export async function createWorktreeAsync(
@@ -166,14 +157,20 @@ export async function createWorktreeAsync(
         "Make an initial commit first, or dispatch with use_worktree: false.",
     );
   }
+  const baseCommit = normalizeBaseCommit(head.stdout);
 
   const resolvedCwd = safeRealpath(cwd);
-  const rel = path.relative(repoRoot, resolvedCwd);
-  const relSubpath =
-    rel === "" ? "." : rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ? "." : rel;
+  const relSubpath = relativeInside(repoRoot, resolvedCwd) ?? ".";
 
   fs.mkdirSync(path.dirname(worktreeRoot), { recursive: true, mode: PRIVATE_DIR_MODE });
-  const res = await runGitAsync(repoRoot, ["worktree", "add", "-b", branchName, worktreeRoot, "HEAD"]);
+  const res = await runGitAsync(repoRoot, [
+    "worktree",
+    "add",
+    "-b",
+    branchName,
+    worktreeRoot,
+    baseCommit ?? "HEAD",
+  ]);
   if (res.returncode !== 0) {
     throw new Error(`git worktree add failed: ${res.stderr.trim() || res.stdout.trim()}`);
   }
@@ -187,7 +184,10 @@ export async function createWorktreeAsync(
 
   const statusRes = await runGitAsync(repoRoot, ["status", "--porcelain"]);
   const resolvedWt = safeRealpath(worktreeRoot);
-  const effectiveCwd = relSubpath === "." ? resolvedWt : path.join(resolvedWt, relSubpath);
+  let effectiveCwd = relSubpath === "." ? resolvedWt : safeRealpath(path.join(resolvedWt, relSubpath));
+  if (!fs.existsSync(effectiveCwd)) {
+    effectiveCwd = resolvedWt;
+  }
   const warmup = await warmupWorktreeAsync(repoRoot, resolvedWt, { env });
 
   return {
@@ -195,6 +195,7 @@ export async function createWorktreeAsync(
     worktree_root: resolvedWt,
     effective_cwd: effectiveCwd,
     branch: branchName,
+    base_commit: baseCommit,
     source_had_uncommitted_changes: statusRes.stdout.trim() !== "",
     warmup,
   };
@@ -216,14 +217,14 @@ export async function captureWorkspaceTreeAsync(cwd: string): Promise<string | n
     const writeRes = await runGitAsync(repoRoot, ["write-tree"], 15_000, env);
     if (writeRes.returncode !== 0) return null;
     const tree = writeRes.stdout.trim();
-    return /^[0-9a-f]{40,}$/i.test(tree) ? tree : null;
+    return isGitSha(tree) ? tree : null;
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 
 async function treeExistsAsync(repoRoot: string, tree: string): Promise<boolean> {
-  if (!/^[0-9a-f]{40,64}$/i.test(tree)) {
+  if (!isGitSha(tree)) {
     return false;
   }
   const res = await runGitAsync(repoRoot, ["cat-file", "-e", `${tree}^{tree}`]);
@@ -247,36 +248,14 @@ async function diffTreesAsync(
   if (numstatRes.returncode !== 0) {
     return null;
   }
-  const parsed = parseNumstat(numstatRes.stdout);
-  const changedFiles = parsed.stats.map((item) => item.path);
-
-  const summary: IncrementalDiffSummary = {
-    is_git_repo: true,
-    baseline_tree: baselineTree,
-    end_tree: endTree,
-    changed_files: changedFiles.slice(0, 200),
-    changed_files_total: changedFiles.length,
-    changed_file_stats: parsed.stats.slice(0, 200),
-    insertions: parsed.insertions,
-    deletions: parsed.deletions,
-    diff_stat: statRes.stdout.trim(),
-  };
-
-  if (includeDiff && diffRes !== null) {
-    const patchText = diffRes.stdout;
-    const lines = splitLines(patchText);
-    if (lines.length > maxLines) {
-      summary.diff = `${lines.slice(0, maxLines).join("\n")}\n... [truncated ${
-        lines.length - maxLines
-      } lines]`;
-      summary.diff_truncated = true;
-    } else {
-      summary.diff = patchText;
-      summary.diff_truncated = false;
-    }
-  }
-
-  return summary;
+  return buildIncrementalDiffSummary(
+    baselineTree,
+    endTree,
+    numstatRes.stdout,
+    statRes.stdout,
+    includeDiff && diffRes !== null ? diffRes.stdout : null,
+    maxLines,
+  );
 }
 
 export async function getIncrementalDiffSummaryAsync(
@@ -316,20 +295,22 @@ export async function getDiffSummaryAsync(
   cwd: string,
   includeDiff = false,
   maxLines = 250,
+  baseCommit?: string | null,
 ): Promise<DiffSummary> {
   const repoRoot = await getRepoRootAsync(cwd);
   if (repoRoot === null) {
     return { is_git_repo: false, changed_files: [], diff_stat: "" };
   }
+  const diffBase = await resolveWorktreeBaseRefAsync(repoRoot, baseCommit);
   const [statusRes, statRes, numstatRes] = await Promise.all([
     runGitAsync(repoRoot, ["status", "--porcelain"]),
-    runGitAsync(repoRoot, ["diff", "--stat", "HEAD"]),
-    runGitAsync(repoRoot, ["diff", "--numstat", "HEAD"]),
+    runGitAsync(repoRoot, ["diff", "--stat", diffBase]),
+    runGitAsync(repoRoot, ["diff", "--numstat", diffBase]),
   ]);
   const statusFiles = splitLines(statusRes.stdout)
     .map((line) => line.slice(3).trim())
     .filter((file) => file.length > 0);
-  const parsed = parseNumstat(numstatRes.stdout);
+  const parsed = parseNumstatOutput(numstatRes.stdout);
   const mergedFiles = Array.from(new Set([...parsed.stats.map((s) => s.path), ...statusFiles]));
   const summary: DiffSummary = {
     is_git_repo: true,
@@ -339,42 +320,48 @@ export async function getDiffSummaryAsync(
     diff_stat: statRes.stdout.trim(),
   };
   if (includeDiff) {
-    const diffRes = await runGitAsync(repoRoot, ["diff", "HEAD"]);
-    const lines = splitLines(diffRes.stdout);
-    summary.diff = lines.slice(0, maxLines).join("\n");
-    summary.diff_truncated = lines.length > maxLines;
+    const diffRes = await runGitAsync(repoRoot, ["diff", diffBase]);
+    Object.assign(summary, truncatePatchText(diffRes.stdout, maxLines));
   }
   return summary;
 }
 
-export async function applyWorktreeToRepoAsync(
+export async function collectWorktreeDiffAsync(
   worktreeRoot: string,
-  targetRepoRoot: string,
-): Promise<ApplyWorktreeResult> {
-  if (!fs.existsSync(worktreeRoot)) {
-    return { applied: false, error: `Worktree directory not found: ${worktreeRoot}` };
-  }
+  baseCommit?: string | null,
+): Promise<Buffer> {
   const untracked = await runGitAsync(worktreeRoot, ["ls-files", "--others", "--exclude-standard"]);
   const untrackedFiles = splitLines(untracked.stdout).filter((f) => f.trim() !== "");
   if (untrackedFiles.length > 0) {
     await runGitAsync(worktreeRoot, ["add", "-N", "--", ...untrackedFiles]);
   }
 
-  let patchBytes: Buffer;
+  const diffBase = await resolveWorktreeBaseRefAsync(worktreeRoot, baseCommit);
   try {
     const patchRes = await runGitBufferAsync(worktreeRoot, [
       "-c",
       "core.quotePath=false",
       "diff",
       "--binary",
-      "HEAD",
+      diffBase,
     ]);
-    patchBytes = patchRes.stdout;
+    return patchRes.stdout;
   } finally {
     if (untrackedFiles.length > 0) {
       await runGitAsync(worktreeRoot, ["reset", "--", ...untrackedFiles]);
     }
   }
+}
+
+export async function applyWorktreeToRepoAsync(
+  worktreeRoot: string,
+  targetRepoRoot: string,
+  baseCommit?: string | null,
+): Promise<ApplyWorktreeResult> {
+  if (!fs.existsSync(worktreeRoot)) {
+    return { applied: false, error: `Worktree directory not found: ${worktreeRoot}` };
+  }
+  const patchBytes = await collectWorktreeDiffAsync(worktreeRoot, baseCommit);
 
   if (patchBytes.toString("utf8").trim() === "") {
     return { applied: false, message: "No changes found in worktree." };
@@ -420,7 +407,7 @@ export async function removeWorktreeAsync(
       failed = true;
       messages.push(`Worktree remove failed: ${res.stderr.trim() || res.stdout.trim() || "unknown error"}`);
       try {
-        rmWithRetry(worktreeRoot);
+        await rmWithRetryAsync(worktreeRoot);
         if (!fs.existsSync(worktreeRoot)) {
           const prune = await runGitAsync(repoRoot, ["worktree", "prune"]);
           if (prune.returncode === 0) {

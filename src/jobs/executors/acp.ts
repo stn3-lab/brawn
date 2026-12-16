@@ -9,7 +9,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { findExecutable, type EnvironmentCapabilities } from "../capabilities";
-import { PRIVATE_FILE_MODE, applyPrivateFileMode } from "../../shared/utils";
+import {
+  PRIVATE_FILE_MODE,
+  applyPrivateFileMode,
+  resolveSpawnCommand,
+} from "../../shared/utils";
 import type {
   ExecutorAdapter,
   ExecutorCommandOptions,
@@ -27,6 +31,8 @@ export interface AcpAdapterOptions {
   args?: string[];
   /** Actionable install hint shown when the CLI is missing. */
   installHint?: string;
+  /** Platform override for cross-platform spawn resolution tests. */
+  platform?: NodeJS.Platform;
 }
 
 export interface AcpTranscriptResult extends ExecutorResult {
@@ -50,11 +56,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isExecutablePath(candidate: string): boolean {
+function isExecutablePath(candidate: string, platform: NodeJS.Platform = process.platform): boolean {
   try {
     const stat = fs.statSync(candidate);
     if (!stat.isFile()) return false;
-    if (process.platform === "win32") return true;
+    if (platform === "win32") return true;
     fs.accessSync(candidate, fs.constants.X_OK);
     return true;
   } catch {
@@ -65,11 +71,12 @@ function isExecutablePath(candidate: string): boolean {
 function resolveAcpExecutable(
   cli: string,
   env: Record<string, string | undefined>,
+  platform: NodeJS.Platform = process.platform,
 ): string | null {
   const trimmed = cli.trim();
   if (!trimmed) return null;
   if (trimmed.includes("/") || trimmed.includes("\\") || path.isAbsolute(trimmed)) {
-    return isExecutablePath(trimmed) ? trimmed : null;
+    return isExecutablePath(trimmed, platform) ? trimmed : null;
   }
   return findExecutable(trimmed, env);
 }
@@ -142,6 +149,7 @@ const ACP_STDIO_BRIDGE_SCRIPT = [
   '    stdio: ["pipe", "pipe", "inherit"],',
   '    shell: false,',
   '    windowsHide: true,',
+  '    windowsVerbatimArguments: cfg.windowsVerbatimArguments === true,',
   '  });',
   '  let done = false;',
   '  let sessionId = typeof cfg.resumeSessionId === "string" && cfg.resumeSessionId ? cfg.resumeSessionId : null;',
@@ -443,16 +451,19 @@ export function createAcpAdapter(options: AcpAdapterOptions): ExecutorAdapter {
   const args = Array.isArray(options.args) ? options.args.map((a) => String(a)) : [];
   const installHint =
     options.installHint?.trim() || `install ${label} (\`${cli}\`)`;
+  const platform = options.platform ?? process.platform;
 
   const build = (
     cmdOptions: ExecutorCommandOptions,
     resumeSessionId: string | null,
   ): [string[], string | null] => {
     const env = cmdOptions.env ?? process.env;
-    const executable = resolveAcpExecutable(cli, env) || cli;
+    const executable = resolveAcpExecutable(cli, env, platform) || cli;
+    const resolved = resolveSpawnCommand(executable, args, platform, env);
     const payload = {
-      cli: executable,
-      args,
+      cli: resolved.command,
+      args: resolved.args,
+      ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
       cwd: cmdOptions.effectiveCwd,
       mode: cmdOptions.mode,
       prompt: cmdOptions.prompt,
@@ -489,7 +500,7 @@ export function createAcpAdapter(options: AcpAdapterOptions): ExecutorAdapter {
       if (typeof record[name] === "boolean") {
         return record[name] as boolean;
       }
-      return resolveAcpExecutable(cli, process.env) !== null;
+      return resolveAcpExecutable(cli, process.env, platform) !== null;
     },
 
     extractResult(stdoutPath: string, lastMsgPath: string): ExecutorResult {

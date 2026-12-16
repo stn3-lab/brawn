@@ -12,13 +12,7 @@ import * as path from "node:path";
 import * as git_ops from "./git_ops";
 import * as git_ops_async from "./git_ops_async";
 import * as telemetry from "../telemetry/telemetry";
-import {
-  PRIVATE_DIR_MODE,
-  PRIVATE_FILE_MODE,
-  applyPrivateDirMode,
-  applyPrivateFileMode,
-  fileStatSig,
-} from "../shared/utils";
+import { atomicWriteJson, fileStatSig } from "../shared/utils";
 import {
   ALL_PROJECTS_NAME,
   ALL_PROJECTS_ROOT,
@@ -51,9 +45,9 @@ export function readMetaFile(host: JobManagerHost, source: string): Dict | null 
   }
   const cached = host.metaCache.get(source);
   if (cached && cached.size === signature.size && cached.mtimeNs === signature.mtimeNs) {
-    // Shallow copy: callers enrich metas (project identity, liveness) in
-    // place, and those edits must not leak into the next reader.
-    return { ...cached.value };
+    // Deep clone: callers enrich metas (including nested worktree/verification
+    // blocks) in place, and those edits must never corrupt the cache entry.
+    return structuredClone(cached.value);
   }
   let raw: unknown;
   try {
@@ -72,7 +66,7 @@ export function readMetaFile(host: JobManagerHost, source: string): Dict | null 
     value: raw,
   };
   host.metaCache.set(source, entry);
-  return { ...raw };
+  return structuredClone(raw);
 }
 
 /** Return meta paths from this manager's state dir, newest names last. */
@@ -96,19 +90,9 @@ export function saveMeta(host: JobManagerHost, meta: Dict): void {
     throw new Error("JobManager is in read-only mode.");
   }
   const withIdentity = ensureProjectIdentity(meta);
-  const jobDir = path.join(host.jobsDir, String(withIdentity.job_id));
-  fs.mkdirSync(jobDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-  applyPrivateDirMode(jobDir);
-  const tmp = path.join(jobDir, "meta.json.tmp");
-  fs.writeFileSync(tmp, JSON.stringify(withIdentity, null, 2), {
-    encoding: "utf8",
-    mode: PRIVATE_FILE_MODE,
-  });
-  applyPrivateFileMode(tmp);
-  const target = path.join(jobDir, "meta.json");
-  fs.renameSync(tmp, target);
-  applyPrivateFileMode(target);
-  host.metaCache.delete(path.join(jobDir, "meta.json"));
+  const target = metaPath(host, String(withIdentity.job_id));
+  atomicWriteJson(target, withIdentity);
+  host.metaCache.delete(target);
 }
 
 export function loadMeta(host: JobManagerHost, jobId: string): Dict {
@@ -276,16 +260,7 @@ export function saveActiveContext(
     batch_id: batchId ?? null,
     updated_at: host.clock(),
   };
-  fs.mkdirSync(host.stateDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-  applyPrivateDirMode(host.stateDir);
-  const tmp = path.join(host.stateDir, "active_context.json.tmp");
-  fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), {
-    encoding: "utf8",
-    mode: PRIVATE_FILE_MODE,
-  });
-  applyPrivateFileMode(tmp);
-  fs.renameSync(tmp, host.activeContextPath);
-  applyPrivateFileMode(host.activeContextPath);
+  atomicWriteJson(host.activeContextPath, payload);
   return payload;
 }
 
@@ -308,7 +283,13 @@ export function resolvedTelemetry(meta: Dict, stdoutPath: string): Dict {
 export const FINISHED_DIFF_TTL_MS = 60_000;
 export const RUNNING_DIFF_TTL_MS = 5_000;
 
-export function safeDiffSummary(cwd: string, includeDiff = false, maxLines = 250, cacheTtlMs = 0): Dict {
+export function safeDiffSummary(
+  cwd: string,
+  includeDiff = false,
+  maxLines = 250,
+  cacheTtlMs = 0,
+  baseCommit?: string | null,
+): Dict {
   if (!fs.existsSync(cwd)) {
     return {
       is_git_repo: false,
@@ -318,7 +299,7 @@ export function safeDiffSummary(cwd: string, includeDiff = false, maxLines = 250
       message: "Working directory no longer exists",
     };
   }
-  return git_ops.getDiffSummary(cwd, includeDiff, maxLines, cacheTtlMs) as Dict;
+  return git_ops.getDiffSummary(cwd, includeDiff, maxLines, cacheTtlMs, baseCommit) as Dict;
 }
 
 /**
@@ -391,6 +372,12 @@ export function workspaceBaselineTree(meta: Dict): string | null {
   const baseline = isDict(meta.workspace_baseline) ? meta.workspace_baseline : null;
   const tree = typeof baseline?.tree === "string" ? baseline.tree.trim() : "";
   return tree || null;
+}
+
+function worktreeBaseCommit(meta: Dict): string | null {
+  const wt = isDict(meta.worktree) ? meta.worktree : null;
+  const base = typeof wt?.base_commit === "string" ? wt.base_commit.trim() : "";
+  return base || null;
 }
 
 export function normalizeFinalDiffSummary(value: unknown): Dict | null {
@@ -498,13 +485,14 @@ export function diffSummaryForMeta(
       return incremental as Dict;
     }
   }
-  return safeDiffSummary(cwd, includeDiff, maxLines, cacheTtlMs);
+  return safeDiffSummary(cwd, includeDiff, maxLines, cacheTtlMs, worktreeBaseCommit(meta));
 }
 
 async function safeDiffSummaryAsync(
   cwd: string,
   includeDiff = false,
   maxLines = 250,
+  baseCommit?: string | null,
 ): Promise<Dict> {
   if (!fs.existsSync(cwd)) {
     return {
@@ -515,7 +503,7 @@ async function safeDiffSummaryAsync(
       message: "Working directory no longer exists",
     };
   }
-  return (await git_ops_async.getDiffSummaryAsync(cwd, includeDiff, maxLines)) as Dict;
+  return (await git_ops_async.getDiffSummaryAsync(cwd, includeDiff, maxLines, baseCommit)) as Dict;
 }
 
 /** Non-blocking variant of `diffSummaryForMeta` backed by `git_ops_async`. */
@@ -575,7 +563,7 @@ export async function diffSummaryForMetaAsync(
       return incremental as Dict;
     }
   }
-  return safeDiffSummaryAsync(cwd, includeDiff, maxLines);
+  return safeDiffSummaryAsync(cwd, includeDiff, maxLines, worktreeBaseCommit(meta));
 }
 
 // ---------------------------------------------------------------------------

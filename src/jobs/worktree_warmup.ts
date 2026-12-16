@@ -51,6 +51,84 @@ function isWarmupDisabled(env: Record<string, string | undefined>): boolean {
   return raw === "0" || raw === "false" || raw === "off" || raw === "no";
 }
 
+function isSymlinkFallbackAllowed(env: Record<string, string | undefined>): boolean {
+  const raw = (env.BRAWN_WORKTREE_WARMUP_ALLOW_SYMLINK ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true" || raw === "on" || raw === "yes";
+}
+
+function initWarmupContext(options: WarmupWorktreeOptions): {
+  startedAt: number;
+  env: Record<string, string | undefined>;
+  platform: NodeJS.Platform;
+  allowSymlink: boolean;
+  envFiles: readonly string[];
+  report: WorktreeWarmupReport;
+} {
+  const env = options.env ?? process.env;
+  return {
+    startedAt: Date.now(),
+    env,
+    platform: options.platform ?? process.platform,
+    allowSymlink: isSymlinkFallbackAllowed(env),
+    envFiles: options.envFiles ?? DEFAULT_WARMUP_ENV_FILES,
+    report: {
+      enabled: !isWarmupDisabled(env),
+      strategy: "none",
+      copied_env_files: [],
+      warmed_dirs: [],
+      warnings: [],
+      duration_ms: 0,
+    },
+  };
+}
+
+function recordWarmedDir(
+  report: WorktreeWarmupReport,
+  rel: string,
+  used: WarmupStrategy,
+): void {
+  if (used === "none") {
+    report.warnings.push(
+      `deps ${rel}: skipped non-CoW link to avoid mutating main repo dependencies ` +
+        "(set BRAWN_WORKTREE_WARMUP_ALLOW_SYMLINK=1 to opt in)",
+    );
+    return;
+  }
+  if (report.strategy === "none") {
+    report.strategy = used;
+  }
+  report.warmed_dirs.push(rel);
+  if (used === "symlink" || used === "junction") {
+    report.warnings.push(
+      `deps ${rel}: linked via ${used}; dependency mutations inside the worktree affect the main repo`,
+    );
+  }
+}
+
+function cowCopyCommand(
+  platform: NodeJS.Platform,
+  srcDir: string,
+  destDir: string,
+): { strategy: "apfs_cow" | "reflink"; args: string[] } | null {
+  if (platform === "darwin") {
+    return { strategy: "apfs_cow", args: ["-c", "-R", srcDir, destDir] };
+  }
+  if (platform === "linux") {
+    return { strategy: "reflink", args: ["--reflink=always", "-a", srcDir, destDir] };
+  }
+  return null;
+}
+
+function isSkippableChildDir(entry: fs.Dirent): boolean {
+  return (
+    entry.isSymbolicLink() ||
+    !entry.isDirectory() ||
+    entry.name.startsWith(".") ||
+    entry.name === "node_modules" ||
+    entry.name === "venv"
+  );
+}
+
 function parseWarmupDirsEnv(env: Record<string, string | undefined>): string[] | null {
   const raw = (env.BRAWN_WORKTREE_WARMUP_DIRS ?? "").trim();
   if (!raw) return null;
@@ -137,10 +215,7 @@ function discoverDepDirsSync(repoRoot: string, realRepoRoot: string | null): str
 
   for (const entry of entries) {
     if (discovered.length >= MAX_AUTO_DISCOVERED_DEP_DIRS) break;
-    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-    if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "venv") {
-      continue;
-    }
+    if (isSkippableChildDir(entry)) continue;
     const childDir = path.resolve(repoRoot, entry.name);
     if (!safeWithin(repoRoot, childDir)) continue;
     const realChild = tryRealpathSync(childDir);
@@ -202,10 +277,7 @@ async function discoverDepDirsAsync(
 
   for (const entry of entries) {
     if (discovered.length >= MAX_AUTO_DISCOVERED_DEP_DIRS) break;
-    if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
-    if (entry.name.startsWith(".") || entry.name === "node_modules" || entry.name === "venv") {
-      continue;
-    }
+    if (isSkippableChildDir(entry)) continue;
     const childDir = path.resolve(repoRoot, entry.name);
     if (!safeWithin(repoRoot, childDir)) continue;
     const realChild = await tryRealpathAsync(childDir);
@@ -256,18 +328,17 @@ function cloneOrLinkDirectory(
   srcDir: string,
   destDir: string,
   platform: NodeJS.Platform,
+  allowSymlink: boolean,
 ): WarmupStrategy {
-  fs.mkdirSync(path.dirname(destDir), { recursive: true });
-
-  // macOS APFS Copy-on-Write clone: near-instant, shares disk blocks, and keeps
-  // the worktree's dependency tree independently mutable.
-  if (platform === "darwin") {
+  const cow = cowCopyCommand(platform, srcDir, destDir);
+  if (cow !== null) {
+    fs.mkdirSync(path.dirname(destDir), { recursive: true });
     try {
-      execFileSync("cp", ["-c", "-R", srcDir, destDir], {
+      execFileSync("cp", cow.args, {
         timeout: 15_000,
         stdio: "ignore",
       });
-      return "apfs_cow";
+      return cow.strategy;
     } catch {
       try {
         fs.rmSync(destDir, { recursive: true, force: true });
@@ -277,24 +348,12 @@ function cloneOrLinkDirectory(
     }
   }
 
-  // Linux CoW reflink when supported by the underlying filesystem (Btrfs/XFS).
-  if (platform === "linux") {
-    try {
-      execFileSync("cp", ["--reflink=always", "-a", srcDir, destDir], {
-        timeout: 15_000,
-        stdio: "ignore",
-      });
-      return "reflink";
-    } catch {
-      try {
-        fs.rmSync(destDir, { recursive: true, force: true });
-      } catch {
-        // ignore
-      }
-    }
+  if (!allowSymlink) {
+    return "none";
   }
 
-  // Fast fallback: directory symlink on POSIX, NTFS junction on Windows.
+  fs.mkdirSync(path.dirname(destDir), { recursive: true });
+  // Opt-in fallback: directory symlink on POSIX, NTFS junction on Windows.
   const linkType = platform === "win32" ? "junction" : "dir";
   fs.symlinkSync(srcDir, destDir, linkType);
   return platform === "win32" ? "junction" : "symlink";
@@ -309,24 +368,13 @@ export function warmupWorktree(
   worktreeRoot: string,
   options: WarmupWorktreeOptions = {},
 ): WorktreeWarmupReport {
-  const startedAt = Date.now();
-  const env = options.env ?? process.env;
-  const platform = options.platform ?? process.platform;
-  const report: WorktreeWarmupReport = {
-    enabled: !isWarmupDisabled(env),
-    strategy: "none",
-    copied_env_files: [],
-    warmed_dirs: [],
-    warnings: [],
-    duration_ms: 0,
-  };
+  const { startedAt, env, platform, allowSymlink, envFiles, report } = initWarmupContext(options);
 
   if (!report.enabled) {
     report.duration_ms = Date.now() - startedAt;
     return report;
   }
 
-  const envFiles = options.envFiles ?? DEFAULT_WARMUP_ENV_FILES;
   for (const rel of envFiles) {
     const src = path.resolve(repoRoot, rel);
     const dest = path.resolve(worktreeRoot, rel);
@@ -368,11 +416,8 @@ export function warmupWorktree(
       if (!realRepoRoot || !realSrc || !safeWithin(realRepoRoot, realSrc)) continue;
       if (fs.existsSync(dest)) continue;
       if (!preVerifiedIgnored?.has(rel) && !isGitIgnored(repoRoot, rel)) continue;
-      const used = cloneOrLinkDirectory(src, dest, platform);
-      if (report.strategy === "none") {
-        report.strategy = used;
-      }
-      report.warmed_dirs.push(rel);
+      const used = cloneOrLinkDirectory(src, dest, platform, allowSymlink);
+      recordWarmedDir(report, rel, used);
     } catch (error) {
       report.warnings.push(`deps ${rel}: ${(error as Error)?.message ?? String(error)}`);
     }
@@ -433,31 +478,25 @@ async function cloneOrLinkDirectoryAsync(
   srcDir: string,
   destDir: string,
   platform: NodeJS.Platform,
+  allowSymlink: boolean,
 ): Promise<WarmupStrategy> {
+  const cow = cowCopyCommand(platform, srcDir, destDir);
+  if (cow !== null) {
+    await fs.promises.mkdir(path.dirname(destDir), { recursive: true });
+    try {
+      await execFileAsync("cp", cow.args, 15_000);
+      return cow.strategy;
+    } catch {
+      await fs.promises.rm(destDir, { recursive: true, force: true }).catch(() => {});
+    }
+  }
+
+  if (!allowSymlink) {
+    return "none";
+  }
+
   await fs.promises.mkdir(path.dirname(destDir), { recursive: true });
-
-  // macOS APFS Copy-on-Write clone: near-instant, shares disk blocks, and keeps
-  // the worktree's dependency tree independently mutable.
-  if (platform === "darwin") {
-    try {
-      await execFileAsync("cp", ["-c", "-R", srcDir, destDir], 15_000);
-      return "apfs_cow";
-    } catch {
-      await fs.promises.rm(destDir, { recursive: true, force: true }).catch(() => {});
-    }
-  }
-
-  // Linux CoW reflink when supported by the underlying filesystem (Btrfs/XFS).
-  if (platform === "linux") {
-    try {
-      await execFileAsync("cp", ["--reflink=always", "-a", srcDir, destDir], 15_000);
-      return "reflink";
-    } catch {
-      await fs.promises.rm(destDir, { recursive: true, force: true }).catch(() => {});
-    }
-  }
-
-  // Fast fallback: directory symlink on POSIX, NTFS junction on Windows.
+  // Opt-in fallback: directory symlink on POSIX, NTFS junction on Windows.
   const linkType = platform === "win32" ? "junction" : "dir";
   await fs.promises.symlink(srcDir, destDir, linkType);
   return platform === "win32" ? "junction" : "symlink";
@@ -472,24 +511,13 @@ export async function warmupWorktreeAsync(
   worktreeRoot: string,
   options: WarmupWorktreeOptions = {},
 ): Promise<WorktreeWarmupReport> {
-  const startedAt = Date.now();
-  const env = options.env ?? process.env;
-  const platform = options.platform ?? process.platform;
-  const report: WorktreeWarmupReport = {
-    enabled: !isWarmupDisabled(env),
-    strategy: "none",
-    copied_env_files: [],
-    warmed_dirs: [],
-    warnings: [],
-    duration_ms: 0,
-  };
+  const { startedAt, env, platform, allowSymlink, envFiles, report } = initWarmupContext(options);
 
   if (!report.enabled) {
     report.duration_ms = Date.now() - startedAt;
     return report;
   }
 
-  const envFiles = options.envFiles ?? DEFAULT_WARMUP_ENV_FILES;
   for (const rel of envFiles) {
     const src = path.resolve(repoRoot, rel);
     const dest = path.resolve(worktreeRoot, rel);
@@ -543,11 +571,8 @@ export async function warmupWorktreeAsync(
       if (!realRepoRoot || !realSrc || !safeWithin(realRepoRoot, realSrc)) continue;
       if (await pathExistsAsync(dest)) continue;
       if (!preVerifiedIgnored?.has(rel) && !(await isGitIgnoredAsync(repoRoot, rel))) continue;
-      const used = await cloneOrLinkDirectoryAsync(src, dest, platform);
-      if (report.strategy === "none") {
-        report.strategy = used;
-      }
-      report.warmed_dirs.push(rel);
+      const used = await cloneOrLinkDirectoryAsync(src, dest, platform, allowSymlink);
+      recordWarmedDir(report, rel, used);
     } catch (error) {
       report.warnings.push(`deps ${rel}: ${(error as Error)?.message ?? String(error)}`);
     }

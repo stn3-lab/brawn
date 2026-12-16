@@ -513,4 +513,44 @@ describe("ACP universal executor adapter", () => {
     assert.equal(errExtracted.failed, true);
     assert.equal(errExtracted.failureReason, "Simulated failure on session/prompt");
   });
+
+  it("unwraps Windows .cmd npm shims via resolveSpawnCommand so ACP bridge runs with shell: false", () => {
+    const dir = makeTempDir("brawn-acp-win-shim-");
+    const entryJs = path.join(dir, "opencode-cli.mjs");
+    const cmdShim = path.join(dir, "opencode.cmd");
+    fs.writeFileSync(entryJs, "console.log('acp');\n", "utf8");
+    fs.writeFileSync(
+      cmdShim,
+      [
+        "@ECHO off",
+        'IF EXIST "%~dp0\\node.exe" (',
+        '  SET "_prog=%~dp0\\node.exe"',
+        ") ELSE (",
+        '  SET "_prog=node"',
+        ")",
+        '"%_prog%" "%~dp0\\opencode-cli.mjs" %*',
+        "",
+      ].join("\r\n"),
+      "utf8",
+    );
+
+    const adapter = createAcpAdapter({
+      name: "opencode-win",
+      label: "OpenCode ACP",
+      cli: cmdShim,
+      args: ["acp"],
+      platform: "win32",
+    });
+
+    const [, stdin] = adapter.buildCommand({
+      prompt: "Hello Windows",
+      effectiveCwd: dir,
+      mode: "read_only",
+      lastMsgPath: path.join(dir, "last.md"),
+    });
+    assert.ok(stdin);
+    const cfg = JSON.parse(stdin);
+    assert.equal(cfg.cli, process.execPath);
+    assert.deepEqual(cfg.args, [entryJs, "acp"]);
+  });
 });

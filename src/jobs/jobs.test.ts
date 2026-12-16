@@ -918,4 +918,51 @@ test("resume_task preserves parent origin_conversation_id so auto-wakeup works",
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+test("saveMeta writes atomically without meta.json.tmp and loadMeta deep-clones cached nested objects", () => {
+  const stateDir = tmp("brawn-meta-cache-");
+  const projectDir = tmp("brawn-meta-proj-");
+  try {
+    const manager = new jobs.JobManager(stateDir);
+    const jobId = "codex-cache-safety";
+    manager._save_meta({
+      job_id: jobId,
+      executor: "codex",
+      role: "implementer",
+      mode: "workspace_write",
+      status: "completed",
+      created_at: 1_700_000_000,
+      original_cwd: projectDir,
+      effective_cwd: projectDir,
+      worktree: {
+        repo_root: projectDir,
+        worktree_root: path.join(stateDir, "wt", jobId),
+        branch: `brawn/${jobId}`,
+        base_commit: "a".repeat(40),
+      },
+      telemetry: { total_tokens: 100 },
+    });
+
+    const jobDir = path.join(manager.jobsDir, jobId);
+    assert.equal(fs.existsSync(path.join(jobDir, "meta.json")), true);
+    assert.equal(fs.existsSync(path.join(jobDir, "meta.json.tmp")), false);
+
+    // Mutate nested fields on first load (cold miss -> cache populated).
+    const first = manager.loadMeta(jobId);
+    first.worktree.branch = "mutated-cold";
+    first.telemetry.total_tokens = 999_999;
+
+    // Second load hits metaCache and must see pristine nested values.
+    const second = manager.loadMeta(jobId);
+    assert.equal(second.worktree.branch, `brawn/${jobId}`);
+    assert.equal(second.telemetry.total_tokens, 100);
+
+    // Mutating the cache-hit object must also not pollute subsequent reads.
+    second.worktree.base_commit = "corrupted";
+    const third = manager.loadMeta(jobId);
+    assert.equal(third.worktree.base_commit, "a".repeat(40));
+  } finally {
+    cleanup(stateDir, projectDir);
+  }
+});
 })();

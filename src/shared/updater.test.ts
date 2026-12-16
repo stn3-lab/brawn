@@ -27,7 +27,11 @@ import {
   readUpdateCache,
   writeUpdateCache,
 } from "./updater";
-import { extractTarGzToDir } from "./updater/archive";
+import {
+  MAX_EXTRACTED_BYTES,
+  extractTarGzToDir,
+  extractZipToDir,
+} from "./updater/archive";
 import { updateUnifiedSettings } from "./settings";
 import { preInvocationPanelPill } from "../guard/hook_guard";
 
@@ -1189,6 +1193,69 @@ test("extractTarGzToDir handles global PAX (g), PAX path overrides (x), GNU Long
       ]),
     );
     assert.throws(() => extractTarGzToDir(evilGnu, outDir), /Path traversal/);
+  } finally {
+    cleanup(base);
+  }
+});
+
+test("extractZipToDir blocks zip-slip traversal, rejects corrupt/truncated zips, and enforces MAX_EXTRACTED_BYTES", () => {
+  const base = tmp("brawn-zip-hardening-");
+  try {
+    assert.equal(MAX_EXTRACTED_BYTES, 256 * 1024 * 1024);
+
+    // 1. Zip-slip path traversal (relative .., POSIX absolute, Windows drive path)
+    for (const [label, evilPath] of [
+      ["relative traversal", "../escaped.txt"],
+      ["nested traversal", "dist/../../escaped.txt"],
+      ["posix absolute", "/etc/evil.txt"],
+      ["windows drive", "C:\\evil.txt"],
+    ] as const) {
+      const outDir = path.join(base, `slip-${label.replace(/\s+/g, "-")}`);
+      fs.mkdirSync(outDir, { recursive: true });
+      const evilZip = buildZip({
+        "safe.txt": "must not be written if archive is malicious",
+        [evilPath]: "pwned",
+      });
+      assert.throws(
+        () => extractZipToDir(evilZip, outDir),
+        /Path traversal|Unsafe absolute path|escapes destination/,
+        `expected rejection for ${label}`,
+      );
+      assert.equal(fs.existsSync(path.join(base, "escaped.txt")), false);
+      assert.equal(fs.existsSync(path.join(outDir, "safe.txt")), false);
+    }
+
+    // 2. Corrupt and truncated ZIP archives throw cleanly without writing files.
+    const corruptOut = path.join(base, "corrupt");
+    fs.mkdirSync(corruptOut, { recursive: true });
+    assert.throws(() => extractZipToDir(Buffer.from("not a zip archive", "utf8"), corruptOut));
+
+    const validZip = buildZip({ "hello.txt": "world-content-1234567890" });
+    const truncatedZip = validZip.subarray(0, Math.floor(validZip.length / 2));
+    assert.throws(() => extractZipToDir(truncatedZip, corruptOut));
+    assert.deepEqual(fs.readdirSync(corruptOut), []);
+
+    // 3. Uncompressed size cap prevents decompression bombs in both ZIP and tar.gz.
+    const capOut = path.join(base, "cap");
+    fs.mkdirSync(capOut, { recursive: true });
+    const oversizePayload = "A".repeat(2048);
+    const oversizeZip = buildZip({ "big.txt": oversizePayload });
+    assert.throws(
+      () => extractZipToDir(oversizeZip, capOut, 1024),
+      /exceeds maximum extracted size/i,
+    );
+    assert.equal(fs.existsSync(path.join(capOut, "big.txt")), false);
+
+    const oversizeTarGz = buildTarGz({ "big.txt": oversizePayload });
+    assert.throws(
+      () => extractTarGzToDir(oversizeTarGz, capOut, 1024),
+      /exceeds maximum extracted size/i,
+    );
+    assert.equal(fs.existsSync(path.join(capOut, "big.txt")), false);
+
+    // Valid archive within the cap extracts normally.
+    extractZipToDir(oversizeZip, capOut, 4096);
+    assert.equal(fs.readFileSync(path.join(capOut, "big.txt"), "utf8"), oversizePayload);
   } finally {
     cleanup(base);
   }

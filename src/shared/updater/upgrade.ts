@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { PLUGIN_ROOT } from "../constants";
-import { safeRealpath } from "../utils";
+import { rmWithRetry, safeRealpath } from "../utils";
 import { extractTarGzToDir, extractZipToDir, parseSha256Sums, verifySha256 } from "./archive";
 import {
   assertAllowedUrl,
@@ -610,7 +610,16 @@ export function prepareMarketplaceMigration(
         error: "Could not validate plugin.json before migration; refusing to remove.",
       };
     }
-    fs.rmSync(safeRoot, { recursive: true, force: true });
+    try {
+      rmWithRetry(safeRoot);
+    } catch (error) {
+      return {
+        ok: false,
+        error: `Could not remove manual plugin directory before migration: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      };
+    }
   }
 
   const rawMarketplace = asNonEmptyString(options.marketplaceId);

@@ -42,6 +42,7 @@ export function serveStaticUi(ctx: RouteContext, pathname: string): boolean {
     contents = fs.readFileSync(target);
   } catch {
     if (pathname === "/") {
+      ctx.res.setHeader("X-Content-Type-Options", "nosniff");
       sendText(
         ctx.res,
         503,
@@ -57,6 +58,7 @@ export function serveStaticUi(ctx: RouteContext, pathname: string): boolean {
     "Content-Type",
     MIME_TYPES[path.extname(target).toLowerCase()] ?? "application/octet-stream",
   );
+  ctx.res.setHeader("X-Content-Type-Options", "nosniff");
   ctx.res.setHeader("Cache-Control", pathname === "/" ? "no-store" : "public, max-age=60");
   ctx.res.end(ctx.req.method === "HEAD" ? undefined : contents);
   return true;
@@ -84,6 +86,7 @@ export function servePreload(ctx: RouteContext): void {
     throw new HttpError(405, "method not allowed");
   }
   ctx.res.setHeader("Content-Type", "application/javascript; charset=utf-8");
+  ctx.res.setHeader("X-Content-Type-Options", "nosniff");
   ctx.res.setHeader("Cache-Control", "no-store");
   if (ctx.deps.mode === "sidecar") {
     try {
