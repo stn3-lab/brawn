@@ -43,11 +43,6 @@ export function clearWakeAnchorCache(): void {
   CACHE.clear();
 }
 
-/** Default Antigravity data root (`~/.gemini/antigravity`). */
-export function antigravityDataDir(): string {
-  return resolveAntigravityDataDir();
-}
-
 /** Transcript path for one Antigravity conversation. */
 export function wakeTranscriptPath(
   conversationId: string,

@@ -9,6 +9,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { findExecutable, type EnvironmentCapabilities } from "../capabilities";
+import { resolvePluginRoot } from "../../shared/constants";
 import {
   PRIVATE_FILE_MODE,
   applyPrivateFileMode,
@@ -123,159 +124,31 @@ function formatJsonRpcError(error: unknown): string {
 }
 
 /**
- * Pure-Node inline stdio bridge that drives one ACP JSON-RPC 2.0 turn against
- * an arbitrary ACP server executable and forwards the server's NDJSON stream
- * verbatim to stdout so Brawn's runner and `parseAcpTranscript` observe the
- * exact protocol transcript.
+ * Resolve the Node command that runs `acp_bridge`.
+ *
+ * Uses the bundled `dist/acp-bridge.mjs` whenever present (always true in
+ * published builds and after `npm run build`), falling back to running
+ * `src/jobs/executors/acp_bridge.ts` directly in unbuilt Node 22+ dev runs.
  */
-const ACP_STDIO_BRIDGE_SCRIPT = [
-  '"use strict";',
-  'const { spawn } = require("node:child_process");',
-  'let rawCfg = "";',
-  'process.stdin.setEncoding("utf8");',
-  'process.stdin.on("data", (chunk) => { rawCfg += chunk; });',
-  'process.stdin.on("end", () => {',
-  '  let cfg;',
-  '  try {',
-  '    cfg = JSON.parse(rawCfg);',
-  '  } catch (err) {',
-  '    process.stderr.write("Invalid ACP bridge config: " + String(err && err.message || err) + "\\n");',
-  '    process.exit(1);',
-  '    return;',
-  '  }',
-  '  const child = spawn(cfg.cli, Array.isArray(cfg.args) ? cfg.args : [], {',
-  '    cwd: cfg.cwd || process.cwd(),',
-  '    env: process.env,',
-  '    stdio: ["pipe", "pipe", "inherit"],',
-  '    shell: false,',
-  '    windowsHide: true,',
-  '    windowsVerbatimArguments: cfg.windowsVerbatimArguments === true,',
-  '  });',
-  '  let done = false;',
-  '  let sessionId = typeof cfg.resumeSessionId === "string" && cfg.resumeSessionId ? cfg.resumeSessionId : null;',
-  '  const meta = {};',
-  '  if (typeof cfg.model === "string" && cfg.model.trim()) meta.model = cfg.model.trim();',
-  '  if (typeof cfg.reasoningEffort === "string" && cfg.reasoningEffort.trim() && cfg.reasoningEffort.trim() !== "inherit") {',
-  '    meta.reasoningEffort = cfg.reasoningEffort.trim();',
-  '  }',
-  '  const hasMeta = Object.keys(meta).length > 0;',
-  '  const send = (msg) => {',
-  '    if (child.stdin && !child.stdin.destroyed && child.stdin.writable) {',
-  '      child.stdin.write(JSON.stringify(msg) + "\\n", "utf8");',
-  '    }',
-  '  };',
-  '  const finish = (code) => {',
-  '    if (done) return;',
-  '    done = true;',
-  '    process.exitCode = code;',
-  '    try { if (child.stdin && !child.stdin.destroyed) child.stdin.end(); } catch {}',
-  '    const timer = setTimeout(() => {',
-  '      try { if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM"); } catch {}',
-  '    }, 200);',
-  '    if (typeof timer.unref === "function") timer.unref();',
-  '  };',
-  '  const forwardSignal = (sig) => {',
-  '    try { if (child.exitCode === null && child.signalCode === null) child.kill(sig); } catch {}',
-  '  };',
-  '  process.on("SIGTERM", () => forwardSignal("SIGTERM"));',
-  '  process.on("SIGINT", () => forwardSignal("SIGINT"));',
-  '  child.stdin.on("error", () => {});',
-  '  child.on("error", (err) => {',
-  '    process.stderr.write("ACP spawn error: " + String(err && err.message || err) + "\\n");',
-  '    done = true;',
-  '    process.exitCode = err && err.code === "ENOENT" ? 127 : 1;',
-  '  });',
-  '  let buf = "";',
-  '  const handleLine = (rawLine) => {',
-  '    const line = rawLine.replace(/\\r$/, "");',
-  '    if (!line.trim()) return;',
-  '    process.stdout.write(line + "\\n");',
-  '    let msg;',
-  '    try { msg = JSON.parse(line); } catch { return; }',
-  '    if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;',
-  '    if (msg.id !== undefined && msg.id !== null && typeof msg.method === "string") {',
-  '      if (msg.method === "session/request_permission") {',
-  '        const opts = msg.params && Array.isArray(msg.params.options) ? msg.params.options : [];',
-  '        let chosen = null;',
-  '        if (cfg.mode === "read_only") {',
-  '          chosen = opts.find((o) => o && (o.kind === "reject_once" || o.kind === "reject_always")) || null;',
-  '        } else {',
-  '          chosen = opts.find((o) => o && (o.kind === "allow_once" || o.kind === "allow_always")) || opts[0] || null;',
-  '        }',
-  '        const outcome = chosen && typeof chosen.optionId === "string" && chosen.optionId',
-  '          ? { outcome: "selected", optionId: chosen.optionId }',
-  '          : { outcome: "cancelled" };',
-  '        send({ jsonrpc: "2.0", id: msg.id, result: { outcome } });',
-  '      } else {',
-  '        send({ jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "Unsupported client method: " + msg.method } });',
-  '      }',
-  '      return;',
-  '    }',
-  '    if (msg.id === 1) {',
-  '      if (msg.error) { finish(1); return; }',
-  '      if (cfg.resumeSessionId) {',
-  '        const params = { sessionId: cfg.resumeSessionId, cwd: cfg.cwd || process.cwd(), mcpServers: [] };',
-  '        if (hasMeta) params._meta = meta;',
-  '        send({ jsonrpc: "2.0", id: 2, method: "session/load", params });',
-  '      } else {',
-  '        const params = { cwd: cfg.cwd || process.cwd(), mcpServers: [] };',
-  '        if (hasMeta) params._meta = meta;',
-  '        send({ jsonrpc: "2.0", id: 2, method: "session/new", params });',
-  '      }',
-  '      return;',
-  '    }',
-  '    if (msg.id === 2) {',
-  '      if (msg.error) { finish(1); return; }',
-  '      const res = msg.result && typeof msg.result === "object" ? msg.result : {};',
-  '      const returnedId = typeof res.sessionId === "string" && res.sessionId.trim()',
-  '        ? res.sessionId.trim()',
-  '        : (typeof res.session_id === "string" && res.session_id.trim() ? res.session_id.trim() : null);',
-  '      if (returnedId) sessionId = returnedId;',
-  '      if (!sessionId) {',
-  '        process.stderr.write("ACP session response missing sessionId\\n");',
-  '        finish(1);',
-  '        return;',
-  '      }',
-  '      const params = { sessionId, prompt: [{ type: "text", text: String(cfg.prompt || "") }] };',
-  '      if (hasMeta) params._meta = meta;',
-  '      send({ jsonrpc: "2.0", id: 3, method: "session/prompt", params });',
-  '      return;',
-  '    }',
-  '    if (msg.id === 3) {',
-  '      finish(msg.error ? 1 : 0);',
-  '    }',
-  '  };',
-  '  child.stdout.setEncoding("utf8");',
-  '  child.stdout.on("data", (chunk) => {',
-  '    buf += chunk;',
-  '    let nl;',
-  '    while ((nl = buf.indexOf("\\n")) !== -1) {',
-  '      const line = buf.slice(0, nl);',
-  '      buf = buf.slice(nl + 1);',
-  '      handleLine(line);',
-  '    }',
-  '  });',
-  '  child.stdout.on("end", () => {',
-  '    if (buf.trim()) { handleLine(buf); buf = ""; }',
-  '  });',
-  '  child.on("close", (code) => {',
-  '    if (!done) {',
-  '      done = true;',
-  '      process.exitCode = typeof code === "number" && code !== 0 ? code : 1;',
-  '    }',
-  '  });',
-  '  send({',
-  '    jsonrpc: "2.0",',
-  '    id: 1,',
-  '    method: "initialize",',
-  '    params: {',
-  '      protocolVersion: 1,',
-  '      clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },',
-  '      clientInfo: { name: "brawn", version: "1.0.0" },',
-  '    },',
-  '  });',
-  '});',
-].join("\n");
+function resolveAcpBridgeCommand(): string[] {
+  const pluginRoot = resolvePluginRoot();
+  const bundledPath = path.join(pluginRoot, "dist", "acp-bridge.mjs");
+  if (fs.existsSync(bundledPath)) {
+    return [process.execPath, bundledPath];
+  }
+  const sourcePath = path.join(pluginRoot, "src", "jobs", "executors", "acp_bridge.ts");
+  if (fs.existsSync(sourcePath)) {
+    const features = process.features as unknown as { typescript?: string | boolean };
+    if (features?.typescript) {
+      return [process.execPath, sourcePath];
+    }
+    const major = Number.parseInt(process.versions.node.split(".")[0] ?? "0", 10);
+    if (major >= 22) {
+      return [process.execPath, "--experimental-strip-types", sourcePath];
+    }
+  }
+  return [process.execPath, bundledPath];
+}
 
 /**
  * Parse an ACP NDJSON/JSON-RPC 2.0 transcript (`stdoutPath`), extracting the
@@ -471,7 +344,7 @@ export function createAcpAdapter(options: AcpAdapterOptions): ExecutorAdapter {
       reasoningEffort: cmdOptions.reasoningEffort ?? null,
       resumeSessionId,
     };
-    return [[process.execPath, "-e", ACP_STDIO_BRIDGE_SCRIPT], `${JSON.stringify(payload)}\n`];
+    return [resolveAcpBridgeCommand(), `${JSON.stringify(payload)}\n`];
   };
 
   return {

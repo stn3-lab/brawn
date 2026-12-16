@@ -1214,7 +1214,7 @@ function seedJob(fixture: Fixture, meta: Dict): void {
   fs.writeFileSync(full.stdout_path, "", "utf8");
   fs.writeFileSync(full.stderr_path, "", "utf8");
   fs.writeFileSync(full.last_msg_path, "", "utf8");
-  fixture.manager._save_meta(full);
+  fixture.manager.saveMeta(full);
 }
 
 function bindConversation(fixture: Fixture, conversationId: string, at = NOW_SEC - 600): void {

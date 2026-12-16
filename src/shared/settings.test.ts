@@ -173,7 +173,7 @@ function seedJob(fixture: Fixture, meta: Dict): Dict {
     last_msg_path: lastMsgPath,
     ...meta,
   };
-  fixture.manager._save_meta(full);
+  fixture.manager.saveMeta(full);
   return full;
 }
 
@@ -401,7 +401,7 @@ function seedJob(fixture: Fixture, meta: Dict): Dict {
     last_msg_path: lastMsgPath,
     ...meta,
   };
-  fixture.manager._save_meta(full);
+  fixture.manager.saveMeta(full);
   return full;
 }
 
@@ -645,7 +645,7 @@ function seedJob(fixture: Fixture, meta: Dict): Dict {
     last_msg_path: lastMsgPath,
     ...meta,
   };
-  fixture.manager._save_meta(full);
+  fixture.manager.saveMeta(full);
   return full;
 }
 

@@ -906,7 +906,7 @@ function makeJob(manager: JobManager, jobId: string, meta: Record<string, unknow
   fs.mkdirSync(jobDir, { recursive: true });
   fs.writeFileSync(path.join(jobDir, "stdout.log"), stdout, "utf8");
   fs.writeFileSync(path.join(jobDir, "stderr.log"), stderr, "utf8");
-  manager._save_meta({
+  manager.saveMeta({
     job_id: jobId,
     executor: "codex",
     role: "implementer",

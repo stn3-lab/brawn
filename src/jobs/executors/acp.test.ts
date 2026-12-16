@@ -245,7 +245,9 @@ describe("ACP universal executor adapter", () => {
       reasoningEffort: "high",
     });
     assert.equal(freshCmd[0], process.execPath);
-    assert.equal(freshCmd[1], "-e");
+    const bridgeScript = freshCmd[freshCmd.length - 1];
+    assert.match(bridgeScript, /(?:dist[/\\]acp-bridge\.mjs|src[/\\]jobs[/\\]executors[/\\]acp_bridge\.ts)$/);
+    assert.ok(fs.existsSync(bridgeScript), `expected ACP bridge script to exist: ${bridgeScript}`);
     assert.ok(freshStdin);
     const freshCfg = JSON.parse(freshStdin);
     assert.equal(freshCfg.cli, process.execPath);

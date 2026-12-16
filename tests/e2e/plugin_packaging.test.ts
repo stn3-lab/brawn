@@ -289,7 +289,7 @@ test("package-release rejects a release tag that does not match the package vers
 test("dist mjs bundles contain zero non-node imports", () => {
   const dist = path.join(PLUGIN_DIR, "dist");
   const files = fs.readdirSync(dist).filter((name) => name.endsWith(".mjs")).sort();
-  assert.deepEqual(files, ["daemon.mjs", "hook-guard.mjs", "server.mjs"]);
+  assert.deepEqual(files, ["acp-bridge.mjs", "daemon.mjs", "hook-guard.mjs", "server.mjs"]);
   for (const name of files) {
     const filePath = path.join(dist, name);
     const text = fs.readFileSync(filePath, "utf8");

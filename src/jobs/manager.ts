@@ -32,7 +32,7 @@ import {
   safeRealpath,
 } from "../shared/utils";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
-import { antigravityDataDir } from "../adapters/agy/wake_anchor";
+import { resolveAntigravityDataDir } from "../adapters/agy/platform_discovery";
 import {
   readConversationBinding,
   resolveBindingScope,
@@ -168,7 +168,7 @@ export class JobManager implements JobManagerHost {
     this.conversationBindingPath = conversationBindingPath(this.stateDir);
     this.pluginRoot = options.pluginRoot ?? options.plugin_root ?? PLUGIN_ROOT;
     this.appDataDir =
-      options.appDataDir ?? options.app_data_dir ?? antigravityDataDir();
+      options.appDataDir ?? options.app_data_dir ?? resolveAntigravityDataDir();
     this.lsIdentityOverride = options.lsIdentity ?? null;
     const configuredConversation = String(
       options.conversationId ??
@@ -603,11 +603,6 @@ export class JobManager implements JobManagerHost {
     saveMeta(this, meta);
   }
 
-  /** Retained for sibling-owned test suites (`src/wake/`, `src/shared/`, `ui/`). */
-  _save_meta(meta: Dict): void {
-    this.saveMeta(meta);
-  }
-
   loadMeta(jobId: string): Dict {
     return loadMeta(this, jobId);
   }
@@ -906,11 +901,6 @@ export class JobManager implements JobManagerHost {
   getTaskDetailsAsync(jobId: string, options: TaskDetailsOptions = {}): Promise<Dict> {
     this.acknowledgePendingJob(jobId);
     return readTaskDetailsAsync(this, jobId, options);
-  }
-
-  /** Retained for sibling-owned test (`src/wake/pending_completions.test.ts`). */
-  get_task_details(jobId: string, options: TaskDetailsOptions = {}): Dict {
-    return this.getTaskDetails(jobId, options);
   }
 
   mergeWorktree(jobId: string, cleanup = false): Dict {

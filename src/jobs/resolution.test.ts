@@ -61,7 +61,7 @@ function writeMeta(
     effective_cwd: manager.stateDir,
     ...meta,
   };
-  manager._save_meta(full);
+  manager.saveMeta(full);
   return full;
 }
 
@@ -238,7 +238,7 @@ test("explicit resolve is idempotent and preserves resumed/superseded provenance
       nowSec: 1_700_000_000,
       byTaskId: "child-task",
     });
-    manager._save_meta(failed);
+    manager.saveMeta(failed);
     const result = manager.manageJob("resolve", failed.job_id, 20, { reason: "late" });
     assert.equal(result.already_resolved, true);
     assert.equal(result.resolution.kind, "resumed");

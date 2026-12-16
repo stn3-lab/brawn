@@ -476,7 +476,7 @@ function seedJob(fixture: Fixture): void {
   for (const file of [stdoutPath, stderrPath, lastMsgPath]) {
     fs.utimesSync(file, NOW_SEC - 30, NOW_SEC - 30);
   }
-  fixture.manager._save_meta(meta);
+  fixture.manager.saveMeta(meta);
 }
 
 function buildLiveFixture(): LiveFixture {

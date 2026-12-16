@@ -119,7 +119,7 @@ test("resume re-reads a config-derived model instead of pinning the old one", as
     assert.equal(firstMeta.model, "config-model-a");
     assert.equal(firstMeta.model_from_config, true);
     firstMeta.session_id = "session-config";
-    manager._save_meta(firstMeta);
+    manager.saveMeta(firstMeta);
 
     fs.writeFileSync(path.join(codexHome, "config.toml"), 'model = "config-model-b"\n', "utf8");
     const resumed = manager.resumeTask(first.job_id, "continue");
@@ -154,7 +154,7 @@ test("resume preserves an explicit model as -m", async () => {
     await manager.waitOrPoll([first.job_id], 10, 25);
     const firstMeta = manager.loadMeta(first.job_id);
     firstMeta.session_id = "session-explicit";
-    manager._save_meta(firstMeta);
+    manager.saveMeta(firstMeta);
 
     const resumed = manager.resumeTask(first.job_id, "continue");
     const resumedMeta = manager.loadMeta(resumed.job_id);
@@ -234,7 +234,7 @@ test("agy subagent resolves and persists default model from antigravity-cli tran
     meta.session_id = sessionId;
     meta.model = null;
     delete meta.resolved_model;
-    manager._save_meta(meta);
+    manager.saveMeta(meta);
 
     const dashboard = manager.getDashboardState({ projectRoot: repo, selectedJobId: job.job_id });
     const row = dashboard.jobs.find((item: Record<string, unknown>) => item.job_id === job.job_id);
@@ -288,7 +288,7 @@ test("dsh resolves and persists resolved_model and model_provider from cordis.pa
     // Also verify backfill on a legacy meta missing resolved_model.
     const meta = manager.loadMeta(defaultJob.job_id);
     delete meta.resolved_model;
-    manager._save_meta(meta);
+    manager.saveMeta(meta);
     const dashboard = manager.getDashboardState({ projectRoot: repo, selectedJobId: defaultJob.job_id });
     const row = dashboard.jobs.find((item: Record<string, unknown>) => item.job_id === defaultJob.job_id);
     assert.ok(row);

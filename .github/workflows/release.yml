@@ -35,6 +35,7 @@ jobs:
       - run: npm run typecheck
       - run: npm run build:all
       - run: npm test
+      - run: npm run test:packaging
 
   package:
     name: Package release archives
@@ -86,6 +87,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+          cache-dependency-path: package-lock.json
+
+      - name: Install runtime dependencies for archive smoke
+        run: npm ci --omit=dev
 
       - uses: actions/download-artifact@v4
         with:

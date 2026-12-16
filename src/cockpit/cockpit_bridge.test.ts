@@ -185,7 +185,7 @@ function seedJob(
   fs.utimesSync(stdoutPath, mtimeSec, mtimeSec);
   fs.utimesSync(stderrPath, mtimeSec, mtimeSec);
   fs.utimesSync(lastMsgPath, mtimeSec, mtimeSec);
-  fixture.manager._save_meta(full);
+  fixture.manager.saveMeta(full);
   return full;
 }
 
@@ -1540,7 +1540,7 @@ function seedJob(fixture: Fixture, meta: Dict): Dict {
     last_msg_path: lastMsgPath,
     ...meta,
   };
-  fixture.manager._save_meta(full);
+  fixture.manager.saveMeta(full);
   return full;
 }
 
@@ -1673,7 +1673,7 @@ function seedJob(fixture: Fixture, meta: Dict): Dict {
     last_msg_path: lastMsgPath,
     ...meta,
   };
-  fixture.manager._save_meta(full);
+  fixture.manager.saveMeta(full);
   return full;
 }
 

@@ -87,7 +87,7 @@ export function writeJob(mgr: jobs.JobManager, meta: Dict, stdout = "", summary 
   meta.stdout_path ??= stdoutPath;
   meta.stderr_path ??= path.join(jobDir, "stderr.log");
   meta.last_msg_path ??= lastMsgPath;
-  mgr._save_meta(meta);
+  mgr.saveMeta(meta);
 }
 
 export async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void> {

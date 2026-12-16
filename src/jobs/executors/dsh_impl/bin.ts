@@ -14,7 +14,7 @@ import {
   pathFallbacksEnabled,
   withLiveWindowsPath,
 } from "../../../shared/executable";
-import { expandHomePath, safeRealpath } from "../../../shared/utils";
+import { expandHomePath, safeRealpath, stripWindowsExtendedPrefix } from "../../../shared/utils";
 
 export interface DshResolveOptions {
   env?: Record<string, string | undefined>;
@@ -313,7 +313,7 @@ export function hasDshTuiProfile(
 
 function physicalPath(value: string): string {
   try {
-    return fs.realpathSync.native(value).replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
+    return stripWindowsExtendedPrefix(fs.realpathSync.native(value));
   } catch {
     return safeRealpath(value);
   }

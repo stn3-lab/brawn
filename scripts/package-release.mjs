@@ -56,6 +56,7 @@ const REQUIRED_SOURCE_FILES = [
   "dist/server.mjs",
   "dist/daemon.mjs",
   "dist/hook-guard.mjs",
+  "dist/acp-bridge.mjs",
   "dist/ui/side-panel.html",
   "sidecars/cockpit/sidecar.json",
   `dist/${NOTICE_FILE}`,
@@ -70,6 +71,7 @@ const REQUIRED_ARCHIVE_FILES = [
   "dist/server.mjs",
   "dist/daemon.mjs",
   "dist/hook-guard.mjs",
+  "dist/acp-bridge.mjs",
   "dist/ui/side-panel.html",
   "sidecars/cockpit/sidecar.json",
 ];

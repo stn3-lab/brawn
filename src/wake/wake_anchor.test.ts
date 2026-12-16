@@ -104,7 +104,7 @@ function seedMeta(manager: jobs.JobManager, meta: Dict): void {
   fs.writeFileSync(stdoutPath, "", "utf8");
   fs.writeFileSync(stderrPath, "", "utf8");
   fs.writeFileSync(lastMsgPath, "", "utf8");
-  manager._save_meta({
+  manager.saveMeta({
     executor: "codex",
     role: "implementer",
     mode: "workspace_write",
@@ -324,7 +324,7 @@ function seedJob(fixture: Fixture, meta: Dict): void {
   fs.writeFileSync(full.stdout_path, "", "utf8");
   fs.writeFileSync(full.stderr_path, "", "utf8");
   fs.writeFileSync(full.last_msg_path, "", "utf8");
-  fixture.manager._save_meta(full);
+  fixture.manager.saveMeta(full);
 }
 
 function hookEnv(stateDir: string): Record<string, string> {

@@ -29,6 +29,7 @@ const REQUIRED_RUNTIME_FILES = [
   "dist/daemon.mjs",
   "dist/server.mjs",
   "dist/hook-guard.mjs",
+  "dist/acp-bridge.mjs",
   "dist/ui/side-panel.html",
   "sidecars/cockpit/sidecar.json",
 ];

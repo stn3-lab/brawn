@@ -248,7 +248,7 @@ function seedManagerJob(
   fs.writeFileSync(stdoutPath, "", "utf8");
   fs.writeFileSync(stderrPath, "", "utf8");
   fs.writeFileSync(lastMsgPath, "", "utf8");
-  manager._save_meta({
+  manager.saveMeta({
     job_id: jobId,
     executor: "codex",
     role: "implementer",
@@ -273,7 +273,7 @@ test("get_task_details auto-confirms a pending completion for that job", () => {
   try {
     const manager = seedManagerJob(stateDir, "job-details");
     addPendingCompletion(stateDir, item({ id: "job-details", job_id: "job-details" }));
-    manager.get_task_details("job-details");
+    manager.getTaskDetails("job-details");
     assert.equal(listPendingCompletions(stateDir, CONV).length, 0);
   } finally {
     cleanup(stateDir);
@@ -341,7 +341,7 @@ function seedMeta(manager: jobs.JobManager, meta: Dict): void {
   fs.writeFileSync(stdoutPath, "", "utf8");
   fs.writeFileSync(stderrPath, "", "utf8");
   fs.writeFileSync(lastMsgPath, "", "utf8");
-  manager._save_meta({
+  manager.saveMeta({
     executor: "codex",
     role: "implementer",
     mode: "workspace_write",

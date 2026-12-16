@@ -148,6 +148,7 @@ test("build:all injects one matching build id into the backend and UI bundles", 
         "THIRD_PARTY_LICENSES.txt",
         "README.md",
         "README.zh-CN.md",
+        "dist/acp-bridge.mjs",
         "dist/daemon.mjs",
       ]) {
         assert.ok(entries.has(required), `${label} must include ${required}`);
@@ -223,6 +224,7 @@ test("fixed BRAWN_BUILT_AT reuses the handoff and keeps bundle build ids paired"
     "dist/server.mjs",
     "dist/daemon.mjs",
     "dist/hook-guard.mjs",
+    "dist/acp-bridge.mjs",
     "dist/ui/side-panel.html",
     "dist/THIRD_PARTY_LICENSES.txt",
   ].map((rel) => path.join(PLUGIN_DIR, rel));
@@ -339,6 +341,7 @@ test("publish script syncs lean runtime and node server works", () => {
         "README.zh-CN.md",
         "THIRD_PARTY_LICENSES.txt",
         "assets/logo.svg",
+        "dist/acp-bridge.mjs",
         "dist/daemon.mjs",
         "dist/hook-guard.mjs",
         "dist/server.mjs",

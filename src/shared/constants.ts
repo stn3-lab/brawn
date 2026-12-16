@@ -26,7 +26,7 @@ export const SERVER_VERSION = "0.2.3-beta";
  * `plugin.json` manifest is found and fall back to the bundled layout
  * (`dist/` -> root) when no manifest is reachable.
  */
-function resolvePluginRoot(): string {
+export function resolvePluginRoot(): string {
   const moduleDir = path.dirname(fileURLToPath(import.meta.url));
   let current = moduleDir;
   for (;;) {

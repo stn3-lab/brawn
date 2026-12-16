@@ -539,7 +539,7 @@ describe("agy auth pre-flight & spawn stagger", () => {
     const stdoutPath = path.join(jobDir, "stdout.log");
     const stderrPath = path.join(jobDir, "stderr.log");
     const lastMsgPath = path.join(jobDir, "last_message.md");
-    manager._save_meta({
+    manager.saveMeta({
       job_id: jobId,
       executor: "agy",
       role: "implementer",

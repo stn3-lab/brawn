@@ -34,6 +34,7 @@ const REQUIRED_BUNDLES = [
   "dist/server.mjs",
   "dist/daemon.mjs",
   "dist/hook-guard.mjs",
+  "dist/acp-bridge.mjs",
   "dist/ui/side-panel.html",
   "sidecars/cockpit/sidecar.json",
 ];

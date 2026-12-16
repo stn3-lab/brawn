@@ -4,6 +4,7 @@
  * Accepts both the normalized `Job` shape and raw snake_case records.
  */
 
+import { BENIGN_SUCCESS_STDERR } from "../../../../shared/benign_stderr";
 import { arr, bool, firstText, normalizeFailureCode, num, pct, pick, rec, stamp, str } from "./schemas";
 import type { Json } from "./schemas";
 import type { CockpitFailureCode, CockpitFile } from "./types";
@@ -135,16 +136,10 @@ export function readFileStats(job: Json): Map<string, { additions: number; delet
   return stats;
 }
 
-export const BENIGN_SUCCESS_LOG: readonly RegExp[] = [
-  /codex_core::tools::router:\s*error=unsupported call:?\s*update_plan/i,
-  /codex_core::tools::router:\s*error=failed to parse function arguments/i,
-  /\[claude-code:unrecognized_model\]/i,
-];
-
 /** Fold known self-healed CLI stderr noise from successful jobs. */
 export function filterBenignLogLines(lines: readonly string[], succeeded: boolean): string[] {
   if (!succeeded) return [...lines];
-  return lines.filter((line) => !BENIGN_SUCCESS_LOG.some((pattern) => pattern.test(line)));
+  return lines.filter((line) => !BENIGN_SUCCESS_STDERR.some((pattern) => pattern.test(line)));
 }
 
 export function logLines(value: unknown): string[] {
