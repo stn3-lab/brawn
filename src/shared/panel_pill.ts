@@ -280,13 +280,36 @@ export function claimSidecarPanelPillForTurn(
 ): boolean {
   const id = normalizeConversationId(conversationId);
   if (id === null || !stateDir) return false;
+  const userStepIndex = normalizeStepIndex(options.userStepIndex);
   const eligible =
     options.requireActiveJob === false
       ? !isConversationPanelOpen(id, stateDir, options)
       : shouldInjectSidecarPanelPill(id, stateDir, options);
-  if (!eligible) return false;
+  if (!eligible) {
+    if (userStepIndex !== null) {
+      const preflight = readConversationState(id, stateDir);
+      if (
+        preflight.panel_pill_turn_emitted === true &&
+        isNewerUserStep(preflight, userStepIndex)
+      ) {
+        updateConversationState(id, stateDir, (state) => {
+          if (
+            state.panel_pill_turn_emitted !== true ||
+            !isNewerUserStep(state, userStepIndex)
+          ) {
+            return null;
+          }
+          return {
+            conversation_id: id,
+            panel_pill_turn_emitted: false,
+            panel_pill_user_step_idx: userStepIndex,
+          };
+        });
+      }
+    }
+    return false;
+  }
 
-  const userStepIndex = normalizeStepIndex(options.userStepIndex);
   const preflight = readConversationState(id, stateDir);
   if (
     preflight.panel_pill_turn_emitted === true &&

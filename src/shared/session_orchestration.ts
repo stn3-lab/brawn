@@ -426,12 +426,7 @@ export function buildPreInvocationInjection(options: {
     });
   }
 
-  const invNum =
-    typeof options.invocationNum === "number" && Number.isFinite(options.invocationNum)
-      ? Math.trunc(options.invocationNum)
-      : 0;
   if (
-    invNum <= 0 &&
     options.daemonMode === "sidecar" &&
     resolveAutoOpenPanel(options.stateDir, { env }) &&
     claimSidecarPanelPillForTurn(id, options.stateDir, {

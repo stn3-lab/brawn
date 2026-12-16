@@ -535,8 +535,9 @@ export async function preInvocationPanelPill(
       }
     }
     injection = tryAttachSidecarPill(injection);
-  } else if (isBareSlashActivate) {
+  } else if (isSlashActivate) {
     if (
+      isBareSlashActivate &&
       readOnboardingState(stateDir).prompt_introduced_at === null &&
       !hasAnyHistoricalJobs(stateDir)
     ) {
