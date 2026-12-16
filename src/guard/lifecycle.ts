@@ -12,7 +12,7 @@ import {
 } from "../cockpit/brain_state";
 import { readDaemonMetadata } from "../daemon/lifecycle";
 import { probeEnvironmentCapabilities } from "../jobs/capabilities";
-import { resolveStateDir, SERVER_VERSION } from "../shared/constants";
+import { resolveStateDir } from "../shared/constants";
 import {
   mergeConversationState,
   readConversationState,
@@ -22,7 +22,11 @@ import {
   markOnboardingPromptIntroduced,
   readOnboardingState,
 } from "../shared/onboarding";
-import { markPanelPillPending } from "../shared/panel_pill";
+import {
+  buildPanelPillInjection,
+  isConversationPanelOpen,
+  PANEL_PILL_MARKDOWN,
+} from "../shared/panel_pill";
 import {
   clearWakeActivity,
   consumeWakeInflight,
@@ -33,7 +37,7 @@ import {
   buildPreInvocationInjection,
   HIGH_TRUST_ORCHESTRATOR_BRIEF,
   isSessionOrchestrationActive,
-  parseBrawnSlashDirective,
+  parseBrawnSlashCommand,
   PAUSED_ORCHESTRATOR_NOTICE,
   readLatestUserInputFromTranscript,
   setSessionOrchestrationMode,
@@ -45,10 +49,6 @@ import {
   readUnifiedSettings,
   resolveAutoOpenPanel,
 } from "../shared/settings";
-import {
-  markCriticalUpdateAnnounced,
-  readPendingCriticalUpdateAnnouncement,
-} from "../shared/updater";
 import { recordScopedConversationBinding } from "../wake/conversation_binding";
 import {
   type Dict,
@@ -58,6 +58,7 @@ import {
   hookConversationId,
   isBrawnInvocation,
   isDict,
+  normalizedArg,
   panelToolName,
   resolveDaemonMode,
   toolParts,
@@ -247,26 +248,12 @@ export function isWakeInvocation(
   return consumed || isWakePromptPayload(payload);
 }
 
-/**
- * Arm the sidecar cockpit pill when this PreToolUse dispatches the first task
- * of a conversation.
- *
- * Only Antigravity's sidecar can inject a `PreInvocationHookResult`; standalone
- * hosts open the panel from the Daemon instead.
- */
-export function recordPanelPillPending(
-  payload: Dict,
-  tool: string,
-  args: Dict,
-  env: HookEnv = process.env,
-): boolean {
-  if (panelToolName(tool, args) !== "dispatch_task") return false;
-  const conversationId = hookConversationId(payload);
-  if (!validConversationId(conversationId)) return false;
-  const stateDir = resolveStateDir(env);
-  if (resolveDaemonMode(stateDir, env) !== "sidecar") return false;
-  if (!resolveAutoOpenPanel(stateDir, { env })) return false;
-  return markPanelPillPending(conversationId, stateDir);
+/** Complementary non-coding subagents that coexist silently alongside Brawn. */
+export const NATIVE_COMPLEMENTARY_SUBAGENTS = new Set(["browser", "image-generator"]);
+
+export interface PostToolUseResult {
+  paused: boolean;
+  conversationId: string;
 }
 
 /** Installed and enabled local agents for this stateDir + env. */
@@ -293,21 +280,25 @@ async function usableLocalAgents(
   return { usable, settings };
 }
 
-function buildNoUsableAgentsGuidance(): string {
+function buildNoUsableAgentsGuidance(isSidecar = false): string {
+  const openHint = isSidecar
+    ? ` Include the Cockpit link ${PANEL_PILL_MARKDOWN} so they can open Brawn to configure agents and click Re-check.`
+    : " Guide them to install one (or enable one in Brawn Settings) and click Re-check in the Brawn side panel.";
   return [
     "[Brawn — No Local Agents Available]",
     "0 local agents (`dsh`, `claude`, `codex`, `agy`) are currently installed and enabled, so Brawn orchestration stayed inactive.",
-    "Do not dispatch a job yet (do not call `dispatch_task`). Briefly tell the user (3 lines max) that no local coding CLI is installed/enabled, and guide them to install one (or enable one in Brawn Settings) and click Re-check in the Brawn side panel.",
+    `Do not dispatch a job yet (do not call \`dispatch_task\`). Briefly tell the user (3 lines max) that no local coding CLI is installed/enabled.${openHint}`,
   ].join("\n");
 }
 
 /**
- * Build the one-time `/brawn` first-run onboarding note if this is the user's
- * first activation with no historical jobs on disk.
+ * Build the one-time bare `/brawn` first-run onboarding note if this is the
+ * user's first activation with no historical jobs on disk.
  */
 async function buildFirstRunOnboardingNote(
   stateDir: string,
   env: HookEnv,
+  isSidecar: boolean,
 ): Promise<{ note: string; hasUsableAgents: boolean }> {
   const { usable, settings } = await usableLocalAgents(stateDir, env);
   if (usable.length > 0) {
@@ -319,15 +310,31 @@ async function buildFirstRunOnboardingNote(
       note: [
         "[Brawn First-Run Onboarding]",
         `Detected local agents: ${usable.join(", ")} (default: ${defaultAgent}).`,
-        "- If the user included a task after `/brawn`, proceed directly and mention the Brawn side panel in 1 line.",
-        `- If the user only typed bare \`/brawn\`, greet briefly (3 lines max), confirm \`${defaultAgent}\` is the default local agent, and suggest a quick starter prompt.`,
+        `Greet briefly (3 lines max), confirm \`${defaultAgent}\` is the default local agent, and suggest a quick starter prompt.`,
       ].join("\n"),
     };
   }
   return {
     hasUsableAgents: false,
-    note: buildNoUsableAgentsGuidance(),
+    note: buildNoUsableAgentsGuidance(isSidecar),
   };
+}
+
+function appendPanelPillIfMissing(
+  injection: PreInvocationHookInjection | null,
+): PreInvocationHookInjection {
+  if (
+    injection !== null &&
+    injection.injectSteps.some(
+      (step) => step.systemMessage.metadata?.user_markdown === PANEL_PILL_MARKDOWN,
+    )
+  ) {
+    return injection;
+  }
+  const pillSteps = buildPanelPillInjection().injectSteps;
+  return injection === null
+    ? { injectSteps: pillSteps }
+    : { injectSteps: [...injection.injectSteps, ...pillSteps] };
 }
 
 function transcriptPathForPreInvocation(
@@ -364,12 +371,12 @@ function detectPreInvocationSlashDirective(
   payload: Dict,
   conversationId: string,
   env: HookEnv,
-): { directive: BrawnSlashDirective; stepIndex: number | null } | null {
+): { directive: BrawnSlashDirective; bare: boolean; stepIndex: number | null } | null {
   if (!validConversationId(conversationId)) return null;
   for (const text of hookPromptTexts(payload)) {
-    const directive = parseBrawnSlashDirective(text);
-    if (directive !== null) {
-      return { directive, stepIndex: null };
+    const parsed = parseBrawnSlashCommand(text);
+    if (parsed !== null) {
+      return { directive: parsed.directive, bare: parsed.bare, stepIndex: null };
     }
   }
   const rawInvNum = payload.invocationNum ?? payload.invocation_num;
@@ -379,9 +386,13 @@ function detectPreInvocationSlashDirective(
   if (!transcriptPath) return null;
   const latest = readLatestUserInputFromTranscript(transcriptPath);
   if (!latest) return null;
-  const directive = parseBrawnSlashDirective(latest.content);
-  if (directive === null) return null;
-  return { directive, stepIndex: latest.stepIndex };
+  const parsed = parseBrawnSlashCommand(latest.content);
+  if (parsed === null) return null;
+  return {
+    directive: parsed.directive,
+    bare: parsed.bare,
+    stepIndex: latest.stepIndex,
+  };
 }
 
 async function applyPreInvocationSlashDirective(
@@ -412,11 +423,10 @@ async function applyPreInvocationSlashDirective(
 }
 
 /**
- * Claim the pending sidecar pill for this exact PreInvocation.
- *
- * Returns the strict `PreInvocationHookResult` once per conversation, or null
- * when there is nothing to inject (disabled, wrong mode, no pending pill, or
- * already shown).
+ * Build the `PreInvocationHookResult` for this turn: optional one-shot session
+ * orchestration brief, zero-token sidecar cockpit pill (when this conversation
+ * has active work and its panel is not open), and bare `/brawn` / 0-agent
+ * onboarding guidance.
  */
 export async function preInvocationPanelPill(
   payload: Dict,
@@ -425,10 +435,17 @@ export async function preInvocationPanelPill(
   const conversationId = hookConversationId(payload);
   if (!validConversationId(conversationId)) return null;
   const stateDir = resolveStateDir(env);
+  const daemonMode = resolveDaemonMode(stateDir, env);
+  const isSidecar = daemonMode === "sidecar";
+  const shouldAttachSidecarPill =
+    isSidecar &&
+    resolveAutoOpenPanel(stateDir, { env }) &&
+    !isConversationPanelOpen(conversationId, stateDir);
+
   let injection: PreInvocationHookInjection | null = buildPreInvocationInjection({
     conversationId,
     stateDir,
-    daemonMode: resolveDaemonMode(stateDir, env),
+    daemonMode,
     env,
   });
 
@@ -436,9 +453,11 @@ export async function preInvocationPanelPill(
     injection?.injectSteps.findIndex(
       (step) => step.systemMessage.systemMessage === HIGH_TRUST_ORCHESTRATOR_BRIEF,
     ) ?? -1;
-  const isSlashActivate =
-    !isWakePromptPayload(payload) &&
-    detectPreInvocationSlashDirective(payload, conversationId, env)?.directive === "activate";
+  const detected = !isWakePromptPayload(payload)
+    ? detectPreInvocationSlashDirective(payload, conversationId, env)
+    : null;
+  const isSlashActivate = detected?.directive === "activate";
+  const isBareSlashActivate = isSlashActivate && detected?.bare === true;
 
   if (isSlashActivate && (await usableLocalAgents(stateDir, env)).usable.length === 0) {
     if (
@@ -447,7 +466,7 @@ export async function preInvocationPanelPill(
     ) {
       markOnboardingPromptIntroduced(stateDir);
     }
-    const guidance = buildNoUsableAgentsGuidance();
+    const guidance = buildNoUsableAgentsGuidance(isSidecar);
     if (injection === null) {
       injection = {
         injectSteps: [{ systemMessage: { systemMessage: guidance } }],
@@ -480,66 +499,52 @@ export async function preInvocationPanelPill(
         };
       }
     }
-  } else if (
-    (activeBriefIndex >= 0 || isSlashActivate) &&
-    readOnboardingState(stateDir).prompt_introduced_at === null &&
-    !hasAnyHistoricalJobs(stateDir)
-  ) {
-    markOnboardingPromptIntroduced(stateDir);
-    const { note, hasUsableAgents } = await buildFirstRunOnboardingNote(stateDir, env);
-    if (injection === null) {
-      injection = {
-        injectSteps: [{ systemMessage: { systemMessage: note } }],
-      };
-    } else if (activeBriefIndex >= 0) {
-      const existing = injection.injectSteps[activeBriefIndex];
-      const nextMessage = hasUsableAgents
-        ? `${existing.systemMessage.systemMessage}\n\n${note}`
-        : note;
-      injection = {
-        injectSteps: injection.injectSteps.map((step, index) =>
-          index === activeBriefIndex
-            ? {
-                systemMessage: {
-                  ...step.systemMessage,
-                  systemMessage: nextMessage,
-                },
-              }
-            : step,
-        ),
-      };
-    } else {
-      injection = {
-        injectSteps: [
-          { systemMessage: { systemMessage: note } },
-          ...injection.injectSteps,
-        ],
-      };
+    if (shouldAttachSidecarPill) {
+      injection = appendPanelPillIfMissing(injection);
     }
-  }
-
-  const criticalUpdate = readPendingCriticalUpdateAnnouncement(stateDir, {
-    currentVersion: env.BRAWN_CURRENT_VERSION || SERVER_VERSION,
-    env,
-    homeDir: env.HOME || env.USERPROFILE || undefined,
-  });
-  if (criticalUpdate !== null) {
-    markCriticalUpdateAnnounced(stateDir, criticalUpdate.version);
-    const summaryText = criticalUpdate.summary ? ` (${criticalUpdate.summary})` : "";
-    const updateNote =
-      `[Brawn Critical Update] A critical Brawn update v${criticalUpdate.version} is available${summaryText}. ` +
-      "Briefly mention this once in your reply and recommend upgrading from the Brawn side panel.";
-    if (injection === null) {
-      injection = {
-        injectSteps: [{ systemMessage: { systemMessage: updateNote } }],
-      };
-    } else {
-      injection = {
-        injectSteps: [
-          ...injection.injectSteps,
-          { systemMessage: { systemMessage: updateNote } },
-        ],
-      };
+  } else if (isBareSlashActivate) {
+    if (
+      readOnboardingState(stateDir).prompt_introduced_at === null &&
+      !hasAnyHistoricalJobs(stateDir)
+    ) {
+      markOnboardingPromptIntroduced(stateDir);
+      const { note, hasUsableAgents } = await buildFirstRunOnboardingNote(
+        stateDir,
+        env,
+        isSidecar,
+      );
+      if (injection === null) {
+        injection = {
+          injectSteps: [{ systemMessage: { systemMessage: note } }],
+        };
+      } else if (activeBriefIndex >= 0) {
+        const existing = injection.injectSteps[activeBriefIndex];
+        const nextMessage = hasUsableAgents
+          ? `${existing.systemMessage.systemMessage}\n\n${note}`
+          : note;
+        injection = {
+          injectSteps: injection.injectSteps.map((step, index) =>
+            index === activeBriefIndex
+              ? {
+                  systemMessage: {
+                    ...step.systemMessage,
+                    systemMessage: nextMessage,
+                  },
+                }
+              : step,
+          ),
+        };
+      } else {
+        injection = {
+          injectSteps: [
+            { systemMessage: { systemMessage: note } },
+            ...injection.injectSteps,
+          ],
+        };
+      }
+    }
+    if (shouldAttachSidecarPill) {
+      injection = appendPanelPillIfMissing(injection);
     }
   }
 
@@ -655,9 +660,20 @@ export function isSessionStartHook(payload: Dict): boolean {
   return typeof name === "string" && /^session[_-]?start$/i.test(name.trim());
 }
 
+/** True when this payload is Antigravity's `PostToolUse` lifecycle hook. */
+export function isPostToolUseHook(payload: Dict): boolean {
+  const name = firstNonEmpty(payload.hookEventName, payload.hook_event_name, payload.hookEvent);
+  return typeof name === "string" && /^post[_-]?tool[_-]?use$/i.test(name.trim());
+}
+
 /** True when this payload is a `PreToolUse` hook invocation. */
 export function isPreToolUseHook(payload: Dict): boolean {
-  if (isStopHook(payload) || isPreInvocationHook(payload) || isSessionStartHook(payload)) {
+  if (
+    isStopHook(payload) ||
+    isPreInvocationHook(payload) ||
+    isSessionStartHook(payload) ||
+    isPostToolUseHook(payload)
+  ) {
     return false;
   }
   const name = firstNonEmpty(payload.hookEventName, payload.hook_event_name, payload.hookEvent);
@@ -665,6 +681,84 @@ export function isPreToolUseHook(payload: Dict): boolean {
     return true;
   }
   return Boolean(toolParts(payload)[0]);
+}
+
+function hasPostToolUseError(payload: Dict): boolean {
+  if (
+    payload.error !== undefined &&
+    payload.error !== null &&
+    payload.error !== false &&
+    payload.error !== ""
+  ) {
+    return true;
+  }
+  if (payload.isError === true || payload.is_error === true) {
+    return true;
+  }
+  for (const key of ["toolResult", "tool_result", "toolResponse", "tool_response"]) {
+    const nested = payload[key];
+    if (!isDict(nested)) continue;
+    if (
+      nested.isError === true ||
+      nested.is_error === true ||
+      (nested.error !== undefined &&
+        nested.error !== null &&
+        nested.error !== false &&
+        nested.error !== "")
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** True when a native orchestration tool takes ownership of execution in this session. */
+export function isNativeOrchestrationHandoffTool(
+  tool: string,
+  args: Dict,
+): boolean {
+  if (tool === "swarm") {
+    const action = normalizedArg(args, ["action", "Action"]);
+    return action !== "status" && action !== "models";
+  }
+  if (tool === "run_workflow") {
+    return true;
+  }
+  if (tool === "invoke_subagent") {
+    const typeName = normalizedArg(args, ["TypeName", "typeName", "type_name"]);
+    return !NATIVE_COMPLEMENTARY_SUBAGENTS.has(typeName);
+  }
+  return false;
+}
+
+/**
+ * Auto-pause Brawn orchestration after the user approves a native orchestration
+ * surface (`swarm`, `run_workflow`, or a non-complementary `invoke_subagent`).
+ */
+export function processPostToolUse(
+  payload: Dict,
+  env: HookEnv = process.env,
+): PostToolUseResult {
+  if (env.BRAWN_IN_WORKER === "1") {
+    return { paused: false, conversationId: "" };
+  }
+  if (hasPostToolUseError(payload)) {
+    return { paused: false, conversationId: "" };
+  }
+  const [tool, args] = toolParts(payload);
+  if (!tool || !isNativeOrchestrationHandoffTool(tool, args)) {
+    return { paused: false, conversationId: "" };
+  }
+  const conversationId = hookConversationId(payload);
+  if (!validConversationId(conversationId)) {
+    return { paused: false, conversationId: "" };
+  }
+  const stateDir = resolveStateDir(env);
+  if (!isSessionOrchestrationActive(conversationId, stateDir, env)) {
+    return { paused: false, conversationId };
+  }
+  const paused = setSessionOrchestrationMode(conversationId, stateDir, false);
+  return { paused, conversationId };
 }
 
 /**
@@ -714,6 +808,44 @@ function hostHookEventName(payload: Dict): HostHookEventName | null {
   if (isSessionStartHook(payload)) return "session_start";
   if (isPreToolUseHook(payload)) return "tool_use";
   return null;
+}
+
+/**
+ * Push a session-mode update (e.g. `PostToolUse` auto-pause) to the local
+ * Daemon so connected Cockpit clients and deferred completions sync immediately.
+ */
+export async function pushSessionModeUpdate(
+  conversationId: string,
+  enabled: boolean,
+  env: HookEnv = process.env,
+): Promise<boolean> {
+  if (!validConversationId(conversationId)) return false;
+  const metadata = readDaemonMetadata(resolveStateDir(env));
+  if (metadata === null) return false;
+  try {
+    const signal =
+      typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+        ? AbortSignal.timeout(400)
+        : undefined;
+    const response = await fetch(
+      `http://127.0.0.1:${metadata.port}/api/actions/session-mode`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${metadata.token}`,
+        },
+        body: JSON.stringify({
+          conversation_id: conversationId,
+          enabled,
+        }),
+        signal,
+      },
+    );
+    return response.ok;
+  } catch {
+    return false;
+  }
 }
 
 /**

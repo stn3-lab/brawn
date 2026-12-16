@@ -9,7 +9,6 @@ import {
   cancelWakeInflight,
   claimWakeInflight,
 } from "../shared/panel_session";
-import { updateUnifiedSettings } from "../shared/settings";
 import { readConversationStepHead } from "../adapters/agy/conversation_store";
 import {
   addPendingCompletion,
@@ -403,9 +402,13 @@ test("manual mode preserves strict manual confirmation even when idle past the g
     writeTranscript(appDataDir, CONV_G, [1000]);
     writeIdle(stateDir, CONV_G, true, NOW - 500);
     addItem(stateDir, CONV_G, { id: "manual-job" });
-    updateUnifiedSettings(stateDir, { interjected_wake_mode: "manual" }, { env: {} });
 
-    const { result, sends } = await run({ stateDir, appDataDir, graceSec: 0 });
+    const { result, sends } = await run({
+      stateDir,
+      appDataDir,
+      mode: "manual",
+      graceSec: 0,
+    });
     assert.equal(sends.length, 0);
     assert.ok(result.skipped.some((entry) => /manual/.test(entry.reason)));
     const [item] = readPendingCompletions(stateDir);
@@ -628,7 +631,6 @@ test("auto-return records manual mode and topic switches on existing pending ite
   try {
     const manualConversation = "d1d1d1d1-1111-4111-8111-111111111111";
     writeTranscript(appDataDir, manualConversation, [1000, 2000]);
-    updateUnifiedSettings(stateDir, { interjected_wake_mode: "manual" }, { env: {} });
     addItem(stateDir, manualConversation, { id: "manual-job" });
     const manual = await run({ stateDir, appDataDir, mode: "manual" });
     assert.equal(manual.sends.length, 0, "manual mode must not wake");

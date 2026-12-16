@@ -5,9 +5,9 @@ import { isPidAlive, readDaemonMetadata } from "../daemon/lifecycle";
 import { resolveStateDir } from "../shared/constants";
 import { normalizeConversationId } from "../shared/conversation_id";
 import {
-  DEFAULT_UNIFIED_SETTINGS,
   normalizeBooleanSetting,
-  readConfig,
+  resolvePollGuardEnabled,
+  resolveStrictDelegate,
 } from "../shared/settings";
 
 export type Dict = Record<string, any>;
@@ -284,50 +284,22 @@ export function isBrawnInvocation(tool: string, args: Dict): boolean {
 }
 
 /**
- * Read the hook guard's two safety switches from `<stateDir>/config.json` on
- * every invocation, so a Settings change takes effect without restarting AGY.
- *
- * Precedence for each switch is: explicit non-empty environment variable >
- * `config.json` > default `true`. Values are read fresh (no cache): the hook
- * process is short-lived and a hot-reloaded toggle must win immediately.
+ * Resolve the hook guard's two safety switches from environment overrides
+ * (`BRAWN_STRICT_DELEGATE`, `BRAWN_POLL_GUARD_DISABLE` / `BRAWN_POLL_GUARD`),
+ * defaulting to `true`.
  */
 export function readHookGuardConfig(
   env: HookEnv = process.env,
 ): { strict_delegate: boolean; poll_guard_enabled: boolean; state_dir: string } {
   let stateDir = "";
-  let config: Record<string, unknown> = {};
-  // Only read the file when at least one switch is not env-locked; the hook is
-  // invoked on every tool call and a locked deployment should stay free.
   try {
     stateDir = resolveStateDir(env);
-    if (
-      normalizeBooleanSetting(env.BRAWN_STRICT_DELEGATE) === null ||
-      normalizeBooleanSetting(env.BRAWN_POLL_GUARD_DISABLE) === null
-    ) {
-      config = readConfig(stateDir);
-    }
   } catch {
-    // Unreadable/corrupt config falls back to the documented defaults.
-    config = {};
+    stateDir = "";
   }
-  const strictEnv = normalizeBooleanSetting(env.BRAWN_STRICT_DELEGATE);
-  const strict =
-    strictEnv !== null
-      ? strictEnv
-      : typeof config.strict_delegate === "boolean"
-        ? config.strict_delegate
-        : DEFAULT_UNIFIED_SETTINGS.strict_delegate;
-  // `BRAWN_POLL_GUARD_DISABLE` is inverted: truthy disables the guard.
-  const disableEnv = normalizeBooleanSetting(env.BRAWN_POLL_GUARD_DISABLE);
-  const pollGuard =
-    disableEnv !== null
-      ? !disableEnv
-      : typeof config.poll_guard_enabled === "boolean"
-        ? config.poll_guard_enabled
-        : DEFAULT_UNIFIED_SETTINGS.poll_guard_enabled;
   return {
-    strict_delegate: strict,
-    poll_guard_enabled: pollGuard,
+    strict_delegate: resolveStrictDelegate(stateDir, { env }),
+    poll_guard_enabled: resolvePollGuardEnabled(stateDir, { env }),
     state_dir: stateDir,
   };
 }

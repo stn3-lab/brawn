@@ -19,7 +19,7 @@ import {
 } from "./conversation_state";
 import {
   buildPanelPillInjection,
-  claimPanelPillShown,
+  shouldInjectSidecarPanelPill,
 } from "./panel_pill";
 import {
   areAllExecutorsDisabled,
@@ -121,11 +121,19 @@ const BRAWN_SLASH_RE = /^\/brawn(?::brawn)?(?:\s+([\s\S]*))?$/i;
 const BRAWN_PAUSE_ARG_RE = /^(?:off|pause|stop|standby)(?:\s|$)/i;
 const TRANSCRIPT_TAIL_BYTES = 24 * 1024;
 
+export interface ParsedBrawnSlashCommand {
+  directive: BrawnSlashDirective;
+  bare: boolean;
+}
+
 /**
  * Parse a leading `/brawn` or `/brawn off` slash directive from a user
- * message (including Antigravity's `<USER_REQUEST>` wrapper).
+ * message (including Antigravity's `<USER_REQUEST>` wrapper), distinguishing
+ * bare `/brawn` from `/brawn <task>`.
  */
-export function parseBrawnSlashDirective(rawText: string): BrawnSlashDirective | null {
+export function parseBrawnSlashCommand(
+  rawText: string,
+): ParsedBrawnSlashCommand | null {
   if (typeof rawText !== "string" || !rawText.trim()) return null;
   const wrapped = USER_REQUEST_TAG_RE.exec(rawText);
   const text = (wrapped ? wrapped[1] : rawText).trim();
@@ -133,9 +141,17 @@ export function parseBrawnSlashDirective(rawText: string): BrawnSlashDirective |
   if (!match) return null;
   const rest = (match[1] ?? "").trim();
   if (rest && BRAWN_PAUSE_ARG_RE.test(rest)) {
-    return "pause";
+    return { directive: "pause", bare: false };
   }
-  return "activate";
+  return { directive: "activate", bare: rest.length === 0 };
+}
+
+/**
+ * Parse a leading `/brawn` or `/brawn off` slash directive from a user
+ * message (including Antigravity's `<USER_REQUEST>` wrapper).
+ */
+export function parseBrawnSlashDirective(rawText: string): BrawnSlashDirective | null {
+  return parseBrawnSlashCommand(rawText)?.directive ?? null;
 }
 
 /**
@@ -284,7 +300,12 @@ export function setSessionOrchestrationMode(
     let briefPending: "active" | "paused" | null = null;
     if (enabled === true && prevBrief !== "active") {
       briefPending = "active";
-    } else if (enabled === false && (prevBrief === "active" || prevEnabled === true)) {
+    } else if (
+      enabled === false &&
+      (prevBrief === "active" ||
+        prevEnabled === true ||
+        state.orchestration_brief_pending === "paused")
+    ) {
       briefPending = "paused";
     }
     return {
@@ -406,7 +427,7 @@ export function buildPreInvocationInjection(options: {
   if (
     options.daemonMode === "sidecar" &&
     resolveAutoOpenPanel(options.stateDir, { env }) &&
-    claimPanelPillShown(id, options.stateDir)
+    shouldInjectSidecarPanelPill(id, options.stateDir)
   ) {
     injectSteps.push(...buildPanelPillInjection().injectSteps);
   }

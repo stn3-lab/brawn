@@ -59,8 +59,7 @@ export async function handleSettings(ctx: RouteContext): Promise<void> {
     resetUnifiedSettings(deps.manager.stateDir, options);
   } else {
     const patch = inputRecord(body.settings ?? body.patch ?? body);
-    touchesSidebarTitle =
-      "sidebar_title_status" in patch || "sidebar_title_style" in patch;
+    touchesSidebarTitle = "sidebar_title_status" in patch;
     touchesDisabledExecutors = "disabled_executors" in patch;
     if (touchesDisabledExecutors && typeof deps.manager.capabilities === "function") {
       try {

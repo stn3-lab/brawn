@@ -1,23 +1,35 @@
-// Sidecar cockpit pill state.
+// Sidecar cockpit pill & per-conversation panel presence detection.
 //
-// Antigravity's `PreInvocationHookResult` can inject a model-visible system
-// message before the brain handles a turn. The pill is a one-click markdown
-// link to the cockpit, so it must be claimed at most once per conversation and
-// merged into `conversation_state/<id>.json` without dropping the `Stop` and
-// native-board fields written by the same guard.
+// Antigravity's `PreInvocationHookResult` can inject a zero-token clickable
+// markdown pill (`[Brawn](sidecar://brawn/cockpit/)`). Instead of a one-shot
+// lockout that stops working as soon as the user closes the panel, the Daemon
+// persists live connected UI clients into `<stateDir>/panel_presence.json`.
+// On `PreInvocation` in Sidecar mode, the hook checks local disk only (<5ms,
+// fail-open) and injects the pill whenever the current conversation has at
+// least one active Brawn job and is NOT currently open in any live panel.
 
+import * as fs from "node:fs";
+import * as path from "node:path";
+
+import { ACTIVE_TASK_STATUSES, statusText } from "../jobs/status";
 import { normalizeConversationId } from "./conversation_id";
-import {
-  readConversationState,
-  updateConversationState,
-} from "./conversation_state";
+import { atomicWriteJson, isPidAlive } from "./utils";
 
 /** Exact markdown pill the sidecar understands. */
 export const PANEL_PILL_MARKDOWN = "[Brawn](sidecar://brawn/cockpit/)";
 
-export interface PanelPillState {
-  pending: boolean;
-  shown: boolean;
+/** Atomic presence snapshot persisted by the local Daemon. */
+export const PANEL_PRESENCE_FILENAME = "panel_presence.json";
+
+export interface PanelPresenceSnapshot {
+  clients: Record<string, number>;
+  total_clients: number;
+}
+
+export interface PanelPresenceDocument extends PanelPresenceSnapshot {
+  version: 1;
+  daemon_pid: number;
+  updated_at: number;
 }
 
 export interface PanelPillInjection {
@@ -29,61 +41,197 @@ export interface PanelPillInjection {
   }>;
 }
 
-/** Read the pill flags without touching the record or acquiring a lock. */
-export function readPanelPillState(
-  conversationId: string,
-  stateDir: string,
-): PanelPillState {
-  if (normalizeConversationId(conversationId) === null) {
-    return { pending: false, shown: false };
+export interface PanelPresenceReadOptions {
+  /** Test seam for PID liveness verification. */
+  isPidAlive?: (pid: number) => boolean;
+}
+
+export interface PanelPresenceWriteOptions {
+  daemonPid?: number;
+  nowSec?: number;
+}
+
+/** Path to `<stateDir>/panel_presence.json`. */
+export function panelPresencePath(stateDir: string): string {
+  return path.join(stateDir, PANEL_PRESENCE_FILENAME);
+}
+
+function sanitizeClientsMap(
+  raw: Record<string, unknown>,
+): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    const id = normalizeConversationId(key);
+    if (id === null) continue;
+    const count = typeof value === "number" && Number.isFinite(value) ? Math.trunc(value) : 0;
+    if (count > 0) out[id] = count;
   }
-  const state = readConversationState(conversationId, stateDir);
+  return out;
+}
+
+/**
+ * Atomically persist `<stateDir>/panel_presence.json`.
+ *
+ * Fail-open: disk errors return false without disrupting Daemon traffic.
+ */
+export function writePanelPresence(
+  stateDir: string,
+  snapshot: PanelPresenceSnapshot,
+  options: PanelPresenceWriteOptions = {},
+): boolean {
+  if (!stateDir) return false;
+  const clients = sanitizeClientsMap(snapshot.clients);
+  const boundSum = Object.values(clients).reduce((sum, count) => sum + count, 0);
+  const rawTotal =
+    typeof snapshot.total_clients === "number" && Number.isFinite(snapshot.total_clients)
+      ? Math.trunc(snapshot.total_clients)
+      : boundSum;
+  const doc: PanelPresenceDocument = {
+    version: 1,
+    daemon_pid: options.daemonPid ?? process.pid,
+    updated_at: Math.floor(options.nowSec ?? Date.now() / 1000),
+    clients,
+    total_clients: Math.max(boundSum, Math.max(0, rawTotal)),
+  };
+  try {
+    atomicWriteJson(panelPresencePath(stateDir), doc);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Read `<stateDir>/panel_presence.json` locally from disk, ignoring missing,
+ * corrupt, or stale records whose `daemon_pid` is no longer alive.
+ */
+export function readPanelPresence(
+  stateDir: string,
+  options: PanelPresenceReadOptions = {},
+): PanelPresenceDocument | null {
+  if (!stateDir) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(fs.readFileSync(panelPresencePath(stateDir), "utf8"));
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return null;
+  }
+  const record = parsed as Record<string, unknown>;
+  if (record.version !== 1) return null;
+  const daemonPid =
+    typeof record.daemon_pid === "number" && Number.isInteger(record.daemon_pid)
+      ? record.daemon_pid
+      : 0;
+  if (daemonPid <= 0) return null;
+  const pidAlive = options.isPidAlive ?? isPidAlive;
+  if (!pidAlive(daemonPid)) return null;
+
+  const rawClients =
+    typeof record.clients === "object" &&
+    record.clients !== null &&
+    !Array.isArray(record.clients)
+      ? (record.clients as Record<string, unknown>)
+      : {};
+  const clients = sanitizeClientsMap(rawClients);
+  const boundSum = Object.values(clients).reduce((sum, count) => sum + count, 0);
+  const rawTotal =
+    typeof record.total_clients === "number" && Number.isFinite(record.total_clients)
+      ? Math.trunc(record.total_clients)
+      : boundSum;
+  const updatedAt =
+    typeof record.updated_at === "number" && Number.isFinite(record.updated_at)
+      ? Math.trunc(record.updated_at)
+      : 0;
   return {
-    pending: state.panel_pill_pending === true,
-    shown: state.panel_pill_shown === true,
+    version: 1,
+    daemon_pid: daemonPid,
+    updated_at: updatedAt,
+    clients,
+    total_clients: Math.max(boundSum, Math.max(0, rawTotal)),
   };
 }
 
-/**
- * Arm the pill for the next PreInvocation of this exact conversation.
- *
- * Returns false when the pill was already shown or the record cannot be
- * written; a shown pill is never re-armed.
- */
-export function markPanelPillPending(
+/** True when a live Daemon reports at least one UI client viewing `conversationId`. */
+export function isConversationPanelOpen(
   conversationId: string,
   stateDir: string,
+  options: PanelPresenceReadOptions = {},
 ): boolean {
-  if (normalizeConversationId(conversationId) === null) return false;
-  // Fast path: an already-shown pill has nothing to arm.
-  if (readPanelPillState(conversationId, stateDir).shown) return false;
-  return updateConversationState(conversationId, stateDir, (state) =>
-    state.panel_pill_shown === true ? null : { panel_pill_pending: true },
-  );
+  const id = normalizeConversationId(conversationId);
+  if (id === null) return false;
+  const presence = readPanelPresence(stateDir, options);
+  if (presence === null) return false;
+  return (presence.clients[id] ?? 0) > 0;
+}
+
+/** Number of live connected cockpit clients across all conversations (0 when stale/absent). */
+export function connectedPanelClientCount(
+  stateDir: string,
+  options: PanelPresenceReadOptions = {},
+): number {
+  const presence = readPanelPresence(stateDir, options);
+  return presence === null ? 0 : presence.total_clients;
 }
 
 /**
- * Atomically claim the pending pill.
- *
- * The first PreInvocation after a dispatch wins: it flips `panel_pill_shown`
- * on and clears the pending flag before the injection is emitted. The read-only
- * fast path means an ordinary turn never touches the lock file.
+ * True when `<stateDir>/jobs` contains at least one active Brawn job belonging
+ * to `conversationId`. Local disk read only; fails closed on unreadable files.
  */
-export function claimPanelPillShown(
+export function hasActiveJobForConversation(
   conversationId: string,
   stateDir: string,
 ): boolean {
-  if (normalizeConversationId(conversationId) === null) return false;
-  // 99.9% of PreInvocation calls have no pending pill: return without even
-  // creating a lock file.
-  const preflight = readPanelPillState(conversationId, stateDir);
-  if (!preflight.pending || preflight.shown) return false;
-  return updateConversationState(conversationId, stateDir, (state) => {
-    if (state.panel_pill_pending !== true || state.panel_pill_shown === true) {
-      return null;
+  const id = normalizeConversationId(conversationId);
+  if (id === null || !stateDir) return false;
+  const jobsDir = path.join(stateDir, "jobs");
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(jobsDir, { withFileTypes: true });
+  } catch {
+    return false;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    try {
+      const raw: unknown = JSON.parse(
+        fs.readFileSync(path.join(jobsDir, entry.name, "meta.json"), "utf8"),
+      );
+      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+      const meta = raw as Record<string, unknown>;
+      if (!ACTIVE_TASK_STATUSES.has(statusText(meta.status))) continue;
+      const origin =
+        typeof meta.origin_conversation_id === "string"
+          ? meta.origin_conversation_id.trim()
+          : "";
+      const fallback =
+        typeof meta.conversation_id === "string" ? meta.conversation_id.trim() : "";
+      if (origin === id || fallback === id) {
+        return true;
+      }
+    } catch {
+      // Ignore unreadable or partially written job metadata.
     }
-    return { panel_pill_pending: false, panel_pill_shown: true };
-  });
+  }
+  return false;
+}
+
+/**
+ * True when Sidecar `PreInvocation` should inject the zero-token cockpit pill:
+ * the conversation has at least one active Brawn job AND is NOT currently open
+ * in a live Cockpit panel.
+ */
+export function shouldInjectSidecarPanelPill(
+  conversationId: string,
+  stateDir: string,
+  options: PanelPresenceReadOptions = {},
+): boolean {
+  const id = normalizeConversationId(conversationId);
+  if (id === null) return false;
+  if (!hasActiveJobForConversation(id, stateDir)) return false;
+  return !isConversationPanelOpen(id, stateDir, options);
 }
 
 /**

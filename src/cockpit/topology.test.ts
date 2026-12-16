@@ -200,28 +200,12 @@ test("cockpit nodes expose effective_cwd and context exposes project/settings fi
       assert.ok(key in state.context, `missing context.${key}`);
     }
     assert.deepEqual(Object.keys(state.settings).sort(), [
-      "auto_open_panel",
-      "context_critical_pct",
-      "context_warn_pct",
       "default_executor",
-      "delegation_granularity",
       "disabled_executors",
-      "dsh_explorer_reasoning_effort",
-      "dsh_reasoning_effort",
       "env_overrides",
-      "interjected_wake_grace_sec",
-      "interjected_wake_mode",
       "language",
-      "poll_guard_enabled",
-      "retention_max_days",
-      "retention_max_jobs",
       "session_activation_mode",
       "sidebar_title_status",
-      "sidebar_title_style",
-      "strict_delegate",
-      "ttl_warning_enabled",
-      "ttl_warning_minutes",
-      "update_check_enabled",
     ]);
     assert.equal(state.settings.default_executor, "dsh");
     assert.equal(state.executors.length, 4);

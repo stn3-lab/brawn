@@ -177,15 +177,14 @@ function startEventBridge(
     return dirty;
   };
 
-  const titleSettings = (): { enabled: boolean; style: "emoji" | "symbols" } => {
+  const titleSettings = (): { enabled: boolean } => {
     try {
       const settings = manager.getSettings();
       return {
         enabled: settings.sidebar_title_status !== false,
-        style: settings.sidebar_title_style === "symbols" ? "symbols" : "emoji",
       };
     } catch {
-      return { enabled: true, style: "emoji" };
+      return { enabled: true };
     }
   };
 
@@ -276,7 +275,7 @@ function startEventBridge(
     }
     lastFingerprint = computeFingerprint();
 
-    const { enabled, style } = titleSettings();
+    const { enabled } = titleSettings();
     if (!enabled) {
       lastTitleSnapshotKey = "";
       titleSyncPending = false;
@@ -293,10 +292,10 @@ function startEventBridge(
       }
     } else {
       disabledClearDone = false;
-      const titleSnapshotKey = `${style}|${[...states.entries()]
+      const titleSnapshotKey = [...states.entries()]
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
         .map(([id, b]) => `${id}:${b.running}:${b.failed}:${b.pending}`)
-        .join(";")}`;
+        .join(";");
       // Reconcile on startup and whenever title-relevant state changes so
       // stale red lights clear without re-scanning on every idle tick.
       if (!seeded || titleSnapshotKey !== lastTitleSnapshotKey) {
@@ -432,17 +431,12 @@ export async function startDaemon(
       });
       const currentSettings = manager.getSettings();
       if (currentSettings.sidebar_title_status !== false) {
-        const style =
-          currentSettings.sidebar_title_style === "symbols"
-            ? "symbols"
-            : "emoji";
         for (const [conversationId, bucket] of states) {
           await adapter.updateSidebarTitle(conversationId, {
             runningCount: bucket.running,
             failedCount: bucket.failed,
             pendingCount: bucket.pending,
             needsAttention: bucket.failed > 0,
-            style,
           });
         }
         await adapter.flushSidebarTitles?.();

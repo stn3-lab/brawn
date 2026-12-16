@@ -503,7 +503,7 @@ function buildDispatchCommandAndFiles(
       : null;
   const effectiveReasoningEffort =
     explicitReasoningEffort ??
-    (executor === "dsh" ? resolveDshReasoningEffort(host.getSettings(), role) : "inherit");
+    (executor === "dsh" ? resolveDshReasoningEffort(role, host.env) : "inherit");
 
   const [cmd, stdinText] =
     acpAdapter !== null && host.usesDefaultCliBuilder

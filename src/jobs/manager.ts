@@ -692,8 +692,8 @@ export class JobManager implements JobManagerHost {
   }
 
   /**
-   * Atomically persist the task-splitting granularity. The committed value is
-   * returned even when an env override masks it in the dashboard.
+   * @deprecated Granularity is now env-only (`BRAWN_GRANULARITY`). Validates
+   * the input and returns the normalized value without writing ghost keys.
    */
   setDelegationGranularity(granularity: string): string {
     const normalized = normalizeDelegationGranularity(granularity);
@@ -704,14 +704,10 @@ export class JobManager implements JobManagerHost {
         )}.`,
       );
     }
-    const settings = persistDelegationGranularity(this.stateDir, normalized, {
+    return persistDelegationGranularity(this.stateDir, normalized, {
       pluginRoot: this.pluginRoot,
       env: {},
     });
-    return (
-      normalizeDelegationGranularity(readConfig(this.stateDir).delegation_granularity) ??
-      settings
-    );
   }
 
   /** Dedicated writer for the unified default executor. */
@@ -936,7 +932,7 @@ export class JobManager implements JobManagerHost {
       };
     }
     const metas = this.loadAllMetas();
-    const policy = resolveRetentionPolicy(this.getSettings(), this.env);
+    const policy = resolveRetentionPolicy(null, this.env);
     this.lastRetentionSweepAt = this.now();
     return runRetention({
       jobsDir: this.jobsDir,

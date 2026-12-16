@@ -5,11 +5,15 @@ import type { Duplex } from "node:stream";
 
 import { WebSocket, WebSocketServer } from "ws";
 
+import { normalizeConversationId } from "../shared/conversation_id";
+import type { PanelPresenceSnapshot } from "../shared/panel_pill";
 import type { DaemonEvent, DaemonEventInput } from "./types";
 
 const EVENT_RING_CAPACITY = 200;
 const EVENT_HEARTBEAT_MS = 25_000;
 export const EVENT_MAX_CLIENTS = 200;
+export const DEFAULT_HTTP_PRESENCE_TTL_MS = 60_000;
+const UNBOUND_PRESENCE_KEY = "__unbound__";
 const MAX_PAYLOAD_BYTES = 64 * 1024;
 const SHUTDOWN_GRACE_MS = 25;
 
@@ -29,6 +33,8 @@ interface DaemonEventBusOptions {
   capacity?: number;
   heartbeatMs?: number;
   maxClients?: number;
+  httpPresenceTtlMs?: number;
+  onPresenceChange?: (snapshot: PanelPresenceSnapshot) => void;
 }
 
 function optional(value: unknown): string | null {
@@ -119,22 +125,105 @@ export function isAllowedWebSocketOrigin(
 export class DaemonEventBus {
   private readonly buffer: DaemonEvent[] = [];
   private readonly clients = new Map<WebSocket, ClientState>();
+  private readonly httpPollers = new Map<string, number>();
   private readonly wss: WebSocketServer;
   private readonly capacity: number;
   private readonly heartbeatMs: number;
   private readonly maxClients: number;
+  private readonly httpPresenceTtlMs: number;
+  private onPresenceChange: ((snapshot: PanelPresenceSnapshot) => void) | null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
+  private httpExpiryTimer: NodeJS.Timeout | null = null;
+  private lastEmittedSignature = "";
   private nextId = 1;
 
   constructor(options: DaemonEventBusOptions = {}) {
     this.capacity = Math.max(1, Math.trunc(options.capacity ?? EVENT_RING_CAPACITY));
     this.heartbeatMs = Math.max(1, Math.trunc(options.heartbeatMs ?? EVENT_HEARTBEAT_MS));
     this.maxClients = Math.max(1, Math.trunc(options.maxClients ?? EVENT_MAX_CLIENTS));
+    this.httpPresenceTtlMs = Math.max(
+      1,
+      Math.trunc(options.httpPresenceTtlMs ?? DEFAULT_HTTP_PRESENCE_TTL_MS),
+    );
+    this.onPresenceChange = options.onPresenceChange ?? null;
     this.wss = new WebSocketServer({
       noServer: true,
       clientTracking: false,
       maxPayload: MAX_PAYLOAD_BYTES,
     });
+  }
+
+  /** Register or clear the callback invoked whenever connected UI presence changes. */
+  setPresenceListener(
+    listener: ((snapshot: PanelPresenceSnapshot) => void) | null,
+  ): void {
+    this.onPresenceChange = listener;
+  }
+
+  /** Record a live HTTP fallback poll (e.g. `GET /api/state/cockpit`) with a short TTL. */
+  recordHttpPresence(
+    conversationId?: string | null,
+    nowMs: number = Date.now(),
+  ): void {
+    const normalized =
+      typeof conversationId === "string"
+        ? normalizeConversationId(conversationId)
+        : null;
+    const key = normalized ?? UNBOUND_PRESENCE_KEY;
+    this.pruneExpiredHttpPollers(nowMs);
+    this.httpPollers.set(key, nowMs + this.httpPresenceTtlMs);
+    this.scheduleHttpExpiryTimer(nowMs);
+    this.emitPresenceIfChanged(nowMs);
+  }
+
+  /** Current live UI presence snapshot (WebSocket clients + active HTTP fallback pollers). */
+  getPresenceSnapshot(nowMs: number = Date.now()): PanelPresenceSnapshot {
+    this.pruneExpiredHttpPollers(nowMs);
+    const wsBound = new Map<string, number>();
+    let wsUnbound = 0;
+    for (const state of this.clients.values()) {
+      const id = state.filter.conversationId
+        ? normalizeConversationId(state.filter.conversationId)
+        : null;
+      if (id !== null) {
+        wsBound.set(id, (wsBound.get(id) ?? 0) + 1);
+      } else {
+        wsUnbound += 1;
+      }
+    }
+
+    const clients: Record<string, number> = {};
+    let total = 0;
+    for (const [id, count] of wsBound) {
+      clients[id] = count;
+      total += count;
+    }
+    let unboundTotal = wsUnbound;
+    for (const key of this.httpPollers.keys()) {
+      if (key === UNBOUND_PRESENCE_KEY) {
+        if (unboundTotal === 0) unboundTotal = 1;
+      } else if (!(key in clients)) {
+        clients[key] = 1;
+        total += 1;
+      }
+    }
+    total += unboundTotal;
+    return { clients, total_clients: total };
+  }
+
+  /** True when at least one cockpit UI client is connected via WS or recent HTTP polling. */
+  hasConnectedClients(nowMs: number = Date.now()): boolean {
+    return this.getPresenceSnapshot(nowMs).total_clients > 0;
+  }
+
+  /** True when at least one live UI client is viewing `conversationId`. */
+  isConversationConnected(
+    conversationId: string,
+    nowMs: number = Date.now(),
+  ): boolean {
+    const id = normalizeConversationId(conversationId);
+    if (id === null) return false;
+    return (this.getPresenceSnapshot(nowMs).clients[id] ?? 0) > 0;
   }
 
   get size(): number {
@@ -202,8 +291,14 @@ export class DaemonEventBus {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    if (this.httpExpiryTimer !== null) {
+      clearTimeout(this.httpExpiryTimer);
+      this.httpExpiryTimer = null;
+    }
     const clients = [...this.clients.keys()];
     this.clients.clear();
+    this.httpPollers.clear();
+    this.emitPresence(Date.now(), true);
     for (const client of clients) {
       try {
         client.close(1001, "daemon shutdown");
@@ -235,6 +330,7 @@ export class DaemonEventBus {
     };
     this.clients.set(client, state);
     this.ensureHeartbeat();
+    this.emitPresence();
 
     client.on("pong", () => {
       state.alive = true;
@@ -290,11 +386,84 @@ export class DaemonEventBus {
   }
 
   private detach(client: WebSocket): void {
+    const existing = this.clients.get(client);
+    if (!existing) return;
     this.clients.delete(client);
+    // Clear any HTTP fallback entry for the same scope when its last WS socket
+    // closes so panel close is reflected immediately instead of waiting for TTL.
+    const scopeId = existing.filter.conversationId
+      ? normalizeConversationId(existing.filter.conversationId)
+      : null;
+    const key = scopeId ?? UNBOUND_PRESENCE_KEY;
+    let remainingForKey = 0;
+    for (const state of this.clients.values()) {
+      const otherId = state.filter.conversationId
+        ? normalizeConversationId(state.filter.conversationId)
+        : null;
+      if ((otherId ?? UNBOUND_PRESENCE_KEY) === key) {
+        remainingForKey += 1;
+      }
+    }
+    if (remainingForKey === 0) {
+      this.httpPollers.delete(key);
+      this.scheduleHttpExpiryTimer(Date.now());
+    }
     if (this.clients.size === 0 && this.heartbeatTimer !== null) {
       clearInterval(this.heartbeatTimer);
       this.heartbeatTimer = null;
     }
+    this.emitPresence();
+  }
+
+  private pruneExpiredHttpPollers(nowMs: number): boolean {
+    let removed = false;
+    for (const [key, expiresAt] of this.httpPollers) {
+      if (expiresAt <= nowMs) {
+        this.httpPollers.delete(key);
+        removed = true;
+      }
+    }
+    return removed;
+  }
+
+  private scheduleHttpExpiryTimer(nowMs: number): void {
+    if (this.httpExpiryTimer !== null) {
+      clearTimeout(this.httpExpiryTimer);
+      this.httpExpiryTimer = null;
+    }
+    if (this.httpPollers.size === 0) return;
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const expiresAt of this.httpPollers.values()) {
+      if (expiresAt < earliest) earliest = expiresAt;
+    }
+    if (!Number.isFinite(earliest)) return;
+    const delayMs = Math.max(1, Math.trunc(earliest - nowMs));
+    this.httpExpiryTimer = setTimeout(() => {
+      this.httpExpiryTimer = null;
+      const now = Date.now();
+      const removed = this.pruneExpiredHttpPollers(now);
+      this.scheduleHttpExpiryTimer(now);
+      if (removed) {
+        this.emitPresenceIfChanged(now);
+      }
+    }, delayMs);
+    this.httpExpiryTimer.unref?.();
+  }
+
+  private emitPresence(nowMs: number = Date.now(), force = false): void {
+    const snapshot = this.getPresenceSnapshot(nowMs);
+    const signature = JSON.stringify(snapshot);
+    if (!force && signature === this.lastEmittedSignature) return;
+    this.lastEmittedSignature = signature;
+    try {
+      this.onPresenceChange?.(snapshot);
+    } catch {
+      // Presence persistence is best-effort and never breaks event delivery.
+    }
+  }
+
+  private emitPresenceIfChanged(nowMs: number = Date.now()): void {
+    this.emitPresence(nowMs, false);
   }
 
   private sendEvent(client: WebSocket, event: DaemonEvent): void {

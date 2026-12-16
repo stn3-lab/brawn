@@ -5,12 +5,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
+  DEFAULT_DSH_REASONING_EFFORT,
   DEFAULT_UNIFIED_SETTINGS,
   normalizeDshReasoningEffort,
   readUnifiedSettings,
-  resetUnifiedSettings,
   resolveDshReasoningEffort,
-  updateUnifiedSettings,
 } from "./settings";
 
 function tmp(prefix: string): string {
@@ -21,136 +20,58 @@ function cleanup(...dirs: string[]): void {
   for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
 }
 
-test("dsh reasoning efforts default to inherit for every role", () => {
+test("dsh reasoning efforts are env-only and default to inherit for every role", () => {
   const state = tmp("brawn-dsh-settings-");
   const plugins = tmp("brawn-dsh-plugins-");
   try {
-    assert.equal(DEFAULT_UNIFIED_SETTINGS.dsh_reasoning_effort, "inherit");
+    assert.equal(DEFAULT_DSH_REASONING_EFFORT, "inherit");
+    assert.equal("dsh_reasoning_effort" in DEFAULT_UNIFIED_SETTINGS, false);
     assert.equal(
-      DEFAULT_UNIFIED_SETTINGS.dsh_explorer_reasoning_effort,
-      "inherit",
+      "dsh_explorer_reasoning_effort" in DEFAULT_UNIFIED_SETTINGS,
+      false,
     );
     const settings = readUnifiedSettings(state, { env: {}, pluginRoot: plugins });
-    assert.equal(settings.dsh_reasoning_effort, "inherit");
-    assert.equal(settings.dsh_explorer_reasoning_effort, "inherit");
-    assert.equal(resolveDshReasoningEffort(settings, "implementer"), "inherit");
-    assert.equal(resolveDshReasoningEffort(settings, "explorer"), "inherit");
+    assert.equal("dsh_reasoning_effort" in settings, false);
+    assert.equal(resolveDshReasoningEffort("implementer", {}), "inherit");
+    assert.equal(resolveDshReasoningEffort("explorer", {}), "inherit");
   } finally {
     cleanup(state, plugins);
   }
 });
 
-test("dsh reasoning efforts validate strictly and persist", () => {
-  const state = tmp("brawn-dsh-settings-");
-  const plugins = tmp("brawn-dsh-plugins-");
-  try {
-    const updated = updateUnifiedSettings(
-      state,
-      {
-        dsh_reasoning_effort: "low",
-        dsh_explorer_reasoning_effort: "max",
-      },
-      { env: {}, pluginRoot: plugins },
-    );
-    assert.equal(updated.dsh_reasoning_effort, "low");
-    assert.equal(updated.dsh_explorer_reasoning_effort, "max");
-
-    for (const key of [
-      "dsh_reasoning_effort",
-      "dsh_explorer_reasoning_effort",
-    ]) {
-      assert.throws(
-        () =>
-          updateUnifiedSettings(state, { [key]: "medium" }, { env: {} }),
-        /Expected one of \["inherit","low","high","max"\]/,
-      );
-      assert.throws(
-        () => updateUnifiedSettings(state, { [key]: 2 }, { env: {} }),
-        /Invalid dsh/,
-      );
-    }
-
-    const reset = resetUnifiedSettings(state, { env: {}, pluginRoot: plugins });
-    assert.equal(reset.dsh_reasoning_effort, "inherit");
-    assert.equal(reset.dsh_explorer_reasoning_effort, "inherit");
-  } finally {
-    cleanup(state, plugins);
-  }
-});
-
-test("env overrides win over persisted dsh effort and surface as locks", () => {
-  const state = tmp("brawn-dsh-settings-");
-  const plugins = tmp("brawn-dsh-plugins-");
-  try {
-    updateUnifiedSettings(
-      state,
-      {
-        dsh_reasoning_effort: "low",
-        dsh_explorer_reasoning_effort: "high",
-      },
-      { env: {}, pluginRoot: plugins },
-    );
-    const settings = readUnifiedSettings(state, {
-      env: {
-        BRAWN_DSH_REASONING_EFFORT: "max",
-        BRAWN_DSH_EXPLORER_REASONING_EFFORT: "low",
-      },
-      pluginRoot: plugins,
-    });
-    assert.equal(settings.dsh_reasoning_effort, "max");
-    assert.equal(settings.dsh_explorer_reasoning_effort, "low");
-    assert.equal(
-      settings.env_overrides.dsh_reasoning_effort,
-      "BRAWN_DSH_REASONING_EFFORT",
-    );
-    assert.equal(
-      settings.env_overrides.dsh_explorer_reasoning_effort,
-      "BRAWN_DSH_EXPLORER_REASONING_EFFORT",
-    );
-
-    // A malformed env value is ignored; the persisted value still wins.
-    const malformed = readUnifiedSettings(state, {
-      env: {
-        BRAWN_DSH_REASONING_EFFORT: "ultra",
-        BRAWN_DSH_EXPLORER_REASONING_EFFORT: "inherit",
-      },
-      pluginRoot: plugins,
-    });
-    assert.equal(malformed.dsh_reasoning_effort, "low");
-    assert.equal(malformed.dsh_explorer_reasoning_effort, "inherit");
-    assert.equal(malformed.env_overrides.dsh_reasoning_effort, undefined);
-  } finally {
-    cleanup(state, plugins);
-  }
-});
-
-test("explorer effort falls back to the general dsh effort unless explicitly set", () => {
+test("env overrides drive resolveDshReasoningEffort and ignore malformed values", () => {
   assert.equal(
-    resolveDshReasoningEffort(
-      { dsh_reasoning_effort: "high", dsh_explorer_reasoning_effort: "inherit" },
-      "explorer",
-    ),
-    "high",
+    resolveDshReasoningEffort("implementer", {
+      BRAWN_DSH_REASONING_EFFORT: "max",
+      BRAWN_DSH_EXPLORER_REASONING_EFFORT: "low",
+    }),
+    "max",
   );
   assert.equal(
-    resolveDshReasoningEffort(
-      { dsh_reasoning_effort: "high", dsh_explorer_reasoning_effort: "low" },
-      "explorer",
-    ),
+    resolveDshReasoningEffort("explorer", {
+      BRAWN_DSH_REASONING_EFFORT: "max",
+      BRAWN_DSH_EXPLORER_REASONING_EFFORT: "low",
+    }),
     "low",
   );
   assert.equal(
-    resolveDshReasoningEffort(
-      { dsh_reasoning_effort: "high", dsh_explorer_reasoning_effort: "low" },
-      "implementer",
-    ),
+    resolveDshReasoningEffort("implementer", {
+      BRAWN_DSH_REASONING_EFFORT: "ultra",
+    }),
+    "inherit",
+  );
+  assert.equal(
+    resolveDshReasoningEffort("explorer", {
+      BRAWN_DSH_REASONING_EFFORT: "high",
+      BRAWN_DSH_EXPLORER_REASONING_EFFORT: "inherit",
+    }),
     "high",
   );
   assert.equal(
-    resolveDshReasoningEffort(
-      { dsh_reasoning_effort: "inherit", dsh_explorer_reasoning_effort: "max" },
-      "tester",
-    ),
+    resolveDshReasoningEffort("tester", {
+      BRAWN_DSH_REASONING_EFFORT: "inherit",
+      BRAWN_DSH_EXPLORER_REASONING_EFFORT: "max",
+    }),
     "inherit",
   );
   assert.equal(normalizeDshReasoningEffort(" MAX "), "max");

@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import type { HostAdapter } from "../adapters/types";
+import { sidebarPrefixes, stripManagedPrefix } from "../adapters/sidebar_prefix";
 import type { JobManager } from "../jobs/jobs";
 import { syncConversationTitles } from "./sidebar_titles";
 
@@ -15,14 +16,12 @@ function tmp(): string {
 function managerWith(
   metas: Record<string, any>[],
   enabled = true,
-  style: "emoji" | "symbols" = "emoji",
 ): JobManager {
   return {
     stateDir: tmp(),
     loadAllMetas: () => metas,
     getSettings: () => ({
       sidebar_title_status: enabled,
-      sidebar_title_style: style,
     }),
   } as unknown as JobManager;
 }
@@ -116,17 +115,15 @@ test("scoped clear while titles are disabled only clears the target", async () =
   }
 });
 
-test("forwards sidebar_title_style to adapter updates", async () => {
-  const manager = managerWith(METAS, true, "symbols");
-  const { adapter, states } = adapterWith();
-  try {
-    await syncConversationTitles(manager, adapter, {
-      conversationIds: ["conv-a"],
-      gapMs: 0,
-      flush: true,
-    });
-    assert.deepEqual(states, [{ id: "conv-a", style: "symbols" }]);
-  } finally {
-    fs.rmSync(manager.stateDir, { recursive: true, force: true });
-  }
+test("sidebar prefixes always use single emoji set including bell and strip legacy symbols", () => {
+  const prefixes = sidebarPrefixes();
+  assert.deepEqual(prefixes, {
+    running: "⚡ ",
+    attention: "🔴 ",
+    bell: "🔔 ",
+  });
+  assert.equal(stripManagedPrefix("◉ Legacy running"), "Legacy running");
+  assert.equal(stripManagedPrefix("✕ Legacy failed"), "Legacy failed");
+  assert.equal(stripManagedPrefix("◎ Legacy bell"), "Legacy bell");
+  assert.equal(stripManagedPrefix("🔔 Current bell"), "Current bell");
 });

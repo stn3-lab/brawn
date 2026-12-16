@@ -187,51 +187,21 @@ function seedJob(
 }
 
 // ---------------------------------------------------------------------------
-// Granularity persistence
+// Granularity compatibility shim (env-only)
 // ---------------------------------------------------------------------------
 
-test("setDelegationGranularity preserves unrelated config keys", () => {
+test("setDelegationGranularity validates values and preserves unrelated config keys", () => {
   const fixture = setup();
   try {
     const configPath = path.join(fixture.state, "config.json");
-    fs.writeFileSync(
-      configPath,
-      JSON.stringify({ cockpit_api: { enabled: true, port: 45678 }, other: "keep" }),
-      "utf8",
-    );
-    assert.equal(fixture.manager.setDelegationGranularity("fine"), "fine");
-    const saved = JSON.parse(fs.readFileSync(configPath, "utf8"));
-    assert.equal(saved.delegation_granularity, "fine");
-    assert.deepEqual(saved.cockpit_api, { enabled: true, port: 45678 });
-    assert.equal(saved.other, "keep");
-    assert.equal(fixture.manager.getDashboardState().delegation_granularity, "fine");
-  } finally {
-    cleanup(fixture.base);
-  }
-});
-
-test("setDelegationGranularity validates values and leaves config unchanged", () => {
-  const fixture = setup();
-  try {
-    const configPath = path.join(fixture.state, "config.json");
-    const original = { delegation_granularity: "coarse", cockpit_api: { enabled: false } };
+    const original = { cockpit_api: { enabled: true, port: 45678 }, other: "keep" };
     fs.writeFileSync(configPath, JSON.stringify(original), "utf8");
+    assert.equal(fixture.manager.setDelegationGranularity("  FINE "), "fine");
     for (const value of ["", "unbounded", "BALANCED-ish", "  "]) {
       assert.throws(() => fixture.manager.setDelegationGranularity(value), /Invalid granularity/);
     }
     assert.deepEqual(JSON.parse(fs.readFileSync(configPath, "utf8")), original);
-  } finally {
-    cleanup(fixture.base);
-  }
-});
-
-test("setDelegationGranularity creates config and normalizes case", () => {
-  const fixture = setup();
-  try {
-    assert.equal(fixture.manager.setDelegationGranularity("  FINE "), "fine");
-    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(fixture.state, "config.json"), "utf8")), {
-      delegation_granularity: "fine",
-    });
+    assert.equal(fixture.manager.getDashboardState().delegation_granularity, "balanced");
   } finally {
     cleanup(fixture.base);
   }

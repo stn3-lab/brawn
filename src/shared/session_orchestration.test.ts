@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { test } from "vitest";
 
 import { TOOL_DEFINITIONS } from "../mcp/tools";
-import { markPanelPillPending, PANEL_PILL_MARKDOWN } from "./panel_pill";
+import { PANEL_PILL_MARKDOWN } from "./panel_pill";
 import {
   activateSessionOnDispatch,
   applyBrawnSlashDirective,
@@ -155,7 +155,12 @@ test("PreInvocation merges one-shot session brief and sidecar pill cleanly", () 
   const cid = "99999999-8888-4777-8666-555555555555";
   try {
     setSessionOrchestrationMode(cid, stateDir, true);
-    markPanelPillPending(cid, stateDir);
+    const jobDir = path.join(stateDir, "jobs", "dsh-101010-abcd");
+    fs.mkdirSync(jobDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(jobDir, "meta.json"),
+      JSON.stringify({ job_id: "dsh-101010-abcd", status: "running", origin_conversation_id: cid }),
+    );
     const merged = buildPreInvocationInjection({
       conversationId: cid,
       stateDir,

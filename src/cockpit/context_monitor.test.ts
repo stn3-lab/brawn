@@ -886,14 +886,14 @@ test("defaults and persistence come only from config.json", () => {
     assert.deepEqual(monitor.loadSettings(), DEFAULT_SETTINGS);
 
     const updated = monitor.updateSettings({
-      context_warn_pct: 70,
-      context_critical_pct: 75,
-      ttl_warning_minutes: 3,
+      default_executor: "claude",
+      sidebar_title_status: false,
+      session_activation_mode: "always_on",
       language: "en",
     });
-    assert.equal(updated.context_warn_pct, 70);
-    assert.equal(updated.context_critical_pct, 75);
-    assert.equal(updated.ttl_warning_minutes, 3);
+    assert.equal(updated.default_executor, "claude");
+    assert.equal(updated.sidebar_title_status, false);
+    assert.equal(updated.session_activation_mode, "always_on");
     assert.equal(updated.language, "en");
     assert.equal(
       fs.existsSync(path.join(state, "monitor_settings.json")),
@@ -901,12 +901,12 @@ test("defaults and persistence come only from config.json", () => {
       "unified settings never create the legacy monitor_settings.json",
     );
     const persisted = JSON.parse(fs.readFileSync(path.join(state, "config.json"), "utf8"));
-    assert.equal(persisted.context_warn_pct, 70);
-    assert.equal(persisted.context_critical_pct, 75);
+    assert.equal(persisted.default_executor, "claude");
+    assert.equal(persisted.sidebar_title_status, false);
 
     const reloaded = makeMonitor(antigravity, plugins, state);
-    assert.equal(reloaded.loadSettings().context_warn_pct, 70);
-    assert.equal(reloaded.loadSettings().ttl_warning_minutes, 3);
+    assert.equal(reloaded.loadSettings().default_executor, "claude");
+    assert.equal(reloaded.loadSettings().language, "en");
   });
 });
 
@@ -922,8 +922,12 @@ test("retired monitor settings are ignored and never persisted", () => {
       custom_reset_iso: new Date().toISOString(),
       context_window_override: 500_000,
       theme: "dark",
+      context_warn_pct: 70,
+      context_critical_pct: 75,
+      ttl_warning_minutes: 3,
+      strict_delegate: false,
     } as Dict);
-    assert.equal(updated.context_warn_pct, DEFAULT_SETTINGS.context_warn_pct);
+    assert.deepEqual(updated, DEFAULT_SETTINGS);
     assert.equal(
       Object.keys(updated).some((key) =>
         [
@@ -934,6 +938,10 @@ test("retired monitor settings are ignored and never persisted", () => {
           "custom_reset_iso",
           "context_window_override",
           "theme",
+          "context_warn_pct",
+          "context_critical_pct",
+          "ttl_warning_minutes",
+          "strict_delegate",
         ].includes(key),
       ),
       false,
@@ -953,16 +961,16 @@ test("validation rejects invalid unified values with a clear error", () => {
     const { antigravity, plugins, state } = setupDirs(base);
     const monitor = makeMonitor(antigravity, plugins, state);
     assert.throws(
-      () => monitor.updateSettings({ ttl_warning_minutes: 0 } as Dict),
-      /ttl_warning_minutes must be between 1 and 30/,
+      () => monitor.updateSettings({ language: "klingon" } as Dict),
+      /Invalid language/,
     );
     assert.throws(
-      () => monitor.updateSettings({ context_warn_pct: 95 } as Dict),
-      /context_warn_pct must be between 30 and 90/,
+      () => monitor.updateSettings({ default_executor: "bogus" } as Dict),
+      /Invalid default executor/,
     );
     assert.throws(
-      () => monitor.updateSettings({ ttl_warning_enabled: "yes" } as Dict),
-      /ttl_warning_enabled must be a boolean/,
+      () => monitor.updateSettings({ sidebar_title_status: "yes" } as Dict),
+      /sidebar_title_status must be a boolean/,
     );
     assert.deepEqual(monitor.loadSettings(), DEFAULT_SETTINGS);
   });
@@ -1053,8 +1061,8 @@ test("subagent only transcript is labelled", () => {
 test("tool metadata and resource contract", () => {
   assert.equal(monitorModule.SURFACE, "context_monitor");
   assert.deepEqual([...VALID_WINDOWS], ["5h", "today", "7d", "all"]);
-  assert.equal(DEFAULT_SETTINGS.strict_delegate, true);
-  assert.equal(DEFAULT_SETTINGS.poll_guard_enabled, true);
+  assert.equal(DEFAULT_SETTINGS.default_executor, "dsh");
+  assert.equal(DEFAULT_SETTINGS.sidebar_title_status, true);
   assert.equal(typeof ContextMonitor.prototype.snapshot, "function");
 });
 
@@ -1168,10 +1176,10 @@ test("app action refresh and update settings", () => {
     const refresh = monitor.snapshot("conv-server", "today", null) as Dict;
     assert.equal(refresh.window, "today");
 
-    monitor.updateSettings({ context_warn_pct: 70, ttl_warning_minutes: 9 });
+    monitor.updateSettings({ language: "en", sidebar_title_status: false });
     const update = monitor.snapshot("conv-server", "today", null) as Dict;
-    assert.equal(update.settings.context_warn_pct, 70);
-    assert.equal(update.settings.ttl_warning_minutes, 9);
+    assert.equal(update.settings.language, "en");
+    assert.equal(update.settings.sidebar_title_status, false);
     assert.ok(fs.statSync(path.join(state, "config.json")).isFile());
   });
 });
@@ -1577,47 +1585,26 @@ function makeExecutable(target: string, version = "1.2.3"): void {
 // Unified settings
 // ---------------------------------------------------------------------------
 
-test("context monitor honors pct thresholds and ttl settings from config.json", () => {
+test("context monitor uses fixed 60%/80% thresholds and 5m TTL window", () => {
   const fixture = setup();
   try {
-    writeTranscript(fixture, "conv-settings", [
-      plannerStep(0, NOW_MS - 10 * 60_000, 320_000, 20_000, 100),
+    // 340K / 512K ≈ 66% → warning (60% warn / 80% critical).
+    writeTranscript(fixture, "conv-warn", [
+      plannerStep(0, NOW_MS - 4 * 60_000, 320_000, 20_000, 100),
     ]);
-    let snapshot = fixture.monitor.snapshot("conv-settings", "since_reset", null) as Dict;
-    assert.equal(snapshot.settings.context_warn_pct, 60);
+    let snapshot = fixture.monitor.snapshot("conv-warn", "since_reset", null) as Dict;
+    assert.equal(snapshot.context.warn_pct, 60);
+    assert.equal(snapshot.context.critical_pct, 80);
+    assert.equal(snapshot.context.ttl_warning_enabled, true);
+    assert.equal(snapshot.context.ttl_window_sec, 300);
     assert.ok(snapshot.alerts.some((alert: Dict) => alert.id === "context_warning"));
+    assert.ok(snapshot.alerts.some((alert: Dict) => alert.id === "cache_ttl_risk"));
 
-    fixture.monitor.updateSettings({
-      context_warn_pct: 70,
-      context_critical_pct: 75,
-      ttl_warning_enabled: false,
-      ttl_warning_minutes: 1,
-    });
-    snapshot = fixture.monitor.snapshot("conv-settings", "since_reset", null) as Dict;
-    assert.equal(snapshot.settings.context_warn_pct, 70);
-    assert.equal(snapshot.settings.context_critical_pct, 75);
-    assert.equal(snapshot.settings.ttl_warning_enabled, false);
-    assert.equal(snapshot.settings.ttl_warning_minutes, 1);
-    assert.equal(snapshot.context.ttl_warning_enabled, false);
-    assert.equal(snapshot.context.ttl_window_sec, 60);
-    // 340K / 512K is below 70%, so the warning must disappear.
-    assert.equal(
-      snapshot.alerts.some((alert: Dict) => alert.id === "context_warning"),
-      false,
-    );
-    assert.equal(
-      snapshot.alerts.some((alert: Dict) => alert.id === "cache_ttl_risk"),
-      false,
-    );
-    assert.equal(readConfig(fixture.state).context_warn_pct, 70);
-
-    fixture.monitor.updateSettings({
-      context_warn_pct: 40,
-      context_critical_pct: 60,
-    });
-    snapshot = fixture.monitor.snapshot("conv-settings", "since_reset", null) as Dict;
-    assert.equal(snapshot.settings.context_warn_pct, 40);
-    assert.equal(snapshot.settings.context_critical_pct, 60);
+    // 430K / 512K ≈ 84% → critical.
+    writeTranscript(fixture, "conv-crit", [
+      plannerStep(0, NOW_MS - 30_000, 410_000, 20_000, 100),
+    ]);
+    snapshot = fixture.monitor.snapshot("conv-crit", "since_reset", null) as Dict;
     assert.equal(
       snapshot.alerts.some((alert: Dict) => alert.id === "context_critical"),
       true,

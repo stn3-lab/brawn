@@ -11,7 +11,6 @@ import {
   updateConversationState,
 } from "./conversation_state";
 import { conversationIdlePath } from "./constants";
-import { claimPanelPillShown, markPanelPillPending } from "./panel_pill";
 
 function tmp(prefix = "brawn-conversation-state-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -19,15 +18,17 @@ function tmp(prefix = "brawn-conversation-state-"): string {
 
 const CONVERSATION = "conv-1";
 
-test("locked merges preserve native_board, panel_pill_shown, and fully_idle", () => {
+test("locked merges preserve native_board, orchestration_enabled, and fully_idle", () => {
   const dir = tmp();
   try {
     assert.equal(
       mergeConversationState(CONVERSATION, dir, { native_board: true }),
       true,
     );
-    assert.equal(markPanelPillPending(CONVERSATION, dir), true);
-    assert.equal(claimPanelPillShown(CONVERSATION, dir), true);
+    assert.equal(
+      mergeConversationState(CONVERSATION, dir, { orchestration_enabled: true }),
+      true,
+    );
     assert.equal(
       mergeConversationState(CONVERSATION, dir, {
         fully_idle: true,
@@ -38,8 +39,7 @@ test("locked merges preserve native_board, panel_pill_shown, and fully_idle", ()
 
     assert.deepEqual(readConversationState(CONVERSATION, dir), {
       native_board: true,
-      panel_pill_pending: false,
-      panel_pill_shown: true,
+      orchestration_enabled: true,
       fully_idle: true,
       term: "NO_TOOL_CALL",
     });
@@ -97,7 +97,7 @@ test("a live foreign lock fails open within the short hook deadline", () => {
   }
 });
 
-test("claimPanelPillShown returns without touching the lock when nothing is pending", () => {
+test("readConversationState returns without touching a foreign lock", () => {
   const dir = tmp();
   try {
     const target = conversationIdlePath(CONVERSATION, dir);
@@ -106,15 +106,15 @@ test("claimPanelPillShown returns without touching the lock when nothing is pend
       target,
       `${JSON.stringify({
         native_board: true,
-        panel_pill_pending: false,
-        panel_pill_shown: false,
       })}\n`,
     );
     fs.writeFileSync(`${target}.lock`, `${process.pid}:${Date.now()}:test\n`);
     const started = Date.now();
-    assert.equal(claimPanelPillShown(CONVERSATION, dir), false);
+    assert.deepEqual(readConversationState(CONVERSATION, dir), {
+      native_board: true,
+    });
     const elapsed = Date.now() - started;
-    assert.ok(elapsed < 100, `fast pre-check must not wait for a lock (${elapsed}ms)`);
+    assert.ok(elapsed < 100, `read-only lookup must not wait for a lock (${elapsed}ms)`);
     // The foreign lock was never touched.
     assert.equal(fs.existsSync(`${target}.lock`), true);
   } finally {

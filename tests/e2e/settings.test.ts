@@ -176,26 +176,11 @@ function waitFor(predicate: () => boolean, timeoutMs = 4000): Promise<void> {
 
 test("every unified setting saves, reloads from disk, and resets to defaults", () => {
   const cases: Array<{ key: string; value: unknown; verify: Dict }> = [
+    { key: "session_activation_mode", value: "always_on", verify: { session_activation_mode: "always_on" } },
     { key: "default_executor", value: "codex", verify: { default_executor: "codex" } },
     { key: "disabled_executors", value: ["codex", "claude", "codex"], verify: { disabled_executors: ["claude", "codex"] } },
-    { key: "delegation_granularity", value: "fine", verify: { delegation_granularity: "fine" } },
-    { key: "strict_delegate", value: false, verify: { strict_delegate: false } },
-    { key: "poll_guard_enabled", value: false, verify: { poll_guard_enabled: false } },
-    {
-      key: "context_warn_pct",
-      value: 70,
-      verify: { context_warn_pct: 70, context_critical_pct: 80 },
-    },
-    {
-      key: "context_critical_pct",
-      value: 90,
-      verify: { context_warn_pct: 60, context_critical_pct: 90 },
-    },
-    { key: "ttl_warning_enabled", value: false, verify: { ttl_warning_enabled: false } },
-    { key: "ttl_warning_minutes", value: 1, verify: { ttl_warning_minutes: 1 } },
     { key: "language", value: "en", verify: { language: "en" } },
     { key: "sidebar_title_status", value: false, verify: { sidebar_title_status: false } },
-    { key: "sidebar_title_style", value: "symbols", verify: { sidebar_title_style: "symbols" } },
   ];
 
   for (const entry of cases) {
@@ -203,7 +188,14 @@ test("every unified setting saves, reloads from disk, and resets to defaults", (
     const state = path.join(base, "state");
     const plugins = path.join(base, "plugins");
     fs.mkdirSync(plugins, { recursive: true });
-    writeConfig(state, { cockpit_api: { enabled: true, port: 45678 }, keep_me: 42 });
+    writeConfig(state, {
+      cockpit_api: { enabled: true, port: 45678 },
+      keep_me: 42,
+      developer_tools_enabled: true,
+      context_warn_pct: 75,
+      sidebar_title_style: "symbols",
+      strict_delegate: false,
+    });
     const options = { env: {}, pluginRoot: plugins };
 
     const saved = updateUnifiedSettings(state, { [entry.key]: entry.value }, options);
@@ -223,18 +215,11 @@ test("every unified setting saves, reloads from disk, and resets to defaults", (
 
     const reset = resetUnifiedSettings(state, options);
     for (const key of [
+      "session_activation_mode",
       "default_executor",
       "disabled_executors",
-      "delegation_granularity",
-      "strict_delegate",
-      "poll_guard_enabled",
-      "context_warn_pct",
-      "context_critical_pct",
-      "ttl_warning_enabled",
-      "ttl_warning_minutes",
       "language",
       "sidebar_title_status",
-      "sidebar_title_style",
     ] as const) {
       assert.deepEqual(
         (reset as unknown as Dict)[key],
@@ -247,56 +232,53 @@ test("every unified setting saves, reloads from disk, and resets to defaults", (
         `${entry.key} reset: ${key} persisted default`,
       );
     }
-    assert.deepEqual(readConfig(state).cockpit_api, { enabled: true, port: 45678 });
-    assert.equal(readConfig(state).keep_me, 42);
+    const disk = readConfig(state);
+    assert.deepEqual(disk.cockpit_api, { enabled: true, port: 45678 });
+    assert.equal(disk.keep_me, 42);
+    assert.equal(disk.developer_tools_enabled, true);
+    assert.equal(disk.context_warn_pct, 75);
+    assert.equal(disk.sidebar_title_style, "symbols");
+    assert.equal(disk.strict_delegate, false);
   }
 });
 
-test("warn-only patches persist coherent thresholds; out-of-range values are rejected", () => {
+test("unknown/legacy patch keys are cleanly ignored while invalid known keys are rejected", () => {
   const base = tmp();
   const state = path.join(base, "state");
   const options = { env: {}, pluginRoot: path.join(base, "plugins") };
   fs.mkdirSync(options.pluginRoot, { recursive: true });
 
-  // Raising only the warning line must lift the critical line on disk too.
-  const raised = updateUnifiedSettings(state, { context_warn_pct: 85 }, options);
-  assert.equal(raised.context_warn_pct, 85);
-  assert.equal(raised.context_critical_pct, 90);
-  assert.equal(readConfig(state).context_warn_pct, 85);
-  assert.equal(readConfig(state).context_critical_pct, 90);
+  // Unknown/legacy keys from older clients never throw and do not create config.json.
+  const ignored = updateUnifiedSettings(
+    state,
+    {
+      context_warn_pct: 85,
+      context_critical_pct: 95,
+      ttl_warning_minutes: 0,
+      strict_delegate: "on",
+      sidebar_title_style: "symbols",
+      auto_open_panel: false,
+    },
+    options,
+  );
+  assert.deepEqual(ignored, DEFAULT_UNIFIED_SETTINGS);
+  assert.equal(fs.existsSync(configPath(state)), false);
 
-  // Critically low threshold patches are lifted to keep the 5-point gap.
-  const lowered = updateUnifiedSettings(state, { context_critical_pct: 40 }, options);
-  assert.equal(lowered.context_critical_pct, 90, "stays >= warning + 5");
-  assert.equal(lowered.context_warn_pct, 85);
-
-  // From the default pair, a low critical value is lifted to warn + 5.
-  const freshState = path.join(base, "fresh-state");
-  const lifted = updateUnifiedSettings(freshState, { context_critical_pct: 40 }, options);
-  assert.equal(lifted.context_warn_pct, 60);
-  assert.equal(lifted.context_critical_pct, 65);
-  assert.ok(lifted.context_warn_pct < lifted.context_critical_pct);
+  updateUnifiedSettings(state, { language: "en", sidebar_title_status: false }, options);
+  const before = fs.readFileSync(configPath(state), "utf8");
 
   for (const [patch, pattern] of [
-    [{ context_warn_pct: 29 }, /context_warn_pct must be between 30 and 90/],
-    [{ context_warn_pct: 91 }, /context_warn_pct must be between 30 and 90/],
-    [{ context_critical_pct: 99 }, /context_critical_pct must be between 40 and 98/],
-    [{ ttl_warning_minutes: 0 }, /ttl_warning_minutes must be between 1 and 30/],
-    [{ ttl_warning_minutes: 31 }, /ttl_warning_minutes must be between 1 and 30/],
-    [{ ttl_warning_enabled: "yes" }, /ttl_warning_enabled must be a boolean/],
-    [{ strict_delegate: "on" }, /strict_delegate must be a boolean/],
-    [{ poll_guard_enabled: 0 }, /poll_guard_enabled must be a boolean/],
-    [{ context_warn_pct: 40.5 }, /context_warn_pct must be an integer/],
-    [{ context_critical_pct: 80.5 }, /context_critical_pct must be an integer/],
-    [{ ttl_warning_minutes: 1.5 }, /ttl_warning_minutes must be an integer/],
-    [{ context_warn_pct: Number.NaN }, /context_warn_pct must be a finite number/],
-    [{ context_critical_pct: Number.POSITIVE_INFINITY }, /context_critical_pct must be a finite number/],
+    [{ session_activation_mode: "sometimes" }, /Invalid session activation mode/],
+    [{ default_executor: "bogus" }, /Invalid default executor/],
+    [{ disabled_executors: "dsh" }, /disabled_executors must be an array/],
+    [{ disabled_executors: ["dsh", "bogus"] }, /Invalid disabled_executors/],
+    [{ language: "klingon" }, /Invalid language/],
+    [{ sidebar_title_status: "yes" }, /sidebar_title_status must be a boolean/],
   ] as Array<[Dict, RegExp]>) {
     assert.throws(() => updateUnifiedSettings(state, patch, options), pattern);
   }
-  // The failing writes never corrupt the coherent pair already on disk.
-  assert.equal(readConfig(state).context_warn_pct, 85);
-  assert.equal(readConfig(state).context_critical_pct, 90);
+  // Failing writes never corrupt the valid config already on disk.
+  assert.equal(fs.readFileSync(configPath(state), "utf8"), before);
 });
 
 test("corrupt config.json warns on stderr and falls back to safe defaults", () => {
@@ -312,7 +294,8 @@ test("corrupt config.json warns on stderr and falls back to safe defaults", () =
   try {
     const settings = readUnifiedSettings(state, { env: {}, pluginRoot: base });
     assert.equal(settings.default_executor, "dsh");
-    assert.equal(settings.context_warn_pct, 60);
+    assert.equal(settings.session_activation_mode, "opt_in");
+    assert.equal(settings.sidebar_title_status, true);
     const fixture = setup();
     seedJob(fixture.state, { job_id: "corrupt-safe", status: "completed" });
     assert.doesNotThrow(() => fixture.manager.getDashboardState({}));
@@ -395,31 +378,17 @@ test("malformed BRAWN_DEFAULT_EXECUTOR never crashes cockpit or dashboard", () =
   );
 });
 
-test("delegation_granularity is reflected in cockpit/dashboard and env override", () => {
+test("delegation_granularity is env-only and reflected in cockpit/dashboard", () => {
   const fixture = setup();
-  updateUnifiedSettings(
-    fixture.state,
-    { delegation_granularity: "fine" },
-    { env: {}, pluginRoot: fixture.plugins },
-  );
-  assert.equal(fixture.manager.getSettings().delegation_granularity, "fine");
-  assert.equal(fixture.manager.getDashboardState({}).delegation_granularity, "fine");
+  writeConfig(fixture.state, { delegation_granularity: "fine" });
+  assert.equal(fixture.manager.getDashboardState({}).delegation_granularity, "balanced");
   const cockpit = buildCockpitState(fixture.manager, fixture.monitor, {});
-  assert.equal(cockpit.settings.delegation_granularity, "fine");
-  assert.equal(cockpit.delegation_granularity, "fine");
+  assert.equal(cockpit.delegation_granularity, "balanced");
 
   const envFixture = setup({ BRAWN_GRANULARITY: "coarse" });
-  updateUnifiedSettings(
-    envFixture.state,
-    { delegation_granularity: "fine" },
-    { env: {}, pluginRoot: envFixture.plugins },
-  );
-  assert.equal(envFixture.manager.getSettings().delegation_granularity, "coarse");
-  assert.equal(
-    envFixture.manager.getSettings().env_overrides.delegation_granularity,
-    "BRAWN_GRANULARITY",
-  );
-  assert.equal(readConfig(envFixture.state).delegation_granularity, "fine");
+  assert.equal(envFixture.manager.getDashboardState({}).delegation_granularity, "coarse");
+  const envCockpit = buildCockpitState(envFixture.manager, envFixture.monitor, {});
+  assert.equal(envCockpit.delegation_granularity, "coarse");
 });
 
 /* ------------------------------------------------------------------ *
@@ -477,7 +446,7 @@ const LOG_PATH = path.join(
   "stdout.log",
 );
 
-test("strict_delegate hot-reloads from config.json with env precedence", () => {
+test("strict_delegate defaults to true and respects BRAWN_STRICT_DELEGATE env override", () => {
   assert.ok(fs.existsSync(GUARD), `missing ${GUARD}; run npm run build`);
   const state = tmp();
   const env = {
@@ -485,16 +454,12 @@ test("strict_delegate hot-reloads from config.json with env precedence", () => {
     BRAWN_SESSION_ACTIVATION_MODE: "always_on",
   };
 
-  // Default true → direct code edit denied.
+  // Default true → direct code edit denied (even if legacy config has strict_delegate=false).
+  writeConfig(state, { strict_delegate: false });
   let result = runHook(JSON.stringify(hookPayload("write_file", { Path: EDIT_PATH })), env);
   assert.equal(result.output.decision, "deny");
 
-  // Hot reload: config false allows the very next invocation.
-  writeConfig(state, { strict_delegate: false });
-  result = runHook(JSON.stringify(hookPayload("write_file", { Path: EDIT_PATH })), env);
-  assert.equal(result.output.decision, "allow");
-
-  // Explicit env wins over config in both directions.
+  // Explicit env controls strict delegation in both directions.
   for (const value of ["1", "true", "on", "yes", "TRUE"]) {
     result = runHook(JSON.stringify(hookPayload("write_file", { Path: EDIT_PATH })), {
       ...env,
@@ -502,7 +467,6 @@ test("strict_delegate hot-reloads from config.json with env precedence", () => {
     });
     assert.equal(result.output.decision, "deny", `BRAWN_STRICT_DELEGATE=${value}`);
   }
-  writeConfig(state, { strict_delegate: true });
   for (const value of ["0", "false", "off", "no"]) {
     result = runHook(JSON.stringify(hookPayload("write_file", { Path: EDIT_PATH })), {
       ...env,
@@ -519,7 +483,7 @@ test("strict_delegate hot-reloads from config.json with env precedence", () => {
   assert.equal(result.output.decision, "allow");
 });
 
-test("poll_guard_enabled hot-reloads and normalizes BRAWN_POLL_GUARD_DISABLE", () => {
+test("poll_guard defaults to true and normalizes BRAWN_POLL_GUARD_DISABLE", () => {
   assert.ok(fs.existsSync(GUARD), `missing ${GUARD}; run npm run build`);
   const state = tmp();
   const pollState = path.join(state, "polls.json");
@@ -537,17 +501,13 @@ test("poll_guard_enabled hot-reloads and normalizes BRAWN_POLL_GUARD_DISABLE", (
   assert.equal(runHook(raw, baseEnv).output.decision, "allow");
   assert.equal(runHook(raw, baseEnv).output.decision, "deny");
 
-  // Hot reload: config false allows the poll loop immediately.
-  writeConfig(state, { poll_guard_enabled: false });
-  fs.writeFileSync(pollState, "{}");
-  assert.equal(runHook(raw, baseEnv).output.decision, "allow");
-  assert.equal(runHook(raw, baseEnv).output.decision, "allow");
-
   // Raw executor-log reads follow the same switch.
   const readPayload = JSON.stringify(hookPayload("read_file", { Path: LOG_PATH }));
-  assert.equal(runHook(readPayload, baseEnv).output.decision, "allow");
-  writeConfig(state, { poll_guard_enabled: true });
   assert.equal(runHook(readPayload, baseEnv).output.decision, "deny");
+  assert.equal(
+    runHook(readPayload, { ...baseEnv, BRAWN_POLL_GUARD_DISABLE: "1" }).output.decision,
+    "allow",
+  );
 
   // Env disable (inverted): truthy disables the guard, falsy explicitly enables.
   for (const value of ["1", "true", "on", "yes"]) {
@@ -558,7 +518,6 @@ test("poll_guard_enabled hot-reloads and normalizes BRAWN_POLL_GUARD_DISABLE", (
       `disable=${value} lets a poll loop through`,
     );
   }
-  writeConfig(state, { poll_guard_enabled: false });
   for (const value of ["0", "false", "off", "no"]) {
     fs.writeFileSync(pollState, "{}");
     assert.equal(
@@ -589,66 +548,34 @@ test("hook guard tolerates corrupt config.json with safe defaults", () => {
  * 4. Runtime proof: context thresholds and TTL alerts
  * ------------------------------------------------------------------ */
 
-test("context_warn_pct / context_critical_pct change the emitted alert level", () => {
+test("context thresholds are fixed at 60% warning and 80% critical", () => {
   const fixture = setup();
-  // 340K of a 512K window ≈ 66%.
-  writeTranscript(fixture, "conv-thresholds", [plannerStep(NOW_MS - 10 * 60_000, 320_000, 20_000)]);
-  let snapshot = fixture.monitor.snapshot("conv-thresholds", "since_reset", null) as Dict;
+  // 340K of a 512K window ≈ 66% → warning.
+  writeTranscript(fixture, "conv-warn", [plannerStep(NOW_MS - 10 * 60_000, 320_000, 20_000)]);
+  let snapshot = fixture.monitor.snapshot("conv-warn", "since_reset", null) as Dict;
+  assert.equal(snapshot.context.warn_pct, 60);
+  assert.equal(snapshot.context.critical_pct, 80);
   assert.ok(snapshot.alerts.some((alert: Dict) => alert.id === "context_warning"));
 
-  fixture.monitor.updateSettings({ context_warn_pct: 70, context_critical_pct: 75 });
-  snapshot = fixture.monitor.snapshot("conv-thresholds", "since_reset", null) as Dict;
-  assert.equal(snapshot.settings.context_warn_pct, 70);
-  assert.equal(snapshot.settings.context_critical_pct, 75);
-  assert.equal(
-    snapshot.alerts.some((alert: Dict) => alert.id === "context_warning"),
-    false,
-    "raising the warning line above 66% clears the warning",
-  );
-
-  fixture.monitor.updateSettings({ context_warn_pct: 40, context_critical_pct: 60 });
-  snapshot = fixture.monitor.snapshot("conv-thresholds", "since_reset", null) as Dict;
+  // 420K of a 512K window ≈ 82% → critical.
+  writeTranscript(fixture, "conv-crit", [plannerStep(NOW_MS - 10 * 60_000, 400_000, 20_000)]);
+  snapshot = fixture.monitor.snapshot("conv-crit", "since_reset", null) as Dict;
   assert.equal(
     snapshot.alerts.some((alert: Dict) => alert.id === "context_critical"),
     true,
   );
-  assert.equal(readConfig(fixture.state).context_warn_pct, 40);
-  assert.equal(readConfig(fixture.state).context_critical_pct, 60);
 });
 
-test("ttl_warning_enabled and ttl_warning_minutes shift/suppress TTL alerts", () => {
+test("TTL warning uses fixed 5-minute window", () => {
   const fixture = setup();
   writeTranscript(fixture, "conv-ttl", [plannerStep(NOW_MS - 4 * 60_000, 300_000)]);
-  // Window 10 minutes: 4 min idle leaves 6 min, above the 35% warning band.
-  let snapshot = fixture.monitor.snapshot("conv-ttl", "since_reset", null) as Dict;
-  fixture.monitor.updateSettings({ ttl_warning_enabled: true, ttl_warning_minutes: 10 });
-  snapshot = fixture.monitor.snapshot("conv-ttl", "since_reset", null) as Dict;
-  assert.equal(snapshot.settings.ttl_warning_minutes, 10);
-  assert.equal(
-    snapshot.alerts.some((alert: Dict) => alert.id === "cache_ttl_risk"),
-    false,
-  );
-
-  // Window 5 minutes: 4 min idle leaves 1 min, inside the band → alert.
-  fixture.monitor.updateSettings({ ttl_warning_minutes: 5 });
-  snapshot = fixture.monitor.snapshot("conv-ttl", "since_reset", null) as Dict;
+  const snapshot = fixture.monitor.snapshot("conv-ttl", "since_reset", null) as Dict;
+  assert.equal(snapshot.context.ttl_warning_enabled, true);
+  assert.equal(snapshot.context.ttl_window_sec, 300);
   assert.equal(
     snapshot.alerts.some((alert: Dict) => alert.id === "cache_ttl_risk"),
     true,
   );
-
-  // Turning it off suppresses the alert and preserves the 1-minute edge.
-  fixture.monitor.updateSettings({ ttl_warning_enabled: false, ttl_warning_minutes: 1 });
-  snapshot = fixture.monitor.snapshot("conv-ttl", "since_reset", null) as Dict;
-  assert.equal(snapshot.settings.ttl_warning_enabled, false);
-  assert.equal(snapshot.settings.ttl_warning_minutes, 1);
-  assert.equal(snapshot.context.ttl_window_sec, 60);
-  assert.equal(
-    snapshot.alerts.some((alert: Dict) => alert.id === "cache_ttl_risk"),
-    false,
-  );
-  assert.equal(readConfig(fixture.state).ttl_warning_enabled, false);
-  assert.equal(readConfig(fixture.state).ttl_warning_minutes, 1);
 });
 
 /* ------------------------------------------------------------------ *
@@ -893,13 +820,14 @@ test("SettingsView reset control restores defaults with visible feedback", async
 });
 
 test("reset settings via /api/settings restores defaults, keeps unrelated keys, and honours env locks", async () => {
-  const fixture = setup({ BRAWN_GRANULARITY: "coarse" });
+  const fixture = setup({ BRAWN_DEFAULT_EXECUTOR: "codex" });
   writeConfig(fixture.state, {
     cockpit_api: { enabled: true, port: 45678 },
-    delegation_granularity: "fine",
-    context_warn_pct: 75,
-    context_critical_pct: 80,
+    default_executor: "claude",
+    session_activation_mode: "always_on",
     sidebar_title_status: false,
+    language: "zh",
+    context_warn_pct: 75,
     keep_me: 7,
   });
   const server = createDaemonServer({
@@ -910,7 +838,7 @@ test("reset settings via /api/settings restores defaults, keeps unrelated keys, 
     token: "test-token",
   });
   const bound = await server.start(0);
-  const postSettings = async (payload: Dict): Promise<Dict> => {
+  const postSettings = async (payload: Dict, expectedStatus = 200): Promise<Dict> => {
     const res = await fetch(`${bound.url}/api/settings`, {
       method: "POST",
       headers: {
@@ -919,22 +847,33 @@ test("reset settings via /api/settings restores defaults, keeps unrelated keys, 
       },
       body: JSON.stringify(payload),
     });
-    assert.equal(res.status, 200);
+    assert.equal(res.status, expectedStatus);
     return (await res.json()) as Dict;
   };
   try {
+    // Unknown/legacy keys from older clients are cleanly ignored on POST /api/settings.
+    const legacyPatch = await postSettings({
+      settings: { context_warn_pct: 90, sidebar_title_style: "symbols" },
+    });
+    assert.equal(legacyPatch.ok, true);
+    assert.equal(readConfig(fixture.state).context_warn_pct, 75);
+
+    // Invalid types on known keys still return 400.
+    await postSettings({ settings: { language: "klingon" } }, 400);
+
     const result = await postSettings({ action: "reset" });
     assert.equal(result.ok, true);
     const settings = result.settings;
-    assert.equal(settings.context_warn_pct, 60);
-    assert.equal(settings.context_critical_pct, 80);
+    assert.equal(settings.session_activation_mode, "opt_in");
     assert.equal(settings.sidebar_title_status, true);
+    assert.equal(settings.language, "auto");
     // Env-locked key keeps its persisted choice; the process still sees the env.
-    assert.equal(settings.delegation_granularity, "coarse");
-    assert.equal(readConfig(fixture.state).delegation_granularity, "fine");
+    assert.equal(settings.default_executor, "codex");
+    assert.equal(readConfig(fixture.state).default_executor, "claude");
     const config = readConfig(fixture.state);
     assert.deepEqual(config.cockpit_api, { enabled: true, port: 45678 });
     assert.equal(config.keep_me, 7);
+    assert.equal(config.context_warn_pct, 75);
 
     // reset: true on /api/settings is equivalent.
     updateUnifiedSettings(fixture.state, { language: "en" }, { env: {}, pluginRoot: fixture.plugins });
@@ -1105,45 +1044,51 @@ test("Reset with no authoritative result shows an error and never claims success
   }
 });
 
-test("malformed stored threshold pairs always read back inside bounds", () => {
-  const cases: Array<{ config: Dict; warn: number; critical: number }> = [
-    { config: { context_warn_pct: 999, context_critical_pct: 999 }, warn: 90, critical: 98 },
-    { config: { context_warn_pct: -10, context_critical_pct: 999 }, warn: 30, critical: 98 },
-    { config: { context_warn_pct: 89, context_critical_pct: 40 }, warn: 89, critical: 94 },
-    { config: { context_warn_pct: 90, context_critical_pct: 40 }, warn: 90, critical: 95 },
-    { config: { context_warn_pct: 60, context_critical_pct: 1000 }, warn: 60, critical: 98 },
-  ];
-  for (const entry of cases) {
-    const base = tmp();
-    const state = path.join(base, "state");
-    writeConfig(state, entry.config);
-    const settings = readUnifiedSettings(state, {
-      env: {},
-      pluginRoot: path.join(base, "plugins"),
-    });
-    assert.equal(settings.context_warn_pct, entry.warn);
-    assert.equal(settings.context_critical_pct, entry.critical);
-    assert.ok(settings.context_warn_pct >= 30 && settings.context_warn_pct <= 90);
-    assert.ok(settings.context_critical_pct >= 40 && settings.context_critical_pct <= 98);
-    assert.ok(settings.context_critical_pct >= settings.context_warn_pct + 5);
-  }
+test("legacy stored config keys never break reads and context thresholds stay fixed at 60/80", () => {
+  const base = tmp();
+  const state = path.join(base, "state");
+  writeConfig(state, {
+    context_warn_pct: 999,
+    context_critical_pct: 40,
+    sidebar_title_style: "symbols",
+    strict_delegate: false,
+    poll_guard_enabled: false,
+    delegation_granularity: "fine",
+    developer_tools_enabled: true,
+    language: "zh",
+  });
+  const settings = readUnifiedSettings(state, {
+    env: {},
+    pluginRoot: path.join(base, "plugins"),
+  });
+  assert.equal(settings.language, "zh");
+  assert.deepEqual(Object.keys(settings).sort(), [
+    "default_executor",
+    "disabled_executors",
+    "env_overrides",
+    "language",
+    "session_activation_mode",
+    "sidebar_title_status",
+  ]);
 });
 
 test("monitor.resetSettings honours scoped env options and rewrites config", () => {
   const fixture = setup();
   writeConfig(fixture.state, {
-    delegation_granularity: "fine",
+    default_executor: "claude",
+    language: "zh",
+    sidebar_title_status: false,
     context_warn_pct: 75,
-    context_critical_pct: 80,
   });
   const reset = fixture.monitor.resetSettings({
-    env: { BRAWN_GRANULARITY: "coarse" },
+    env: { BRAWN_DEFAULT_EXECUTOR: "codex" },
     pluginRoot: fixture.plugins,
   });
-  assert.equal(reset.delegation_granularity, "coarse", "scoped env wins on the reset read");
-  assert.equal(reset.context_warn_pct, 60);
-  assert.equal(reset.context_critical_pct, 80);
-  assert.equal(readConfig(fixture.state).delegation_granularity, "fine");
+  assert.equal(reset.default_executor, "codex", "scoped env wins on the reset read");
+  assert.equal(reset.language, "auto");
+  assert.equal(reset.sidebar_title_status, true);
+  assert.equal(readConfig(fixture.state).default_executor, "claude");
+  assert.equal(readConfig(fixture.state).context_warn_pct, 75);
 });
 
 
@@ -1156,9 +1101,18 @@ test("hook guard fails safe when config.json is unreadable (EISDIR)", () => {
     BRAWN_SESSION_ACTIVATION_MODE: "always_on",
   });
   assert.equal(result.output.decision, "deny");
+  const warnings: string[] = [];
+  const orig = console.error;
+  console.error = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+  try {
+    const fallback = readUnifiedSettings(state, { env: {} });
+    assert.equal(fallback.default_executor, "dsh");
+  } finally {
+    console.error = orig;
+  }
   assert.ok(
-    result.stderr.includes("could not read") || result.stderr.includes("config"),
-    "the unreadable config is diagnosed without crashing the guard",
+    warnings.some((line) => line.includes("could not read") || line.includes("config")),
+    "the unreadable config is diagnosed without crashing",
   );
 });
 

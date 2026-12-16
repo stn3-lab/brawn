@@ -168,7 +168,6 @@ function normalizeTitleState(state: SidebarTitleState): SidebarTitleState {
     failedCount: Math.max(0, Math.trunc(Number(state.failedCount) || 0)),
     pendingCount: Math.max(0, Math.trunc(Number(state.pendingCount) || 0)),
     needsAttention: state.needsAttention === true,
-    style: state.style === "symbols" ? "symbols" : "emoji",
   };
 }
 
@@ -180,13 +179,12 @@ function sameTitleState(
     left.runningCount === right.runningCount &&
     left.failedCount === right.failedCount &&
     (left.pendingCount ?? 0) === (right.pendingCount ?? 0) &&
-    (left.needsAttention === true) === (right.needsAttention === true) &&
-    (left.style ?? "emoji") === (right.style ?? "emoji")
+    (left.needsAttention === true) === (right.needsAttention === true)
   );
 }
 
 function desiredTitlePrefix(state: SidebarTitleState): string {
-  const prefixes = sidebarPrefixes(state.style);
+  const prefixes = sidebarPrefixes();
   if (state.runningCount > 0) return prefixes.running;
   if (state.failedCount > 0 || state.needsAttention === true) {
     return prefixes.attention;

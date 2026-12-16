@@ -15,7 +15,11 @@ import {
   type PendingCompletion,
 } from "./pending_completions";
 import { readWakeAnchor } from "../adapters/agy/wake_anchor";
-import { readUnifiedSettings, type InterjectedWakeMode } from "../shared/settings";
+import {
+  DEFAULT_INTERJECTED_WAKE_MODE,
+  resolveInterjectedWakeGraceSec,
+  type InterjectedWakeMode,
+} from "../shared/settings";
 import { readSessionOrchestrationState } from "../shared/session_orchestration";
 import { resolveStateDir } from "./snapshot";
 import { MAX_WAKE_ATTEMPTS, wakeRetryDelaySec } from "./delivery_state";
@@ -49,19 +53,11 @@ export async function runAutoReturnTick(
   const nowSec = options.now ? options.now() : Date.now() / 1000;
   const nowMs = nowSec * 1000;
   const result: AutoReturnTickResult = { reported: [], skipped: [] };
-  let settings;
-  try {
-    settings = readUnifiedSettings(stateDir, {
-      env: options.env ?? process.env,
-      pluginRoot: options.pluginRoot,
-    });
-  } catch {
-    settings = readUnifiedSettings(stateDir, { env: {}, pluginRoot: options.pluginRoot });
-  }
+  const env = options.env ?? process.env;
   const mode: InterjectedWakeMode =
-    options.interjectedWakeMode ?? settings.interjected_wake_mode;
+    options.interjectedWakeMode ?? DEFAULT_INTERJECTED_WAKE_MODE;
   const graceSec =
-    options.interjectedWakeGraceSec ?? settings.interjected_wake_grace_sec;
+    options.interjectedWakeGraceSec ?? resolveInterjectedWakeGraceSec(env);
   const graceMs = Math.max(0, Math.min(300, Math.trunc(graceSec))) * 1000;
 
   const groups = new Map<string, PendingCompletion[]>();

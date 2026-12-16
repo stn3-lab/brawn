@@ -462,38 +462,28 @@ export interface CockpitDashboardWire {
 
 /** Persisted unified settings as echoed on the cockpit wire. */
 export interface CockpitSettingsWire {
-  delegation_granularity: "coarse" | "balanced" | "fine";
+  session_activation_mode?: "opt_in" | "always_on";
   default_executor: ExecutorName;
   /** Explicitly disabled local agents (hard-enforced across dispatch/resume/orchestration). */
   disabled_executors?: ExecutorName[];
-  strict_delegate: boolean;
-  poll_guard_enabled: boolean;
-  context_warn_pct: number;
-  context_critical_pct: number;
-  ttl_warning_enabled: boolean;
-  ttl_warning_minutes: number;
   language: "auto" | "zh" | "en";
   sidebar_title_status: boolean;
-  /** Prefix style for sidebar status indicators: `emoji` (⚡/🔴/🔔) or `symbols` (◉/✕/◎). */
-  sidebar_title_style?: SidebarTitleStyle;
-  /** Plan A: auto-return interjected completions after a quiet grace window. */
-  interjected_wake_mode: "auto_after_grace" | "manual";
-  /** Quiet grace window in seconds (clamped to 0..300). */
-  interjected_wake_grace_sec: number;
-  /** `dsh` reasoning effort (default `inherit` = no override). */
-  dsh_reasoning_effort?: "inherit" | "low" | "high" | "max";
-  /** `dsh` explorer effort; `inherit` falls back to `dsh_reasoning_effort`. */
-  dsh_explorer_reasoning_effort?: "inherit" | "low" | "high" | "max";
-  /**
-   * Surface the cockpit automatically once per conversation: a sidecar pill in
-   * Antigravity or a single local browser tab in standalone mode.
-   */
-  auto_open_panel?: boolean;
-  /** Session activation policy: `opt_in` (default standby) or `always_on`. */
-  session_activation_mode?: "opt_in" | "always_on";
-  /** Automatic GitHub release update checks for manual installs (default true). */
-  update_check_enabled?: boolean;
   env_overrides?: Record<string, any>;
+  /** @deprecated Legacy optional fields kept for UI compatibility until Wave 2 cleanup. */
+  delegation_granularity?: "coarse" | "balanced" | "fine";
+  strict_delegate?: boolean;
+  poll_guard_enabled?: boolean;
+  context_warn_pct?: number;
+  context_critical_pct?: number;
+  ttl_warning_enabled?: boolean;
+  ttl_warning_minutes?: number;
+  sidebar_title_style?: SidebarTitleStyle;
+  interjected_wake_mode?: "auto_after_grace" | "manual";
+  interjected_wake_grace_sec?: number;
+  dsh_reasoning_effort?: "inherit" | "low" | "high" | "max";
+  dsh_explorer_reasoning_effort?: "inherit" | "low" | "high" | "max";
+  auto_open_panel?: boolean;
+  update_check_enabled?: boolean;
   /** Unknown persisted keys are preserved by the backend. */
   [key: string]: any;
 }

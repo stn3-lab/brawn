@@ -7,9 +7,15 @@ import * as path from "node:path";
 
 import { PLUGIN_ROOT } from "../../tests/helpers/pluginRoot";
 import { evaluateHookPayload } from "../../src/guard/hook_guard";
+import { clearCapabilityCache } from "../../src/jobs/capabilities";
+import {
+  PANEL_PILL_MARKDOWN,
+  writePanelPresence,
+} from "../../src/shared/panel_pill";
+import { updateUnifiedSettings } from "../../src/shared/settings";
 
 const GUARD = path.join(PLUGIN_ROOT, "dist", "hook-guard.mjs");
-const PILL = "[Brawn](sidecar://brawn/cockpit/)";
+const PILL = PANEL_PILL_MARKDOWN;
 const CONVERSATION = "aaaaaaaa-1111-4111-8111-111111111111";
 const OTHER = "bbbbbbbb-2222-4222-8222-222222222222";
 
@@ -38,10 +44,10 @@ async function run(
 ): Promise<Record<string, any>> {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.BRAWN_DAEMON_MODE;
+  delete env.BRAWN_AUTO_OPEN_PANEL;
   Object.assign(env, envOverrides);
   return evaluateHookPayload(value, env);
 }
-
 
 function runAsync(
   value: Record<string, unknown>,
@@ -49,6 +55,7 @@ function runAsync(
 ): Promise<Record<string, any>> {
   const env: NodeJS.ProcessEnv = { ...process.env };
   delete env.BRAWN_DAEMON_MODE;
+  delete env.BRAWN_AUTO_OPEN_PANEL;
   Object.assign(env, envOverrides);
   return new Promise((resolve, reject) => {
     const child = execFile(
@@ -70,25 +77,6 @@ function runAsync(
     child.stdin?.on("error", () => undefined);
     child.stdin?.end(JSON.stringify(value));
   });
-}
-
-function boardTool(conversationId: string): Record<string, unknown> {
-  return {
-    hookEventName: "PreToolUse",
-    conversationId,
-    toolCall: { id: "toolu_board", name: "read_board", args: {} },
-  };
-}
-
-function stopPayload(
-  conversationId: string,
-  fullyIdle: boolean,
-): Record<string, unknown> {
-  return {
-    hookEventName: "Stop",
-    conversationId,
-    fullyIdle,
-  };
 }
 
 function writeDeadDaemon(stateDir: string, mode: "sidecar" | "standalone"): void {
@@ -131,36 +119,32 @@ function writeConfig(stateDir: string, config: Record<string, unknown>): void {
   );
 }
 
-function readState(stateDir: string, conversationId: string): Record<string, any> | null {
-  try {
-    return JSON.parse(
-      fs.readFileSync(
-        path.join(stateDir, "conversation_state", `${conversationId}.json`),
-        "utf8",
-      ),
-    ) as Record<string, any>;
-  } catch {
-    return null;
-  }
+function writeJob(
+  stateDir: string,
+  jobId: string,
+  status: string,
+  conversationId: string,
+): void {
+  const dir = path.join(stateDir, "jobs", jobId);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, "meta.json"),
+    `${JSON.stringify({
+      job_id: jobId,
+      status,
+      origin_conversation_id: conversationId,
+    })}\n`,
+  );
 }
 
-function dispatch(conversationId: string): Record<string, any> {
-  return {
-    hookEventName: "PreToolUse",
-    conversationId,
-    toolCall: {
-      id: "toolu_panel",
-      name: "dispatch_task",
-      args: { executor: "codex", prompt: "do the work" },
-    },
-  };
-}
-
-function preInvocation(conversationId: string): Record<string, any> {
+function preInvocation(
+  conversationId: string,
+  prompt = "continue",
+): Record<string, any> {
   return {
     hookEventName: "PreInvocation",
     conversationId,
-    prompt: "continue",
+    prompt,
   };
 }
 
@@ -177,253 +161,290 @@ function expectedPill(): Record<string, unknown> {
   };
 }
 
-test("CLI parses a sidecar PreToolUse dispatch and returns the allow contract", async () => {
-  const stateDir = tmp();
-  try {
-    writeDaemonMode(stateDir, "sidecar");
-    const proc = spawnSync(process.execPath, [GUARD], {
-      input: JSON.stringify(dispatch(CONVERSATION)),
-      encoding: "utf8",
-      timeout: 20000,
-      env: { ...process.env, PLUGIN_DATA: stateDir, BRAWN_DAEMON_MODE: "sidecar" },
-    });
-    assert.equal(proc.status, 0, proc.stderr);
-    assert.equal(JSON.parse(proc.stdout || "{}").decision, "allow");
-    assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, true);
-    assert.deepEqual(await run(preInvocation(CONVERSATION), { PLUGIN_DATA: stateDir }), expectedPill());
-  } finally {
-    cleanup(stateDir);
-  }
-});
+function makeFakeExecutable(dir: string, name: string): void {
+  fs.mkdirSync(dir, { recursive: true });
+  const target = path.join(dir, process.platform === "win32" ? `${name}.cmd` : name);
+  const script =
+    process.platform === "win32"
+      ? "@echo off\r\necho 1.0.0\r\n"
+      : "#!/bin/sh\necho 1.0.0\n";
+  fs.writeFileSync(target, script, { mode: 0o755 });
+}
 
-test("sidecar dispatch arms the pill and the next PreInvocation emits it exactly once", async () => {
+test("sidecar PreInvocation injects the pill whenever an active job exists and the panel is closed", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
+    writeJob(stateDir, "dsh-101010-aa11", "running", CONVERSATION);
     const env = { PLUGIN_DATA: stateDir };
 
-    const dispatched = await run(dispatch(CONVERSATION), env);
-    assert.equal(dispatched.decision, "allow", JSON.stringify(dispatched));
-    assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, true);
-
+    // Panel not open -> injects zero-token pill.
     const first = await run(preInvocation(CONVERSATION), env);
     assert.deepEqual(Object.keys(first), ["injectSteps"]);
     assert.deepEqual(first, expectedPill());
-    assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, false);
-    assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_shown, true);
 
-    // Strictly once per conversation: the following turn gets `{}`.
+    // No one-shot lockout: if the panel is still closed on the next turn, pill still injects.
+    assert.deepEqual(await run(preInvocation(CONVERSATION), env), expectedPill());
+
+    // Once panel_presence.json reports this conversation open, stay silent.
+    writePanelPresence(stateDir, {
+      clients: { [CONVERSATION]: 1 },
+      total_clients: 1,
+    });
     assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
+
+    // When the user closes the panel while the job is still running, pill resumes.
+    writePanelPresence(stateDir, { clients: {}, total_clients: 0 });
+    assert.deepEqual(await run(preInvocation(CONVERSATION), env), expectedPill());
+
+    // Once the job reaches a terminal state, stay silent even with panel closed.
+    writeJob(stateDir, "dsh-101010-aa11", "completed", CONVERSATION);
     assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("pill writes preserve native_board and fully_idle", async () => {
+test("CLI PreInvocation emits the sidecar pill when active job exists and panel is closed", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
-    const env = { PLUGIN_DATA: stateDir };
-    const target = path.join(
-      stateDir,
-      "conversation_state",
-      `${CONVERSATION}.json`,
-    );
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.writeFileSync(
-      target,
-      `${JSON.stringify({
-        conversation_id: CONVERSATION,
-        native_board: true,
-        fully_idle: true,
-        term: "NO_TOOL_CALL",
-      })}\n`,
-    );
-
-    await run(dispatch(CONVERSATION), env);
-    const pending = readState(stateDir, CONVERSATION);
-    assert.equal(pending?.panel_pill_pending, true);
-    assert.equal(pending?.native_board, true);
-    assert.equal(pending?.fully_idle, true);
-    assert.equal(pending?.term, "NO_TOOL_CALL");
-
-    const injected = await run(preInvocation(CONVERSATION), env);
-    assert.deepEqual(injected, expectedPill());
-    const shown = readState(stateDir, CONVERSATION);
-    assert.equal(shown?.panel_pill_shown, true);
-    assert.equal(shown?.panel_pill_pending, false);
-    assert.equal(shown?.native_board, true);
-    assert.equal(shown?.fully_idle, true);
-    assert.equal(shown?.term, "NO_TOOL_CALL");
-
-    // A later Stop write must still merge, not erase, the pill flags.
-    await run(
-      {
-        hookEventName: "Stop",
-        conversationId: CONVERSATION,
-        fullyIdle: false,
-      },
-      env,
-    );
-    const stopped = readState(stateDir, CONVERSATION);
-    assert.equal(stopped?.fully_idle, false);
-    assert.equal(stopped?.panel_pill_shown, true);
-    assert.equal(stopped?.native_board, true);
+    writeJob(stateDir, "dsh-101010-cli1", "queued", CONVERSATION);
+    const output = await runAsync(preInvocation(CONVERSATION), {
+      PLUGIN_DATA: stateDir,
+      BRAWN_DAEMON_MODE: "sidecar",
+    });
+    assert.deepEqual(output, expectedPill());
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("auto_open_panel=false never arms or injects the pill", async () => {
+test("stale panel_presence.json from a dead daemon_pid is ignored", async () => {
+  const stateDir = tmp();
+  try {
+    writeDaemonMode(stateDir, "sidecar");
+    writeJob(stateDir, "dsh-101010-dead", "running", CONVERSATION);
+    writePanelPresence(
+      stateDir,
+      { clients: { [CONVERSATION]: 1 }, total_clients: 1 },
+      { daemonPid: process.pid + 1_000_000 },
+    );
+
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION), { PLUGIN_DATA: stateDir }),
+      expectedPill(),
+    );
+  } finally {
+    cleanup(stateDir);
+  }
+});
+
+test("presence and running jobs are scoped per conversation", async () => {
+  const stateDir = tmp();
+  try {
+    writeDaemonMode(stateDir, "sidecar");
+    writeJob(stateDir, "dsh-101010-conv", "running", CONVERSATION);
+    // Panel is open for OTHER, not for CONVERSATION.
+    writePanelPresence(stateDir, {
+      clients: { [OTHER]: 1 },
+      total_clients: 1,
+    });
+    const env = { PLUGIN_DATA: stateDir };
+
+    // OTHER has no active job -> silent.
+    assert.deepEqual(await run(preInvocation(OTHER), env), {});
+    // CONVERSATION has an active job and is NOT open -> injects pill.
+    assert.deepEqual(await run(preInvocation(CONVERSATION), env), expectedPill());
+  } finally {
+    cleanup(stateDir);
+  }
+});
+
+test("BRAWN_AUTO_OPEN_PANEL=0 and standalone mode suppress the sidecar pill", async () => {
+  const stateDir = tmp();
+  try {
+    writeDaemonMode(stateDir, "sidecar");
+    writeJob(stateDir, "dsh-101010-off1", "running", CONVERSATION);
+
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION), {
+        PLUGIN_DATA: stateDir,
+        BRAWN_AUTO_OPEN_PANEL: "0",
+      }),
+      {},
+    );
+
+    writeDaemonMode(stateDir, "standalone");
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION), { PLUGIN_DATA: stateDir }),
+      {},
+    );
+  } finally {
+    cleanup(stateDir);
+  }
+});
+
+test("auto_open_panel=false config suppresses the pill while supported", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
     writeConfig(stateDir, { auto_open_panel: false });
-    const env = { PLUGIN_DATA: stateDir };
+    writeJob(stateDir, "dsh-101010-cfg1", "running", CONVERSATION);
 
-    await run(dispatch(CONVERSATION), env);
-    assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, undefined);
-    assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
-    assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_shown, undefined);
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION), { PLUGIN_DATA: stateDir }),
+      {},
+    );
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("BRAWN_AUTO_OPEN_PANEL=0 overrides a persisted true setting", async () => {
+test("safe non-UUID conversation ids work and unsafe ids never inject", async () => {
   const stateDir = tmp();
   try {
     writeDaemonMode(stateDir, "sidecar");
-    const env = {
-      PLUGIN_DATA: stateDir,
-      BRAWN_AUTO_OPEN_PANEL: "0",
-    };
-    await run(dispatch(CONVERSATION), env);
-    assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, undefined);
-    assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
-  } finally {
-    cleanup(stateDir);
-  }
-});
-
-test("standalone mode never arms the sidecar pill", async () => {
-  const stateDir = tmp();
-  try {
-    writeDaemonMode(stateDir, "standalone");
-    const env = { PLUGIN_DATA: stateDir };
-
-    await run(dispatch(CONVERSATION), env);
-    assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, undefined);
-    assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
-  } finally {
-    cleanup(stateDir);
-  }
-});
-
-test("a pending pill is scoped to its exact conversation", async () => {
-  const stateDir = tmp();
-  try {
-    writeDaemonMode(stateDir, "sidecar");
-    const env = { PLUGIN_DATA: stateDir };
-
-    await run(dispatch(CONVERSATION), env);
-    // Another conversation's PreInvocation must not consume the pill.
-    assert.deepEqual(await run(preInvocation(OTHER), env), {});
-    assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, true);
-    assert.deepEqual(await run(preInvocation(CONVERSATION), env), expectedPill());
-  } finally {
-    cleanup(stateDir);
-  }
-});
-
-test("safe non-UUID conversation ids arm and inject the pill", async () => {
-  const stateDir = tmp();
-  try {
-    writeDaemonMode(stateDir, "sidecar");
-    const env = { PLUGIN_DATA: stateDir };
     const safeId = "session_42";
+    writeJob(stateDir, "dsh-101010-safe", "running", safeId);
+    const env = { PLUGIN_DATA: stateDir };
 
-    await run(dispatch(safeId), env);
-    assert.equal(readState(stateDir, safeId)?.panel_pill_pending, true);
     assert.deepEqual(await run(preInvocation(safeId), env), expectedPill());
-    assert.equal(readState(stateDir, safeId)?.panel_pill_shown, true);
-  } finally {
-    cleanup(stateDir);
-  }
-});
-
-test("unsafe conversation ids never write outside conversation_state", async () => {
-  const stateDir = tmp();
-  try {
-    writeDaemonMode(stateDir, "sidecar");
-    const env = { PLUGIN_DATA: stateDir };
-
-    await run(dispatch("../escape"), env);
     assert.deepEqual(await run(preInvocation("../escape"), env), {});
-    assert.equal(fs.existsSync(path.join(stateDir, "conversation_state")), false);
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("a stale daemon.json from a dead PID never arms or injects", async () => {
+test("a stale daemon.json from a dead PID never injects unless BRAWN_DAEMON_MODE overrides it", async () => {
   const stateDir = tmp();
   try {
     writeDeadDaemon(stateDir, "sidecar");
-    const env = { PLUGIN_DATA: stateDir };
+    writeJob(stateDir, "dsh-101010-stale", "running", CONVERSATION);
 
-    await run(dispatch(CONVERSATION), env);
-    assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, undefined);
-    assert.deepEqual(await run(preInvocation(CONVERSATION), env), {});
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION), { PLUGIN_DATA: stateDir }),
+      {},
+    );
+    assert.deepEqual(
+      await run(preInvocation(CONVERSATION), {
+        PLUGIN_DATA: stateDir,
+        BRAWN_DAEMON_MODE: "sidecar",
+      }),
+      expectedPill(),
+    );
   } finally {
     cleanup(stateDir);
   }
 });
 
-test("an explicit BRAWN_DAEMON_MODE override skips the liveness check", async () => {
-  const stateDir = tmp();
+test("bare /brawn injects brief first-run guidance + sidecar pill, while /brawn <task> skips onboarding chatter", async () => {
+  const stateDirTask = tmp("brawn-slash-task-");
+  const stateDirBare = tmp("brawn-slash-bare-");
+  const binDir = tmp("brawn-slash-bin-");
+  const emptyHome = tmp("brawn-slash-home-");
   try {
-    writeDeadDaemon(stateDir, "sidecar");
+    clearCapabilityCache();
+    makeFakeExecutable(binDir, "codex");
+
+    for (const dir of [stateDirTask, stateDirBare]) {
+      writeDaemonMode(dir, "sidecar");
+      updateUnifiedSettings(
+        dir,
+        { default_executor: "codex", disabled_executors: ["dsh", "claude", "agy"] },
+        { env: {} },
+      );
+    }
+
+    const baseEnv = {
+      PATH: binDir,
+      HOME: emptyHome,
+      USERPROFILE: emptyHome,
+      BRAWN_DISABLE_PATH_FALLBACKS: "1",
+    };
+
+    // `/brawn fix tests` (task attached) must NOT inject chat onboarding chatter.
+    const withTask = await run(preInvocation(CONVERSATION, "/brawn fix tests"), {
+      ...baseEnv,
+      PLUGIN_DATA: stateDirTask,
+    });
+    const taskTexts = (withTask.injectSteps ?? []).map(
+      (step: any) => step.systemMessage?.systemMessage ?? "",
+    );
+    assert.ok(
+      taskTexts.every((text: string) => !text.includes("[Brawn First-Run Onboarding]")),
+      `task-attached /brawn must not inject onboarding chatter: ${JSON.stringify(withTask)}`,
+    );
+
+    // Bare `/brawn` gets brief first-run guidance + clickable sidecar pill when panel is closed.
+    const bare = await run(preInvocation(CONVERSATION, "/brawn"), {
+      ...baseEnv,
+      PLUGIN_DATA: stateDirBare,
+    });
+    const bareSteps = bare.injectSteps ?? [];
+    const combinedText = bareSteps
+      .map((step: any) => step.systemMessage?.systemMessage ?? "")
+      .join("\n");
+    assert.match(combinedText, /\[Brawn First-Run Onboarding\]/);
+    assert.ok(
+      bareSteps.some((step: any) => step.systemMessage?.metadata?.user_markdown === PILL),
+      `bare /brawn should include sidecar pill when panel is closed: ${JSON.stringify(bare)}`,
+    );
+
+    // Bare `/brawn` when panel IS open does not duplicate the pill.
+    writePanelPresence(stateDirBare, {
+      clients: { [CONVERSATION]: 1 },
+      total_clients: 1,
+    });
+    const bareOpen = await run(preInvocation(CONVERSATION, "/brawn"), {
+      ...baseEnv,
+      PLUGIN_DATA: stateDirBare,
+    });
+    assert.equal(
+      (bareOpen.injectSteps ?? []).some(
+        (step: any) => step.systemMessage?.metadata?.user_markdown === PILL,
+      ),
+      false,
+    );
+  } finally {
+    clearCapabilityCache();
+    cleanup(stateDirTask);
+    cleanup(stateDirBare);
+    cleanup(binDir);
+    cleanup(emptyHome);
+  }
+});
+
+test("0-agent /brawn guidance includes the sidecar cockpit link and pill in sidecar mode", async () => {
+  const stateDir = tmp("brawn-zero-sidecar-");
+  const emptyDir = tmp("brawn-zero-empty-");
+  try {
+    clearCapabilityCache();
+    writeDaemonMode(stateDir, "sidecar");
     const env = {
       PLUGIN_DATA: stateDir,
-      BRAWN_DAEMON_MODE: "sidecar",
+      PATH: emptyDir,
+      HOME: emptyDir,
+      USERPROFILE: emptyDir,
+      BRAWN_DISABLE_PATH_FALLBACKS: "1",
+      BRAWN_DSH_BIN: "",
+      DSH_BIN: "",
+      BRAWN_AGY_BIN: "",
     };
-    await run(dispatch(CONVERSATION), env);
-    assert.equal(readState(stateDir, CONVERSATION)?.panel_pill_pending, true);
-    assert.deepEqual(await run(preInvocation(CONVERSATION), env), expectedPill());
+
+    const result = await run(preInvocation(CONVERSATION, "/brawn"), env);
+    const steps = result.injectSteps ?? [];
+    assert.ok(steps.length >= 2, JSON.stringify(result));
+    const guidance = String(steps[0]?.systemMessage?.systemMessage ?? "");
+    assert.match(guidance, /No Local Agents Available/);
+    assert.ok(guidance.includes(PILL), `guidance must include sidecar link: ${guidance}`);
+    assert.ok(
+      steps.some((step: any) => step.systemMessage?.metadata?.user_markdown === PILL),
+      "should also attach zero-token pill step when sidecar panel is not open",
+    );
   } finally {
+    clearCapabilityCache();
     cleanup(stateDir);
-  }
-});
-
-test("concurrent board, dispatch, and Stop hooks never drop each other's fields", async () => {
-  const stateDir = tmp();
-  try {
-    writeDaemonMode(stateDir, "sidecar");
-    const env = { PLUGIN_DATA: stateDir };
-    await Promise.all([
-      runAsync(dispatch(CONVERSATION), env),
-      runAsync(boardTool(CONVERSATION), env),
-      runAsync(boardTool(CONVERSATION), env),
-      runAsync(stopPayload(CONVERSATION, true), env),
-      runAsync(stopPayload(CONVERSATION, false), env),
-    ]);
-
-    const merged = readState(stateDir, CONVERSATION);
-    assert.equal(merged?.native_board, true, JSON.stringify(merged));
-    assert.equal(merged?.panel_pill_pending, true, JSON.stringify(merged));
-    assert.equal(typeof merged?.fully_idle, "boolean", JSON.stringify(merged));
-
-    // The pill still injects exactly once after the concurrent writes.
-    assert.deepEqual(await run(preInvocation(CONVERSATION), env), expectedPill());
-    const final = readState(stateDir, CONVERSATION);
-    assert.equal(final?.panel_pill_shown, true);
-    assert.equal(final?.native_board, true);
-    // One Stop wrote false and two wrote true, so the last write wins while
-    // the field itself survives every competing merge.
-    assert.equal(typeof final?.fully_idle, "boolean");
-  } finally {
-    cleanup(stateDir);
+    cleanup(emptyDir);
   }
 });

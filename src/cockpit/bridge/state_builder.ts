@@ -19,7 +19,15 @@ import {
 } from "../../shared/onboarding";
 import type { PanelConversationScope } from "../../shared/panel_session";
 import { readSessionOrchestrationState } from "../../shared/session_orchestration";
-import { readUnifiedSettings } from "../../shared/settings";
+import {
+  DEFAULT_CONTEXT_CRITICAL_PCT,
+  DEFAULT_CONTEXT_WARN_PCT,
+  DEFAULT_INTERJECTED_WAKE_MODE,
+  DEFAULT_TTL_WARNING_ENABLED,
+  readUnifiedSettings,
+  resolveGranularity,
+  resolveInterjectedWakeGraceSec,
+} from "../../shared/settings";
 import { getUpdateSnapshot } from "../../shared/updater";
 import {
   listPendingCompletions,
@@ -334,10 +342,9 @@ export function buildCockpitState(
   });
   const settings: CockpitSettingsWire = { ...unifiedSettings };
   const defaultExecutor = asString(settings.default_executor, "dsh");
-  const delegationGranularity = asString(
-    settings.delegation_granularity,
-    "balanced",
-  );
+  const delegationGranularity = resolveGranularity(jobManager.stateDir, {
+    env,
+  });
   dashboard.default_executor = defaultExecutor;
   dashboard.delegation_granularity = delegationGranularity;
   if (isDict(dashboard.settings)) {
@@ -436,13 +443,10 @@ export function buildCockpitState(
     active_subagents: activeCount,
     attention_open_count: attentionOpenCount,
     context_used_pct: asNumber(context.used_pct),
-    context_warn_pct: asNumber(settings.context_warn_pct, 60),
-    context_critical_pct: asNumber(
-      settings.context_critical_pct ?? context.critical_pct,
-      80,
-    ),
+    context_warn_pct: DEFAULT_CONTEXT_WARN_PCT,
+    context_critical_pct: DEFAULT_CONTEXT_CRITICAL_PCT,
     ttl_risk: context.ttl_risk === true,
-    ttl_warning_enabled: settings.ttl_warning_enabled !== false,
+    ttl_warning_enabled: DEFAULT_TTL_WARNING_ENABLED,
     pending_completions_count: pending.length,
   });
   const topology = topologyFor(
@@ -508,8 +512,8 @@ export function buildCockpitState(
     dashboard,
     session,
     pending_completions: pendingCompletionSummary(pending, {
-      mode: settings.interjected_wake_mode,
-      graceSec: settings.interjected_wake_grace_sec,
+      mode: DEFAULT_INTERJECTED_WAKE_MODE,
+      graceSec: resolveInterjectedWakeGraceSec(env),
     }),
     pending_completions_count: pending.length,
     session_scorecard: sessionScorecardFor(

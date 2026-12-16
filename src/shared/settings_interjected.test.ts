@@ -5,10 +5,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
+  DEFAULT_INTERJECTED_WAKE_GRACE_SEC,
+  DEFAULT_INTERJECTED_WAKE_MODE,
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,
   readUnifiedSettings,
   resetUnifiedSettings,
+  resolveInterjectedWakeGraceSec,
   updateUnifiedSettings,
 } from "./settings";
 
@@ -35,135 +38,61 @@ function writeConfig(stateDir: string, patch: Record<string, unknown>): void {
   );
 }
 
-test("interjected wake settings default to Plan A with a 15s grace window", () => {
-  const stateDir = tmp();
-  try {
-    const settings = readUnifiedSettings(stateDir, { env: {}, pluginRoot: stateDir });
-    assert.equal(settings.interjected_wake_mode, "auto_after_grace");
-    assert.equal(settings.interjected_wake_grace_sec, 15);
-    assert.equal(DEFAULT_UNIFIED_SETTINGS.interjected_wake_mode, "auto_after_grace");
-    assert.equal(DEFAULT_UNIFIED_SETTINGS.interjected_wake_grace_sec, 15);
-  } finally {
-    cleanup(stateDir);
-  }
+test("interjected wake defaults to auto_after_grace with a 15s grace window", () => {
+  assert.equal(DEFAULT_INTERJECTED_WAKE_MODE, "auto_after_grace");
+  assert.equal(DEFAULT_INTERJECTED_WAKE_GRACE_SEC, 15);
+  assert.equal("interjected_wake_mode" in DEFAULT_UNIFIED_SETTINGS, false);
+  assert.equal("interjected_wake_grace_sec" in DEFAULT_UNIFIED_SETTINGS, false);
+  assert.equal(resolveInterjectedWakeGraceSec({}), 15);
 });
 
-test("interjected wake settings persist atomically and are read back", () => {
-  const stateDir = tmp();
-  try {
-    const settings = updateUnifiedSettings(
-      stateDir,
-      {
-        interjected_wake_mode: "manual",
-        interjected_wake_grace_sec: 45,
-      },
-      { env: {}, pluginRoot: stateDir },
-    );
-    assert.equal(settings.interjected_wake_mode, "manual");
-    assert.equal(settings.interjected_wake_grace_sec, 45);
-
-    const persisted = readConfig(stateDir);
-    assert.equal(persisted.interjected_wake_mode, "manual");
-    assert.equal(persisted.interjected_wake_grace_sec, 45);
-    assert.equal(
-      readUnifiedSettings(stateDir, { env: {}, pluginRoot: stateDir })
-        .interjected_wake_grace_sec,
-      45,
-    );
-  } finally {
-    cleanup(stateDir);
-  }
+test("BRAWN_INTERJECTED_WAKE_GRACE_SEC env override is clamped to 0..300 and truncated", () => {
+  assert.equal(
+    resolveInterjectedWakeGraceSec({ BRAWN_INTERJECTED_WAKE_GRACE_SEC: "45" }),
+    45,
+  );
+  assert.equal(
+    resolveInterjectedWakeGraceSec({ BRAWN_INTERJECTED_WAKE_GRACE_SEC: "999" }),
+    300,
+  );
+  assert.equal(
+    resolveInterjectedWakeGraceSec({ BRAWN_INTERJECTED_WAKE_GRACE_SEC: "-12.7" }),
+    0,
+  );
+  assert.equal(
+    resolveInterjectedWakeGraceSec({ BRAWN_INTERJECTED_WAKE_GRACE_SEC: "12.9" }),
+    12,
+  );
+  assert.equal(
+    resolveInterjectedWakeGraceSec({ BRAWN_INTERJECTED_WAKE_GRACE_SEC: "bogus" }),
+    15,
+  );
 });
 
-test("persisted grace seconds are clamped to 0..300 and truncated on read", () => {
+test("legacy interjected wake keys in config.json are preserved on disk and ignored on read/patch/reset", () => {
   const stateDir = tmp();
   try {
     writeConfig(stateDir, {
-      interjected_wake_mode: "AUTO_AFTER_GRACE",
-      interjected_wake_grace_sec: 999,
+      keep_me: 42,
+      interjected_wake_mode: "manual",
+      interjected_wake_grace_sec: 240,
     });
-    let settings = readUnifiedSettings(stateDir, { env: {}, pluginRoot: stateDir });
-    assert.equal(settings.interjected_wake_mode, "auto_after_grace");
-    assert.equal(settings.interjected_wake_grace_sec, 300);
+    const read = readUnifiedSettings(stateDir, { env: {}, pluginRoot: stateDir });
+    assert.equal("interjected_wake_mode" in read, false);
+    assert.equal("interjected_wake_grace_sec" in read, false);
 
-    writeConfig(stateDir, { interjected_wake_grace_sec: -12.7 });
-    settings = readUnifiedSettings(stateDir, { env: {}, pluginRoot: stateDir });
-    assert.equal(settings.interjected_wake_grace_sec, 0);
-
-    writeConfig(stateDir, { interjected_wake_grace_sec: 12.9 });
-    settings = readUnifiedSettings(stateDir, { env: {}, pluginRoot: stateDir });
-    assert.equal(settings.interjected_wake_grace_sec, 12);
-
-    writeConfig(stateDir, { interjected_wake_mode: "sometimes" });
-    settings = readUnifiedSettings(stateDir, { env: {}, pluginRoot: stateDir });
-    assert.equal(settings.interjected_wake_mode, "auto_after_grace");
-  } finally {
-    cleanup(stateDir);
-  }
-});
-
-test("update validates the interjected mode and grace range strictly", () => {
-  const stateDir = tmp();
-  try {
-    assert.throws(
-      () =>
-        updateUnifiedSettings(
-          stateDir,
-          { interjected_wake_mode: "whenever" },
-          { env: {}, pluginRoot: stateDir },
-        ),
-      /Invalid interjected wake mode/,
-    );
-    assert.throws(
-      () =>
-        updateUnifiedSettings(
-          stateDir,
-          { interjected_wake_grace_sec: 301 },
-          { env: {}, pluginRoot: stateDir },
-        ),
-      /between 0 and 300/,
-    );
-    assert.throws(
-      () =>
-        updateUnifiedSettings(
-          stateDir,
-          { interjected_wake_grace_sec: 12.5 },
-          { env: {}, pluginRoot: stateDir },
-        ),
-      /must be an integer/,
-    );
-    assert.throws(
-      () =>
-        updateUnifiedSettings(
-          stateDir,
-          { interjected_wake_grace_sec: "15" as unknown as number },
-          { env: {}, pluginRoot: stateDir },
-        ),
-      /must be a finite number/,
-    );
-    assert.equal(readUnifiedSettings(stateDir, { env: {}, pluginRoot: stateDir })
-      .interjected_wake_mode, "auto_after_grace");
-  } finally {
-    cleanup(stateDir);
-  }
-});
-
-test("reset restores the Plan A defaults for interjected wake settings", () => {
-  const stateDir = tmp();
-  try {
-    writeConfig(stateDir, { keep_me: 42 });
+    // Patching legacy keys is a clean no-op (never throws or corrupts disk).
     updateUnifiedSettings(
       stateDir,
-      {
-        interjected_wake_mode: "manual",
-        interjected_wake_grace_sec: 240,
-      },
+      { interjected_wake_mode: "whenever", interjected_wake_grace_sec: 999 },
       { env: {}, pluginRoot: stateDir },
     );
-    const reset = resetUnifiedSettings(stateDir, { env: {}, pluginRoot: stateDir });
-    assert.equal(reset.interjected_wake_mode, "auto_after_grace");
-    assert.equal(reset.interjected_wake_grace_sec, 15);
+    assert.equal(readConfig(stateDir).interjected_wake_mode, "manual");
+    assert.equal(readConfig(stateDir).interjected_wake_grace_sec, 240);
+
+    resetUnifiedSettings(stateDir, { env: {}, pluginRoot: stateDir });
     assert.equal(readConfig(stateDir).keep_me, 42, "unknown keys are preserved");
+    assert.equal(readConfig(stateDir).interjected_wake_mode, "manual");
   } finally {
     cleanup(stateDir);
   }

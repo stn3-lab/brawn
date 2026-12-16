@@ -6,7 +6,11 @@ import * as path from "node:path";
 
 import { getHostCapabilities } from "../../adapters/types";
 import { PLUGIN_ROOT, SERVER_VERSION } from "../../shared/constants";
-import { readPanelPillState } from "../../shared/panel_pill";
+import {
+  hasActiveJobForConversation,
+  isConversationPanelOpen,
+} from "../../shared/panel_pill";
+import { resolveAutoOpenPanel } from "../../shared/settings";
 import {
   DAEMON_VERSION_FALLBACK,
   HttpError,
@@ -107,7 +111,8 @@ export function servePreload(ctx: RouteContext): void {
 /** Effective auto-panel toggle; a settings read failure keeps the default on. */
 export function autoOpenPanelEnabled(deps: DaemonServerDeps): boolean {
   try {
-    return deps.manager.getSettings().auto_open_panel !== false;
+    const env = deps.manager.environment?.() ?? process.env;
+    return resolveAutoOpenPanel(deps.manager.stateDir, { env });
   } catch {
     return true;
   }
@@ -117,12 +122,22 @@ export function autoOpenPanelEnabled(deps: DaemonServerDeps): boolean {
 export function panelPillMetadata(deps: DaemonServerDeps, conversationId: string): Dict | null {
   if (deps.mode !== "sidecar") return null;
   try {
+    const panelOpen =
+      (Boolean(conversationId) &&
+        (deps.eventBus?.isConversationConnected(conversationId) ?? false)) ||
+      isConversationPanelOpen(conversationId, deps.manager.stateDir);
+    const activeJobs = hasActiveJobForConversation(
+      conversationId,
+      deps.manager.stateDir,
+    );
     return {
       mode: "sidecar",
-      ...readPanelPillState(conversationId, deps.manager.stateDir),
+      panel_open: panelOpen,
+      active_jobs: activeJobs,
+      should_inject: autoOpenPanelEnabled(deps) && activeJobs && !panelOpen,
     };
   } catch {
-    return { mode: "sidecar", pending: false, shown: false };
+    return { mode: "sidecar", panel_open: false, active_jobs: false, should_inject: false };
   }
 }
 

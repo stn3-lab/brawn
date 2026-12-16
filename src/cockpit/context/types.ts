@@ -4,13 +4,24 @@
 // other context module can import these without creating a cycle.
 
 import type { MonitorSettings, UsageWindow } from "../../../shared/contracts/monitor";
-import { DEFAULT_UNIFIED_SETTINGS } from "../../shared/settings";
+import {
+  DEFAULT_CONTEXT_CRITICAL_PCT,
+  DEFAULT_CONTEXT_WARN_PCT,
+  DEFAULT_TTL_WARNING_ENABLED,
+  DEFAULT_TTL_WARNING_MINUTES,
+  DEFAULT_UNIFIED_SETTINGS,
+} from "../../shared/settings";
 
 export type { MonitorSettings, SessionTokenUsage, UsageWindow } from "../../../shared/contracts/monitor";
 
 export const SURFACE = "context_monitor";
 export const DEFAULT_WINDOW: UsageWindow = "7d";
 export const VALID_WINDOWS: readonly UsageWindow[] = ["5h", "today", "7d", "all"];
+
+export const CONTEXT_WARN_PCT = DEFAULT_CONTEXT_WARN_PCT;
+export const CONTEXT_CRITICAL_PCT = DEFAULT_CONTEXT_CRITICAL_PCT;
+export const TTL_WARNING_ENABLED = DEFAULT_TTL_WARNING_ENABLED;
+export const TTL_WARNING_MINUTES = DEFAULT_TTL_WARNING_MINUTES;
 
 /**
  * `<stateDir>/config.json` is the single source of truth for user settings.
@@ -20,28 +31,11 @@ export const VALID_WINDOWS: readonly UsageWindow[] = ["5h", "today", "7d", "all"
 export interface MonitorSettingsV2 extends MonitorSettings {}
 
 export const DEFAULT_SETTINGS: MonitorSettingsV2 = {
-  delegation_granularity: DEFAULT_UNIFIED_SETTINGS.delegation_granularity,
+  session_activation_mode: DEFAULT_UNIFIED_SETTINGS.session_activation_mode,
   default_executor: DEFAULT_UNIFIED_SETTINGS.default_executor,
   disabled_executors: [...DEFAULT_UNIFIED_SETTINGS.disabled_executors],
-  strict_delegate: DEFAULT_UNIFIED_SETTINGS.strict_delegate,
-  poll_guard_enabled: DEFAULT_UNIFIED_SETTINGS.poll_guard_enabled,
-  context_warn_pct: DEFAULT_UNIFIED_SETTINGS.context_warn_pct,
-  context_critical_pct: DEFAULT_UNIFIED_SETTINGS.context_critical_pct,
-  ttl_warning_enabled: DEFAULT_UNIFIED_SETTINGS.ttl_warning_enabled,
-  ttl_warning_minutes: DEFAULT_UNIFIED_SETTINGS.ttl_warning_minutes,
   language: DEFAULT_UNIFIED_SETTINGS.language,
   sidebar_title_status: DEFAULT_UNIFIED_SETTINGS.sidebar_title_status,
-  sidebar_title_style: DEFAULT_UNIFIED_SETTINGS.sidebar_title_style,
-  interjected_wake_mode: DEFAULT_UNIFIED_SETTINGS.interjected_wake_mode,
-  interjected_wake_grace_sec: DEFAULT_UNIFIED_SETTINGS.interjected_wake_grace_sec,
-  retention_max_jobs: DEFAULT_UNIFIED_SETTINGS.retention_max_jobs,
-  retention_max_days: DEFAULT_UNIFIED_SETTINGS.retention_max_days,
-  dsh_reasoning_effort: DEFAULT_UNIFIED_SETTINGS.dsh_reasoning_effort,
-  dsh_explorer_reasoning_effort:
-    DEFAULT_UNIFIED_SETTINGS.dsh_explorer_reasoning_effort,
-  auto_open_panel: DEFAULT_UNIFIED_SETTINGS.auto_open_panel,
-  session_activation_mode: DEFAULT_UNIFIED_SETTINGS.session_activation_mode,
-  update_check_enabled: DEFAULT_UNIFIED_SETTINGS.update_check_enabled,
 };
 
 export type Dict = Record<string, any>;

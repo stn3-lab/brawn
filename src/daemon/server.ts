@@ -9,6 +9,7 @@ import type { JobManager } from "../jobs/jobs";
 import type { HostAdapter } from "../adapters/types";
 import { HostAdapterRegistry } from "../adapters/registry";
 import { SERVER_VERSION } from "../shared/constants";
+import { writePanelPresence, type PanelPresenceSnapshot } from "../shared/panel_pill";
 import type { DaemonMetadata, DaemonMode } from "./types";
 import { createDaemonToken } from "./lifecycle";
 import {
@@ -385,6 +386,14 @@ export function createDaemonServer(
   deps: CreateDaemonServerDeps,
 ): DaemonServer {
   const eventBus = deps.eventBus ?? new DaemonEventBus();
+  const presenceStateDir = deps.manager?.stateDir || deps.dataDir || "";
+  const persistPresence = (snapshot: PanelPresenceSnapshot): void => {
+    if (!presenceStateDir || deps.handoff) return;
+    writePanelPresence(presenceStateDir, snapshot);
+  };
+  if (presenceStateDir && !deps.handoff) {
+    eventBus.setPresenceListener(persistPresence);
+  }
   const token = deps.token ?? createDaemonToken();
   const sidecarToken = deps.sidecarToken ?? null;
   const startedAt = deps.startedAt ?? Date.now();
@@ -522,6 +531,7 @@ export function createDaemonServer(
       server.listen(port, DAEMON_BIND_HOST);
     });
     started = true;
+    persistPresence(eventBus.getPresenceSnapshot());
     const current = address();
     if (!current) throw new Error("daemon failed to resolve its listening address");
     return current;
@@ -531,6 +541,7 @@ export function createDaemonServer(
     if (stopping !== null) return stopping;
     stopping = (async () => {
       eventBus.closeAll();
+      eventBus.setPresenceListener(null);
       for (const upgrade of proxiedUpgrades) {
         try {
           upgrade.destroy();

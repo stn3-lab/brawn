@@ -357,8 +357,7 @@ test("checkForUpdate honors 24h normal / 4h critical cache, install_source, upda
     });
     assert.equal(criticalSnap.dismissed, false);
 
-    // Disabled update_check_enabled skips network.
-    updateUnifiedSettings(stateDir, { update_check_enabled: false }, { env: {} });
+    // Disabled BRAWN_UPDATE_CHECK skips network.
     await checkForUpdate({
       stateDir,
       pluginRoot,
@@ -366,14 +365,13 @@ test("checkForUpdate honors 24h normal / 4h critical cache, install_source, upda
       homeDir: base,
       force: true,
       fetchImpl: mockFetch,
-      env: {},
+      env: { BRAWN_UPDATE_CHECK: "0" },
     });
     assert.equal(fetches, 2);
 
     // Non-github install (dev_repo) skips network.
     const devRepo = path.join(base, "dev");
     fs.mkdirSync(path.join(devRepo, ".git"), { recursive: true });
-    updateUnifiedSettings(stateDir, { update_check_enabled: true }, { env: {} });
     await checkForUpdate({
       stateDir,
       pluginRoot: devRepo,
@@ -869,7 +867,7 @@ test("prepareMarketplaceMigration removes only the manual plugin dir and preserv
   }
 });
 
-test("hook_guard injects a 1-time critical update reminder and stamps announced_critical_version", async () => {
+test("hook_guard does not inject critical update chatter into chat (updates live in Cockpit only)", async () => {
   const base = tmp();
   try {
     const stateDir = path.join(base, "state");
@@ -895,21 +893,12 @@ test("hook_guard injects a 1-time critical update reminder and stamps announced_
       HOME: base,
     };
     const convId = "11111111-2222-4333-8444-555555555555";
-    const first = await preInvocationPanelPill({ conversationId: convId }, env);
-    assert.ok(first && Array.isArray(first.injectSteps));
-    const injectedText = first.injectSteps
+    const result = await preInvocationPanelPill({ conversationId: convId }, env);
+    const injectedText = (result?.injectSteps ?? [])
       .map((s: { systemMessage?: { systemMessage?: string } }) => s.systemMessage?.systemMessage ?? "")
       .join("\n");
-    assert.match(injectedText, /Brawn Critical Update/);
-    assert.match(injectedText, /v0\.2\.5/);
-    assert.equal(readUpdateCache(stateDir).announced_critical_version, "0.2.5");
-
-    // Second invocation does NOT repeat the 1-time reminder.
-    const second = await preInvocationPanelPill({ conversationId: convId }, env);
-    const secondText = (second?.injectSteps ?? [])
-      .map((s: { systemMessage?: { systemMessage?: string } }) => s.systemMessage?.systemMessage ?? "")
-      .join("\n");
-    assert.doesNotMatch(secondText, /Brawn Critical Update/);
+    assert.doesNotMatch(injectedText, /Brawn Critical Update/);
+    assert.equal(readUpdateCache(stateDir).announced_critical_version, null);
   } finally {
     cleanup(base);
   }

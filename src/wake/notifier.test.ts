@@ -866,10 +866,22 @@ test("buildNotification includes concise failure-closure reminder for failed and
     notified_at: null,
   };
 
-  const completedMsg = notifier.buildNotification([
-    { ...baseJob, status: "completed" },
-  ]);
+  const completedMsg = notifier.buildNotification(
+    [{ ...baseJob, status: "completed" }],
+    { wakeToken: "brw-1234" },
+  );
   assert.doesNotMatch(completedMsg, /cancel_task/);
+  assert.doesNotMatch(completedMsg, /exit 0/);
+  assert.doesNotMatch(completedMsg, /worktree:/);
+  assert.match(completedMsg, /^\[Brawn\]\s+\S/);
+  assert.match(completedMsg, /\[wake:brw-1234\]/);
+  assert.match(completedMsg, /dsh-010219-1111/);
+  assert.match(completedMsg, /Done\./);
+
+  const worktreeMsg = notifier.buildNotification([
+    { ...baseJob, status: "completed", worktree_branch: "brawn/dsh-010219-1111" },
+  ]);
+  assert.match(worktreeMsg, /^worktree: brawn\/dsh-010219-1111$/m);
 
   const canceledMsg = notifier.buildNotification([
     { ...baseJob, status: "canceled" },
@@ -879,6 +891,7 @@ test("buildNotification includes concise failure-closure reminder for failed and
   const failedMsg = notifier.buildNotification([
     { ...baseJob, status: "failed", exit_code: 1, summary: "Tests failed" },
   ]);
+  assert.match(failedMsg, /exit 1/);
   assert.match(failedMsg, /resume_task/);
   assert.match(failedMsg, /cancel_task/);
 

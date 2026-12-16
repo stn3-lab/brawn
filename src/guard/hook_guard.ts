@@ -23,6 +23,7 @@ import {
   READ_TOOLS,
   RUN_TOOLS,
   SCHEDULE_TOOLS,
+  deny,
   hookConversationId,
   isBrawnInvocation,
   isDict,
@@ -38,11 +39,14 @@ import {
 } from "./config";
 import {
   type HostHookEventName,
+  NATIVE_COMPLEMENTARY_SUBAGENTS,
   PRE_TOOL_USE_BRAIN_WRITE_THROTTLE_SEC,
   PRE_TOOL_USE_PUSH_THROTTLE_SEC,
+  type PostToolUseResult,
   type PreToolUseBrainSyncResult,
   WAKE_FIRST_LINE_RE,
   WAKE_HEADER,
+  isPostToolUseHook,
   isPreInvocationHook,
   isPreToolUseHook,
   isSessionStartHook,
@@ -50,12 +54,13 @@ import {
   isWakeInvocation,
   isWakePromptPayload,
   preInvocationPanelPill,
+  processPostToolUse,
   processPreInvocation,
   pushHookEvent,
+  pushSessionModeUpdate,
   recordBrainLifecycle,
   recordConversation,
   recordNativeBoardFocus,
-  recordPanelPillPending,
   recordStopState,
   syncPreToolUseBrain,
 } from "./lifecycle";
@@ -84,6 +89,7 @@ export {
   SCHEDULE_TOOLS,
   WAKE_FIRST_LINE_RE,
   WAKE_HEADER,
+  isPostToolUseHook,
   isPreInvocationHook,
   isPreToolUseHook,
   isSessionStartHook,
@@ -94,34 +100,39 @@ export {
   pathKey,
   plainString,
   preInvocationPanelPill,
+  processPostToolUse,
   processPreInvocation,
   pushHookEvent,
+  pushSessionModeUpdate,
   readHookGuardConfig,
   recordBrainLifecycle,
-  recordPanelPillPending,
   recordStopState,
   syncPreToolUseBrain,
   toolParts,
   type HostHookEventName,
+  type PostToolUseResult,
   type PreToolUseBrainSyncResult,
 };
 
-const NATIVE_COMPLEMENTARY_SUBAGENTS = new Set(["browser", "research", "image-generator"]);
+const NATIVE_RESEARCH_DENY_REASON =
+  "Brawn orchestration is active for this session. Delegate read-only codebase " +
+  "research and audits via Brawn's `dispatch_task` instead of native " +
+  "`invoke_subagent(TypeName=\"research\")` so research runs on local agents " +
+  "without consuming native quota.";
 
 const NATIVE_CONFLICT_REASON =
-  "Brawn's global rules, MCP tools, and strict delegation hook conflict with " +
-  "Antigravity's native /swarm, run_workflow, and write-capable subagents: they can " +
-  "block writes, cause rule conflicts, or trigger nested Brawn calls. Reject this " +
-  "call and temporarily disable Brawn in the left-sidebar Customizations, or click " +
-  "Allow to proceed anyway (disable Strict Delegate in Brawn Settings if workers " +
-  "need write access).";
+  "Brawn orchestration is active for this session and conflicts with native " +
+  "/swarm, run_workflow, and write-capable subagents. Click Allow to " +
+  "automatically pause Brawn orchestration for this session so native " +
+  "orchestration runs without conflict, or click Reject to keep Brawn active.";
 
 /**
- * Ask before a native Antigravity Orchestrator surface runs beside Brawn.
+ * Govern native Antigravity Orchestrator surfaces while Brawn is active.
  *
  * Read-only `/swarm` status/model queries and complementary non-coding subagents
- * cannot write files, so they coexist silently. Everything else can race
- * Brawn's rules or nested execution, so the user decides.
+ * (`browser`, `image-generator`) coexist silently. Native `research` subagents
+ * are denied in favor of Brawn `dispatch_task`. Write-capable orchestration
+ * surfaces ask so clicking Allow automatically pauses Brawn for this session.
  */
 function nativeConflictDecision(
   tool: string,
@@ -149,9 +160,13 @@ function nativeConflictDecision(
     return { decision: "ask", reason: NATIVE_CONFLICT_REASON };
   }
   const typeName = normalizedArg(args, ["TypeName", "typeName", "type_name"]);
-  return NATIVE_COMPLEMENTARY_SUBAGENTS.has(typeName)
-    ? { decision: "allow" }
-    : { decision: "ask", reason: NATIVE_CONFLICT_REASON };
+  if (NATIVE_COMPLEMENTARY_SUBAGENTS.has(typeName)) {
+    return { decision: "allow" };
+  }
+  if (typeName === "research") {
+    return deny(NATIVE_RESEARCH_DENY_REASON);
+  }
+  return { decision: "ask", reason: NATIVE_CONFLICT_REASON };
 }
 
 /**
@@ -245,6 +260,10 @@ export function decide(payload: Dict, env: HookEnv = process.env): Dict | null {
     void processPreInvocation(payload, env);
     return null;
   }
+  if (isPostToolUseHook(payload)) {
+    processPostToolUse(payload, env);
+    return null;
+  }
   const [tool, args] = toolParts(payload);
   if (!tool) {
     return null;
@@ -257,9 +276,6 @@ export function decide(payload: Dict, env: HookEnv = process.env): Dict | null {
       activateSessionOnDispatch(dispatchConv, resolveStateDir(env));
     }
   }
-  // Sidecar mode surfaces the cockpit as a one-click pill on the first task
-  // dispatch of a conversation; the very next PreInvocation emits it.
-  recordPanelPillPending(payload, tool, args, env);
   // Tool calls are model activity, never human prompts, so they must not
   // refresh the human-prompt binding.
   if (NATIVE_BOARD_TOOLS.has(tool)) {
@@ -309,6 +325,10 @@ export function evaluateHook(
 ): Dict {
   try {
     const safePayload = isDict(payload) ? payload : {};
+    if (isPostToolUseHook(safePayload)) {
+      processPostToolUse(safePayload, env);
+      return {};
+    }
     if (isStopHook(safePayload) || isPreInvocationHook(safePayload)) {
       // Lifecycle observation hooks must answer `{}`: a PreToolUse-style
       // `allow` decision is unsupported for Stop and would be logged as an
@@ -323,7 +343,7 @@ export function evaluateHook(
     const result = decide(safePayload, env);
     return result ?? { decision: "allow" };
   } catch {
-    return { decision: "allow" };
+    return isDict(payload) && isPostToolUseHook(payload) ? {} : { decision: "allow" };
   }
 }
 
@@ -339,6 +359,10 @@ export async function evaluateHookPayload(
 ): Promise<Dict> {
   try {
     const safePayload = isDict(payload) ? payload : {};
+    if (isPostToolUseHook(safePayload)) {
+      processPostToolUse(safePayload, env);
+      return {};
+    }
     if (isStopHook(safePayload)) {
       recordStopState(safePayload, env);
       recordBrainLifecycle(safePayload, "idle", env);
@@ -354,13 +378,15 @@ export async function evaluateHookPayload(
     }
     return evaluateHook(safePayload, env);
   } catch {
-    return { decision: "allow" };
+    return isDict(payload) && isPostToolUseHook(payload) ? {} : { decision: "allow" };
   }
 }
 
 export async function main(): Promise<number> {
   let output: Dict;
   let lifecyclePayload: Dict | null = null;
+  let pausedSessionConversationId: string | null = null;
+  let postToolUse = false;
   try {
     const raw = fs.readFileSync(0, "utf8");
     let payload: unknown;
@@ -369,7 +395,16 @@ export async function main(): Promise<number> {
     } catch {
       payload = {};
     }
-    if (isDict(payload) && isStopHook(payload)) {
+    if (isDict(payload) && isPostToolUseHook(payload)) {
+      // `PostToolUse` MUST answer `{}`: Antigravity rejects PreToolUse decision
+      // fields on PostToolUse hooks.
+      postToolUse = true;
+      const result = processPostToolUse(payload, process.env);
+      if (result.paused && result.conversationId) {
+        pausedSessionConversationId = result.conversationId;
+      }
+      output = {};
+    } else if (isDict(payload) && isStopHook(payload)) {
       // `Stop` has its own contract: `{"decision":"continue"}` blocks the stop
       // and any other value allows it. AGY logs an "unsupported hook decision"
       // for a PreToolUse-style `allow` here, so a Stop handler answers `{}`.
@@ -401,7 +436,11 @@ export async function main(): Promise<number> {
   } catch {
     // Fail open: never brick AGY because a hook payload changed.
     // PreToolUse requires a "decision"; an empty {} is treated as a deny.
-    output = { decision: "allow" };
+    // PostToolUse requires `{}` and rejects PreToolUse decision fields.
+    output = postToolUse ? {} : { decision: "allow" };
+  }
+  if (pausedSessionConversationId !== null) {
+    await pushSessionModeUpdate(pausedSessionConversationId, false);
   }
   if (lifecyclePayload !== null) {
     // Await the bounded loopback push (400ms ceiling) BEFORE writing stdout so

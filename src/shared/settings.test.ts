@@ -206,56 +206,55 @@ test("unified settings persist atomically, preserve unknown keys, and reject inv
     const updated = updateUnifiedSettings(
       state,
       {
-        delegation_granularity: "fine",
+        session_activation_mode: "always_on",
         default_executor: "claude",
-        strict_delegate: false,
-        poll_guard_enabled: false,
-        context_warn_pct: 70,
-        context_critical_pct: 80,
-        ttl_warning_enabled: false,
-        ttl_warning_minutes: 1,
+        disabled_executors: ["codex"],
+        sidebar_title_status: false,
         language: "zh",
+        // Legacy/unknown keys in a patch are cleanly ignored.
+        delegation_granularity: "fine",
+        strict_delegate: false,
+        context_warn_pct: 70,
       },
       { env: {}, pluginRoot: plugins },
     );
-    assert.equal(updated.delegation_granularity, "fine");
+    assert.equal(updated.session_activation_mode, "always_on");
     assert.equal(updated.default_executor, "claude");
-    assert.equal(updated.strict_delegate, false);
-    assert.equal(updated.poll_guard_enabled, false);
-    assert.equal(updated.context_warn_pct, 70);
-    assert.equal(updated.context_critical_pct, 80);
-    assert.equal(updated.ttl_warning_enabled, false);
-    assert.equal(updated.ttl_warning_minutes, 1);
+    assert.deepEqual(updated.disabled_executors, ["codex"]);
+    assert.equal(updated.sidebar_title_status, false);
     assert.equal(updated.language, "zh");
+    assert.equal("strict_delegate" in updated, false);
+    assert.equal("context_warn_pct" in updated, false);
 
     const saved = readConfig(state);
     assert.deepEqual(saved.cockpit_api, { enabled: false });
     assert.equal(saved.keep_me, 42);
     assert.equal(saved.default_executor, "claude");
+    assert.equal(saved.session_activation_mode, "always_on");
+    assert.equal(saved.sidebar_title_status, false);
+    assert.equal("strict_delegate" in saved, false);
 
     // Environment wins for a process, but the persisted user choice stays put.
     const effective = readUnifiedSettings(state, {
       env: {
-        BRAWN_GRANULARITY: "coarse",
         BRAWN_DEFAULT_EXECUTOR: "codex",
-        BRAWN_STRICT_DELEGATE: "1",
-        BRAWN_POLL_GUARD_DISABLE: "false",
+        BRAWN_SESSION_ACTIVATION_MODE: "opt_in",
+        BRAWN_SIDEBAR_TITLE_STATUS: "true",
       },
       pluginRoot: plugins,
     });
-    assert.equal(effective.delegation_granularity, "coarse");
     assert.equal(effective.default_executor, "codex");
-    assert.equal(effective.strict_delegate, true);
-    assert.equal(effective.poll_guard_enabled, true);
+    assert.equal(effective.session_activation_mode, "opt_in");
+    assert.equal(effective.sidebar_title_status, true);
     assert.deepEqual(effective.env_overrides, {
-      delegation_granularity: "BRAWN_GRANULARITY",
       default_executor: "BRAWN_DEFAULT_EXECUTOR",
-      strict_delegate: "BRAWN_STRICT_DELEGATE",
-      poll_guard_enabled: "BRAWN_POLL_GUARD_DISABLE",
+      session_activation_mode: "BRAWN_SESSION_ACTIVATION_MODE",
+      sidebar_title_status: "BRAWN_SIDEBAR_TITLE_STATUS",
     });
-    assert.equal(readConfig(state).delegation_granularity, "fine");
     assert.equal(readConfig(state).default_executor, "claude");
+    assert.equal(readConfig(state).session_activation_mode, "always_on");
 
+    updateUnifiedSettings(state, { disabled_executors: [] }, { env: {}, pluginRoot: plugins });
     assert.equal(setDefaultExecutor(state, "codex", { env: {}, pluginRoot: plugins }), "codex");
     assert.equal(readConfig(state).default_executor, "codex");
     assert.equal(readConfig(state).keep_me, 42);
@@ -263,10 +262,10 @@ test("unified settings persist atomically, preserve unknown keys, and reject inv
     const before = fs.readFileSync(configPath, "utf8");
     for (const [patch, pattern] of [
       [{ language: "klingon" }, /Invalid language/],
-      [{ context_warn_pct: "high" }, /context_warn_pct/],
-      [{ context_warn_pct: 999 }, /context_warn_pct must be between 30 and 90/],
-      [{ context_critical_pct: 10 }, /context_critical_pct must be between 40 and 98/],
-      [{ ttl_warning_minutes: 999 }, /ttl_warning_minutes must be between 1 and 30/],
+      [{ default_executor: "bogus" }, /Invalid default executor/],
+      [{ session_activation_mode: "always" }, /Invalid session activation mode/],
+      [{ sidebar_title_status: "yes" }, /sidebar_title_status must be a boolean/],
+      [{ disabled_executors: "dsh" }, /disabled_executors must be an array/],
     ] as Array<[Record<string, unknown>, RegExp]>) {
       assert.throws(
         () => updateUnifiedSettings(state, patch, { env: {}, pluginRoot: plugins }),
@@ -589,7 +588,7 @@ test("pluginRoot config.json is ignored while state config and env overrides dri
     );
     assert.equal(
       resolveGranularity(fixture.state, { env: {}, pluginRoot: fixture.plugins }),
-      DEFAULT_UNIFIED_SETTINGS.delegation_granularity,
+      "balanced",
     );
     assert.equal(
       resolveDefaultExecutor(fixture.plugins, fixture.state, {}),
@@ -605,9 +604,17 @@ test("pluginRoot config.json is ignored while state config and env overrides dri
       "utf8",
     );
 
+    // Granularity is env-only now; persisted legacy key is ignored.
     assert.equal(
       resolveGranularity(fixture.state, { env: {}, pluginRoot: fixture.plugins }),
-      "fine",
+      "balanced",
+    );
+    assert.equal(
+      resolveGranularity(fixture.state, {
+        env: { BRAWN_GRANULARITY: "coarse" },
+        pluginRoot: fixture.plugins,
+      }),
+      "coarse",
     );
     assert.equal(
       resolveDefaultExecutor(fixture.plugins, fixture.state, {}),
@@ -617,35 +624,27 @@ test("pluginRoot config.json is ignored while state config and env overrides dri
       env: {},
       pluginRoot: fixture.plugins,
     });
-    assert.equal(settings.delegation_granularity, "fine");
     assert.equal(settings.default_executor, "claude");
     assert.deepEqual(settings.env_overrides, {});
 
     // Explicit env still wins for the process.
     const overridden = readUnifiedSettings(fixture.state, {
       env: {
-        BRAWN_GRANULARITY: "coarse",
         BRAWN_DEFAULT_EXECUTOR: "codex",
       },
       pluginRoot: fixture.plugins,
     });
-    assert.equal(overridden.delegation_granularity, "coarse");
     assert.equal(overridden.default_executor, "codex");
     assert.deepEqual(overridden.env_overrides, {
-      delegation_granularity: "BRAWN_GRANULARITY",
       default_executor: "BRAWN_DEFAULT_EXECUTOR",
     });
-    assert.equal(readConfig(fixture.state).delegation_granularity, "fine");
     assert.equal(readConfig(fixture.state).default_executor, "claude");
 
     let state = cockpit(fixture);
-    assert.equal(state.settings.delegation_granularity, "fine");
     assert.equal(state.settings.default_executor, "claude");
-    assert.equal(state.delegation_granularity, "fine");
+    assert.equal(state.delegation_granularity, "balanced");
     assert.equal(state.default_executor, "claude");
-    assert.equal(state.dashboard.delegation_granularity, "fine");
     assert.equal(state.dashboard.default_executor, "claude");
-    assert.equal(state.context.settings.delegation_granularity, "fine");
     assert.equal(state.context.settings.default_executor, "claude");
 
     // A stale dashboard/manifest value must NOT overwrite the persisted choice.
@@ -657,11 +656,9 @@ test("pluginRoot config.json is ignored while state config and env overrides dri
       settings: { delegation_granularity: "coarse", default_executor: "codex" },
     });
     state = cockpit(fixture);
-    assert.equal(state.settings.delegation_granularity, "fine");
     assert.equal(state.settings.default_executor, "claude");
-    assert.equal(state.delegation_granularity, "fine");
+    assert.equal(state.delegation_granularity, "balanced");
     assert.equal(state.default_executor, "claude");
-    assert.equal(state.dashboard.delegation_granularity, "fine");
     assert.equal(state.dashboard.default_executor, "claude");
     (fixture.manager as Dict).getDashboardState = original;
   } finally {
@@ -669,25 +666,50 @@ test("pluginRoot config.json is ignored while state config and env overrides dri
   }
 });
 
-test("backend settings enforce critical >= warn + 5 within the valid range", () => {
+test("legacy keys in config.json never break readUnifiedSettings and are preserved on write", () => {
   const fixture = setup();
   try {
-    const highWarn = updateUnifiedSettings(
-      fixture.state,
-      { context_warn_pct: 90, context_critical_pct: 80 },
-      { env: {}, pluginRoot: fixture.plugins },
+    fs.writeFileSync(
+      path.join(fixture.state, "config.json"),
+      JSON.stringify({
+        developer_tools_enabled: true,
+        context_warn_pct: 90,
+        context_critical_pct: 40,
+        sidebar_title_style: "symbols",
+        strict_delegate: false,
+        poll_guard_enabled: false,
+        delegation_granularity: "fine",
+        default_executor: "claude",
+      }),
+      "utf8",
     );
-    assert.equal(highWarn.context_warn_pct, 90);
-    assert.equal(highWarn.context_critical_pct, 95);
+    const read = readUnifiedSettings(fixture.state, {
+      env: {},
+      pluginRoot: fixture.plugins,
+    });
+    assert.equal(read.default_executor, "claude");
+    assert.equal(read.language, "auto");
+    assert.equal(read.sidebar_title_status, true);
+    assert.equal(read.session_activation_mode, "opt_in");
+    assert.deepEqual(Object.keys(read).sort(), [
+      "default_executor",
+      "disabled_executors",
+      "env_overrides",
+      "language",
+      "session_activation_mode",
+      "sidebar_title_status",
+    ]);
 
-    const lowCritical = updateUnifiedSettings(
+    updateUnifiedSettings(
       fixture.state,
-      { context_warn_pct: 60, context_critical_pct: 62 },
+      { language: "en" },
       { env: {}, pluginRoot: fixture.plugins },
     );
-    assert.equal(lowCritical.context_warn_pct, 60);
-    assert.equal(lowCritical.context_critical_pct, 65);
-    assert.equal(readConfig(fixture.state).context_critical_pct, 65);
+    const disk = readConfig(fixture.state);
+    assert.equal(disk.language, "en");
+    assert.equal(disk.developer_tools_enabled, true);
+    assert.equal(disk.context_warn_pct, 90);
+    assert.equal(disk.sidebar_title_style, "symbols");
   } finally {
     cleanup(fixture.base);
   }

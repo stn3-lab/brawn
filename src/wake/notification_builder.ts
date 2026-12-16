@@ -102,29 +102,49 @@ export function buildNotification(
   const maxChars = options.maxChars ?? DEFAULT_MAX_MESSAGE_CHARS;
   const token = typeof options.wakeToken === "string" ? options.wakeToken.trim() : "";
   const lines: string[] = [];
+  const shouldShowExit = (job: JobSnapshot): boolean =>
+    job.exit_code !== null && !(job.status === "completed" && job.exit_code === 0);
+
   if (jobs.length === 1) {
     const job = jobs[0];
+    const showExit = shouldShowExit(job);
     const title = job.task_title ? `「${job.task_title}」` : job.job_id;
-    const exit = job.exit_code === null ? "" : `，exit ${job.exit_code}`;
-    lines.push(`[Brawn] ${title} ${statusWord(job.status)}（${job.job_id}${exit}）${token ? ` [wake:${token}]` : ""}`);
+    const meta = job.task_title
+      ? `（${job.job_id}${showExit ? `，exit ${job.exit_code}` : ""}）`
+      : showExit
+        ? `（exit ${job.exit_code}）`
+        : "";
+    lines.push(
+      `[Brawn] ${title} ${statusWord(job.status)}${meta}${token ? ` [wake:${token}]` : ""}`,
+    );
   } else {
     lines.push(`[Brawn] ${jobs.length} 个子任务已结束${token ? ` [wake:${token}]` : ""}：`);
     for (const job of jobs) {
+      const showExit = shouldShowExit(job);
       const title = job.task_title ? `「${job.task_title}」` : job.job_id;
-      const exit = job.exit_code === null ? "" : ` exit ${job.exit_code}`;
-      lines.push(`- ${title}：${statusWord(job.status)}（${job.job_id}${exit}）`);
+      const meta = job.task_title
+        ? `（${job.job_id}${showExit ? `，exit ${job.exit_code}` : ""}）`
+        : showExit
+          ? `（exit ${job.exit_code}）`
+          : "";
+      lines.push(`- ${title}：${statusWord(job.status)}${meta}`);
     }
   }
   for (const job of jobs) {
     if (job.summary) {
-      lines.push(`${job.job_id}: ${clip(job.summary, SUMMARY_MAX_CHARS)}`);
+      const prefix = jobs.length === 1 ? "" : `${job.job_id}: `;
+      lines.push(`${prefix}${clip(job.summary, SUMMARY_MAX_CHARS)}`);
     }
   }
   const branches = jobs
     .filter((job) => job.worktree_branch)
-    .map((job) => `${job.job_id}=${job.worktree_branch}`);
-  if (branches.length > 0) {
-    lines.push(`worktree: ${branches.join(", ")}`);
+    .map((job) => ({ job_id: job.job_id, branch: job.worktree_branch! }));
+  if (branches.length === 1 && jobs.length === 1) {
+    lines.push(`worktree: ${branches[0].branch}`);
+  } else if (branches.length > 0) {
+    lines.push(
+      `worktree: ${branches.map((item) => `${item.job_id}=${item.branch}`).join(", ")}`,
+    );
   }
   if (options.continuity === true) {
     lines.push(
@@ -136,10 +156,6 @@ export function buildNotification(
       "失败闭环：请对异常或需修改任务明确闭环（resume_task / 修复重试，或调用 cancel_task 归档放弃的任务），避免未处理告警残留。",
     );
   }
-  lines.push(
-    "下一步：上面的 summary 通常够用，直接继续下一阶段；只有缺关键细节时才调用一次 inspect_task。" +
-      "不要再 schedule 轮询。",
-  );
   return clip(lines.join("\n"), maxChars);
 }
 

@@ -8,22 +8,26 @@ import {
   writeConfigAtomic,
 } from "./io";
 import {
+  DEFAULT_AUTO_OPEN_PANEL,
+  DEFAULT_DELEGATION_GRANULARITY,
+  DEFAULT_DSH_REASONING_EFFORT,
+  DEFAULT_INTERJECTED_WAKE_GRACE_SEC,
+  DEFAULT_POLL_GUARD_ENABLED,
+  DEFAULT_STRICT_DELEGATE,
   DEFAULT_UNIFIED_SETTINGS,
-  DSH_REASONING_EFFORTS,
+  DEFAULT_UPDATE_CHECK_ENABLED,
   DSH_REASONING_EFFORT_SET,
   ENV_LOCKED_KEYS,
   EXECUTOR_NAMES,
   EXECUTOR_SET,
   GRANULARITIES,
   GRANULARITY_SET,
-  INTERJECTED_WAKE_MODES,
   INTERJECTED_WAKE_MODE_SET,
   LANGUAGES,
   LANGUAGE_SET,
   SESSION_ACTIVATION_MODES,
   SESSION_ACTIVATION_MODE_SET,
   SETTINGS_LIMITS,
-  SIDEBAR_TITLE_STYLES,
   SIDEBAR_TITLE_STYLE_SET,
   UNIFIED_KEYS,
   isDict,
@@ -157,26 +161,42 @@ export function normalizeSessionActivationMode(
 }
 
 /**
- * Resolve the effort a `dsh` job should use.
+ * Resolve the effort a `dsh` job should use (env-only).
  *
- * Precedence is already applied by `readUnifiedSettings` (env > persisted >
- * default). An explorer-specific non-`inherit` value wins for `explorer` and
- * otherwise falls back to the general effort; `inherit` always means "emit no
- * override".
+ * Reads `BRAWN_DSH_REASONING_EFFORT` (and `BRAWN_DSH_EXPLORER_REASONING_EFFORT`
+ * for `explorer` jobs), falling back to `"inherit"`. Also tolerates the legacy
+ * `(settings, role, env)` argument order so older callers never break.
  */
 export function resolveDshReasoningEffort(
-  settings: Pick<
-    UnifiedSettings,
-    "dsh_reasoning_effort" | "dsh_explorer_reasoning_effort"
-  >,
-  role: string | null | undefined,
+  roleOrSettings?:
+    | string
+    | null
+    | {
+        dsh_reasoning_effort?: unknown;
+        dsh_explorer_reasoning_effort?: unknown;
+      },
+  envOrRole?: Record<string, string | undefined> | string | null,
+  envFallback?: Record<string, string | undefined>,
 ): DshReasoningEffort {
+  let role: string | null | undefined;
+  let env: Record<string, string | undefined>;
+  if (typeof roleOrSettings === "object" && roleOrSettings !== null) {
+    role = typeof envOrRole === "string" ? envOrRole : null;
+    env = envFallback ?? process.env;
+  } else {
+    role = roleOrSettings;
+    env =
+      typeof envOrRole === "object" && envOrRole !== null
+        ? envOrRole
+        : process.env;
+  }
   const base =
-    normalizeDshReasoningEffort(settings.dsh_reasoning_effort) ?? "inherit";
+    normalizeDshReasoningEffort(env.BRAWN_DSH_REASONING_EFFORT) ??
+    DEFAULT_DSH_REASONING_EFFORT;
   if (role === "explorer") {
     const explorer =
-      normalizeDshReasoningEffort(settings.dsh_explorer_reasoning_effort) ??
-      "inherit";
+      normalizeDshReasoningEffort(env.BRAWN_DSH_EXPLORER_REASONING_EFFORT) ??
+      DEFAULT_DSH_REASONING_EFFORT;
     return explorer !== "inherit" ? explorer : base;
   }
   return base;
@@ -185,7 +205,7 @@ export function resolveDshReasoningEffort(
 const TRUTHY_ENV = new Set(["1", "true", "yes", "on"]);
 const FALSY_ENV = new Set(["0", "false", "no", "off"]);
 
-/** Parse a boolean env/override value; unknown values fall through to config. */
+/** Parse a boolean env/override value; unknown values fall through to default. */
 export function normalizeBooleanSetting(value: unknown): boolean | null {
   if (typeof value === "boolean") return value;
   if (typeof value !== "string") return null;
@@ -196,28 +216,20 @@ export function normalizeBooleanSetting(value: unknown): boolean | null {
 }
 
 /**
- * Resolve delegation granularity in strict precedence order:
+ * Resolve delegation granularity (env-only):
  *
  *   1. explicit env override (`BRAWN_GRANULARITY`)
- *   2. the user's persisted `<stateDir>/config.json`
- *   3. built-in `balanced`
+ *   2. built-in `balanced`
  */
 export function resolveGranularity(
-  stateDir: string,
+  _stateDir?: string,
   options: SettingsReadOptions = {},
 ): DelegationGranularity {
   const env = options.env ?? process.env;
-  const envValue = normalizeGranularity(env.BRAWN_GRANULARITY);
-  if (envValue) {
-    return envValue;
-  }
-  const stateValue = normalizeGranularity(
-    readConfig(stateDir).delegation_granularity,
+  return (
+    normalizeGranularity(env.BRAWN_GRANULARITY) ??
+    DEFAULT_DELEGATION_GRANULARITY
   );
-  if (stateValue) {
-    return stateValue;
-  }
-  return DEFAULT_UNIFIED_SETTINGS.delegation_granularity;
 }
 
 /**
@@ -300,40 +312,34 @@ export function resolveDefaultExecutorSafe(
 }
 
 /**
- * Resolve the strict-delegation hook guard:
+ * Resolve the strict-delegation hook guard (env-only):
  *
  *   1. explicit non-empty `BRAWN_STRICT_DELEGATE`
- *   2. the user's persisted `<stateDir>/config.json`
- *   3. built-in `true`
+ *   2. built-in `true`
  */
 export function resolveStrictDelegate(
-  stateDir: string,
+  _stateDir?: string,
   options: SettingsReadOptions = {},
 ): boolean {
   const env = options.env ?? process.env;
   const envValue = normalizeBooleanSetting(env.BRAWN_STRICT_DELEGATE);
-  if (envValue !== null) return envValue;
-  const stateValue = readConfig(stateDir).strict_delegate;
-  return typeof stateValue === "boolean"
-    ? stateValue
-    : DEFAULT_UNIFIED_SETTINGS.strict_delegate;
+  return envValue !== null ? envValue : DEFAULT_STRICT_DELEGATE;
 }
 
 /**
- * Resolve the poll/raw-log guard. `BRAWN_POLL_GUARD_DISABLE` is inverted:
- * a truthy value disables the guard, a falsy value explicitly enables it.
+ * Resolve the poll/raw-log guard (env-only). `BRAWN_POLL_GUARD_DISABLE` is
+ * inverted (truthy disables, falsy enables); `BRAWN_POLL_GUARD` is direct.
  */
 export function resolvePollGuardEnabled(
-  stateDir: string,
+  _stateDir?: string,
   options: SettingsReadOptions = {},
 ): boolean {
   const env = options.env ?? process.env;
   const disable = normalizeBooleanSetting(env.BRAWN_POLL_GUARD_DISABLE);
   if (disable !== null) return !disable;
-  const stateValue = readConfig(stateDir).poll_guard_enabled;
-  return typeof stateValue === "boolean"
-    ? stateValue
-    : DEFAULT_UNIFIED_SETTINGS.poll_guard_enabled;
+  const direct = normalizeBooleanSetting(env.BRAWN_POLL_GUARD);
+  if (direct !== null) return direct;
+  return DEFAULT_POLL_GUARD_ENABLED;
 }
 
 /**
@@ -356,44 +362,27 @@ export function resolveSidebarTitleStatus(
     : DEFAULT_UNIFIED_SETTINGS.sidebar_title_status;
 }
 
-/**
- * Resolve the sidebar conversation-title prefix style:
- *
- *   1. explicit `BRAWN_SIDEBAR_TITLE_STYLE` override (`emoji` | `symbols`)
- *   2. the user's persisted `<stateDir>/config.json`
- *   3. built-in `emoji`
- */
+/** Sidebar titles always render the single emoji style (`⚡`/`🔴`/`🔔`). */
 export function resolveSidebarTitleStyle(
-  stateDir: string,
-  options: SettingsReadOptions = {},
+  _stateDir?: string,
+  _options: SettingsReadOptions = {},
 ): SidebarTitleStyle {
-  const env = options.env ?? process.env;
-  const envValue = normalizeSidebarTitleStyle(env.BRAWN_SIDEBAR_TITLE_STYLE);
-  if (envValue !== null) return envValue;
-  const stateValue = normalizeSidebarTitleStyle(
-    readConfig(stateDir).sidebar_title_style,
-  );
-  return stateValue ?? DEFAULT_UNIFIED_SETTINGS.sidebar_title_style;
+  return "emoji";
 }
 
 /**
- * Resolve the automatic cockpit-panel toggle:
+ * Resolve the automatic cockpit-panel toggle (env-only):
  *
  *   1. explicit `BRAWN_AUTO_OPEN_PANEL` override
- *   2. the user's persisted `<stateDir>/config.json`
- *   3. built-in `true`
+ *   2. built-in `true`
  */
 export function resolveAutoOpenPanel(
-  stateDir: string,
+  _stateDir?: string,
   options: SettingsReadOptions = {},
 ): boolean {
   const env = options.env ?? process.env;
   const envValue = normalizeBooleanSetting(env.BRAWN_AUTO_OPEN_PANEL);
-  if (envValue !== null) return envValue;
-  const stateValue = readConfig(stateDir).auto_open_panel;
-  return typeof stateValue === "boolean"
-    ? stateValue
-    : DEFAULT_UNIFIED_SETTINGS.auto_open_panel;
+  return envValue !== null ? envValue : DEFAULT_AUTO_OPEN_PANEL;
 }
 
 /**
@@ -419,64 +408,57 @@ export function resolveSessionActivationMode(
 }
 
 /**
- * Resolve the automatic GitHub update-check toggle:
+ * Resolve the automatic GitHub update-check toggle (env-only):
  *
  *   1. explicit `BRAWN_UPDATE_CHECK` override
- *   2. the user's persisted `<stateDir>/config.json`
- *   3. built-in `true`
+ *   2. built-in `true`
  */
 export function resolveUpdateCheckEnabled(
-  stateDir: string,
+  _stateDir?: string,
   options: SettingsReadOptions = {},
 ): boolean {
   const env = options.env ?? process.env;
   const envValue = normalizeBooleanSetting(env.BRAWN_UPDATE_CHECK);
-  if (envValue !== null) return envValue;
-  const stateValue = readConfig(stateDir).update_check_enabled;
-  return typeof stateValue === "boolean"
-    ? stateValue
-    : DEFAULT_UNIFIED_SETTINGS.update_check_enabled;
+  return envValue !== null ? envValue : DEFAULT_UPDATE_CHECK_ENABLED;
 }
 
 /**
- * Describe which read-only environment overrides are currently winning.
- * Detection mirrors the resolvers above so the UI never disables a control
- * for a malformed/empty env value that the resolver ignores.
+ * Resolve the interjected-completion quiet grace window in seconds (env-only):
+ *
+ *   1. explicit `BRAWN_INTERJECTED_WAKE_GRACE_SEC` (clamped 0..300)
+ *   2. built-in `15`
+ */
+export function resolveInterjectedWakeGraceSec(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env.BRAWN_INTERJECTED_WAKE_GRACE_SEC;
+  if (typeof raw === "string" && raw.trim() !== "") {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed)) {
+      return clampInt(
+        parsed,
+        SETTINGS_LIMITS.interjected_wake_grace_sec[0],
+        SETTINGS_LIMITS.interjected_wake_grace_sec[1],
+      );
+    }
+  }
+  return DEFAULT_INTERJECTED_WAKE_GRACE_SEC;
+}
+
+/**
+ * Describe which read-only environment overrides are currently winning for
+ * user-facing settings. Detection mirrors the resolvers above so the UI never
+ * disables a control for a malformed/empty env value that the resolver ignores.
  */
 export function settingsEnvOverrides(
   env: Record<string, string | undefined> = process.env,
 ): SettingsEnvOverrides {
   const overrides: SettingsEnvOverrides = {};
-  if (normalizeGranularity(env.BRAWN_GRANULARITY)) {
-    overrides.delegation_granularity = "BRAWN_GRANULARITY";
-  }
   if (normalizeExecutor(env.BRAWN_DEFAULT_EXECUTOR) !== null) {
     overrides.default_executor = "BRAWN_DEFAULT_EXECUTOR";
   }
-  if (normalizeBooleanSetting(env.BRAWN_STRICT_DELEGATE) !== null) {
-    overrides.strict_delegate = "BRAWN_STRICT_DELEGATE";
-  }
-  if (normalizeBooleanSetting(env.BRAWN_POLL_GUARD_DISABLE) !== null) {
-    overrides.poll_guard_enabled = "BRAWN_POLL_GUARD_DISABLE";
-  }
   if (normalizeBooleanSetting(env.BRAWN_SIDEBAR_TITLE_STATUS) !== null) {
     overrides.sidebar_title_status = "BRAWN_SIDEBAR_TITLE_STATUS";
-  }
-  if (normalizeSidebarTitleStyle(env.BRAWN_SIDEBAR_TITLE_STYLE) !== null) {
-    overrides.sidebar_title_style = "BRAWN_SIDEBAR_TITLE_STYLE";
-  }
-  if (normalizeDshReasoningEffort(env.BRAWN_DSH_REASONING_EFFORT) !== null) {
-    overrides.dsh_reasoning_effort = "BRAWN_DSH_REASONING_EFFORT";
-  }
-  if (
-    normalizeDshReasoningEffort(env.BRAWN_DSH_EXPLORER_REASONING_EFFORT) !==
-    null
-  ) {
-    overrides.dsh_explorer_reasoning_effort =
-      "BRAWN_DSH_EXPLORER_REASONING_EFFORT";
-  }
-  if (normalizeBooleanSetting(env.BRAWN_AUTO_OPEN_PANEL) !== null) {
-    overrides.auto_open_panel = "BRAWN_AUTO_OPEN_PANEL";
   }
   if (
     normalizeSessionActivationMode(env.BRAWN_SESSION_ACTIVATION_MODE) !==
@@ -484,131 +466,32 @@ export function settingsEnvOverrides(
   ) {
     overrides.session_activation_mode = "BRAWN_SESSION_ACTIVATION_MODE";
   }
-  if (normalizeBooleanSetting(env.BRAWN_UPDATE_CHECK) !== null) {
-    overrides.update_check_enabled = "BRAWN_UPDATE_CHECK";
-  }
   return overrides;
 }
 
-function readThresholds(config: Dict): { warn: number; critical: number } {
-  const warnRaw = config.context_warn_pct;
-  const warn =
-    typeof warnRaw === "number" && Number.isFinite(warnRaw)
-      ? clampInt(warnRaw, ...SETTINGS_LIMITS.context_warn_pct)
-      : DEFAULT_UNIFIED_SETTINGS.context_warn_pct;
-  const criticalRaw = config.context_critical_pct;
-  const minimum = Math.max(
-    warn + 5,
-    SETTINGS_LIMITS.context_critical_pct[0],
-  );
-  const maximum = SETTINGS_LIMITS.context_critical_pct[1];
-  const candidate =
-    typeof criticalRaw === "number" && Number.isFinite(criticalRaw)
-      ? Math.trunc(criticalRaw)
-      : DEFAULT_UNIFIED_SETTINGS.context_critical_pct;
-  // Persisted files written by older builds (or by hand) may contain an
-  // incoherent or out-of-range pair. Clamp the *final* values so both stay
-  // strictly inside their documented bounds and `critical >= warn + 5`.
-  const critical = Math.min(maximum, Math.max(minimum, candidate));
-  return {
-    warn: Math.min(
-      SETTINGS_LIMITS.context_warn_pct[1],
-      Math.max(SETTINGS_LIMITS.context_warn_pct[0], warn),
-    ),
-    critical,
-  };
-}
-
-/** Read and clamp the unified settings; malformed fields fall back to defaults. */
+/** Read the lean unified settings; malformed or legacy fields fall back safely. */
 export function readUnifiedSettings(
   stateDir: string,
   options: SettingsReadOptions = {},
 ): UnifiedSettings {
   const config = readConfig(stateDir);
   const env = options.env ?? process.env;
-  const { warn, critical } = readThresholds(config);
-
-  const ttlMinutesRaw = config.ttl_warning_minutes;
-  const ttlMinutes =
-    typeof ttlMinutesRaw === "number" && Number.isFinite(ttlMinutesRaw)
-      ? clampInt(
-          ttlMinutesRaw,
-          SETTINGS_LIMITS.ttl_warning_minutes[0],
-          SETTINGS_LIMITS.ttl_warning_minutes[1],
-        )
-      : DEFAULT_UNIFIED_SETTINGS.ttl_warning_minutes;
-
-  const interjectedGraceRaw = config.interjected_wake_grace_sec;
-  const interjectedGrace =
-    typeof interjectedGraceRaw === "number" && Number.isFinite(interjectedGraceRaw)
-      ? clampInt(
-          interjectedGraceRaw,
-          SETTINGS_LIMITS.interjected_wake_grace_sec[0],
-          SETTINGS_LIMITS.interjected_wake_grace_sec[1],
-        )
-      : DEFAULT_UNIFIED_SETTINGS.interjected_wake_grace_sec;
-
-  const retentionJobsRaw = config.retention_max_jobs;
-  const retentionMaxJobs =
-    typeof retentionJobsRaw === "number" && Number.isFinite(retentionJobsRaw)
-      ? clampInt(
-          retentionJobsRaw,
-          SETTINGS_LIMITS.retention_max_jobs[0],
-          SETTINGS_LIMITS.retention_max_jobs[1],
-        )
-      : DEFAULT_UNIFIED_SETTINGS.retention_max_jobs;
-  const retentionDaysRaw = config.retention_max_days;
-  const retentionMaxDays =
-    typeof retentionDaysRaw === "number" && Number.isFinite(retentionDaysRaw)
-      ? clampInt(
-          retentionDaysRaw,
-          SETTINGS_LIMITS.retention_max_days[0],
-          SETTINGS_LIMITS.retention_max_days[1],
-        )
-      : DEFAULT_UNIFIED_SETTINGS.retention_max_days;
 
   return {
-    delegation_granularity: resolveGranularity(stateDir, options),
+    session_activation_mode: resolveSessionActivationMode(stateDir, options),
     // A malformed BRAWN_DEFAULT_EXECUTOR must never break a dashboard or
     // cockpit poll: report it once, then use the persisted/default executor.
     default_executor: resolveDefaultExecutorSafe(
       options.pluginRoot,
       stateDir,
-      options.env ?? process.env,
+      env,
     ),
     disabled_executors:
       normalizeDisabledExecutors(config.disabled_executors, false) ?? [],
-    strict_delegate: resolveStrictDelegate(stateDir, options),
-    poll_guard_enabled: resolvePollGuardEnabled(stateDir, options),
-    context_warn_pct: warn,
-    context_critical_pct: critical,
-    ttl_warning_enabled:
-      typeof config.ttl_warning_enabled === "boolean"
-        ? config.ttl_warning_enabled
-        : DEFAULT_UNIFIED_SETTINGS.ttl_warning_enabled,
-    ttl_warning_minutes: ttlMinutes,
     language:
       normalizeLanguage(config.language) ?? DEFAULT_UNIFIED_SETTINGS.language,
     sidebar_title_status: resolveSidebarTitleStatus(stateDir, options),
-    sidebar_title_style: resolveSidebarTitleStyle(stateDir, options),
-    interjected_wake_mode:
-      normalizeInterjectedWakeMode(config.interjected_wake_mode) ??
-      DEFAULT_UNIFIED_SETTINGS.interjected_wake_mode,
-    interjected_wake_grace_sec: interjectedGrace,
-    retention_max_jobs: retentionMaxJobs,
-    retention_max_days: retentionMaxDays,
-    dsh_reasoning_effort:
-      normalizeDshReasoningEffort(env.BRAWN_DSH_REASONING_EFFORT) ??
-      normalizeDshReasoningEffort(config.dsh_reasoning_effort) ??
-      DEFAULT_UNIFIED_SETTINGS.dsh_reasoning_effort,
-    dsh_explorer_reasoning_effort:
-      normalizeDshReasoningEffort(env.BRAWN_DSH_EXPLORER_REASONING_EFFORT) ??
-      normalizeDshReasoningEffort(config.dsh_explorer_reasoning_effort) ??
-      DEFAULT_UNIFIED_SETTINGS.dsh_explorer_reasoning_effort,
-    auto_open_panel: resolveAutoOpenPanel(stateDir, options),
-    session_activation_mode: resolveSessionActivationMode(stateDir, options),
-    update_check_enabled: resolveUpdateCheckEnabled(stateDir, options),
-    env_overrides: settingsEnvOverrides(options.env ?? process.env),
+    env_overrides: settingsEnvOverrides(env),
   };
 }
 
@@ -629,13 +512,6 @@ export function pickUnifiedSettingsPatch(patch: unknown): SettingsPatch {
   return picked;
 }
 
-function requireNumber(value: unknown, key: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`${key} must be a finite number.`);
-  }
-  return value;
-}
-
 function requireBoolean(value: unknown, key: string): boolean {
   if (typeof value !== "boolean") {
     throw new Error(`${key} must be a boolean.`);
@@ -643,42 +519,26 @@ function requireBoolean(value: unknown, key: string): boolean {
   return value;
 }
 
-function requireIntegerInRange(
-  value: unknown,
-  key: string,
-  minimum: number,
-  maximum: number,
-): number {
-  const number = requireNumber(value, key);
-  if (!Number.isInteger(number)) {
-    throw new Error(`${key} must be an integer.`);
-  }
-  if (number < minimum || number > maximum) {
-    throw new Error(`${key} must be between ${minimum} and ${maximum}.`);
-  }
-  return number;
-}
-
 /**
- * Validate + normalize a partial patch. Wrong types and out-of-range values
- * raise descriptive errors (the MCP/HTTP layer turns them into a 400); the only
- * automatic adjustment is keeping `context_warn_pct < context_critical_pct`
- * with the documented five-point gap.
+ * Validate + normalize a partial patch for the lean unified settings schema.
+ * Wrong types on known keys raise descriptive errors (turned into 400 by the
+ * HTTP/MCP layer); unknown/legacy keys from older clients are cleanly ignored.
  */
 export function validateSettingsPatch(
   patch: SettingsPatch,
-  current: UnifiedSettings = DEFAULT_UNIFIED_SETTINGS,
+  _current: UnifiedSettings = DEFAULT_UNIFIED_SETTINGS,
 ): Partial<UnifiedSettings> {
   const updated: Partial<UnifiedSettings> = {};
-  if ("delegation_granularity" in patch) {
-    const value = normalizeGranularity(patch.delegation_granularity);
+  if ("session_activation_mode" in patch) {
+    const value = normalizeSessionActivationMode(patch.session_activation_mode);
     if (value === null) {
       throw new Error(
-        `Invalid granularity '${String(patch.delegation_granularity)}'. ` +
-          `Expected one of ${JSON.stringify(GRANULARITIES)}.`,
+        `Invalid session activation mode '${String(
+          patch.session_activation_mode,
+        )}'. Expected one of ${JSON.stringify(SESSION_ACTIVATION_MODES)}.`,
       );
     }
-    updated.delegation_granularity = value;
+    updated.session_activation_mode = value;
   }
   if ("default_executor" in patch) {
     const value = normalizeExecutor(patch.default_executor);
@@ -702,60 +562,6 @@ export function validateSettingsPatch(
     }
     updated.disabled_executors = normalized;
   }
-  if ("strict_delegate" in patch) {
-    updated.strict_delegate = requireBoolean(patch.strict_delegate, "strict_delegate");
-  }
-  if ("poll_guard_enabled" in patch) {
-    updated.poll_guard_enabled = requireBoolean(
-      patch.poll_guard_enabled,
-      "poll_guard_enabled",
-    );
-  }
-  let warn = current.context_warn_pct;
-  let critical = current.context_critical_pct;
-  const touchesWarn = "context_warn_pct" in patch;
-  const touchesCritical = "context_critical_pct" in patch;
-  if (touchesWarn) {
-    warn = requireIntegerInRange(
-      patch.context_warn_pct,
-      "context_warn_pct",
-      SETTINGS_LIMITS.context_warn_pct[0],
-      SETTINGS_LIMITS.context_warn_pct[1],
-    );
-  }
-  if (touchesCritical) {
-    critical = requireIntegerInRange(
-      patch.context_critical_pct,
-      "context_critical_pct",
-      SETTINGS_LIMITS.context_critical_pct[0],
-      SETTINGS_LIMITS.context_critical_pct[1],
-    );
-  }
-  if (touchesWarn || touchesCritical) {
-    // Persist both values whenever either changes so warn >= critical can
-    // never be left on disk. Raising the warning line lifts the critical line
-    // with it (the UI clamps identically before sending).
-    const coherentCritical = Math.min(
-      SETTINGS_LIMITS.context_critical_pct[1],
-      Math.max(critical, warn + 5),
-    );
-    updated.context_warn_pct = warn;
-    updated.context_critical_pct = coherentCritical;
-  }
-  if ("ttl_warning_enabled" in patch) {
-    updated.ttl_warning_enabled = requireBoolean(
-      patch.ttl_warning_enabled,
-      "ttl_warning_enabled",
-    );
-  }
-  if ("ttl_warning_minutes" in patch) {
-    updated.ttl_warning_minutes = requireIntegerInRange(
-      patch.ttl_warning_minutes,
-      "ttl_warning_minutes",
-      SETTINGS_LIMITS.ttl_warning_minutes[0],
-      SETTINGS_LIMITS.ttl_warning_minutes[1],
-    );
-  }
   if ("language" in patch) {
     const value = normalizeLanguage(patch.language);
     if (value === null) {
@@ -773,102 +579,12 @@ export function validateSettingsPatch(
       "sidebar_title_status",
     );
   }
-  if ("sidebar_title_style" in patch) {
-    const value = normalizeSidebarTitleStyle(patch.sidebar_title_style);
-    if (value === null) {
-      throw new Error(
-        `Invalid sidebar title style '${String(patch.sidebar_title_style)}'. ` +
-          `Expected one of ${JSON.stringify(SIDEBAR_TITLE_STYLES)}.`,
-      );
-    }
-    updated.sidebar_title_style = value;
-  }
-  if ("interjected_wake_mode" in patch) {
-    const value = normalizeInterjectedWakeMode(patch.interjected_wake_mode);
-    if (value === null) {
-      throw new Error(
-        `Invalid interjected wake mode '${String(patch.interjected_wake_mode)}'. ` +
-          `Expected one of ${JSON.stringify(INTERJECTED_WAKE_MODES)}.`,
-      );
-    }
-    updated.interjected_wake_mode = value;
-  }
-  if ("interjected_wake_grace_sec" in patch) {
-    updated.interjected_wake_grace_sec = requireIntegerInRange(
-      patch.interjected_wake_grace_sec,
-      "interjected_wake_grace_sec",
-      SETTINGS_LIMITS.interjected_wake_grace_sec[0],
-      SETTINGS_LIMITS.interjected_wake_grace_sec[1],
-    );
-  }
-  if ("retention_max_jobs" in patch) {
-    updated.retention_max_jobs = requireIntegerInRange(
-      patch.retention_max_jobs,
-      "retention_max_jobs",
-      SETTINGS_LIMITS.retention_max_jobs[0],
-      SETTINGS_LIMITS.retention_max_jobs[1],
-    );
-  }
-  if ("retention_max_days" in patch) {
-    updated.retention_max_days = requireIntegerInRange(
-      patch.retention_max_days,
-      "retention_max_days",
-      SETTINGS_LIMITS.retention_max_days[0],
-      SETTINGS_LIMITS.retention_max_days[1],
-    );
-  }
-  if ("dsh_reasoning_effort" in patch) {
-    const value = normalizeDshReasoningEffort(patch.dsh_reasoning_effort);
-    if (value === null) {
-      throw new Error(
-        `Invalid dsh reasoning effort '${String(patch.dsh_reasoning_effort)}'. ` +
-          `Expected one of ${JSON.stringify(DSH_REASONING_EFFORTS)}.`,
-      );
-    }
-    updated.dsh_reasoning_effort = value;
-  }
-  if ("dsh_explorer_reasoning_effort" in patch) {
-    const value = normalizeDshReasoningEffort(
-      patch.dsh_explorer_reasoning_effort,
-    );
-    if (value === null) {
-      throw new Error(
-        `Invalid dsh explorer reasoning effort '${String(
-          patch.dsh_explorer_reasoning_effort,
-        )}'. Expected one of ${JSON.stringify(DSH_REASONING_EFFORTS)}.`,
-      );
-    }
-    updated.dsh_explorer_reasoning_effort = value;
-  }
-  if ("auto_open_panel" in patch) {
-    updated.auto_open_panel = requireBoolean(
-      patch.auto_open_panel,
-      "auto_open_panel",
-    );
-  }
-  if ("session_activation_mode" in patch) {
-    const value = normalizeSessionActivationMode(patch.session_activation_mode);
-    if (value === null) {
-      throw new Error(
-        `Invalid session activation mode '${String(
-          patch.session_activation_mode,
-        )}'. Expected one of ${JSON.stringify(SESSION_ACTIVATION_MODES)}.`,
-      );
-    }
-    updated.session_activation_mode = value;
-  }
-  if ("update_check_enabled" in patch) {
-    updated.update_check_enabled = requireBoolean(
-      patch.update_check_enabled,
-      "update_check_enabled",
-    );
-  }
   return updated;
 }
 
 /**
  * Merge a validated partial patch into `<stateDir>/config.json` atomically.
- * Unknown keys already present in the file are preserved verbatim.
+ * Unknown/legacy keys already present in the file are preserved verbatim.
  */
 export function updateUnifiedSettings(
   stateDir: string,
@@ -925,9 +641,9 @@ export function updateUnifiedSettings(
 /**
  * Reset every non-env-locked unified setting to its built-in default.
  *
- * Unrelated keys (`cockpit_api`, user annotations, …) and the persisted values
- * of env-locked controls are preserved verbatim. The returned settings are
- * the effective post-reset read (env overrides still apply).
+ * Unrelated/legacy keys (`cockpit_api`, user annotations, …) and the persisted
+ * values of env-locked controls are preserved verbatim. The returned settings
+ * are the effective post-reset read (env overrides still apply).
  */
 export function resetUnifiedSettings(
   stateDir: string,
@@ -973,10 +689,15 @@ export function setDefaultExecutor(
   return normalizeExecutor(readConfig(stateDir).default_executor) ?? normalized;
 }
 
+/**
+ * @deprecated Granularity is now env-only (`BRAWN_GRANULARITY`, default
+ * `balanced`). Validates the input for backward compatibility without writing
+ * ghost keys to `config.json`.
+ */
 export function setDelegationGranularity(
-  stateDir: string,
+  _stateDir: string,
   granularity: unknown,
-  options: SettingsReadOptions = {},
+  _options: SettingsReadOptions = {},
 ): DelegationGranularity {
   const normalized = normalizeGranularity(granularity);
   if (normalized === null) {
@@ -985,12 +706,5 @@ export function setDelegationGranularity(
         `Expected one of ${JSON.stringify(GRANULARITIES)}.`,
     );
   }
-  updateUnifiedSettings(
-    stateDir,
-    { delegation_granularity: normalized },
-    { ...options, env: options.env ?? {} },
-  );
-  return (
-    normalizeGranularity(readConfig(stateDir).delegation_granularity) ?? normalized
-  );
+  return normalized;
 }

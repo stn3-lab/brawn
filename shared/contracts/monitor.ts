@@ -215,45 +215,32 @@ export interface ExecutorModelUsageRow {
 
 /**
  * Effective settings echoed in the Context & Usage payload. `<stateDir>/
- * config.json` is the single source of truth. Fields outside the unified shape
- * (`compact_warn_tokens`, `reset_mode`, `weekly_reset_*`, `custom_reset_iso`,
- * `context_window_override`, `theme`) are not surfaced.
+ * config.json` is the single source of truth. Fields outside the lean unified
+ * shape are optional legacy fields kept only for wire compatibility.
  */
 export interface MonitorSettings {
-  delegation_granularity: "coarse" | "balanced" | "fine";
+  session_activation_mode?: "opt_in" | "always_on";
   default_executor: "dsh" | "claude" | "codex" | "agy";
   /** Explicitly disabled local agents. */
   disabled_executors?: ("dsh" | "claude" | "codex" | "agy")[];
-  strict_delegate: boolean;
-  poll_guard_enabled: boolean;
-  context_warn_pct: number;
-  context_critical_pct: number;
-  ttl_warning_enabled: boolean;
-  ttl_warning_minutes: number;
   language: "auto" | "zh" | "en";
   sidebar_title_status: boolean;
-  /** Prefix style for sidebar status indicators: `emoji` (⚡/🔴/🔔) or `symbols` (◉/✕/◎). */
+  /** @deprecated Legacy optional fields kept for wire compatibility. */
+  delegation_granularity?: "coarse" | "balanced" | "fine";
+  strict_delegate?: boolean;
+  poll_guard_enabled?: boolean;
+  context_warn_pct?: number;
+  context_critical_pct?: number;
+  ttl_warning_enabled?: boolean;
+  ttl_warning_minutes?: number;
   sidebar_title_style?: "emoji" | "symbols";
-  /** Plan A: `auto_after_grace` (default) or strict `manual`. */
-  interjected_wake_mode: "auto_after_grace" | "manual";
-  /** Quiet grace window, integer seconds 0..300. */
-  interjected_wake_grace_sec: number;
-  /** Terminal jobs kept on disk before retention pruning. */
+  interjected_wake_mode?: "auto_after_grace" | "manual";
+  interjected_wake_grace_sec?: number;
   retention_max_jobs?: number;
-  /** Terminal job age (days) after which retention prunes. */
   retention_max_days?: number;
-  /** `dsh` reasoning effort for all roles; `inherit` keeps the model default. */
   dsh_reasoning_effort?: "inherit" | "low" | "high" | "max";
-  /** `dsh` explorer effort; `inherit` falls back to `dsh_reasoning_effort`. */
   dsh_explorer_reasoning_effort?: "inherit" | "low" | "high" | "max";
-  /**
-   * Surface the cockpit automatically once per conversation: a sidecar pill in
-   * Antigravity or a single local browser tab in standalone mode.
-   */
   auto_open_panel?: boolean;
-  /** Session activation policy: `opt_in` (standby default) or `always_on`. */
-  session_activation_mode?: "opt_in" | "always_on";
-  /** Automatic GitHub release update checks for manual installs (default true). */
   update_check_enabled?: boolean;
 }
 

@@ -1,4 +1,10 @@
 // Context / token usage cards and the session scorecard.
+import {
+  DEFAULT_CONTEXT_CRITICAL_PCT,
+  DEFAULT_CONTEXT_WARN_PCT,
+  DEFAULT_TTL_WARNING_ENABLED,
+  DEFAULT_TTL_WARNING_MINUTES,
+} from "../../shared/settings";
 import { roundHalfEven } from "../../shared/utils";
 import type { ContextMonitor, SessionTokenUsage } from "../context_monitor";
 import { isTaskResolved } from "../../jobs/resolution";
@@ -21,7 +27,7 @@ import type {
 } from "./types";
 export function ttlState(
   context: Dict,
-  settings: Dict,
+  _settings?: Dict,
 ): {
   ttl_risk: boolean;
   ttl_remaining_sec: number;
@@ -29,12 +35,11 @@ export function ttlState(
   ttl_warning_enabled: boolean;
 } {
   const idleSec = Math.max(0, asNumber(context.idle_sec));
-  const ttlMinutes = Math.max(1, Math.min(30, asInt(settings.ttl_warning_minutes, 5)));
-  const ttlWindowSec = ttlMinutes * 60;
+  const ttlWindowSec = DEFAULT_TTL_WARNING_MINUTES * 60;
   const ttlWarnSec = Math.min(90, ttlWindowSec * 0.35);
   const remain = Math.max(0, ttlWindowSec - idleSec);
   const total = asNumber(context.total_used_tokens);
-  const enabled = settings.ttl_warning_enabled !== false;
+  const enabled = DEFAULT_TTL_WARNING_ENABLED;
   return {
     ttl_risk: enabled && total >= HEAVY_CONTEXT_TOKENS && remain <= ttlWarnSec,
     ttl_remaining_sec: roundHalfEven(remain, 1),
@@ -69,14 +74,8 @@ export function cockpitContext(
   const settings = isDict(selected.settings) ? selected.settings : {};
   const ttl = ttlState(context, settings);
   const usage = compactUsage(selected);
-  const warnPct = Math.max(
-    30,
-    Math.min(90, asInt(settings.context_warn_pct ?? context.warn_pct, 60)),
-  );
-  const criticalPct = Math.max(
-    Math.max(warnPct + 5, 40),
-    Math.min(98, asInt(settings.context_critical_pct ?? context.critical_pct, 80)),
-  );
+  const warnPct = DEFAULT_CONTEXT_WARN_PCT;
+  const criticalPct = DEFAULT_CONTEXT_CRITICAL_PCT;
   const windowLimit = asInt(context.window_limit);
   const sessionUsage: SessionTokenUsage =
     isDict(context.session_usage)

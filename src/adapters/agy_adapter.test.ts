@@ -700,7 +700,7 @@ test("clearSidebarTitles cancels a queued update so it cannot re-add a prefix", 
   }
 });
 
-test("symbols prefix style renders pure symbols and switches cleanly with emoji style", async () => {
+test("legacy symbols prefix hydrates cleanly into single emoji prefix set and clears to bare title", async () => {
   const titles: string[] = [];
   let currentTitle = "◉ Base title";
   const fetchImpl: FetchLike = async (url, init) => {
@@ -723,49 +723,36 @@ test("symbols prefix style renders pure symbols and switches cleanly with emoji 
     titleDebounceMs: 0,
   });
   try {
-    // Hydrates from existing ◉ prefix and transitions to failed (✕) in symbols style.
+    // Hydrates from legacy ◉ prefix and transitions to failed (🔴) without stacking.
     await adapter.updateSidebarTitle("c-1", {
       runningCount: 0,
       failedCount: 1,
-      style: "symbols",
     });
     await adapter.flushSidebarTitles();
-    // Pending in symbols style (◎).
+    // Pending keeps the bell prefix (🔔).
     await adapter.updateSidebarTitle("c-1", {
       runningCount: 0,
       failedCount: 0,
       pendingCount: 1,
-      style: "symbols",
     });
     await adapter.flushSidebarTitles();
-    // Switching to emoji style with identical counts updates immediately without stacking.
-    await adapter.updateSidebarTitle("c-1", {
-      runningCount: 0,
-      failedCount: 0,
-      pendingCount: 1,
-      style: "emoji",
-    });
-    await adapter.flushSidebarTitles();
-    // Switching back to symbols running (◉) then settling restores bare base title.
+    // Running uses ⚡ then settling restores bare base title.
     await adapter.updateSidebarTitle("c-1", {
       runningCount: 1,
       failedCount: 0,
-      style: "symbols",
     });
     await adapter.flushSidebarTitles();
     await adapter.updateSidebarTitle("c-1", {
       runningCount: 0,
       failedCount: 0,
       pendingCount: 0,
-      style: "symbols",
     });
     await adapter.flushSidebarTitles();
 
     assert.deepEqual(titles, [
-      "✕ Base title",
-      "◎ Base title",
+      "🔴 Base title",
       "🔔 Base title",
-      "◉ Base title",
+      "⚡ Base title",
       "Base title",
     ]);
   } finally {

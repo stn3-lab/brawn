@@ -1,39 +1,27 @@
 // Managed sidebar status prefixes shared by the Antigravity adapter.
 
-import type { SidebarTitleStyle } from "../../shared/contracts/cockpit";
-
 export interface SidebarPrefixSet {
   readonly running: string;
   readonly attention: string;
   readonly bell: string;
 }
 
-const SIDEBAR_PREFIX_SETS: Record<SidebarTitleStyle, SidebarPrefixSet> = {
-  emoji: {
-    running: "⚡ ",
-    attention: "🔴 ",
-    bell: "🔔 ",
-  },
-  symbols: {
-    running: "◉ ",
-    attention: "✕ ",
-    bell: "◎ ",
-  },
+const SIDEBAR_PREFIXES: SidebarPrefixSet = {
+  running: "⚡ ",
+  attention: "🔴 ",
+  bell: "🔔 ",
 };
 
-export function sidebarPrefixes(
-  style: SidebarTitleStyle = "emoji",
-): SidebarPrefixSet {
-  return style === "symbols"
-    ? SIDEBAR_PREFIX_SETS.symbols
-    : SIDEBAR_PREFIX_SETS.emoji;
+/** Return the single emoji sidebar prefix set (`⚡ `, `🔴 `, `🔔 `). */
+export function sidebarPrefixes(_style?: unknown): SidebarPrefixSet {
+  return SIDEBAR_PREFIXES;
 }
 
 /**
- * Match one managed status prefix in either `emoji` or `symbols` style so
- * switching styles or disabling decoration cleanly replaces the old prefix
- * without ever stacking two prefixes. Hosts may normalize emoji with a
- * variation selector, so both selector variants strip identically.
+ * Match one managed status prefix (current emoji set plus legacy `◉/✕/◎`
+ * symbols from older installs) so disabling decoration or upgrading cleans up
+ * the old prefix without ever stacking two prefixes. Hosts may normalize emoji
+ * with a variation selector, so both selector variants strip identically.
  */
 const MANAGED_PREFIX_RE = /^(?:(?:⚡|🔴|🔔)[\uFE0E\uFE0F]?|◉|✕|◎)\s+/;
 

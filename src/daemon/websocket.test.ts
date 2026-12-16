@@ -220,3 +220,68 @@ test("rejects clients above the configured connection ceiling", async () => {
   assert.equal(hub.bus.subscriberCount, 1);
   first.ws.terminate();
 });
+
+test("tracks per-conversation WS presence, HTTP fallback TTL, and clears on closeAll", async () => {
+  const snapshots: Array<{ clients: Record<string, number>; total_clients: number }> = [];
+  const hub = await startHub({
+    httpPresenceTtlMs: 60,
+    onPresenceChange: (snapshot) => snapshots.push(snapshot),
+  });
+
+  const c1 = await connect(`${hub.url}/?conversation_id=conv-1`, hub.sockets);
+  const c1b = await connect(`${hub.url}/?conversation_id=conv-1`, hub.sockets);
+  const unbound = await connect(hub.url, hub.sockets);
+
+  assert.deepEqual(hub.bus.getPresenceSnapshot(), {
+    clients: { "conv-1": 2 },
+    total_clients: 3,
+  });
+  assert.equal(hub.bus.isConversationConnected("conv-1"), true);
+  assert.equal(hub.bus.isConversationConnected("conv-2"), false);
+  assert.equal(hub.bus.hasConnectedClients(), true);
+
+  // HTTP fallback polling adds conv-2 with a short TTL.
+  hub.bus.recordHttpPresence("conv-2");
+  assert.deepEqual(hub.bus.getPresenceSnapshot(), {
+    clients: { "conv-1": 2, "conv-2": 1 },
+    total_clients: 4,
+  });
+  assert.equal(hub.bus.isConversationConnected("conv-2"), true);
+
+  // HTTP poll on an already WS-connected conversation does not double-count,
+  // and closing all WS sockets for conv-1 immediately clears conv-1 presence.
+  hub.bus.recordHttpPresence("conv-1");
+  assert.equal(hub.bus.getPresenceSnapshot().clients["conv-1"], 2);
+  c1.ws.close();
+  c1b.ws.close();
+  await Promise.all([c1.closed, c1b.closed]);
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    if (!hub.bus.isConversationConnected("conv-1")) break;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  assert.equal(hub.bus.isConversationConnected("conv-1"), false);
+
+  // HTTP fallback entry expires automatically after TTL.
+  for (let attempt = 0; attempt < 30; attempt += 1) {
+    if (!hub.bus.isConversationConnected("conv-2")) break;
+    await new Promise((resolve) => setTimeout(resolve, 15));
+  }
+  assert.equal(hub.bus.isConversationConnected("conv-2"), false);
+  assert.deepEqual(hub.bus.getPresenceSnapshot(), {
+    clients: {},
+    total_clients: 1,
+  });
+
+  // closeAll clears remaining WS clients and emits an empty snapshot.
+  hub.bus.closeAll();
+  await unbound.closed;
+  assert.deepEqual(hub.bus.getPresenceSnapshot(), {
+    clients: {},
+    total_clients: 0,
+  });
+  assert.equal(hub.bus.hasConnectedClients(), false);
+  assert.deepEqual(snapshots[snapshots.length - 1], {
+    clients: {},
+    total_clients: 0,
+  });
+});

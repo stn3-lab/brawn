@@ -13,6 +13,18 @@
         ]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "swarm|run_workflow|invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node ./dist/hook-guard.mjs",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "type": "command",

@@ -2,7 +2,16 @@
 
 import type { MonitorSettings, UsageWindow } from "../../../shared/contracts/monitor";
 import { formatCommaInt, roundHalfEven } from "../../shared/utils";
-import { DEFAULT_WINDOW, Dict, MonitorSettingsV2, VALID_WINDOWS } from "./types";
+import {
+  CONTEXT_CRITICAL_PCT,
+  CONTEXT_WARN_PCT,
+  DEFAULT_WINDOW,
+  Dict,
+  MonitorSettingsV2,
+  TTL_WARNING_ENABLED,
+  TTL_WARNING_MINUTES,
+  VALID_WINDOWS,
+} from "./types";
 import { asInt, formatLocalDateKey, formatLocalIsoMinutes, formatMonthDay, isRecord, iso, rate, text } from "./helpers";
 import { ContextMonitorState } from "./state";
 
@@ -326,11 +335,8 @@ export class UsageMonitor {
     }
     const totalUsed: number = context.total_used_tokens;
     const limit: number = context.window_limit;
-    const warnPct = Math.max(30, Math.min(90, asInt(settings.context_warn_pct, 60)));
-    const criticalPct = Math.max(
-      Math.max(warnPct + 5, 40),
-      Math.min(98, asInt(settings.context_critical_pct, 80)),
-    );
+    const warnPct = CONTEXT_WARN_PCT;
+    const criticalPct = CONTEXT_CRITICAL_PCT;
     const warnTokens = Math.max(0, roundHalfEven(limit * (warnPct / 100)));
     const criticalLine = Math.max(0, roundHalfEven(limit * (criticalPct / 100)));
 
@@ -375,11 +381,11 @@ export class UsageMonitor {
     if (latestTurn !== null && latestTurn.dt instanceof Date) {
       idleSec = Math.max(0, (this.state._clock().getTime() - latestTurn.dt.getTime()) / 1000);
     }
-    const ttlWindowSec = Math.max(1, asInt(settings.ttl_warning_minutes, 5)) * 60;
+    const ttlWindowSec = TTL_WARNING_MINUTES * 60;
     const ttlWarnSec = Math.min(90, ttlWindowSec * 0.35);
     const ttlRemainingSec = Math.max(0, ttlWindowSec - idleSec);
     if (
-      settings.ttl_warning_enabled !== false &&
+      TTL_WARNING_ENABLED &&
       totalUsed >= 100_000 &&
       idleSec >= 240 &&
       idleSec <= 3600 &&

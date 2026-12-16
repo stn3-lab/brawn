@@ -185,6 +185,9 @@ test("hooks use brawn node guard", () => {
       `PreToolUse matcher must observe ${tool}`,
     );
   }
+  assert.equal(guard.PostToolUse.length, 1);
+  assert.equal(guard.PostToolUse[0].matcher, "swarm|run_workflow|invoke_subagent");
+  assert.equal(guard.PostToolUse[0].hooks[0].command, "node ./dist/hook-guard.mjs");
   assert.equal(guard.Stop.length, 1);
   assert.equal(guard.Stop[0].type, "command");
   assert.equal(guard.Stop[0].command, "node ./dist/hook-guard.mjs");

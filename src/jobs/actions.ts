@@ -27,7 +27,7 @@ import {
 } from "./resolution";
 import { ACTIVE_TASK_STATUSES } from "./status";
 import { roundHalfEven, terminateProcessGroup as terminatePidGroup } from "../shared/utils";
-import { delayMs, isDict } from "./helpers";
+import { delayMs, getDelegationGranularity, isDict } from "./helpers";
 import {
   STDERR_TOTAL_BYTE_CAP,
   STDOUT_TOTAL_BYTE_CAP,
@@ -233,7 +233,10 @@ export async function appJobAction(
           ok: true,
           settings,
           default_executor: settings.default_executor,
-          delegation_granularity: settings.delegation_granularity,
+          delegation_granularity: getDelegationGranularity(host.stateDir, {
+            pluginRoot: host.pluginRoot,
+            env: host.env,
+          }),
         },
         _structured: state,
       };

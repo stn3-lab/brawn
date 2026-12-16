@@ -789,12 +789,8 @@ test("brain stays idle/working when subagents fail or time out", () => {
 test("low cache TTL at ~20% context stays a badge and keeps the brain calm", () => {
   const fixture = setup();
   try {
-    updateUnifiedSettings(
-      fixture.state,
-      { ttl_warning_minutes: 1, ttl_warning_enabled: true },
-      { env: {}, pluginRoot: fixture.plugins },
-    );
-    const activityAt = new Date(NOW_MS - 50_000);
+    // Fixed 5-minute TTL window: 250s idle leaves 50s remaining (<= 90s warn band).
+    const activityAt = new Date(NOW_MS - 250_000);
     writeTranscript(
       fixture,
       "conv-ttl",
@@ -803,12 +799,12 @@ test("low cache TTL at ~20% context stays a badge and keeps the brain calm", () 
           step_index: 0,
           source: "USER_EXPLICIT",
           type: "USER_INPUT",
-          created_at: iso(new Date(NOW_MS - 120_000)),
+          created_at: iso(new Date(NOW_MS - 300_000)),
           content: "keep working",
         },
         plannerStep(1, activityAt, 95_000, 5_000, "ok"),
       ],
-      NOW_SEC - 50,
+      NOW_SEC - 250,
     );
     const state = buildCockpitState(fixture.manager, fixture.monitor, {
       projectRoot: fixture.project,

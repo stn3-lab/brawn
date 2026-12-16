@@ -7,10 +7,17 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { PLUGIN_ROOT } from "../../tests/helpers/pluginRoot";
 import {
+  evaluateHook,
   evaluateHookPayload,
+  isPostToolUseHook,
+  isPreToolUseHook,
   pathKey,
   syncPreToolUseBrain,
 } from "../../src/guard/hook_guard";
+import {
+  isSessionOrchestrationActive,
+  setSessionOrchestrationMode,
+} from "../../src/shared/session_orchestration";
 import { readBrainHookState, recordBrainIdle } from "../../src/cockpit/brain_state";
 
 /// <reference lib="dom" />
@@ -819,7 +826,9 @@ async function assertAllowedExact(
 
 test("native swarm write/control actions ask before running beside Brawn", async () => {
   for (const action of ["add", "title", "model", "kill", "restart", "ADD"]) {
-    await assertAsked(payload("swarm", { action }), ACTIVE_MODE);
+    const asked = await assertAsked(payload("swarm", { action }), ACTIVE_MODE);
+    assert.match(String(asked.reason), /automatically pause Brawn/i);
+    assert.doesNotMatch(String(asked.reason), /left-sidebar Customizations/i);
   }
   // Missing action is ambiguous, so it asks rather than guessing.
   await assertAsked(payload("swarm", {}), ACTIVE_MODE);
@@ -829,21 +838,183 @@ test("native swarm write/control actions ask before running beside Brawn", async
 });
 
 test("native run_workflow always asks before running beside Brawn", async () => {
-  await assertAsked(payload("run_workflow", { prompt: "implement the feature" }), ACTIVE_MODE);
+  const asked = await assertAsked(
+    payload("run_workflow", { prompt: "implement the feature" }),
+    ACTIVE_MODE,
+  );
+  assert.match(String(asked.reason), /Allow.*automatically pause Brawn/i);
+  assert.match(String(asked.reason), /Reject.*keep Brawn active/i);
 });
 
-test("complementary native subagents coexist silently", async () => {
+test("complementary native subagents coexist silently while research is denied when active", async () => {
   for (const typeName of ["self", "custom-worker", "", "coding"]) {
     const args = typeName === "" ? {} : { TypeName: typeName };
-    await assertAsked(payload("invoke_subagent", args), ACTIVE_MODE);
+    const asked = await assertAsked(payload("invoke_subagent", args), ACTIVE_MODE);
+    assert.match(String(asked.reason), /automatically pause Brawn/i);
   }
   const allowed: Array<[string, string]> = [
     ["TypeName", "browser"],
-    ["typeName", "RESEARCH"],
     ["type_name", " Image-Generator "],
   ];
   for (const [key, typeName] of allowed) {
     await assertAllowedExact(payload("invoke_subagent", { [key]: typeName }), ACTIVE_MODE);
+  }
+  for (const [key, typeName] of [
+    ["TypeName", "research"],
+    ["typeName", "RESEARCH"],
+    ["type_name", " research "],
+  ] as const) {
+    const denied = await assertDenied(
+      payload("invoke_subagent", { [key]: typeName }),
+      ACTIVE_MODE,
+    );
+    assert.match(String(denied.reason), /dispatch_task/);
+    assert.match(String(denied.reason), /research/i);
+  }
+  // In standby mode, native research subagents remain allowed.
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-research-standby-"));
+  try {
+    await assertAllowedExact(
+      {
+        ...payload("invoke_subagent", { TypeName: "research" }),
+        conversationId: "12121212-3434-4567-89ab-cdef01234568",
+      },
+      { BRAWN_STATE_DIR: stateDir },
+    );
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("PostToolUse auto-pauses active Brawn session on approved native orchestration and always returns {}", async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-posttool-"));
+  const convId = "91919191-2222-4333-8444-555555555555";
+  const env = { PLUGIN_DATA: stateDir };
+  try {
+    const postPayload = (
+      tool: string,
+      args: Record<string, unknown>,
+      extra: Record<string, unknown> = {},
+    ): Record<string, unknown> => ({
+      hookEventName: "PostToolUse",
+      conversationId: convId,
+      toolCall: { id: "toolu_post", name: tool, args },
+      ...extra,
+    });
+
+    // PostToolUse must never be misclassified as PreToolUse.
+    const swarmAdd = postPayload("swarm", { action: "add" });
+    assert.equal(isPostToolUseHook(swarmAdd), true);
+    assert.equal(isPreToolUseHook(swarmAdd), false);
+
+    // Readonly swarm and complementary subagents do NOT pause an active session.
+    setSessionOrchestrationMode(convId, stateDir, true);
+    assert.deepEqual(
+      await evaluateHookPayload(postPayload("swarm", { action: "status" }), env),
+      {},
+    );
+    assert.deepEqual(
+      await evaluateHookPayload(postPayload("invoke_subagent", { TypeName: "browser" }), env),
+      {},
+    );
+    assert.deepEqual(
+      await evaluateHookPayload(
+        postPayload("invoke_subagent", { TypeName: "image-generator" }),
+        env,
+      ),
+      {},
+    );
+    assert.equal(isSessionOrchestrationActive(convId, stateDir, env), true);
+
+    // A PostToolUse carrying payload.error must NOT pause Brawn.
+    assert.deepEqual(
+      await evaluateHookPayload(
+        postPayload("run_workflow", { prompt: "go" }, { error: "user rejected" }),
+        env,
+      ),
+      {},
+    );
+    assert.equal(isSessionOrchestrationActive(convId, stateDir, env), true);
+
+    // Approved swarm(add), run_workflow, and non-complementary invoke_subagent pause Brawn and return {}.
+    for (const sample of [
+      postPayload("swarm", { action: "add" }),
+      postPayload("run_workflow", { prompt: "go" }),
+      postPayload("invoke_subagent", { TypeName: "self" }),
+    ]) {
+      setSessionOrchestrationMode(convId, stateDir, true);
+      assert.equal(isSessionOrchestrationActive(convId, stateDir, env), true);
+      const out = await evaluateHookPayload(sample, env);
+      assert.deepEqual(out, {});
+      assert.equal(isSessionOrchestrationActive(convId, stateDir, env), false);
+    }
+
+    // Synchronous evaluateHook also returns {} (never { decision: "allow" }).
+    setSessionOrchestrationMode(convId, stateDir, true);
+    assert.deepEqual(evaluateHook(postPayload("run_workflow", {}), env), {});
+    assert.equal(isSessionOrchestrationActive(convId, stateDir, env), false);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("PostToolUse CLI pushes session-mode pause to Daemon and emits {}", async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-posttool-cli-"));
+  const convId = "92929292-2222-4333-8444-555555555555";
+  const requests: Array<{ url: string; auth: string; body: Record<string, any> }> = [];
+  const server = http.createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      requests.push({
+        url: req.url ?? "",
+        auth: String(req.headers.authorization ?? ""),
+        body: raw ? JSON.parse(raw) : {},
+      });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const address = server.address();
+  const port = typeof address === "object" && address ? address.port : 0;
+  try {
+    fs.writeFileSync(
+      path.join(stateDir, "daemon.json"),
+      JSON.stringify({
+        pid: process.pid,
+        port,
+        token: "post-token",
+        mode: "sidecar",
+        version: "0.2.3-beta",
+        started_at: new Date().toISOString(),
+        host_adapter: "agy",
+      }),
+    );
+    setSessionOrchestrationMode(convId, stateDir, true);
+
+    const run = await runHookAsync(
+      JSON.stringify({
+        hookEventName: "PostToolUse",
+        conversationId: convId,
+        toolCall: { id: "toolu_1", name: "swarm", args: { action: "add" } },
+      }),
+      { PLUGIN_DATA: stateDir },
+    );
+    assert.equal(run.status, 0, run.stderr);
+    assert.deepEqual(run.output, {});
+    assert.equal(isSessionOrchestrationActive(convId, stateDir, {}), false);
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, "/api/actions/session-mode");
+    assert.equal(requests[0].auth, "Bearer post-token");
+    assert.deepEqual(requests[0].body, {
+      conversation_id: convId,
+      enabled: false,
+    });
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
 

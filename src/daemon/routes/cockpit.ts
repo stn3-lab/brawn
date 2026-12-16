@@ -22,6 +22,7 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
       url.searchParams.get("conversation_id") ??
         url.searchParams.get("conversationId"),
     ) ?? "";
+  deps.eventBus?.recordHttpPresence(requested || null);
   const project = asString(url.searchParams.get("project_root"));
   const unbound =
     !requested && (url.searchParams.get("unbound") === "true" || !project);

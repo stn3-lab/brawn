@@ -6,6 +6,7 @@ import {
   ALL_PROJECTS_ROOT,
 } from "../../jobs/types";
 import { isTerminalFailureStatus } from "../../jobs/resolution";
+import { connectedPanelClientCount } from "../../shared/panel_pill";
 import {
   NativeOpenError,
   openTaskNative,
@@ -363,12 +364,17 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
       const dispatchedConversation =
         conversationIdFrom(body.conversation_id ?? body.origin_conversation_id) ??
         (asString(saved?.origin_conversation_id) || "");
-      // Standalone hosts open the authenticated local cockpit once per
-      // conversation; sidecar hosts get a PreInvocation pill instead.
+      // Standalone hosts open the authenticated local cockpit only when no
+      // cockpit client is already connected; sidecar hosts get a PreInvocation
+      // pill instead.
+      const hasConnectedPanel =
+        (deps.eventBus?.hasConnectedClients() ?? false) ||
+        connectedPanelClientCount(deps.manager.stateDir) > 0;
       if (
         autoOpenPanel &&
         deps.mode === "standalone" &&
-        deps.openPanelOnce !== undefined
+        deps.openPanelOnce !== undefined &&
+        !hasConnectedPanel
       ) {
         deps.openPanelOnce(dispatchedConversation);
       }

@@ -4,11 +4,15 @@
 import { roundHalfEven } from "../../shared/utils";
 import {
   AUTOCOMPACT_RATIO,
+  CONTEXT_CRITICAL_PCT,
+  CONTEXT_WARN_PCT,
   DEFAULT_STATIC_OVERHEAD,
   Dict,
   INTERNAL_WINDOW_OVERRIDE,
   MAX_TURNS,
   MonitorSettingsV2,
+  TTL_WARNING_ENABLED,
+  TTL_WARNING_MINUTES,
 } from "./types";
 import {
   asInt,
@@ -93,9 +97,9 @@ export function turnSummary(turns: Dict[]): Dict {
 export class ContextBuilderMonitor {
   constructor(readonly resources: ResourcesMonitor) {}
 
-  emptyContext(settings: MonitorSettingsV2): Dict {
+  emptyContext(_settings: MonitorSettingsV2): Dict {
     const limit = windowLimitFor("", INTERNAL_WINDOW_OVERRIDE);
-    const ttlWindowSec = Math.max(1, asInt(settings.ttl_warning_minutes, 5)) * 60;
+    const ttlWindowSec = TTL_WARNING_MINUTES * 60;
     return {
       conversation_id: null,
       title: "",
@@ -141,9 +145,9 @@ export class ContextBuilderMonitor {
       },
       turns: [],
       turn_summary: turnSummary([]),
-      warn_pct: settings.context_warn_pct,
-      critical_pct: settings.context_critical_pct,
-      ttl_warning_enabled: settings.ttl_warning_enabled,
+      warn_pct: CONTEXT_WARN_PCT,
+      critical_pct: CONTEXT_CRITICAL_PCT,
+      ttl_warning_enabled: TTL_WARNING_ENABLED,
       ttl_window_sec: ttlWindowSec,
       ttl_remaining_sec: ttlWindowSec,
       ttl_risk: false,
@@ -296,11 +300,11 @@ export class ContextBuilderMonitor {
     const lastActivity: Date = conversation.updated_dt;
     const idleSec = Math.max(0, (now.getTime() - lastActivity.getTime()) / 1000);
     const freeTokens = Math.max(0, limit - totalUsed - autocompactBuffer);
-    const ttlWindowSec = Math.max(1, asInt(settings.ttl_warning_minutes, 5)) * 60;
+    const ttlWindowSec = TTL_WARNING_MINUTES * 60;
     const ttlWarnSec = Math.min(90, ttlWindowSec * 0.35);
     const ttlRemainingSec = Math.max(0, ttlWindowSec - idleSec);
     const ttlRisk =
-      settings.ttl_warning_enabled !== false &&
+      TTL_WARNING_ENABLED &&
       totalUsed >= 100_000 &&
       ttlRemainingSec <= ttlWarnSec;
 
@@ -342,9 +346,9 @@ export class ContextBuilderMonitor {
       },
       turns: publicTurns,
       turn_summary: turnSummary(turns),
-      warn_pct: settings.context_warn_pct,
-      critical_pct: settings.context_critical_pct,
-      ttl_warning_enabled: settings.ttl_warning_enabled !== false,
+      warn_pct: CONTEXT_WARN_PCT,
+      critical_pct: CONTEXT_CRITICAL_PCT,
+      ttl_warning_enabled: TTL_WARNING_ENABLED,
       ttl_window_sec: ttlWindowSec,
       ttl_remaining_sec: roundHalfEven(ttlRemainingSec, 1),
       ttl_risk: ttlRisk,
