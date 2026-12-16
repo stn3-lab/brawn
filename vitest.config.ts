@@ -4,10 +4,6 @@ import { defineConfig } from "vitest/config";
 // `.test-dist/` bundling step is required. The source roots mirror the old
 // custom runner exactly: backend unit tests under `src/`, frontend unit tests
 // under `ui/src/`, and cross-subsystem/E2E suites under `tests/`.
-const includePackagingRelease = process.argv.some((arg) =>
-  arg.includes("packaging_release"),
-);
-
 export default defineConfig({
   test: {
     include: [
@@ -21,7 +17,7 @@ export default defineConfig({
       ".test-dist/**",
       "node_modules/**",
       "ui/node_modules/**",
-      ...(includePackagingRelease ? [] : ["tests/e2e/packaging_release.test.ts"]),
+      "tests/e2e/packaging_release.test.ts",
     ],
     environment: "node",
     // Strip host Antigravity/VS Code/CI environment variables before any suite

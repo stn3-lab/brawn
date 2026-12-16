@@ -14,7 +14,7 @@
     "dev:ui": "node scripts/ui-dev.mjs",
     "typecheck": "tsc --noEmit && npm --prefix ui run typecheck",
     "test": "npm run build && vitest run",
-    "test:packaging": "vitest run --no-file-parallelism tests/e2e/packaging_release.test.ts",
+    "test:packaging": "vitest run --config vitest.packaging.config.ts",
     "test:unit": "vitest run",
     "test:watch": "vitest",
     "check:dead-code": "knip && knip --production",

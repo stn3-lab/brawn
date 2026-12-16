@@ -6,13 +6,6 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import path from "node:path";
 
 export const BUILD_INFO_FILENAME = ".build-info.json";
-/**
- * Retained for API compatibility. Reuse is keyed by version + git SHA instead
- * of wall-clock age: sequential `build` / `build:ui` runs (or a UI-only rebuild
- * from the same commit) must keep one paired build id, or the panel would show
- * a false "backend updated" warning.
- */
-export const BUILD_INFO_REUSE_WINDOW_MS = Number.POSITIVE_INFINITY;
 
 function nonEmptyString(value) {
   return typeof value === "string" && value.trim() ? value.trim() : "";

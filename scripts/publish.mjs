@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Publish the Brawn runtime plugin into an Antigravity plugin directory.
 
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { spawnNpmSync } from "./npm-runner.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = canonicalizePath(path.resolve(SCRIPT_DIR, ".."));
@@ -57,8 +57,7 @@ const TEST_ARTIFACT = /\.test\.(?:ts|tsx|js|jsx|mjs)$/;
 function usage(stream) {
   stream.write(
     [
-      "Usage: npm run publish:local -- [--build-ui] [--skip-tests] [<target_dir>]",
-      "  --build-ui    Accepted for compatibility; the UI bundle is always rebuilt.",
+      "Usage: npm run publish:local -- [--skip-tests] [<target_dir>]",
       "  --skip-tests  Skip typecheck/tests (the bundles are still rebuilt).",
       "  <target_dir>  Override the plugin directory (also honours BRAWN_PLUGIN_DIR).",
       "",
@@ -72,13 +71,10 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  let buildUi = false;
   let skipTests = false;
   let targetArg;
   for (const arg of argv) {
-    if (arg === "--build-ui") {
-      buildUi = true;
-    } else if (arg === "--skip-tests") {
+    if (arg === "--skip-tests") {
       skipTests = true;
     } else if (arg === "-h" || arg === "--help") {
       usage(process.stdout);
@@ -95,7 +91,7 @@ function parseArgs(argv) {
       targetArg = arg;
     }
   }
-  return { buildUi, skipTests, targetArg };
+  return { skipTests, targetArg };
 }
 
 function realpath(pathname) {
@@ -181,26 +177,12 @@ function resolveTarget(targetArg) {
   return target;
 }
 
-function npmInvocation(args) {
-  if (process.platform !== "win32") return { command: "npm", args };
-  const execPath = process.env.npm_execpath;
-  if (execPath && /\.(?:c?js|mjs)$/i.test(execPath)) {
-    return { command: process.execPath, args: [execPath, ...args] };
-  }
-  return {
-    command: process.env.ComSpec || "cmd.exe",
-    args: ["/d", "/s", "/c", "npm.cmd", ...args],
-  };
-}
-
 function runNpm(args) {
   console.log(`[publish] npm ${args.join(" ")}`);
-  const invocation = npmInvocation(args);
-  const result = spawnSync(invocation.command, invocation.args, {
+  const result = spawnNpmSync(args, {
     cwd: REPO_ROOT,
     env: process.env,
     stdio: "inherit",
-    shell: false,
   });
   if (result.error) fail(`could not run npm ${args.join(" ")}: ${result.error.message}`);
   if (result.status !== 0) process.exit(result.status ?? 1);
@@ -417,14 +399,12 @@ async function refreshMcpServers() {
 }
 
 async function main() {
-  const { buildUi, skipTests, targetArg } = parseArgs(process.argv.slice(2));
+  const { skipTests, targetArg } = parseArgs(process.argv.slice(2));
   const target = resolveTarget(targetArg);
 
   // Stale build artifacts are removed before the build so the published
   // payload never carries them.
   removeStaleArtifacts(REPO_ROOT);
-
-  if (buildUi) console.log("[publish] --build-ui is now the default; rebuilding the UI bundle and Node entrypoints.");
 
   if (skipTests) {
     console.log("[publish] Building Node entrypoints and UI bundle (tests skipped)...");
@@ -433,10 +413,7 @@ async function main() {
     console.log("[publish] Typechecking, building, and running unit tests...");
     runNpm(["run", "typecheck"]);
     runNpm(["run", "build:all"]);
-    runNpm(["test"]);
-    // Tests rebuild the backend bundle; rebuild both surfaces together so the
-    // published server and dashboard share one build id.
-    runNpm(["run", "build:all"]);
+    runNpm(["run", "test:unit"]);
   }
 
   syncPayload(target);

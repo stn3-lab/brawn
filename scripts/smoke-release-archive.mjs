@@ -9,7 +9,6 @@
 import { spawn } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
-  chmodSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -19,11 +18,10 @@ import {
   rmSync,
   statSync,
   symlinkSync,
-  writeFileSync,
 } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { gunzipSync, inflateRawSync } from "node:zlib";
+import { extractTarGz, extractZip } from "./archive-utils.mjs";
 
 const REQUIRED_RUNTIME_FILES = [
   "plugin.json",
@@ -115,136 +113,6 @@ function verifyArchiveSha256(archivePath, sumsPath) {
     throw new Error(`SHA-256 mismatch for ${archiveName}: expected ${expected}, got ${actual}`);
   }
   return actual;
-}
-
-function resolveSafeTarget(destRoot, rawEntryName) {
-  const normalized = rawEntryName.replace(/\\/g, "/").replace(/^\.\//, "");
-  if (!normalized || normalized.startsWith("/") || /^[A-Za-z]:/.test(normalized)) {
-    throw new Error(`Unsafe archive entry path: ${rawEntryName}`);
-  }
-  const resolvedRoot = path.resolve(destRoot);
-  const resolvedTarget = path.resolve(resolvedRoot, normalized);
-  if (
-    resolvedTarget !== resolvedRoot &&
-    !resolvedTarget.startsWith(`${resolvedRoot}${path.sep}`)
-  ) {
-    throw new Error(`Archive entry escapes destination directory: ${rawEntryName}`);
-  }
-  return resolvedTarget;
-}
-
-function extractTarGz(archivePath, destDir) {
-  const tar = gunzipSync(readFileSync(archivePath));
-  mkdirSync(destDir, { recursive: true });
-  let offset = 0;
-  let count = 0;
-  while (offset + 512 <= tar.length) {
-    if (tar[offset] === 0) break;
-    const name = tar.toString("utf8", offset, offset + 100).replace(/\0.*$/, "");
-    const prefix = tar.toString("utf8", offset + 345, offset + 500).replace(/\0.*$/, "");
-    const fullName = prefix ? `${prefix}/${name}` : name;
-    const mode = Number.parseInt(
-      tar.toString("ascii", offset + 100, offset + 108).replace(/\0.*$/, "").trim(),
-      8,
-    );
-    const size = Number.parseInt(
-      tar.toString("ascii", offset + 124, offset + 136).replace(/\0.*$/, "").trim(),
-      8,
-    );
-    const type = String.fromCharCode(tar[offset + 156] || 0x30);
-    offset += 512;
-
-    if (!Number.isFinite(size) || size < 0 || offset + size > tar.length) {
-      throw new Error(`Corrupt tar entry size for ${fullName}`);
-    }
-    const data = tar.subarray(offset, offset + size);
-    offset += Math.ceil(size / 512) * 512;
-
-    if (type === "5" || fullName.endsWith("/")) {
-      const targetDir = resolveSafeTarget(destDir, fullName.replace(/\/+$/, ""));
-      mkdirSync(targetDir, { recursive: true });
-      continue;
-    }
-    if (type === "0" || type === "\0") {
-      const targetFile = resolveSafeTarget(destDir, fullName);
-      mkdirSync(path.dirname(targetFile), { recursive: true });
-      writeFileSync(targetFile, data);
-      if (process.platform !== "win32" && Number.isFinite(mode) && mode > 0) {
-        try {
-          chmodSync(targetFile, mode & 0o777);
-        } catch {
-          // Best-effort permission restoration.
-        }
-      }
-      count += 1;
-    }
-  }
-  if (count === 0) {
-    throw new Error(`No files extracted from ${archivePath}`);
-  }
-  return count;
-}
-
-function extractZip(archivePath, destDir) {
-  const buffer = readFileSync(archivePath);
-  let eocd = -1;
-  for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 65_557); i -= 1) {
-    if (buffer.readUInt32LE(i) === 0x06054b50) {
-      eocd = i;
-      break;
-    }
-  }
-  if (eocd < 0) {
-    throw new Error(`ZIP end-of-central-directory record not found in ${archivePath}`);
-  }
-  const entryCount = buffer.readUInt16LE(eocd + 10);
-  let offset = buffer.readUInt32LE(eocd + 16);
-  mkdirSync(destDir, { recursive: true });
-  let count = 0;
-
-  for (let i = 0; i < entryCount; i += 1) {
-    if (offset + 46 > buffer.length || buffer.readUInt32LE(offset) !== 0x02014b50) {
-      throw new Error(`Invalid ZIP central directory in ${archivePath}`);
-    }
-    const method = buffer.readUInt16LE(offset + 10);
-    const compressedSize = buffer.readUInt32LE(offset + 20);
-    const nameLen = buffer.readUInt16LE(offset + 28);
-    const extraLen = buffer.readUInt16LE(offset + 30);
-    const commentLen = buffer.readUInt16LE(offset + 32);
-    const localOffset = buffer.readUInt32LE(offset + 42);
-    const name = buffer.toString("utf8", offset + 46, offset + 46 + nameLen);
-    offset += 46 + nameLen + extraLen + commentLen;
-
-    if (name.endsWith("/")) {
-      const targetDir = resolveSafeTarget(destDir, name.replace(/\/+$/, ""));
-      mkdirSync(targetDir, { recursive: true });
-      continue;
-    }
-    if (localOffset + 30 > buffer.length || buffer.readUInt32LE(localOffset) !== 0x04034b50) {
-      throw new Error(`Invalid ZIP local header for ${name}`);
-    }
-    const localNameLen = buffer.readUInt16LE(localOffset + 26);
-    const localExtraLen = buffer.readUInt16LE(localOffset + 28);
-    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
-    const compressed = buffer.subarray(dataStart, dataStart + compressedSize);
-    let data;
-    if (method === 0) {
-      data = Buffer.from(compressed);
-    } else if (method === 8) {
-      data = inflateRawSync(compressed);
-    } else {
-      throw new Error(`Unsupported ZIP compression method ${method} for ${name}`);
-    }
-
-    const targetFile = resolveSafeTarget(destDir, name);
-    mkdirSync(path.dirname(targetFile), { recursive: true });
-    writeFileSync(targetFile, data);
-    count += 1;
-  }
-  if (count === 0) {
-    throw new Error(`No files extracted from ${archivePath}`);
-  }
-  return count;
 }
 
 function findReleaseArchive(releaseDir) {

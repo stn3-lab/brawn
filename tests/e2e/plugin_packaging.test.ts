@@ -21,7 +21,6 @@ type Dict = Record<string, any>;
 
 const PLUGIN_DIR = path.resolve(".");
 const PUBLISH_SCRIPT = path.join(PLUGIN_DIR, "scripts", "publish.mjs");
-const PUBLISH_WRAPPER = path.join(PLUGIN_DIR, "scripts", "publish.sh");
 
 function loadJson(name: string): Dict {
   return JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, name), "utf8"));
@@ -522,26 +521,19 @@ test("explicit state dir stays isolated", () => {
 // Publish CLI safety checks (read-only; exit before any build or copy)
 // ---------------------------------------------------------------------------
 
-test("publish wrapper and package script delegate to the Node publisher", () => {
+test("publish package script delegates to the Node publisher", () => {
   const packageJson = loadJson("package.json");
   assert.equal(packageJson.scripts["publish:local"], "node scripts/publish.mjs");
 
-  if (process.platform !== "win32") {
-    const dir = tmp();
-    const home = path.join(dir, "home");
-    fs.mkdirSync(home, { recursive: true });
-    try {
-      const help = spawnSync(PUBLISH_WRAPPER, ["--help"], {
-        cwd: PLUGIN_DIR,
-        encoding: "utf8",
-        env: publishEnv(home),
-        timeout: 30000,
-      });
-      assert.equal(help.status, 0, `wrapper --help failed:\n${help.stdout}\n${help.stderr}`);
-      assert.match(help.stdout, /Usage:/);
-    } finally {
-      fs.rmSync(dir, { recursive: true, force: true });
-    }
+  const dir = tmp();
+  const home = path.join(dir, "home");
+  fs.mkdirSync(home, { recursive: true });
+  try {
+    const help = runPublish(["--help"], publishEnv(home));
+    assert.equal(help.status, 0, `publish --help failed:\n${help.stdout}\n${help.stderr}`);
+    assert.match(help.stdout, /Usage:/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -658,31 +650,17 @@ test("publish refuses STATE_DIR and its neighbors without deleting state", () =>
   }
 });
 
-test("publish wrapper forwards non-zero exit codes", (ctx) => {
-  if (process.platform === "win32") {
-    ctx.skip();
-    return;
-  }
+test("publish CLI exits non-zero on unknown options and refused targets", () => {
   const dir = tmp();
   const home = path.join(dir, "home");
   fs.mkdirSync(home, { recursive: true });
   try {
     const env = publishEnv(home);
-    const unknown = spawnSync(PUBLISH_WRAPPER, ["--unknown-flag"], {
-      cwd: PLUGIN_DIR,
-      encoding: "utf8",
-      env,
-      timeout: 30000,
-    });
+    const unknown = runPublish(["--unknown-flag"], env);
     assert.equal(unknown.status, 2, unknown.stderr);
     assert.match(unknown.stderr, /Unknown option/);
 
-    const refused = spawnSync(PUBLISH_WRAPPER, ["--skip-tests", PLUGIN_DIR], {
-      cwd: PLUGIN_DIR,
-      encoding: "utf8",
-      env,
-      timeout: 30000,
-    });
+    const refused = runPublish(["--skip-tests", PLUGIN_DIR], env);
     assert.equal(refused.status, 1, refused.stderr);
     assert.match(refused.stderr, /source checkout/);
     assert.equal(fs.existsSync(path.join(PLUGIN_DIR, "plugin.json")), true);

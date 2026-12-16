@@ -1,5 +1,5 @@
 import { build } from "esbuild";
-import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveUiBuildInfo } from "../scripts/build-info.mjs";
@@ -10,8 +10,6 @@ const packageJson = JSON.parse(await readFile(path.join(repoRoot, "package.json"
 const buildInfo = resolveUiBuildInfo({ rootDir: repoRoot });
 const distUi = path.resolve(root, "..", "dist", "ui");
 const sidePanelPath = path.join(distUi, "side-panel.html");
-const staleWidgetPath = path.join(distUi, "cockpit-widget.js");
-const staleDashboardPath = path.join(distUi, "dashboard.html");
 const KIB = 1024;
 const MIB = 1024 * KIB;
 
@@ -256,9 +254,6 @@ const externalStyle = /<link\b[^>]*\bhref\s*=\s*["']?https?:\/\//i;
 if (externalScript.test(html)) problems.push("side-panel.html has an external http(s) script tag");
 if (externalStyle.test(html)) problems.push("side-panel.html has an external http(s) stylesheet link");
 await mkdir(distUi, { recursive: true });
-// Remove stale build outputs so publish never ships obsolete artifacts.
-await rm(staleDashboardPath, { force: true });
-await rm(staleWidgetPath, { force: true });
 // The Daemon serves this single artifact at `/`.
 await writeFile(sidePanelPath, html, "utf8");
 

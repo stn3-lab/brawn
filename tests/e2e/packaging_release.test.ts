@@ -5,19 +5,19 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { gunzipSync, inflateRawSync } from "node:zlib";
 
 import { PACKAGE_ID } from "../../src/shared/constants";
+import { readTarGz, readZip } from "../../scripts/archive-utils.mjs";
+import { spawnNpmSync } from "../../scripts/npm-runner.mjs";
 
 // Serial packaging/release tests that rebuild `dist/`, invoke `publish.mjs`,
 // or stage archives under `release/`. Excluded from default parallel `vitest`
-// runs and executed via `npm run test:packaging` (`--no-file-parallelism`).
+// runs and executed via `npm run test:packaging` (`vitest.packaging.config.ts`).
 
 type Dict = Record<string, any>;
 
 const PLUGIN_DIR = path.resolve(".");
 const PUBLISH_SCRIPT = path.join(PLUGIN_DIR, "scripts", "publish.mjs");
-const PUBLISH_WRAPPER = path.join(PLUGIN_DIR, "scripts", "publish.sh");
 
 function loadJson(name: string): Dict {
   return JSON.parse(fs.readFileSync(path.join(PLUGIN_DIR, name), "utf8"));
@@ -38,13 +38,7 @@ function runNpmCommand(
   timeout = 180000,
   env: NodeJS.ProcessEnv = process.env,
 ) {
-  const options = { cwd: PLUGIN_DIR, encoding: "utf8" as const, timeout, shell: false, env };
-  if (process.platform !== "win32") return spawnSync("npm", args, options);
-  const execPath = process.env.npm_execpath;
-  if (execPath && /\.(?:c?js|mjs)$/i.test(execPath)) {
-    return spawnSync(process.execPath, [execPath, ...args], options);
-  }
-  return spawnSync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", "npm.cmd", ...args], options);
+  return spawnNpmSync(args, { cwd: PLUGIN_DIR, encoding: "utf8", timeout, env });
 }
 
 function publishEnv(
@@ -86,58 +80,6 @@ function walkFiles(root: string): string[] {
         files.push(full);
       }
     }
-  }
-  return files;
-}
-
-function readTarGz(archive: string): Map<string, Buffer> {
-  const tar = gunzipSync(fs.readFileSync(archive));
-  const entries = new Map<string, Buffer>();
-  let offset = 0;
-  while (offset + 512 <= tar.length) {
-    if (tar[offset] === 0) break;
-    const name = tar.toString("utf8", offset, offset + 100).replace(/\0.*$/, "");
-    const prefix = tar.toString("utf8", offset + 345, offset + 500).replace(/\0.*$/, "");
-    const fullName = prefix ? `${prefix}/${name}` : name;
-    const size = Number.parseInt(
-      tar.toString("ascii", offset + 124, offset + 136).replace(/\0.*$/, "").trim(),
-      8,
-    );
-    offset += 512;
-    entries.set(fullName, tar.subarray(offset, offset + size));
-    offset += Math.ceil(size / 512) * 512;
-  }
-  return entries;
-}
-
-function readZip(archive: string): Map<string, Buffer> {
-  const buffer = fs.readFileSync(archive);
-  let end = -1;
-  for (let index = buffer.length - 22; index >= Math.max(0, buffer.length - 65_557); index -= 1) {
-    if (buffer.readUInt32LE(index) === 0x06054b50) {
-      end = index;
-      break;
-    }
-  }
-  assert.ok(end >= 0, "ZIP end-of-central-directory record must exist");
-  const entries = buffer.readUInt16LE(end + 10);
-  let offset = buffer.readUInt32LE(end + 16);
-  const files = new Map<string, Buffer>();
-  for (let entry = 0; entry < entries; entry += 1) {
-    assert.equal(buffer.readUInt32LE(offset), 0x02014b50, "valid ZIP central directory");
-    const method = buffer.readUInt16LE(offset + 10);
-    const compressedSize = buffer.readUInt32LE(offset + 20);
-    const nameLength = buffer.readUInt16LE(offset + 28);
-    const extraLength = buffer.readUInt16LE(offset + 30);
-    const commentLength = buffer.readUInt16LE(offset + 32);
-    const localOffset = buffer.readUInt32LE(offset + 42);
-    const name = buffer.toString("utf8", offset + 46, offset + 46 + nameLength);
-    const localNameLength = buffer.readUInt16LE(localOffset + 26);
-    const localExtraLength = buffer.readUInt16LE(localOffset + 28);
-    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
-    const compressed = buffer.subarray(dataStart, dataStart + compressedSize);
-    files.set(name, method === 8 ? inflateRawSync(compressed) : Buffer.from(compressed));
-    offset += 46 + nameLength + extraLength + commentLength;
   }
   return files;
 }
@@ -275,15 +217,45 @@ test("build:all injects one matching build id into the backend and UI bundles", 
 
 test("fixed BRAWN_BUILT_AT reuses the handoff and keeps bundle build ids paired", () => {
   const fixedBuiltAt = "2024-01-02T03:04:05.000Z";
+  const handoffPath = path.join(PLUGIN_DIR, "dist", ".build-info.json");
+  const distArtifacts = [
+    "dist/.build-info.json",
+    "dist/server.mjs",
+    "dist/daemon.mjs",
+    "dist/hook-guard.mjs",
+    "dist/ui/side-panel.html",
+    "dist/THIRD_PARTY_LICENSES.txt",
+  ].map((rel) => path.join(PLUGIN_DIR, rel));
+
+  // Snapshot clean pre-existing dist/ artifacts so `finally` restores them
+  // atomically without needing a slow second build (falling back to a clean
+  // build only if dist/ was absent or already had the synthetic timestamp).
+  const savedDist = new Map<string, { data: Buffer; mode: number }>();
+  let hasCleanSnapshot = false;
+  if (distArtifacts.every((file) => fs.existsSync(file))) {
+    try {
+      const priorHandoff = JSON.parse(fs.readFileSync(handoffPath, "utf8"));
+      if (priorHandoff?.built_at && priorHandoff.built_at !== fixedBuiltAt) {
+        for (const file of distArtifacts) {
+          savedDist.set(file, {
+            data: fs.readFileSync(file),
+            mode: fs.statSync(file).mode,
+          });
+        }
+        hasCleanSnapshot = true;
+      }
+    } catch {
+      hasCleanSnapshot = false;
+    }
+  }
+
   const env: NodeJS.ProcessEnv = { ...process.env, BRAWN_BUILT_AT: fixedBuiltAt };
   delete env.BRAWN_BUILD_ID;
   try {
     const built = runNpmCommand(["run", "build:all"], 180000, env);
     assert.equal(built.status, 0, `fixed build:all failed:\n${built.stdout}\n${built.stderr}`);
 
-    const handoff = JSON.parse(
-      fs.readFileSync(path.join(PLUGIN_DIR, "dist", ".build-info.json"), "utf8"),
-    );
+    const handoff = JSON.parse(fs.readFileSync(handoffPath, "utf8"));
     assert.equal(handoff.built_at, fixedBuiltAt);
     const epochSeconds = Math.floor(Date.parse(fixedBuiltAt) / 1000);
     assert.ok(
@@ -298,14 +270,30 @@ test("fixed BRAWN_BUILT_AT reuses the handoff and keeps bundle build ids paired"
     assert.deepEqual(readBuildIds(path.join(PLUGIN_DIR, "dist", "server.mjs")), [handoff.build_id]);
     assert.deepEqual(readBuildIds(path.join(PLUGIN_DIR, "dist", "ui", "side-panel.html")), [handoff.build_id]);
   } finally {
-    const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
-    delete cleanEnv.BRAWN_BUILT_AT;
-    delete cleanEnv.BRAWN_BUILD_ID;
-    const restored = runNpmCommand(["run", "build:all"], 180000, cleanEnv);
-    assert.equal(
-      restored.status,
-      0,
-      `failed to restore clean dist/ after BRAWN_BUILT_AT test:\n${restored.stdout}\n${restored.stderr}`,
+    if (hasCleanSnapshot) {
+      for (const [file, { data, mode }] of savedDist) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, data);
+        if (process.platform !== "win32") {
+          fs.chmodSync(file, mode & 0o777);
+        }
+      }
+    } else {
+      const cleanEnv: NodeJS.ProcessEnv = { ...process.env };
+      delete cleanEnv.BRAWN_BUILT_AT;
+      delete cleanEnv.BRAWN_BUILD_ID;
+      const restored = runNpmCommand(["run", "build:all"], 180000, cleanEnv);
+      assert.equal(
+        restored.status,
+        0,
+        `failed to restore clean dist/ after BRAWN_BUILT_AT test:\n${restored.stdout}\n${restored.stderr}`,
+      );
+    }
+    const restoredHandoff = JSON.parse(fs.readFileSync(handoffPath, "utf8"));
+    assert.notEqual(
+      restoredHandoff.built_at,
+      fixedBuiltAt,
+      "dist/.build-info.json must not retain the synthetic BRAWN_BUILT_AT timestamp",
     );
   }
 }, 180_000);
@@ -676,7 +664,7 @@ test("publish rebuilds the UI bundle instead of trusting an existing side-panel.
   }
 }, 180_000);
 
-test("publish defaults to the HOME plugin dir through the wrapper", () => {
+test("publish defaults to the HOME plugin dir", () => {
   const dir = tmp();
   const home = path.join(dir, "home");
   const target = path.join(home, ".gemini", "config", "plugins", "brawn");
@@ -684,10 +672,9 @@ test("publish defaults to the HOME plugin dir through the wrapper", () => {
   fs.mkdirSync(home, { recursive: true });
   try {
     const env = publishEnv(home);
-    const useWrapper = process.platform !== "win32";
     const result = spawnSync(
-      useWrapper ? PUBLISH_WRAPPER : process.execPath,
-      useWrapper ? ["--skip-tests"] : [PUBLISH_SCRIPT, "--skip-tests"],
+      process.execPath,
+      [PUBLISH_SCRIPT, "--skip-tests"],
       {
         cwd: PLUGIN_DIR,
         encoding: "utf8",

@@ -456,7 +456,6 @@ npm test                                   # build dist/*.mjs, then run the comp
 npm run test:unit                          # run Vitest without rebuilding dist/
 npm run test:watch                         # Vitest watch mode
 npm run publish:local                      # typecheck, build, test, and sync to ~/.gemini/config/plugins/brawn
-npm run publish:local -- --build-ui        # accepted for compatibility; the UI bundle is always rebuilt
 npm run publish:local -- --skip-tests      # rebuild and sync without the typecheck/test gate
 npm run publish:local -- <target_dir>      # publish into an explicit directory
 npm run package:release                    # verify, then pack .tar.gz, .zip, and SHA256SUMS.txt
@@ -491,9 +490,6 @@ Before deleting anything, the publisher verifies that the target is safe to clea
 must be empty, or must already contain a `plugin.json` whose `name` is `brawn` (or a
 `.brawn-managed` marker). A non-empty unrelated directory is refused with an actionable error, so
 an accidental `BRAWN_PLUGIN_DIR=~/Documents` cannot erase user files.
-
-`scripts/publish.sh` is a thin compatibility wrapper that execs the Node script, so existing
-`./scripts/publish.sh` invocations keep working on macOS and Linux.
 
 ### Test layout
 
@@ -535,9 +531,9 @@ grouped under `regression:` headings in those module suites.
 under `isolatedModules`/`verbatimModuleSyntax`; `ui/tsconfig.test.json` typechecks both UI and shared
 tests separately with Node globals available for the imported backend modules.
 
-`npm run package:release` (or `scripts/package-release.sh`, a thin wrapper) runs
-`npm run typecheck && npm run build:all && npm test` and then a final `npm run build:all`, so the
-packed server and dashboard always share one build id. `--skip-tests` skips only `npm test` and still
+`npm run package:release` runs
+`npm run typecheck && npm run build:all && npm run test:unit`, so the
+packed server and dashboard share one build id from a single build pass. `--skip-tests` skips only `typecheck` and `test:unit` and still
 runs `npm run build:all`; it never packs a stale build. The packager validates `package.json`,
 `plugin.json`, and `ui/package.json` versions. A supplied `--tag <tag>` (or `GITHUB_REF_NAME`) must
 equal `v<version>` before anything is written. Under `GITHUB_ACTIONS=true`, the tag is mandatory;

@@ -6,7 +6,6 @@
 // zip, or PowerShell dependency), and verifies both archives before publishing
 // them under release/.
 
-import { spawnSync } from "node:child_process";
 import {
   cpSync,
   existsSync,
@@ -23,7 +22,8 @@ import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { deflateRawSync, gunzipSync, gzipSync, inflateRawSync } from "node:zlib";
+import { readTarGz, readZip, writeTarGz, writeZip } from "./archive-utils.mjs";
+import { spawnNpmSync } from "./npm-runner.mjs";
 import { writeThirdPartyLicenses } from "./third-party-licenses.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -122,26 +122,12 @@ function readJson(file) {
   return JSON.parse(readFileSync(file, "utf8"));
 }
 
-function npmInvocation(args) {
-  if (process.platform !== "win32") return { command: "npm", args };
-  const execPath = process.env.npm_execpath;
-  if (execPath && /\.(?:c?js|mjs)$/i.test(execPath)) {
-    return { command: process.execPath, args: [execPath, ...args] };
-  }
-  return {
-    command: process.env.ComSpec || "cmd.exe",
-    args: ["/d", "/s", "/c", "npm.cmd", ...args],
-  };
-}
-
 function runNpm(args) {
   console.log(`[package-release] npm ${args.join(" ")}`);
-  const invocation = npmInvocation(args);
-  const result = spawnSync(invocation.command, invocation.args, {
+  const result = spawnNpmSync(args, {
     cwd: REPO_ROOT,
     env: process.env,
     stdio: "inherit",
-    shell: false,
   });
   if (result.error) fail(`could not run npm ${args.join(" ")}: ${result.error.message}`);
   if (result.status !== 0) process.exit(result.status ?? 1);
@@ -188,183 +174,6 @@ function readStagedFiles(stagingDir) {
   return new Map(
     walkFiles(stagingDir).map((name) => [name, readFileSync(path.join(stagingDir, name))]),
   );
-}
-
-function oct(value, width) {
-  return `${Math.max(0, Math.floor(value)).toString(8).padStart(width - 1, "0")}\0`;
-}
-
-function tarHeader(name, size, mtime) {
-  const header = Buffer.alloc(512, 0);
-  const nameBytes = Buffer.byteLength(name);
-  if (nameBytes <= 100) {
-    header.write(name, 0, 100, "utf8");
-  } else {
-    let split = -1;
-    for (let index = name.lastIndexOf("/"); index > 0; index = name.lastIndexOf("/", index - 1)) {
-      if (Buffer.byteLength(name.slice(0, index)) <= 155 && Buffer.byteLength(name.slice(index + 1)) <= 100) {
-        split = index;
-        break;
-      }
-    }
-    if (split < 0) throw new Error(`archive path too long for ustar: ${name}`);
-    header.write(name.slice(0, split), 345, 155, "utf8");
-    header.write(name.slice(split + 1), 0, 100, "utf8");
-  }
-  header.write(oct(0o644, 8), 100, 8, "ascii");
-  header.write(oct(0, 8), 108, 8, "ascii");
-  header.write(oct(0, 8), 116, 8, "ascii");
-  header.write(oct(size, 12), 124, 12, "ascii");
-  header.write(oct(mtime, 12), 136, 12, "ascii");
-  header.fill(0x20, 148, 156);
-  header.write("0", 156, 1, "ascii");
-  header.write("ustar\0", 257, 6, "ascii");
-  header.write("00", 263, 2, "ascii");
-  header.write("root", 265, 32, "ascii");
-  header.write("root", 297, 32, "ascii");
-  let checksum = 0;
-  for (const byte of header) checksum += byte;
-  header.write(`${checksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "ascii");
-  return header;
-}
-
-function writeTarGz(files, destination, mtime) {
-  const chunks = [];
-  for (const [name, data] of files) {
-    chunks.push(tarHeader(name, data.length, mtime), data);
-    const remainder = data.length % 512;
-    if (remainder !== 0) chunks.push(Buffer.alloc(512 - remainder, 0));
-  }
-  chunks.push(Buffer.alloc(1024, 0));
-  writeFileSync(destination, gzipSync(Buffer.concat(chunks), { level: 9 }));
-}
-
-let CRC_TABLE = null;
-function crc32(buffer) {
-  if (!CRC_TABLE) {
-    CRC_TABLE = new Uint32Array(256);
-    for (let index = 0; index < 256; index += 1) {
-      let value = index;
-      for (let bit = 0; bit < 8; bit += 1) {
-        value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
-      }
-      CRC_TABLE[index] = value >>> 0;
-    }
-  }
-  let crc = 0xffffffff;
-  for (const byte of buffer) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-function dosDateTime(date) {
-  const year = Math.max(1980, date.getUTCFullYear());
-  return {
-    time: (date.getUTCHours() << 11) | (date.getUTCMinutes() << 5) | Math.floor(date.getUTCSeconds() / 2),
-    date: ((year - 1980) << 9) | ((date.getUTCMonth() + 1) << 5) | date.getUTCDate(),
-  };
-}
-
-function writeZip(files, destination, mtime) {
-  const { time, date } = dosDateTime(new Date(mtime * 1000));
-  const localChunks = [];
-  const centralChunks = [];
-  let offset = 0;
-  for (const [name, data] of files) {
-    const nameBuffer = Buffer.from(name, "utf8");
-    const compressed = deflateRawSync(data, { level: 9 });
-    const checksum = crc32(data);
-
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0);
-    local.writeUInt16LE(20, 4);
-    local.writeUInt16LE(0x0800, 6);
-    local.writeUInt16LE(8, 8);
-    local.writeUInt16LE(time, 10);
-    local.writeUInt16LE(date, 12);
-    local.writeUInt32LE(checksum, 14);
-    local.writeUInt32LE(compressed.length, 18);
-    local.writeUInt32LE(data.length, 22);
-    local.writeUInt16LE(nameBuffer.length, 26);
-    local.writeUInt16LE(0, 28);
-
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0);
-    central.writeUInt16LE(0x0314, 4);
-    central.writeUInt16LE(20, 6);
-    central.writeUInt16LE(0x0800, 8);
-    central.writeUInt16LE(8, 10);
-    central.writeUInt16LE(time, 12);
-    central.writeUInt16LE(date, 14);
-    central.writeUInt32LE(checksum, 16);
-    central.writeUInt32LE(compressed.length, 20);
-    central.writeUInt32LE(data.length, 24);
-    central.writeUInt16LE(nameBuffer.length, 28);
-    central.writeUInt32LE((0o100644 << 16) >>> 0, 38);
-    central.writeUInt32LE(offset, 42);
-
-    localChunks.push(local, nameBuffer, compressed);
-    centralChunks.push(central, nameBuffer);
-    offset += local.length + nameBuffer.length + compressed.length;
-  }
-
-  const centralSize = centralChunks.reduce((total, chunk) => total + chunk.length, 0);
-  const end = Buffer.alloc(22);
-  end.writeUInt32LE(0x06054b50, 0);
-  end.writeUInt16LE(files.size, 8);
-  end.writeUInt16LE(files.size, 10);
-  end.writeUInt32LE(centralSize, 12);
-  end.writeUInt32LE(offset, 16);
-  writeFileSync(destination, Buffer.concat([...localChunks, ...centralChunks, end]));
-}
-
-function readTarGz(archive) {
-  const tar = gunzipSync(readFileSync(archive));
-  const files = new Map();
-  let offset = 0;
-  while (offset + 512 <= tar.length) {
-    if (tar[offset] === 0) break;
-    const name = tar.toString("utf8", offset, offset + 100).replace(/\0.*$/, "");
-    const prefix = tar.toString("utf8", offset + 345, offset + 500).replace(/\0.*$/, "");
-    const fullName = prefix ? `${prefix}/${name}` : name;
-    const size = Number.parseInt(tar.toString("ascii", offset + 124, offset + 136).replace(/\0.*$/, "").trim(), 8);
-    const type = String.fromCharCode(tar[offset + 156] || 0x30);
-    offset += 512;
-    if (type === "0" || type === "\0") files.set(fullName, tar.subarray(offset, offset + size));
-    offset += Math.ceil(size / 512) * 512;
-  }
-  return files;
-}
-
-function readZip(archive) {
-  const buffer = readFileSync(archive);
-  let end = -1;
-  for (let index = buffer.length - 22; index >= Math.max(0, buffer.length - 65_557); index -= 1) {
-    if (buffer.readUInt32LE(index) === 0x06054b50) {
-      end = index;
-      break;
-    }
-  }
-  if (end < 0) throw new Error("ZIP end-of-central-directory record not found");
-  const entries = buffer.readUInt16LE(end + 10);
-  let offset = buffer.readUInt32LE(end + 16);
-  const files = new Map();
-  for (let entry = 0; entry < entries; entry += 1) {
-    if (buffer.readUInt32LE(offset) !== 0x02014b50) throw new Error("invalid ZIP central directory");
-    const method = buffer.readUInt16LE(offset + 10);
-    const compressedSize = buffer.readUInt32LE(offset + 20);
-    const nameLength = buffer.readUInt16LE(offset + 28);
-    const extraLength = buffer.readUInt16LE(offset + 30);
-    const commentLength = buffer.readUInt16LE(offset + 32);
-    const localOffset = buffer.readUInt32LE(offset + 42);
-    const name = buffer.toString("utf8", offset + 46, offset + 46 + nameLength);
-    const localNameLength = buffer.readUInt16LE(localOffset + 26);
-    const localExtraLength = buffer.readUInt16LE(localOffset + 28);
-    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
-    const compressed = buffer.subarray(dataStart, dataStart + compressedSize);
-    files.set(name, method === 8 ? inflateRawSync(compressed) : Buffer.from(compressed));
-    offset += 46 + nameLength + extraLength + commentLength;
-  }
-  return files;
 }
 
 function buildIdIn(text) {
@@ -470,13 +279,10 @@ async function main() {
     console.log("[package-release] Building runtime and UI (tests skipped)...");
     runNpm(["run", "build:all"]);
   } else {
-    console.log("[package-release] Verifying: typecheck -> build:all -> test -> build:all...");
+    console.log("[package-release] Verifying: typecheck -> build:all -> test:unit...");
     runNpm(["run", "typecheck"]);
     runNpm(["run", "build:all"]);
-    runNpm(["test"]);
-    // `npm test` rebuilds only the backend bundle; rebuild both surfaces so the
-    // packed server and dashboard always share one build_id.
-    runNpm(["run", "build:all"]);
+    runNpm(["run", "test:unit"]);
   }
 
   writeThirdPartyLicenses({ rootDir: REPO_ROOT });
