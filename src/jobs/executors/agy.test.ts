@@ -8,7 +8,14 @@ import { decide } from "../../guard/hook_guard";
 import { inferOutcomeFromLog } from "../../telemetry/outcome";
 import * as stream_parser from "../../telemetry/stream_parser";
 import * as telemetry from "../../telemetry/telemetry";
+import { JobManager } from "../manager";
+import { spawnWorker } from "../runner";
 import { agyAdapter, extractAgyResult } from "./agy";
+import {
+  prepareAgySpawn,
+  resetAgyPreflightState,
+  type AgyAuthProbeResult,
+} from "./agy_preflight";
 import { buildCliCommand, getExecutorAdapter } from "./registry";
 
 const TEMP_DIRS: string[] = [];
@@ -21,6 +28,7 @@ function makeTempDir(prefix: string): string {
 
 afterEach(() => {
   telemetry.clearCache();
+  resetAgyPreflightState();
   while (TEMP_DIRS.length > 0) {
     const dir = TEMP_DIRS.pop()!;
     fs.rmSync(dir, { recursive: true, force: true });
@@ -260,5 +268,334 @@ describe("agy executor adapter", () => {
       status: "failed",
       exitCode: 1,
     });
+  });
+
+  it("enriches extractAgyResult failureReason for auth timeout vs TLS vs logged-out", () => {
+    const dir = makeTempDir("brawn-agy-auth-fail-");
+    const stdoutPath = path.join(dir, "stdout.log");
+    const stderrPath = path.join(dir, "stderr.log");
+    const lastMsgPath = path.join(dir, "last_message.md");
+
+    // 1) Generic `authentication failed or timed out` distinguishes transient TLS refresh vs logged out
+    fs.writeFileSync(
+      stdoutPath,
+      `${JSON.stringify({
+        event: "result",
+        result: { conversation_id: "c-auth-1", status: "ERROR", error: "authentication failed or timed out" },
+      })}\n`,
+      "utf8",
+    );
+    const generic = extractAgyResult(stdoutPath, lastMsgPath);
+    assert.equal(generic.failed, true);
+    assert.match(generic.failureReason ?? "", /transient OAuth TLS refresh/i);
+    assert.match(generic.failureReason ?? "", /logged-out/i);
+    assert.match(generic.failureReason ?? "", /agy login --status/);
+
+    // 2) Explicit TLS handshake timeout in stderr yields targeted TLS refresh diagnostic
+    fs.writeFileSync(
+      stderrPath,
+      "Post https://oauth2.googleapis.com/token: net/http: TLS handshake timeout\n",
+      "utf8",
+    );
+    fs.writeFileSync(
+      stdoutPath,
+      `${JSON.stringify({
+        event: "result",
+        result: { conversation_id: "c-auth-2", status: "ERROR", error: "auth timed out" },
+      })}\n`,
+      "utf8",
+    );
+    const tlsFail = extractAgyResult(stdoutPath, lastMsgPath);
+    assert.equal(tlsFail.failed, true);
+    assert.match(tlsFail.failureReason ?? "", /transient OAuth TLS\/network refresh/i);
+    assert.match(tlsFail.failureReason ?? "", /agy login --status/);
+
+    // 3) Empty stdout with plain-text auth timeout on stderr still classifies cleanly
+    fs.writeFileSync(stdoutPath, "", "utf8");
+    fs.writeFileSync(stderrPath, "Error: not signed in — auth timed out\n", "utf8");
+    const loggedOutFail = extractAgyResult(stdoutPath, lastMsgPath);
+    assert.equal(loggedOutFail.failed, true);
+    assert.match(loggedOutFail.failureReason ?? "", /not signed in/i);
+    assert.match(loggedOutFail.failureReason ?? "", /agy login --status/);
+  });
+});
+
+describe("agy auth pre-flight & spawn stagger", () => {
+  it("deduplicates 3 concurrent spawns to one login --status probe and staggers launches", async () => {
+    let clockMs = 1_000;
+    const sleepCalls: number[] = [];
+    let probeCalls = 0;
+    let releaseProbe!: () => void;
+    const probeGate = new Promise<void>((resolve) => {
+      releaseProbe = resolve;
+    });
+
+    const probe = async (): Promise<AgyAuthProbeResult> => {
+      probeCalls += 1;
+      await probeGate;
+      return { exitCode: 0, stdout: "Signed in as dev@example.com\n", stderr: "" };
+    };
+    const sleep = async (ms: number): Promise<void> => {
+      sleepCalls.push(ms);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      clockMs += ms;
+    };
+    const now = () => clockMs;
+
+    const finishTimes: number[] = [];
+    const env = { HOME: "/tmp/home-a" };
+    const pending = [0, 1, 2].map(() =>
+      prepareAgySpawn(
+        { cmd: ["/usr/local/bin/agy", "-p", "hi"], env },
+        { force: true, probe, now, sleep, staggerMs: 400, cacheTtlMs: 120_000 },
+      ).then(() => {
+        finishTimes.push(clockMs);
+      }),
+    );
+
+    releaseProbe();
+    await Promise.all(pending);
+
+    assert.equal(probeCalls, 1);
+    assert.deepEqual(sleepCalls, [400, 400]);
+    assert.deepEqual(finishTimes, [1_000, 1_400, 1_800]);
+  });
+
+  it("caches a successful pre-flight within TTL and re-probes after expiry", async () => {
+    let clockMs = 10_000;
+    let probeCalls = 0;
+    const probe = async (): Promise<AgyAuthProbeResult> => {
+      probeCalls += 1;
+      return { exitCode: 0, stdout: "Authenticated\n", stderr: "" };
+    };
+    const env = { HOME: "/tmp/home-ttl" };
+    const opts = {
+      force: true,
+      probe,
+      now: () => clockMs,
+      sleep: async (ms: number) => {
+        clockMs += ms;
+      },
+      cacheTtlMs: 120_000,
+      staggerMs: 0,
+    };
+
+    await prepareAgySpawn({ cmd: ["agy", "-p", "first"], env }, opts);
+    clockMs += 30_000;
+    await prepareAgySpawn({ cmd: ["agy", "-p", "second"], env }, opts);
+    assert.equal(probeCalls, 1);
+
+    clockMs += 100_000;
+    await prepareAgySpawn({ cmd: ["agy", "-p", "third"], env }, opts);
+    assert.equal(probeCalls, 2);
+  });
+
+  it("retries once after backoff on transient timeout and succeeds on 2nd attempt", async () => {
+    let clockMs = 5_000;
+    const sleepCalls: number[] = [];
+    let probeCalls = 0;
+    const probe = async (): Promise<AgyAuthProbeResult> => {
+      probeCalls += 1;
+      if (probeCalls === 1) {
+        return {
+          exitCode: 1,
+          stdout: "",
+          stderr: "Post https://oauth2.googleapis.com/token: net/http: TLS handshake timeout",
+        };
+      }
+      return { exitCode: 0, stdout: "Signed in\n", stderr: "" };
+    };
+
+    await prepareAgySpawn(
+      { cmd: ["agy", "-p", "task"], env: { HOME: "/tmp/home-retry" } },
+      {
+        force: true,
+        probe,
+        now: () => clockMs,
+        sleep: async (ms: number) => {
+          sleepCalls.push(ms);
+          clockMs += ms;
+        },
+        retryDelayMs: 1_500,
+        staggerMs: 0,
+      },
+    );
+
+    assert.equal(probeCalls, 2);
+    assert.deepEqual(sleepCalls, [1_500]);
+  });
+
+  it("fails fast with transient network diagnostic when timeout persists after retry", async () => {
+    let clockMs = 5_000;
+    let probeCalls = 0;
+    const sleepCalls: number[] = [];
+    const probe = async (): Promise<AgyAuthProbeResult> => {
+      probeCalls += 1;
+      return {
+        exitCode: null,
+        stdout: "",
+        stderr: "",
+        timedOut: true,
+        errorCode: "ETIMEDOUT",
+        errorMessage: "Command timed out",
+      };
+    };
+
+    await assert.rejects(
+      () =>
+        prepareAgySpawn(
+          { cmd: ["agy", "-p", "task"], env: { HOME: "/tmp/home-timeout" } },
+          {
+            force: true,
+            probe,
+            now: () => clockMs,
+            sleep: async (ms: number) => {
+              sleepCalls.push(ms);
+              clockMs += ms;
+            },
+            retryDelayMs: 1_500,
+            staggerMs: 0,
+          },
+        ),
+      /transient network\/TLS timeout/i,
+    );
+
+    assert.equal(probeCalls, 2);
+    assert.deepEqual(sleepCalls, [1_500]);
+  });
+
+  it("fails fast without retrying when agy login --status reports logged out", async () => {
+    let probeCalls = 0;
+    const sleepCalls: number[] = [];
+    const probe = async (): Promise<AgyAuthProbeResult> => {
+      probeCalls += 1;
+      return {
+        exitCode: 1,
+        stdout: "",
+        stderr: "Not signed in. Run `agy login` to authenticate.",
+      };
+    };
+
+    await assert.rejects(
+      () =>
+        prepareAgySpawn(
+          { cmd: ["agy", "-p", "task"], env: { HOME: "/tmp/home-logged-out" } },
+          {
+            force: true,
+            probe,
+            sleep: async (ms: number) => {
+              sleepCalls.push(ms);
+            },
+            staggerMs: 0,
+          },
+        ),
+      /Antigravity CLI is not signed in\. Run `agy login` first\./,
+    );
+
+    assert.equal(probeCalls, 1);
+    assert.deepEqual(sleepCalls, []);
+  });
+
+  it("skips pre-flight for non-agy binaries, BRAWN_AGY_SKIP_PREFLIGHT=1, or test fakes", async () => {
+    let probeCalls = 0;
+    const probe = async (): Promise<AgyAuthProbeResult> => {
+      probeCalls += 1;
+      return { exitCode: 1, stdout: "", stderr: "Not signed in" };
+    };
+
+    // Fake CLI binary name (e.g. node)
+    await prepareAgySpawn(
+      { cmd: [process.execPath, "-e", "process.exit(0)"], env: {} },
+      { force: true, probe },
+    );
+    // Explicit skip env var
+    await prepareAgySpawn(
+      { cmd: ["agy", "-p", "hi"], env: { BRAWN_AGY_SKIP_PREFLIGHT: "1" } },
+      { force: true, probe },
+    );
+    // VITEST / BRAWN_TEST_FAKE_CLI without force
+    await prepareAgySpawn(
+      { cmd: ["agy", "-p", "hi"], env: { VITEST: "true" } },
+      { probe },
+    );
+    await prepareAgySpawn(
+      { cmd: ["agy", "-p", "hi"], env: { BRAWN_TEST_FAKE_CLI: "1" } },
+      { probe },
+    );
+
+    assert.equal(probeCalls, 0);
+  });
+
+  it("aborts spawnWorker before launching child process when pre-flight fails", async () => {
+    const dir = makeTempDir("brawn-agy-runner-preflight-");
+    const stateDir = path.join(dir, "state");
+    const markerPath = path.join(dir, "spawned.marker");
+    const manager = new JobManager(stateDir, {
+      env: { ...process.env, BRAWN_NO_WAKE: "1" },
+    });
+    const jobId = "agy-preflight-abort";
+    const jobDir = path.join(manager.jobsDir, jobId);
+    fs.mkdirSync(jobDir, { recursive: true });
+    const stdoutPath = path.join(jobDir, "stdout.log");
+    const stderrPath = path.join(jobDir, "stderr.log");
+    const lastMsgPath = path.join(jobDir, "last_message.md");
+    manager._save_meta({
+      job_id: jobId,
+      executor: "agy",
+      role: "implementer",
+      mode: "workspace_write",
+      status: "running",
+      created_at: Date.now() / 1000,
+      effective_cwd: dir,
+      stdout_path: stdoutPath,
+      stderr_path: stderrPath,
+      last_msg_path: lastMsgPath,
+    });
+
+    const adapterOverride = {
+      ...agyAdapter,
+      async beforeSpawn() {
+        await prepareAgySpawn(
+          { cmd: ["agy", "-p", "hello"], env: { HOME: dir } },
+          {
+            force: true,
+            maxRetries: 1,
+            retryDelayMs: 0,
+            staggerMs: 0,
+            probe: async () => ({
+              exitCode: null,
+              stdout: "",
+              stderr: "TLS handshake timeout",
+              timedOut: true,
+              errorCode: "ETIMEDOUT",
+            }),
+          },
+        );
+      },
+    };
+
+    await spawnWorker(
+      manager,
+      jobId,
+      "agy",
+      [process.execPath, "-e", `require("node:fs").writeFileSync(${JSON.stringify(markerPath)}, "ran")`],
+      null,
+      dir,
+      stdoutPath,
+      stderrPath,
+      lastMsgPath,
+      30,
+      null,
+      0,
+      0,
+      adapterOverride,
+    );
+
+    assert.equal(fs.existsSync(markerPath), false, "child process must never spawn when pre-flight fails");
+    const meta = manager.loadMeta(jobId);
+    assert.equal(meta.status, "failed");
+    assert.equal(meta.exit_code, 1);
+    assert.match(String(meta.failure_reason ?? ""), /transient network\/TLS timeout/i);
+    assert.match(fs.readFileSync(stderrPath, "utf8"), /transient network\/TLS timeout/i);
   });
 });

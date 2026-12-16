@@ -26,11 +26,19 @@ import { isDict } from "../helpers";
 import { PRIVATE_FILE_MODE, applyPrivateFileMode, expandHomePath } from "../../shared/utils";
 import type {
   ExecutorAdapter,
+  ExecutorBeforeSpawnContext,
   ExecutorCommandOptions,
   ExecutorResult,
 } from "./types";
+import { prepareAgySpawn } from "./agy_preflight";
 
 const VALID_AGY_EFFORTS = new Set(["low", "medium", "high", "max"]);
+const AGY_AUTH_TIMEOUT_RE =
+  /authentication\s+failed\s+or\s+timed\s*out|\bauth(?:entication)?\s+timed?\s*out\b/i;
+const AGY_TLS_REFRESH_RE =
+  /tls\s+handshake\s+timeout|oauth2\.googleapis\.com|i\/o\s+timeout|context\s+deadline\s+exceeded|dial\s+tcp/i;
+const AGY_LOGGED_OUT_RE =
+  /\bnot\s+(?:signed|logged)\s+in\b|\blogin\s+required\b|\bsign\s*in\s+required\b|\binvalid_grant\b|\brefresh\s+token\s+(?:revoked|expired|invalid)\b/i;
 
 export interface AgyResolveOptions {
   homeDir?: string;
@@ -189,6 +197,37 @@ function buildCommand(
   return [cmd, null];
 }
 
+function classifyAgyFailureReason(reason: string, extraContext = ""): string {
+  const combined = extraContext ? `${reason}\n${extraContext}` : reason;
+  if (!AGY_AUTH_TIMEOUT_RE.test(combined)) {
+    return reason;
+  }
+  if (AGY_TLS_REFRESH_RE.test(combined)) {
+    return (
+      "Antigravity CLI auth timed out on a transient OAuth TLS/network refresh error. " +
+      "Retry the task or run `agy login --status` to verify credentials."
+    );
+  }
+  if (AGY_LOGGED_OUT_RE.test(combined)) {
+    return (
+      "Antigravity CLI is not signed in (authentication timed out). " +
+      "Run `agy login --status` or `agy login` to sign in."
+    );
+  }
+  return (
+    "Antigravity CLI authentication failed or timed out (usually a transient OAuth TLS refresh " +
+    "timeout rather than a logged-out session). Retry the task or run `agy login --status` to confirm auth state."
+  );
+}
+
+function readSiblingStderr(stdoutPath: string): string {
+  try {
+    return fs.readFileSync(path.join(path.dirname(stdoutPath), "stderr.log"), "utf8").trim();
+  } catch {
+    return "";
+  }
+}
+
 /** Extract conversation id, summary, and semantic failure from an `agy` stream log. */
 export function extractAgyResult(stdoutPath: string, lastMsgPath: string): ExecutorResult {
   let raw = "";
@@ -197,7 +236,17 @@ export function extractAgyResult(stdoutPath: string, lastMsgPath: string): Execu
   } catch {
     raw = "";
   }
+  const stderrRaw = readSiblingStderr(stdoutPath);
   if (!raw) {
+    if (stderrRaw && AGY_AUTH_TIMEOUT_RE.test(stderrRaw)) {
+      const failureReason = classifyAgyFailureReason(stderrRaw);
+      fs.writeFileSync(lastMsgPath, failureReason, {
+        encoding: "utf8",
+        mode: PRIVATE_FILE_MODE,
+      });
+      applyPrivateFileMode(lastMsgPath);
+      return { sessionId: null, failed: true, failureReason };
+    }
     return { sessionId: null };
   }
 
@@ -206,6 +255,7 @@ export function extractAgyResult(stdoutPath: string, lastMsgPath: string): Execu
   let summary: string = snapshot.last_text || "";
   let failed = false;
   let failureReason: string | null = null;
+  let sawSuccessResult = false;
 
   const lines = raw.split(/\r?\n/);
   for (let i = lines.length - 1; i >= 0; i -= 1) {
@@ -231,10 +281,13 @@ export function extractAgyResult(stdoutPath: string, lastMsgPath: string): Execu
       const errText = typeof result.error === "string" ? result.error.trim() : "";
       if (errText || (status && status !== "SUCCESS")) {
         failed = true;
-        failureReason = errText || `Antigravity CLI exited with status ${status}`;
+        const rawReason = errText || `Antigravity CLI exited with status ${status}`;
+        failureReason = classifyAgyFailureReason(rawReason, stderrRaw);
         if (!summary) {
           summary = failureReason;
         }
+      } else {
+        sawSuccessResult = true;
       }
       break;
     }
@@ -250,7 +303,27 @@ export function extractAgyResult(stdoutPath: string, lastMsgPath: string): Execu
       const errText = typeof event.error === "string" ? event.error.trim() : "";
       if (errText || event.status.trim().toUpperCase() !== "DONE") {
         failed = true;
-        failureReason = errText || `Antigravity CLI exited with status ${event.status}`;
+        const rawReason = errText || `Antigravity CLI exited with status ${event.status}`;
+        failureReason = classifyAgyFailureReason(rawReason, stderrRaw);
+      } else {
+        sawSuccessResult = true;
+      }
+    } else if (typeof event.status === "string" && event.status.trim().toUpperCase() === "SUCCESS") {
+      sawSuccessResult = true;
+    }
+  }
+
+  if (!failed && !sawSuccessResult) {
+    const authMatchSource = AGY_AUTH_TIMEOUT_RE.test(raw)
+      ? raw
+      : AGY_AUTH_TIMEOUT_RE.test(stderrRaw)
+        ? stderrRaw
+        : "";
+    if (authMatchSource) {
+      failed = true;
+      failureReason = classifyAgyFailureReason(authMatchSource, stderrRaw);
+      if (!summary || summary === raw) {
+        summary = failureReason;
       }
     }
   }
@@ -297,6 +370,10 @@ export const agyAdapter: ExecutorAdapter = {
     delete child.ANTIGRAVITY_CSRF_TOKEN;
     delete child.ANTIGRAVITY_PROJECT_ID;
     return child;
+  },
+
+  async beforeSpawn(context: ExecutorBeforeSpawnContext): Promise<void> {
+    await prepareAgySpawn(context);
   },
 
   isAvailable(capabilities: EnvironmentCapabilities): boolean {

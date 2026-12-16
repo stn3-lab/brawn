@@ -42,6 +42,13 @@ export interface ExecutorResult {
   failureReason?: string | null;
 }
 
+/** Context supplied to an executor's optional async pre-flight hook. */
+export interface ExecutorBeforeSpawnContext {
+  cmd: string[];
+  env: NodeJS.ProcessEnv;
+  cwd: string;
+}
+
 export interface ExecutorAdapter {
   /** Stable identifier used on the wire (`dsh`, `claude`, `codex`). */
   readonly name: string;
@@ -61,6 +68,8 @@ export interface ExecutorAdapter {
   ): [string[], string | null];
   /** Executor-specific child environment (identity unless a CLI needs more). */
   buildEnvironment(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv;
+  /** Optional async pre-flight hook invoked right before spawning the child CLI. */
+  beforeSpawn?(context: ExecutorBeforeSpawnContext): Promise<void>;
   /** Whether the probed environment can launch this executor. */
   isAvailable(capabilities: EnvironmentCapabilities): boolean;
   /** Parse session id / semantic verdict from the executor's stdout log. */

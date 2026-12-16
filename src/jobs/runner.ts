@@ -198,11 +198,44 @@ export async function spawnWorker(
   let timedOut = false;
   let timeoutReason: string | null = null;
   let loopWarningReason: string | null = null;
+  let preflightFailureReason: string | null = null;
   let child: ChildProcess | null = null;
 
   try {
     const spawnEnv = adapter ? adapter.buildEnvironment(host.childEnv()) : host.childEnv();
-    const spawnResult = await new Promise<
+    let skipSpawn = false;
+    if (adapter?.beforeSpawn) {
+      try {
+        await adapter.beforeSpawn({
+          cmd,
+          env: spawnEnv,
+          cwd: effectiveCwd,
+        });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        preflightFailureReason = message;
+        try {
+          fs.writeSync(errFd, Buffer.from(`${message}\n`, "utf8"));
+        } catch {
+          // ignore
+        }
+        exitCode = 1;
+        skipSpawn = true;
+      }
+      if (!skipSpawn) {
+        try {
+          if (host.loadMeta(jobId).status === "canceled") {
+            skipSpawn = true;
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const spawnResult = skipSpawn
+      ? null
+      : await new Promise<
       { ok: true; child: ChildProcess } | { ok: false; error: NodeJS.ErrnoException }
     >((resolve) => {
       let settled = false;
@@ -241,7 +274,9 @@ export async function spawnWorker(
       });
     });
 
-    if (!spawnResult.ok) {
+    if (spawnResult === null) {
+      // Pre-flight aborted the spawn or the job was canceled before launch.
+    } else if (!spawnResult.ok) {
       const message = spawnResult.error.code === "ENOENT"
         ? (adapter ? adapter.missingMessage() : missingExecutorMessage(executor))
         : `Runner error: ${spawnResult.error.message}`;
@@ -471,7 +506,9 @@ export async function spawnWorker(
       }
     } else {
       meta.status = "failed";
-      if (adapterFailureReason) {
+      if (preflightFailureReason) {
+        meta.failure_reason = preflightFailureReason;
+      } else if (adapterFailureReason) {
         meta.failure_reason = adapterFailureReason;
       }
     }
