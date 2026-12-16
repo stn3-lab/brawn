@@ -14,7 +14,6 @@ import {
   normalizeMaxTurns,
 } from "./limits";
 import * as jobs from "../jobs/jobs";
-import * as server from "../../tests/helpers/cockpitHarness";
 type Dict = Record<string, any>;
 
 function jsonl(...events: Dict[]): string {
@@ -1079,25 +1078,18 @@ test("clean completed job is not a hotspot", () => {
 
 
 
-test("app job action echoes surface", async () => {
+test("app job action echoes surface", () => {
   const stateDir = tmpDir();
   try {
     const manager = new jobs.JobManager(stateDir);
-    const srv = new server.CockpitHarness(manager);
     writeJobWithMeta(manager, { job_id: "s-2" });
-    const resp = await srv.handleRequest({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: "app_job_action",
-        arguments: { action: "get_details", job_id: "s-2", surface: "side_panel" },
-      },
+    const result = manager.appJobAction({
+      action: "get_details",
+      jobId: "s-2",
+      surface: "side_panel",
     });
-    assert.ok(resp !== null);
-    const structured = resp.result.structuredContent;
-    assert.equal(structured.surface, "side_panel");
-    assert.equal(JSON.parse(resp.result.content[0].text).surface, "side_panel");
+    assert.equal(result._structured.surface, "side_panel");
+    assert.equal(result._content.surface, "side_panel");
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
   }

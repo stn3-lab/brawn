@@ -13,7 +13,7 @@ import * as git_ops from "./git_ops";
 import * as git_ops_async from "./git_ops_async";
 import { pruneStalePendingCompletions } from "../wake/pending_completions";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
-import { readWakeAnchor, type WakeAnchor } from "../wake/wake_anchor";
+import { readWakeAnchor, type WakeAnchor } from "../adapters/agy/wake_anchor";
 import {
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
@@ -21,7 +21,7 @@ import {
   applyPrivateFileMode,
   safeRealpath,
 } from "../shared/utils";
-import { captureOriginLs, type OriginLs } from "../wake/ls_hub";
+import { captureOriginLs, type OriginLs } from "../adapters/agy/ls_hub";
 import {
   normalizeAllowedPaths,
   normalizeMaxConsecutiveErrors,

@@ -68,6 +68,8 @@ export interface StartDaemonOptions {
   openBrowser?: (url: string) => void;
   /** Test/embedding seam for the terminal-job wake watcher. */
   notifier?: NotifierOptions & { intervalMs?: number };
+  /** Test/embedding seam for the background event-bridge polling interval. */
+  eventBridge?: { intervalMs?: number };
   /** Test/embedding seam for background update checks and upgrade actions. */
   updater?: DaemonUpdaterHooks & { initialDelayMs?: number; intervalMs?: number };
 }
@@ -111,6 +113,7 @@ function startEventBridge(
   manager: JobManager,
   adapter: HostAdapter,
   server: DaemonServer,
+  intervalMs = 1_000,
 ): () => void {
   const statuses = new Map<string, string>();
   const brainPath = brainStatePath(manager.stateDir);
@@ -225,7 +228,7 @@ function startEventBridge(
   };
 
   scan();
-  const scanTimer = setInterval(scan, 1_000);
+  const scanTimer = setInterval(scan, Math.max(10, intervalMs));
   scanTimer.unref?.();
   const heartbeatTimer = setInterval(() => {
     server.eventBus.publish({
@@ -378,7 +381,7 @@ export async function startDaemon(
 
   try {
     const bound = await server.start(port);
-    stopBridge = startEventBridge(manager, adapter, server);
+    stopBridge = startEventBridge(manager, adapter, server, options.eventBridge?.intervalMs);
     const notifierDisabled =
       normalizeBooleanSetting(env.BRAWN_NOTIFIER_DISABLE) === true;
     if (!deferred && !notifierDisabled) {

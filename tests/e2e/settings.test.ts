@@ -8,7 +8,8 @@ import * as path from "node:path";
 import { JobManager } from "../../src/jobs/jobs";
 import { ContextMonitor } from "../../src/cockpit/context_monitor";
 import { buildCockpitState } from "../../src/cockpit/cockpit_bridge";
-import { CockpitHarness } from "../helpers/cockpitHarness";
+import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
+import { createDaemonServer } from "../../src/daemon/server";
 import { DEFAULT_UNIFIED_SETTINGS, configPath, readConfig, readUnifiedSettings, resetUnifiedSettings, resolveDefaultExecutor, updateUnifiedSettings } from "../../src/shared/settings";
 import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
 import { EN, ZH, getLanguage, readStoredLanguage, setLanguage, storeLanguage } from "../../ui/src/i18n";
@@ -967,7 +968,7 @@ test("SettingsView reset control restores defaults with visible feedback", async
   setLanguage("auto");
 });
 
-test("reset_settings via MCP restores defaults, keeps unrelated keys, and honours env locks", async () => {
+test("reset settings via /api/settings restores defaults, keeps unrelated keys, and honours env locks", async () => {
   const fixture = setup({ BRAWN_GRANULARITY: "coarse" });
   writeConfig(fixture.state, {
     cockpit_api: { enabled: true, port: 45678 },
@@ -977,39 +978,51 @@ test("reset_settings via MCP restores defaults, keeps unrelated keys, and honour
     sidebar_title_status: false,
     keep_me: 7,
   });
-  const server = new CockpitHarness(fixture.manager, fixture.monitor);
-  const result = await server.callTool("app_job_action", { action: "reset_settings" });
-  assert.equal(result._content.ok, true);
-  assert.equal(result._content.reset, true);
-  const settings = result._content.settings;
-  assert.equal(settings.context_warn_pct, 60);
-  assert.equal(settings.context_critical_pct, 80);
-  assert.equal(settings.sidebar_title_status, true);
-  // Env-locked key keeps its persisted choice; the process still sees the env.
-  assert.equal(settings.delegation_granularity, "coarse");
-  assert.equal(readConfig(fixture.state).delegation_granularity, "fine");
-  const config = readConfig(fixture.state);
-  assert.deepEqual(config.cockpit_api, { enabled: true, port: 45678 });
-  assert.equal(config.keep_me, 7);
-
-  // reset: true on update_settings is equivalent.
-  updateUnifiedSettings(fixture.state, { language: "en" }, { env: {}, pluginRoot: fixture.plugins });
-  const viaFlag = await server.callTool("app_job_action", {
-    action: "update_settings",
-    settings: {},
-    reset: true,
+  const server = createDaemonServer({
+    manager: fixture.manager,
+    monitor: fixture.monitor,
+    adapter: new GenericHostAdapter(),
+    mode: "standalone",
+    token: "test-token",
   });
-  assert.equal(viaFlag._content.ok, true);
-  assert.equal(viaFlag._content.settings.language, "auto");
+  const bound = await server.start(0);
+  const postSettings = async (payload: Dict): Promise<Dict> => {
+    const res = await fetch(`${bound.url}/api/settings`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer test-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(res.status, 200);
+    return (await res.json()) as Dict;
+  };
+  try {
+    const result = await postSettings({ action: "reset" });
+    assert.equal(result.ok, true);
+    const settings = result.settings;
+    assert.equal(settings.context_warn_pct, 60);
+    assert.equal(settings.context_critical_pct, 80);
+    assert.equal(settings.sidebar_title_status, true);
+    // Env-locked key keeps its persisted choice; the process still sees the env.
+    assert.equal(settings.delegation_granularity, "coarse");
+    assert.equal(readConfig(fixture.state).delegation_granularity, "fine");
+    const config = readConfig(fixture.state);
+    assert.deepEqual(config.cockpit_api, { enabled: true, port: 45678 });
+    assert.equal(config.keep_me, 7);
 
-  // `settings.reset === true` is accepted too.
-  updateUnifiedSettings(fixture.state, { language: "zh" }, { env: {}, pluginRoot: fixture.plugins });
-  const viaSettingsFlag = await server.callTool("app_job_action", {
-    action: "update_settings",
-    settings: { reset: true },
-  });
-  assert.equal(viaSettingsFlag._content.ok, true);
-  assert.equal(viaSettingsFlag._content.settings.language, "auto");
+    // reset: true on /api/settings is equivalent.
+    updateUnifiedSettings(fixture.state, { language: "en" }, { env: {}, pluginRoot: fixture.plugins });
+    const viaFlag = await postSettings({
+      settings: {},
+      reset: true,
+    });
+    assert.equal(viaFlag.ok, true);
+    assert.equal(viaFlag.settings.language, "auto");
+  } finally {
+    await server.stop();
+  }
 });
 
 

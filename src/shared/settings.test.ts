@@ -23,7 +23,8 @@ import {
 } from "../cockpit/context_monitor";
 import { dismissAttention } from "../wake/attention";
 import { JobManager } from "../jobs/jobs";
-import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
+import { GenericHostAdapter } from "../adapters/generic_adapter";
+import { createDaemonServer } from "../daemon/server";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,
@@ -416,8 +417,16 @@ function cockpit(fixture: Fixture, options: Dict = {}): Dict {
 // Brain state
 // ---------------------------------------------------------------------------
 
-test("developer_tools_enabled defaults to false and persists through app_job_action", async () => {
+test("developer_tools_enabled defaults to false and persists through /api/settings", async () => {
   const fixture = setup();
+  const server = createDaemonServer({
+    manager: fixture.manager,
+    monitor: fixture.monitor,
+    adapter: new GenericHostAdapter(),
+    mode: "standalone",
+    token: "test-token",
+  });
+  const bound = await server.start(0);
   try {
     assert.equal(DEFAULT_UNIFIED_SETTINGS.developer_tools_enabled, false);
     assert.equal(
@@ -426,23 +435,20 @@ test("developer_tools_enabled defaults to false and persists through app_job_act
       false,
     );
 
-    const server = new CockpitHarness(fixture.manager, fixture.monitor);
-    const response = await server.handleRequest({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: "app_job_action",
-        arguments: {
-          action: "update_settings",
-          settings: { developer_tools_enabled: true },
-        },
+    const response = await fetch(`${bound.url}/api/settings`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer test-token",
+        "Content-Type": "application/json",
       },
+      body: JSON.stringify({
+        settings: { developer_tools_enabled: true },
+      }),
     });
-    assert.ok(response);
-    assert.equal((response as Dict).result.isError, false);
-    const structured = (response as Dict).result.structuredContent as Dict;
-    assert.equal(structured.settings.developer_tools_enabled, true);
+    assert.equal(response.status, 200);
+    const body = (await response.json()) as Dict;
+    assert.equal(body.ok, true);
+    assert.equal(body.settings.developer_tools_enabled, true);
     assert.equal(readConfig(fixture.state).developer_tools_enabled, true);
     assert.equal(
       readUnifiedSettings(fixture.state, { env: {}, pluginRoot: fixture.plugins })
@@ -451,22 +457,20 @@ test("developer_tools_enabled defaults to false and persists through app_job_act
     );
 
     // Invalid types are rejected without clobbering the persisted value.
-    const bad = await server.handleRequest({
-      jsonrpc: "2.0",
-      id: 2,
-      method: "tools/call",
-      params: {
-        name: "app_job_action",
-        arguments: {
-          action: "update_settings",
-          settings: { developer_tools_enabled: "yes" },
-        },
+    const bad = await fetch(`${bound.url}/api/settings`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer test-token",
+        "Content-Type": "application/json",
       },
+      body: JSON.stringify({
+        settings: { developer_tools_enabled: "yes" },
+      }),
     });
-    assert.ok(bad);
-    assert.equal((bad as Dict).result.isError, true);
+    assert.equal(bad.status, 400);
     assert.equal(readConfig(fixture.state).developer_tools_enabled, true);
   } finally {
+    await server.stop();
     cleanup(fixture.base);
   }
 });

@@ -12,7 +12,6 @@ import * as jobs from "./jobs";
 import * as dsh from "./dsh";
 import * as git_ops from "./git_ops";
 import * as stream_parser from "../telemetry/stream_parser";
-import * as server from "../../tests/helpers/cockpitHarness";
 import { ContextMonitor } from "../cockpit/context_monitor";
 import * as pending from "../wake/pending_completions";
 import { safeRealpath } from "../shared/utils";
@@ -20,10 +19,6 @@ import {
   tmp,
   cleanup,
   real,
-  response,
-  structured,
-  content,
-  callTool,
   writeJob,
   waitFor,
   initRepo,
@@ -129,32 +124,6 @@ function writeDshBinary(binDir: string, payload: string): string {
   fs.writeFileSync(bin, `${script}\n`, { mode: 0o755 });
   fs.chmodSync(bin, 0o755);
   return bin;
-}
-
-function response(result: Dict | null): Dict {
-  assert.ok(result !== null, "expected a JSON-RPC response");
-  return result;
-}
-
-function structured(result: Dict | null): Dict {
-  const resp = response(result);
-  assert.equal(resp.result.isError, false, JSON.stringify(resp.result));
-  return resp.result.structuredContent;
-}
-
-function content(result: Dict | null): Dict {
-  return JSON.parse(response(result).result.content[0].text);
-}
-
-async function callTool(srv: server.CockpitHarness, name: string, args: Dict = {}): Promise<Dict> {
-  return response(
-    await srv.handleRequest({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name, arguments: args },
-    }),
-  );
 }
 
 function writeJob(mgr: jobs.JobManager, meta: Dict, stdout = "", summary = ""): void {

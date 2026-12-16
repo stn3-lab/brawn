@@ -12,7 +12,7 @@ import type {
   EnvironmentCapabilities,
 } from "./capability_types";
 import type { UnifiedSettings } from "../shared/settings";
-import type { LsIdentity, OriginLs } from "../wake/ls_hub";
+import type { LsIdentity, OriginLs } from "../adapters/agy/ls_hub";
 import { TERMINAL_FAILURE_STATUSES } from "./status";
 
 export interface DiskUsageSummary {

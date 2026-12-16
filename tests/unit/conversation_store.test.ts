@@ -12,7 +12,7 @@ import {
   isNodeSqliteAvailable,
   readConversationDbHead,
   readConversationStepHead,
-} from "../../src/wake/conversation_store";
+} from "../../src/adapters/agy/conversation_store";
 
 const CONVERSATION = "99999999-9999-4999-8999-999999999999";
 const require = createRequire(import.meta.url);

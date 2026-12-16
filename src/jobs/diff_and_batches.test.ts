@@ -14,16 +14,14 @@ import {
   attentionForJobs,
 } from "../cockpit/cockpit_bridge";
 import { ContextMonitor } from "../cockpit/context_monitor";
-import * as server from "../../tests/helpers/cockpitHarness";
+import { TOOL_DEFINITIONS } from "../mcp/tools";
 import * as dsh from "./dsh";
 import { classifyDshEvents } from "./dsh";
 import * as pending from "../wake/pending_completions";
 import * as notifier from "../wake/notifier";
-import * as wake from "../wake/wake_anchor";
 import {
   tmp,
   cleanup,
-  callTool,
   initRepo,
 } from "../../tests/helpers/serverHarness";
 
@@ -500,17 +498,9 @@ test("a reviewer may still be resolved explicitly via depends_on or manage_job(r
     assert.equal(explicitEntry.resolved_by, "downstream");
 
     // Brain verdict path still works too.
-    const srv = new server.CockpitHarness(fixture.manager, fixture.monitor);
-    const resolved = await srv.handleRequest({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: "manage_job",
-        arguments: { action: "resolve", job_id: "review-explicit", reason: "re-reviewed" },
-      },
-    });
-    const payload = JSON.parse(String(resolved?.result?.content?.[0]?.text ?? "{}")) as Dict;
+    const payload = fixture.manager.manageJob("resolve", "review-explicit", 20, {
+      reason: "re-reviewed",
+    }) as Dict;
     assert.equal(payload.resolved, true);
     assert.equal(attention(fixture).get("review-explicit")!.resolved_by, "brain");
   } finally {
@@ -624,27 +614,12 @@ test("manage_job(resolve) persists the brain verdict and clears attention", asyn
       changed_files_count: 0,
       exit_code: 2,
     });
-    const srv = new server.CockpitHarness(fixture.manager, fixture.monitor);
-
     const before = attention(fixture).get("write-fail")!;
     assert.equal(before.active, true);
 
-    const response = await srv.handleRequest({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: {
-        name: "manage_job",
-        arguments: {
-          action: "resolve",
-          job_id: "write-fail",
-          reason: "superseded by the new executor contract",
-        },
-      },
-    });
-    const result = JSON.parse(
-      String(response?.result?.content?.[0]?.text ?? "{}"),
-    ) as Dict;
+    const result = fixture.manager.manageJob("resolve", "write-fail", 20, {
+      reason: "superseded by the new executor contract",
+    }) as Dict;
     assert.equal(result.resolved, true);
     assert.equal(result.resolved_by_brain, true);
     assert.equal(result.resolved_reason, "superseded by the new executor contract");
@@ -682,22 +657,11 @@ test("manage_job(resolve) refuses a running or already-completed job", async () 
   try {
     seedJob(fixture, { job_id: "live", status: "running", finished_at: null, exit_code: null });
     seedJob(fixture, { job_id: "done", status: "completed" });
-    const srv = new server.CockpitHarness(fixture.manager, fixture.monitor);
-
     for (const jobId of ["live", "done"]) {
-      const response = await srv.handleRequest({
-        jsonrpc: "2.0",
-        id: 1,
-        method: "tools/call",
-        params: {
-          name: "manage_job",
-          arguments: { action: "resolve", job_id: jobId },
-        },
-      });
-      assert.equal(response?.result?.isError, true, `${jobId} must be refused`);
-      assert.match(
-        String(response?.result?.content?.[0]?.text ?? ""),
+      assert.throws(
+        () => fixture.manager.manageJob("resolve", jobId),
         /only failed, timed_out, interrupted, or canceled jobs/,
+        `${jobId} must be refused`,
       );
       assert.equal(fixture.manager.loadMeta(jobId).resolved_by_brain, undefined);
     }
@@ -706,40 +670,28 @@ test("manage_job(resolve) refuses a running or already-completed job", async () 
   }
 });
 
-test("bridge schemas expose the task actions used by the cockpit", async () => {
-  const stateDir = tmp();
-  try {
-    const srv = new server.CockpitHarness(new jobs.JobManager(stateDir));
-    const listed = await srv.handleRequest({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/list",
-      params: {},
-    });
-    const tools = (listed?.result?.tools ?? []) as Dict[];
-    const names = new Set(tools.map((tool) => tool.name));
-    for (const name of [
-      "dispatch_task",
-      "resume_task",
-      "inspect_task",
-      "list_tasks",
-      "merge_task",
-      "cancel_task",
-    ]) {
-      assert.ok(names.has(name), `missing ${name}`);
-    }
-    const inspect = tools.find((tool) => tool.name === "inspect_task")!;
-    assert.equal(inspect.inputSchema.properties.task_id.type, "string");
-    const dispatch = tools.find((tool) => tool.name === "dispatch_task")!;
-    assert.equal(dispatch.inputSchema.properties.supersedes.type, "array");
-    assert.equal(dispatch.inputSchema.properties.supersedes.maxItems, 20);
-    const cancel = tools.find((tool) => tool.name === "cancel_task")!;
-    assert.equal(cancel.inputSchema.properties.cleanup_worktree.default, false);
-    assert.equal(cancel.inputSchema.properties.reason.type, "string");
-    assert.equal(cancel.inputSchema.properties.reason.maxLength, 500);
-  } finally {
-    cleanup(stateDir);
+test("bridge schemas expose the task actions used by the cockpit", () => {
+  const tools = TOOL_DEFINITIONS as unknown as Dict[];
+  const names = new Set(tools.map((tool) => tool.name));
+  for (const name of [
+    "dispatch_task",
+    "resume_task",
+    "inspect_task",
+    "list_tasks",
+    "merge_task",
+    "cancel_task",
+  ]) {
+    assert.ok(names.has(name), `missing ${name}`);
   }
+  const inspect = tools.find((tool) => tool.name === "inspect_task")!;
+  assert.equal(inspect.inputSchema.properties.task_id.type, "string");
+  const dispatch = tools.find((tool) => tool.name === "dispatch_task")!;
+  assert.equal(dispatch.inputSchema.properties.supersedes.type, "array");
+  assert.equal(dispatch.inputSchema.properties.supersedes.maxItems, 20);
+  const cancel = tools.find((tool) => tool.name === "cancel_task")!;
+  assert.equal(cancel.inputSchema.properties.cleanup_worktree.default, false);
+  assert.equal(cancel.inputSchema.properties.reason.type, "string");
+  assert.equal(cancel.inputSchema.properties.reason.maxLength, 500);
 });
 })();
 
@@ -819,25 +771,6 @@ function pendingItem(id: string, conversationId: string, createdAt = 1000): pend
     confirmed_at: null,
     confirmed_by: null,
   };
-}
-
-async function callTool(
-  srv: server.CockpitHarness,
-  name: string,
-  args: Dict = {},
-): Promise<Dict> {
-  const response = await srv.handleRequest({
-    jsonrpc: "2.0",
-    id: 1,
-    method: "tools/call",
-    params: { name, arguments: args },
-  });
-  assert.ok(response, "expected a JSON-RPC response");
-  return response as Dict;
-}
-
-function textContent(response: Dict): Dict {
-  return JSON.parse(response.result.content[0].text);
 }
 
 async function waitForFile(filePath: string, timeoutMs = 3000): Promise<void> {

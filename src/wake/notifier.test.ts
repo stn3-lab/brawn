@@ -7,7 +7,7 @@ import * as notifier from "./notifier";
 import * as pending from "./pending_completions";
 import * as jobs from "../jobs/jobs";
 import * as dsh from "../jobs/dsh";
-import * as wake from "./wake_anchor";
+import * as wake from "../adapters/agy/wake_anchor";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 

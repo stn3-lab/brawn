@@ -9,7 +9,7 @@ import type { HostAdapter } from "../adapters/types";
 import { startDaemon } from "./index";
 import { JobManager } from "../jobs/jobs";
 import { readDaemonMetadata } from "./lifecycle";
-import type { HubTargetResolution } from "../wake/ls_hub";
+import type { HubTargetResolution } from "../adapters/agy/ls_hub";
 
 function tmp(prefix = "brawn-daemon-index-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -263,9 +263,12 @@ test("terminal jobs trigger HostAdapter wake delivery from the Daemon notifier",
 
 test("disabling sidebar titles clears applied prefixes and flushes on shutdown", async () => {
   const dir = tmp();
+  let updates = 0;
   let clears = 0;
   const adapter: HostAdapter = new GenericHostAdapter();
-  adapter.updateSidebarTitle = async () => undefined;
+  adapter.updateSidebarTitle = async () => {
+    updates += 1;
+  };
   adapter.clearSidebarTitles = async () => {
     clears += 1;
   };
@@ -278,6 +281,7 @@ test("disabling sidebar titles clears applied prefixes and flushes on shutdown",
     token: "sidebar-test-token",
     env: {},
     adapter,
+    eventBridge: { intervalMs: 25 },
     notifier: { intervalMs: 60_000 },
   });
   assert.equal(started.status, "started");
@@ -294,12 +298,16 @@ test("disabling sidebar titles clears applied prefixes and flushes on shutdown",
       origin_conversation_id: "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb",
       created_at: now,
     });
-    // Let the bridge seed its status map before toggling the setting.
-    await new Promise((resolve) => setTimeout(resolve, 1_150));
+    // Wait for the bridge scan to observe the job before toggling the setting.
+    const seedDeadline = Date.now() + 2_000;
+    while (updates === 0 && Date.now() < seedDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.ok(updates > 0, "bridge must seed sidebar titles before toggle");
     daemon.manager.updateSettings({ sidebar_title_status: false });
-    const deadline = Date.now() + 4_000;
+    const deadline = Date.now() + 2_000;
     while (clears === 0 && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 10));
     }
     assert.ok(clears > 0, "disabling titles must clear tracked prefixes");
   } finally {
@@ -367,7 +375,7 @@ test("BRAWN_NOTIFIER_DISABLE suppresses the terminal-job notifier", async () => 
       created_at: now - 10,
       finished_at: now - 5,
     });
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await new Promise((resolve) => setTimeout(resolve, 80));
     assert.deepEqual(delivered, [], "disabled notifier must not deliver wakes");
   } finally {
     await daemon.close();
@@ -516,6 +524,7 @@ test("event bridge watches brain_state.json and publishes brain events on status
     token: "brain-watch-token",
     env: { BRAWN_NOTIFIER_DISABLE: "true" },
     adapter: new GenericHostAdapter(),
+    eventBridge: { intervalMs: 25 },
   });
   assert.equal(started.status, "started");
   if (started.status !== "started") return;

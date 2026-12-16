@@ -8,9 +8,6 @@ import * as path from "node:path";
 import { execFile, spawnSync } from "node:child_process";
 
 import * as jobs from "../../src/jobs/jobs";
-import { CockpitHarness } from "./cockpitHarness";
-import { safeRealpath } from "../../src/shared/utils";
-import { writeFile } from "./fakeCli";
 
 export type Dict = Record<string, any>;
 
@@ -67,32 +64,6 @@ export async function withEnvAsync<T>(values: Record<string, string | undefined>
       }
     }
   }
-}
-
-export function response(result: Dict | null): Dict {
-  assert.ok(result !== null, "expected a JSON-RPC response");
-  return result;
-}
-
-export function structured(result: Dict | null): Dict {
-  const resp = response(result);
-  assert.equal(resp.result.isError, false, JSON.stringify(resp.result));
-  return resp.result.structuredContent;
-}
-
-export function content(result: Dict | null): Dict {
-  return JSON.parse(response(result).result.content[0].text);
-}
-
-export async function callTool(srv: CockpitHarness, name: string, args: Dict = {}): Promise<Dict> {
-  return response(
-    await srv.handleRequest({
-      jsonrpc: "2.0",
-      id: 1,
-      method: "tools/call",
-      params: { name, arguments: args },
-    }),
-  );
 }
 
 export function writeJob(mgr: jobs.JobManager, meta: Dict, stdout = "", summary = ""): void {

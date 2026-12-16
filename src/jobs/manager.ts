@@ -32,12 +32,12 @@ import {
   safeRealpath,
 } from "../shared/utils";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
-import { antigravityDataDir } from "../wake/wake_anchor";
+import { antigravityDataDir } from "../adapters/agy/wake_anchor";
 import {
   readConversationBinding,
   resolveBindingScope,
 } from "../wake/conversation_binding";
-import { inspectPresenceLock, type LsIdentity } from "../wake/ls_hub";
+import { inspectPresenceLock, type LsIdentity } from "../adapters/agy/ls_hub";
 import { isKnownWindowScopeKey, scopeKeyPid } from "../wake/scope";
 import { normalizeConversationId } from "../shared/conversation_id";
 import {

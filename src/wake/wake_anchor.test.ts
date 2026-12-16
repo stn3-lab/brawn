@@ -13,8 +13,7 @@ import * as git_ops from "../jobs/git_ops";
 import * as jobs from "../jobs/jobs";
 import * as pending from "./pending_completions";
 import * as notifier from "./notifier";
-import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
-import * as wake from "./wake_anchor";
+import * as wake from "../adapters/agy/wake_anchor";
 import { buildCockpitState } from "../cockpit/cockpit_bridge";
 import { ContextMonitor } from "../cockpit/context_monitor";
 import {
@@ -32,7 +31,6 @@ import { readConversationBinding, resolveBindingScope } from "./conversation_bin
 import {
   tmp,
   cleanup,
-  callTool,
   initRepo,
 } from "../../tests/helpers/serverHarness";
 /// <reference lib="dom" />
@@ -138,25 +136,6 @@ function pendingItem(id: string, conversationId: string, createdAt = 1000): pend
     confirmed_at: null,
     confirmed_by: null,
   };
-}
-
-async function callTool(
-  srv: CockpitHarness,
-  name: string,
-  args: Dict = {},
-): Promise<Dict> {
-  const response = await srv.handleRequest({
-    jsonrpc: "2.0",
-    id: 1,
-    method: "tools/call",
-    params: { name, arguments: args },
-  });
-  assert.ok(response, "expected a JSON-RPC response");
-  return response as Dict;
-}
-
-function textContent(response: Dict): Dict {
-  return JSON.parse(response.result.content[0].text);
 }
 
 async function waitForFile(filePath: string, timeoutMs = 3000): Promise<void> {
@@ -346,17 +325,6 @@ function seedJob(fixture: Fixture, meta: Dict): void {
   fs.writeFileSync(full.stderr_path, "", "utf8");
   fs.writeFileSync(full.last_msg_path, "", "utf8");
   fixture.manager._save_meta(full);
-}
-
-async function openPanel(srv: CockpitHarness, args: Dict = {}): Promise<Dict> {
-  const response = await srv.handleRequest({
-    jsonrpc: "2.0",
-    id: 1,
-    method: "tools/call",
-    params: { name: "open_side_panel", arguments: args },
-  });
-  assert.equal(response?.result?.isError, false);
-  return response?.result?.structuredContent as Dict;
 }
 
 function hookEnv(stateDir: string): Record<string, string> {

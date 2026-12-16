@@ -6,7 +6,7 @@ import * as path from "node:path";
 
 import * as notifier from "./notifier";
 import * as pending from "./pending_completions";
-import { clearWakeAnchorCache } from "./wake_anchor";
+import { clearWakeAnchorCache } from "../adapters/agy/wake_anchor";
 
 function tmpRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-wake-debounce-"));

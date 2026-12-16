@@ -21,12 +21,12 @@ import {
   listHubs,
   resolveConversationOwnerHub,
   type LsHubInfo,
-} from "../wake/ls_hub";
-import { readConversationStepHead } from "../wake/conversation_store";
+} from "../adapters/agy/ls_hub";
+import { readConversationStepHead } from "../adapters/agy/conversation_store";
 import {
   normalizeLoopbackUrl,
   resolveAntigravityDataDir,
-} from "../wake/platform_discovery";
+} from "../adapters/agy/platform_discovery";
 import { loopbackRequest } from "../wake/loopback_http";
 import type { BrainActivitySource } from "../../shared/contracts/cockpit";
 

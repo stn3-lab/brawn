@@ -28,7 +28,7 @@ import {
   resolveFileOwnerPids,
   type ProbeCommandResult,
   type ProbeCommandRunner,
-} from "./platform_discovery";
+} from "../adapters/agy/platform_discovery";
 
 const SS_OUTPUT = `State  Recv-Q Send-Q Local Address:Port Peer Address:Port Process
 LISTEN 0      4096         127.0.0.1:12345      0.0.0.0:*    users:(("node",pid=123,fd=22))

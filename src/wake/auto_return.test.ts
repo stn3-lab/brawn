@@ -10,7 +10,7 @@ import {
   claimWakeInflight,
 } from "../shared/panel_session";
 import { updateUnifiedSettings } from "../shared/settings";
-import { readConversationStepHead } from "./conversation_store";
+import { readConversationStepHead } from "../adapters/agy/conversation_store";
 import {
   addPendingCompletion,
   conversationTopicSwitched,

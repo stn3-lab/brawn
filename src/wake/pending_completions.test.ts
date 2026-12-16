@@ -11,9 +11,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { classifyDshEvents } from "../jobs/dsh";
 import * as git_ops from "../jobs/git_ops";
 import * as notifier from "./notifier";
-import * as server from "../../tests/helpers/cockpitHarness";
-import * as wake from "./wake_anchor";
-import { callTool, initRepo } from "../../tests/helpers/serverHarness";
+import { GenericHostAdapter } from "../adapters/generic_adapter";
+import { ContextMonitor } from "../cockpit/context_monitor";
+import { createDaemonServer } from "../daemon/server";
 
 type Dict = Record<string, any>;
 const CONV = "cccccccc-3333-4333-8333-cccccccccccc";
@@ -375,25 +375,6 @@ function pendingItem(id: string, conversationId: string, createdAt = 1000): pend
   };
 }
 
-async function callTool(
-  srv: server.CockpitHarness,
-  name: string,
-  args: Dict = {},
-): Promise<Dict> {
-  const response = await srv.handleRequest({
-    jsonrpc: "2.0",
-    id: 1,
-    method: "tools/call",
-    params: { name, arguments: args },
-  });
-  assert.ok(response, "expected a JSON-RPC response");
-  return response as Dict;
-}
-
-function textContent(response: Dict): Dict {
-  return JSON.parse(response.result.content[0].text);
-}
-
 async function waitForFile(filePath: string, timeoutMs = 3000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
@@ -486,24 +467,45 @@ test("M3/M5 confirm and server dismissal reject an unscoped wipe", async () => {
     // that runs the tests out of the manager; otherwise an "unscoped" dismiss
     // silently adopts that host conversation and hides the guard under test.
     const manager = new jobs.JobManager(stateDir, { env: {} });
-    const srv = new server.CockpitHarness(manager);
-    const response = await callTool(srv, "app_job_action", {
-      action: "dismiss_pending",
+    const monitor = new ContextMonitor({ stateDir });
+    const srv = createDaemonServer({
+      manager,
+      monitor,
+      adapter: new GenericHostAdapter(),
+      mode: "standalone",
+      token: "test-token",
     });
-    assert.equal(response.result.isError, true);
-    const body = textContent(response);
-    assert.equal(body.ok, false);
-    assert.match(String(body.detail), /conversation_id or pending_id/);
-    assert.equal(pending.readPendingCompletions(stateDir).length, 1);
+    const bound = await srv.start(0);
+    try {
+      const response = await fetch(`${bound.url}/api/actions/dismiss-pending`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({}),
+      });
+      assert.equal(response.status, 400);
+      const body = (await response.json()) as Dict;
+      assert.equal(body.ok, false);
+      assert.match(String(body.error ?? body.detail ?? ""), /conversation_id or pending_id/);
+      assert.equal(pending.readPendingCompletions(stateDir).length, 1);
 
-    // Explicit ids are allowed without a conversation.
-    const withIds = await callTool(srv, "app_job_action", {
-      action: "dismiss_pending",
-      pending_ids: ["keep-me"],
-    });
-    assert.equal(withIds.result.isError, false);
-    assert.equal(textContent(withIds).ok, true);
-    assert.equal(pending.readPendingCompletions(stateDir).length, 0);
+      // Explicit ids are allowed without a conversation.
+      const withIds = await fetch(`${bound.url}/api/actions/dismiss-pending`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer test-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ pending_ids: ["keep-me"] }),
+      });
+      assert.equal(withIds.status, 200);
+      assert.equal(((await withIds.json()) as Dict).ok, true);
+      assert.equal(pending.readPendingCompletions(stateDir).length, 0);
+    } finally {
+      await srv.stop();
+    }
   } finally {
     cleanup(stateDir);
   }

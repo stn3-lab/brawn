@@ -15,8 +15,8 @@ import {
   resolveLsConnection,
   resolveLsIdentity,
   resolveTargetHubsForConversation,
-} from "../../src/wake/ls_hub";
-import type { ProbeCommandResult } from "../../src/wake/platform_discovery";
+} from "../../src/adapters/agy/ls_hub";
+import type { ProbeCommandResult } from "../../src/adapters/agy/platform_discovery";
 
 function tmp(prefix = "brawn-hub-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));

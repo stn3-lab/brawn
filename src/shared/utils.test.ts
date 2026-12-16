@@ -36,7 +36,8 @@ import {
 } from "../cockpit/context_monitor";
 import { dismissAttention } from "../wake/attention";
 import { JobManager } from "../jobs/jobs";
-import { CockpitHarness } from "../../tests/helpers/cockpitHarness";
+import { GenericHostAdapter } from "../adapters/generic_adapter";
+import { createDaemonServer } from "../daemon/server";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,
@@ -644,6 +645,14 @@ test("the file lock never unlinks a lock reclaimed by another owner", () => {
 
 test("M1 dismiss_attention accepts an explicit polled conversation that differs from the hook binding", async () => {
   const fixture = setup();
+  const server = createDaemonServer({
+    manager: fixture.manager,
+    monitor: fixture.monitor,
+    adapter: new GenericHostAdapter(),
+    mode: "standalone",
+    token: "test-token",
+  });
+  const bound = await server.start(0);
   try {
     seedJob(fixture, {
       job_id: "polled-dismiss",
@@ -659,19 +668,30 @@ test("M1 dismiss_attention accepts an explicit polled conversation that differs 
       JSON.stringify({ conversation_id: "hook-binding-conv", at: NOW_SEC }),
       "utf8",
     );
-    const server = new CockpitHarness(fixture.manager, fixture.monitor);
-    const result = await server.callTool("app_job_action", {
-      action: "dismiss_attention",
-      job_id: "polled-dismiss",
-      node_id: "polled-dismiss",
-      conversation_id: "polled-conv",
-      scope: "project",
-      project_root: fixture.project,
-      batch_id: "batch-polled",
+    const res = await fetch(`${bound.url}/api/actions/dismiss-attention`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer test-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        job_id: "polled-dismiss",
+        node_id: "polled-dismiss",
+        conversation_id: "polled-conv",
+      }),
     });
-    assert.equal(result._content.ok, true);
-    assert.equal(result._structured.attention_open_count, 0);
-    assert.equal(result._structured.lifecycle, "idle");
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as Dict;
+    assert.equal(body.ok, true);
+
+    const cockpitRes = await fetch(
+      `${bound.url}/api/state/cockpit?scope=project&project_root=${encodeURIComponent(fixture.project)}&batch_id=batch-polled&conversation_id=polled-conv`,
+      { headers: { Authorization: "Bearer test-token" } },
+    );
+    assert.equal(cockpitRes.status, 200);
+    const cockpit = (await cockpitRes.json()) as Dict;
+    assert.equal(cockpit.attention_open_count, 0);
+    assert.equal(cockpit.lifecycle, "idle");
     const stored = JSON.parse(
       fs.readFileSync(path.join(fixture.state, "attention_dismissed.json"), "utf8"),
     );
@@ -679,6 +699,7 @@ test("M1 dismiss_attention accepts an explicit polled conversation that differs 
     assert.equal(records[0]?.conversation_id, "polled-conv");
     assert.equal(records[0]?.node_id, "polled-dismiss");
   } finally {
+    await server.stop();
     cleanup(fixture.base);
   }
 });
