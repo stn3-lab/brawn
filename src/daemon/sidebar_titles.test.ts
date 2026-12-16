@@ -7,6 +7,7 @@ import * as path from "node:path";
 import type { HostAdapter } from "../adapters/types";
 import { sidebarPrefixes, stripManagedPrefix } from "../adapters/sidebar_prefix";
 import type { JobManager } from "../jobs/jobs";
+import { mergeConversationState } from "../shared/conversation_state";
 import { dismissAttention } from "../wake/attention";
 import {
   conversationTitleStates,
@@ -132,102 +133,67 @@ test("sidebar prefixes always use single emoji set including bell and strip lega
   assert.equal(stripManagedPrefix("🔔 Current bell"), "Current bell");
 });
 
-test("subsequent completed job strictly after a failure clears zombie red badge", () => {
+test("subsequent completed job does not auto-clear an unresolved failure without explicit resolution", () => {
   const states = conversationTitleStates([
     {
       job_id: "old-interrupted",
       status: "interrupted",
-      origin_conversation_id: "conv-recovered",
+      origin_conversation_id: "conv-unresolved",
       created_at: 100,
       finished_at: 110,
-    },
-    {
-      job_id: "replacement-ok",
-      status: "completed",
-      origin_conversation_id: "conv-recovered",
-      created_at: 140,
-      finished_at: 160,
-    },
-  ]);
-  assert.equal(states.get("conv-recovered")?.failed ?? 0, 0);
-});
-
-test("parallel batch failure stays red even when sibling in same batch completes later", () => {
-  const states = conversationTitleStates([
-    {
-      job_id: "batch-failed",
-      status: "failed",
-      origin_conversation_id: "conv-batch",
-      created_at: 100,
-      finished_at: 110,
-    },
-    {
-      job_id: "batch-completed",
-      status: "completed",
-      origin_conversation_id: "conv-batch",
-      created_at: 100,
-      finished_at: 130,
-    },
-  ]);
-  assert.equal(states.get("conv-batch")?.failed, 1);
-});
-
-test("missing or non-positive timestamps do not auto-clear unresolved failures", () => {
-  const states = conversationTitleStates([
-    {
-      job_id: "no-ts-failed",
-      status: "failed",
-      origin_conversation_id: "conv-missing-fail-ts",
     },
     {
       job_id: "later-ok",
       status: "completed",
-      origin_conversation_id: "conv-missing-fail-ts",
-      created_at: 200,
-    },
-    {
-      job_id: "zero-ts-completed-failed",
-      status: "timed_out",
-      origin_conversation_id: "conv-missing-ok-ts",
-      created_at: 100,
-      finished_at: 110,
-    },
-    {
-      job_id: "zero-ts-completed",
-      status: "completed",
-      origin_conversation_id: "conv-missing-ok-ts",
-      created_at: 0,
+      origin_conversation_id: "conv-unresolved",
+      created_at: 140,
+      finished_at: 160,
     },
   ]);
-  assert.equal(states.get("conv-missing-fail-ts")?.failed, 1);
-  assert.equal(states.get("conv-missing-ok-ts")?.failed, 1);
+  assert.equal(states.get("conv-unresolved")?.failed, 1);
+  assert.deepEqual(states.get("conv-unresolved")?.failedJobIds, ["old-interrupted"]);
 });
 
-test("newer failure after recovery triggers red badge and supports ISO timestamps", () => {
-  const states = conversationTitleStates([
-    {
-      job_id: "job-a-old-fail",
-      status: "failed",
-      origin_conversation_id: "conv-relapse",
-      created_at: "2026-12-17T00:01:40.000Z",
-      finished_at: "2026-12-17T00:01:50.000Z",
-    },
-    {
-      job_id: "job-c-recovered",
-      status: "completed",
-      origin_conversation_id: "conv-relapse",
-      created_at: "2026-12-17T00:02:20.000Z",
-      finished_at: "2026-12-17T00:02:40.000Z",
-    },
-    {
-      job_id: "job-d-new-fail",
-      status: "failed",
-      origin_conversation_id: "conv-relapse",
-      created_at: "2026-12-17T00:03:30.000Z",
-      finished_at: "2026-12-17T00:03:40.000Z",
-    },
-  ]);
-  assert.equal(states.get("conv-relapse")?.failed, 1);
+test("sidebar_acked_failed_ids suppresses acknowledged failures while a new failure lights red again", () => {
+  const stateDir = tmp();
+  try {
+    mergeConversationState("conv-acked", stateDir, {
+      conversation_id: "conv-acked",
+      sidebar_acked_failed_ids: ["job-1"],
+    });
+    const ackedOnly = conversationTitleStates(
+      [
+        {
+          job_id: "job-1",
+          status: "failed",
+          origin_conversation_id: "conv-acked",
+        },
+      ],
+      { stateDir },
+    );
+    assert.equal(ackedOnly.get("conv-acked")?.failed ?? 0, 0);
+    assert.deepEqual(ackedOnly.get("conv-acked")?.failedJobIds ?? [], []);
+
+    const withNewFailure = conversationTitleStates(
+      [
+        {
+          job_id: "job-1",
+          status: "failed",
+          origin_conversation_id: "conv-acked",
+        },
+        {
+          job_id: "job-2",
+          status: "timed_out",
+          origin_conversation_id: "conv-acked",
+        },
+      ],
+      { stateDir },
+    );
+    assert.equal(withNewFailure.get("conv-acked")?.failed, 1);
+    assert.deepEqual(withNewFailure.get("conv-acked")?.failedJobIds, ["job-2"]);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
 });
 
 test("attention_dismissed.json suppresses red badge even without meta.resolution", () => {
@@ -257,7 +223,9 @@ test("attention_dismissed.json suppresses red badge even without meta.resolution
       { stateDir },
     );
     assert.equal(states.get("conv-dismissed")?.failed ?? 0, 0);
+    assert.deepEqual(states.get("conv-dismissed")?.failedJobIds ?? [], []);
     assert.equal(states.get("conv-still-red")?.failed, 1);
+    assert.deepEqual(states.get("conv-still-red")?.failedJobIds, ["other-failed-job"]);
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
   }

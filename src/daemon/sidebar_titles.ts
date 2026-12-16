@@ -19,6 +19,7 @@ import {
   type AttentionDismissedStore,
 } from "../wake/attention";
 import { readPendingCompletions } from "../wake/pending_completions";
+import { readConversationState } from "../shared/conversation_state";
 
 type Dict = Record<string, any>;
 
@@ -26,6 +27,7 @@ export interface ConversationTitleCounts {
   running: number;
   failed: number;
   pending: number;
+  failedJobIds: string[];
 }
 
 const RUNNING_STATUSES = ACTIVE_TASK_STATUSES;
@@ -35,25 +37,34 @@ function asString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
 }
 
-function toEpochSec(value: unknown): number | null {
-  if (typeof value === "number") {
-    return Number.isFinite(value) && value > 0 ? value : null;
-  }
-  if (typeof value === "string") {
-    const trimmed = value.trim();
-    if (!trimmed) return null;
-    const numeric = Number(trimmed);
-    if (Number.isFinite(numeric)) {
-      return numeric > 0 ? numeric : null;
-    }
-    const parsedMs = Date.parse(trimmed);
-    return Number.isFinite(parsedMs) && parsedMs > 0 ? parsedMs / 1000 : null;
-  }
-  return null;
+function emptyCounts(): ConversationTitleCounts {
+  return { running: 0, failed: 0, pending: 0, failedJobIds: [] };
 }
 
-function emptyCounts(): ConversationTitleCounts {
-  return { running: 0, failed: 0, pending: 0 };
+function readAckedFailedIds(
+  conversationId: string,
+  stateDir: string | null | undefined,
+  cache: Map<string, Set<string>>,
+): Set<string> {
+  const existing = cache.get(conversationId);
+  if (existing) return existing;
+  const set = new Set<string>();
+  if (stateDir) {
+    try {
+      const state = readConversationState(conversationId, stateDir);
+      const raw = state.sidebar_acked_failed_ids;
+      if (Array.isArray(raw)) {
+        for (const item of raw) {
+          const id = asString(item);
+          if (id) set.add(id);
+        }
+      }
+    } catch {
+      // ignore malformed conversation state
+    }
+  }
+  cache.set(conversationId, set);
+  return set;
 }
 
 /**
@@ -70,20 +81,6 @@ export function conversationTitleStates(
 ): Map<string, ConversationTitleCounts> {
   const allTasks = [...metas];
   const resumedParents = resumedParentIdsOf(allTasks);
-  const maxCompletedCreatedAtByConv = new Map<string, number>();
-  for (const meta of allTasks) {
-    if (statusText(meta.status) !== "completed") continue;
-    const conversationId = asString(
-      meta.origin_conversation_id ?? meta.conversation_id,
-    );
-    if (!conversationId) continue;
-    const createdAt = toEpochSec(meta.created_at);
-    if (createdAt === null) continue;
-    const prev = maxCompletedCreatedAtByConv.get(conversationId);
-    if (prev === undefined || createdAt > prev) {
-      maxCompletedCreatedAtByConv.set(conversationId, createdAt);
-    }
-  }
 
   let dismissedStore: AttentionDismissedStore | null = null;
   if (options.stateDir) {
@@ -94,6 +91,8 @@ export function conversationTitleStates(
     }
   }
 
+  const ackedCache = new Map<string, Set<string>>();
+  const failedIdsByConv = new Map<string, Set<string>>();
   const counts = new Map<string, ConversationTitleCounts>();
   for (const meta of allTasks) {
     const conversationId = asString(
@@ -108,13 +107,6 @@ export function conversationTitleStates(
       FAILED_STATUSES.has(status) &&
       !isTaskResolved(meta, allTasks, resumedParents)
     ) {
-      const failedAt = toEpochSec(meta.finished_at) ?? toEpochSec(meta.created_at);
-      const maxCompletedCreatedAt =
-        maxCompletedCreatedAtByConv.get(conversationId) ?? null;
-      const supersededByLaterCompletion =
-        failedAt !== null &&
-        maxCompletedCreatedAt !== null &&
-        maxCompletedCreatedAt > failedAt;
       const jobId = asString(meta.job_id);
       const dismissedInAttention =
         Boolean(options.stateDir && dismissedStore && jobId) &&
@@ -123,11 +115,28 @@ export function conversationTitleStates(
           { conversationId, jobIds: [jobId] },
           dismissedStore!,
         ) !== null;
-      if (!supersededByLaterCompletion && !dismissedInAttention) {
+      const ackedInSidebar =
+        Boolean(options.stateDir && jobId) &&
+        readAckedFailedIds(conversationId, options.stateDir, ackedCache).has(jobId);
+      if (!dismissedInAttention && !ackedInSidebar) {
         bucket.failed += 1;
+        if (jobId) {
+          let idSet = failedIdsByConv.get(conversationId);
+          if (!idSet) {
+            idSet = new Set<string>();
+            failedIdsByConv.set(conversationId, idSet);
+          }
+          idSet.add(jobId);
+        }
       }
     }
     counts.set(conversationId, bucket);
+  }
+  for (const [conversationId, idSet] of failedIdsByConv) {
+    const bucket = counts.get(conversationId);
+    if (bucket) {
+      bucket.failedJobIds = [...idSet].sort();
+    }
   }
 
   let pendingItems = options.pending;
@@ -216,6 +225,7 @@ export async function syncConversationTitles(
       await adapter.updateSidebarTitle(conversationId, {
         runningCount: bucket.running,
         failedCount: bucket.failed,
+        failedJobIds: bucket.failedJobIds,
         pendingCount: bucket.pending,
         needsAttention: bucket.failed > 0,
       });

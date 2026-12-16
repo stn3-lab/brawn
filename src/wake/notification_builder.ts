@@ -153,7 +153,7 @@ export function buildNotification(
   }
   if (jobs.some(needsFailureClosure)) {
     lines.push(
-      "失败闭环：请对异常或需修改任务明确闭环（resume_task / 修复重试，或调用 cancel_task 归档放弃的任务），避免未处理告警残留。",
+      '失败闭环：请对异常或需修改任务明确闭环（优先 resume_task 继续；若改用新 dispatch_task 替代，请传 supersedes: ["<旧job_id>"]，或调用 cancel_task 归档放弃的任务），避免红灯告警残留。',
     );
   }
   return clip(lines.join("\n"), maxChars);

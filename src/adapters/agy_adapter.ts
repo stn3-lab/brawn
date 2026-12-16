@@ -8,6 +8,11 @@ import * as os from "node:os";
 
 import { resolveAgentapiInvocation } from "../wake/agentapi";
 import {
+  mergeConversationState,
+  readConversationState,
+  updateConversationState,
+} from "../shared/conversation_state";
+import {
   extractManagedPrefix,
   sidebarPrefixes,
   stripManagedPrefix,
@@ -116,9 +121,12 @@ export interface AgyAdapterOptions {
   agentApiTimeoutMs?: number;
 }
 
+const MAX_ACKED_FAILED_IDS = 200;
+
 interface ConversationTitleEntry {
   baseTitle: string | null;
   lastAppliedPrefix: string;
+  ackedFailedIds: Set<string>;
   annotations: Record<string, unknown>;
   pending: SidebarTitleState | null;
   timer: NodeJS.Timeout | null;
@@ -162,10 +170,34 @@ function asRecordPayload(value: unknown): Record<string, unknown> | null {
   return isRecord(value) ? value : null;
 }
 
+function normalizeFailedJobIds(ids: readonly string[] | undefined): string[] {
+  if (!Array.isArray(ids) || ids.length === 0) return [];
+  const unique = new Set<string>();
+  for (const raw of ids) {
+    const id = asString(raw);
+    if (id) unique.add(id);
+  }
+  return [...unique].sort();
+}
+
+function sameStringArray(
+  left: readonly string[] | undefined,
+  right: readonly string[] | undefined,
+): boolean {
+  const a = left ?? [];
+  const b = right ?? [];
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 function normalizeTitleState(state: SidebarTitleState): SidebarTitleState {
   return {
     runningCount: Math.max(0, Math.trunc(Number(state.runningCount) || 0)),
     failedCount: Math.max(0, Math.trunc(Number(state.failedCount) || 0)),
+    failedJobIds: normalizeFailedJobIds(state.failedJobIds),
     pendingCount: Math.max(0, Math.trunc(Number(state.pendingCount) || 0)),
     needsAttention: state.needsAttention === true,
   };
@@ -178,6 +210,7 @@ function sameTitleState(
   return (
     left.runningCount === right.runningCount &&
     left.failedCount === right.failedCount &&
+    sameStringArray(left.failedJobIds, right.failedJobIds) &&
     (left.pendingCount ?? 0) === (right.pendingCount ?? 0) &&
     (left.needsAttention === true) === (right.needsAttention === true)
   );
@@ -270,6 +303,7 @@ export class AgyHostAdapter implements HostAdapter {
 
   private readonly env: EnvRecord;
   private readonly homeDir: string;
+  private readonly stateDir: string | null;
   private readonly now: () => number;
   private readonly execAgentApi: AgentApiExecutor;
   private readonly fetchImpl: FetchLike | null;
@@ -287,6 +321,7 @@ export class AgyHostAdapter implements HostAdapter {
   constructor(options: AgyAdapterOptions = {}) {
     this.env = options.env ?? process.env;
     this.homeDir = options.homeDir ?? os.homedir();
+    this.stateDir = asString(options.stateDir) || null;
     this.now = options.now ?? (() => Date.now());
     this.execAgentApi =
       options.execAgentApi ??
@@ -436,12 +471,18 @@ export class AgyHostAdapter implements HostAdapter {
       entry.pending = null;
       pendingClears.push(
         (entry.inFlight ?? Promise.resolve()).then(() =>
-          this.applyTitleState(id, entry, {
-            runningCount: 0,
-            failedCount: 0,
-            pendingCount: 0,
-            needsAttention: false,
-          }),
+          this.applyTitleState(
+            id,
+            entry,
+            {
+              runningCount: 0,
+              failedCount: 0,
+              failedJobIds: [],
+              pendingCount: 0,
+              needsAttention: false,
+            },
+            { isClear: true },
+          ),
         ),
       );
     }
@@ -540,6 +581,7 @@ export class AgyHostAdapter implements HostAdapter {
       entry = {
         baseTitle: null,
         lastAppliedPrefix: "",
+        ackedFailedIds: new Set<string>(),
         annotations: {},
         pending: null,
         timer: null,
@@ -584,20 +626,144 @@ export class AgyHostAdapter implements HostAdapter {
     }
   }
 
+  private readPersistedSidebarState(conversationId: string): {
+    lastPrefix: string;
+    ackedFailedIds: string[];
+  } {
+    if (!this.stateDir) return { lastPrefix: "", ackedFailedIds: [] };
+    try {
+      const doc = readConversationState(conversationId, this.stateDir);
+      const lastPrefix =
+        typeof doc.sidebar_last_prefix === "string" ? doc.sidebar_last_prefix : "";
+      const ackedFailedIds = Array.isArray(doc.sidebar_acked_failed_ids)
+        ? doc.sidebar_acked_failed_ids
+            .map((item) => asString(item))
+            .filter(Boolean)
+        : [];
+      return { lastPrefix, ackedFailedIds };
+    } catch {
+      return { lastPrefix: "", ackedFailedIds: [] };
+    }
+  }
+
+  private persistSidebarPrefix(conversationId: string, prefix: string): void {
+    if (!this.stateDir) return;
+    mergeConversationState(conversationId, this.stateDir, {
+      conversation_id: conversationId,
+      sidebar_last_prefix: prefix,
+    });
+  }
+
+  private persistManualRedAck(
+    conversationId: string,
+    entry: ConversationTitleEntry,
+    failedJobIds: readonly string[],
+  ): void {
+    const incoming: string[] = [];
+    for (const raw of failedJobIds) {
+      const id = asString(raw);
+      if (id) {
+        entry.ackedFailedIds.add(id);
+        incoming.push(id);
+      }
+    }
+    if (!this.stateDir) return;
+    updateConversationState(conversationId, this.stateDir, (doc) => {
+      const existing = Array.isArray(doc.sidebar_acked_failed_ids)
+        ? doc.sidebar_acked_failed_ids
+            .map((item) => asString(item))
+            .filter(Boolean)
+        : [];
+      const seen = new Set<string>();
+      const merged: string[] = [];
+      for (const id of [...existing, ...incoming]) {
+        if (!seen.has(id)) {
+          seen.add(id);
+          merged.push(id);
+        }
+      }
+      const capped =
+        merged.length > MAX_ACKED_FAILED_IDS
+          ? merged.slice(-MAX_ACKED_FAILED_IDS)
+          : merged;
+      return {
+        conversation_id: conversationId,
+        sidebar_last_prefix: "",
+        sidebar_acked_failed_ids: capped,
+      };
+    });
+  }
+
+  private isAllFailedAcked(
+    conversationId: string,
+    entry: ConversationTitleEntry,
+    failedJobIds: readonly string[],
+  ): boolean {
+    if (failedJobIds.length === 0) return false;
+    if (this.stateDir) {
+      const persisted = this.readPersistedSidebarState(conversationId);
+      for (const id of persisted.ackedFailedIds) {
+        entry.ackedFailedIds.add(id);
+      }
+    }
+    return failedJobIds.every((id) => entry.ackedFailedIds.has(id));
+  }
+
   private async applyTitleState(
     conversationId: string,
     entry: ConversationTitleEntry,
     state: SidebarTitleState,
+    options: { isClear?: boolean } = {},
   ): Promise<void> {
-    if (this.fetchImpl === null) return;
-    if (entry.baseTitle === null) {
-      const loaded = await this.loadConversationTitle(conversationId, entry);
-      if (!loaded) return;
+    const isClear = options.isClear === true;
+    if (this.fetchImpl === null) {
+      if (isClear) this.persistSidebarPrefix(conversationId, "");
+      return;
     }
+    const prefixes = sidebarPrefixes();
+    const attentionPrefix = prefixes.attention;
+    let prefix = desiredTitlePrefix(state);
+    const failedJobIds = normalizeFailedJobIds(state.failedJobIds);
+
+    if (entry.baseTitle === null) {
+      const loaded = await this.loadConversationTitle(
+        conversationId,
+        entry,
+        failedJobIds,
+        { isClear },
+      );
+      if (!loaded) {
+        if (isClear) this.persistSidebarPrefix(conversationId, "");
+        return;
+      }
+    } else if (
+      !isClear &&
+      entry.lastAppliedPrefix === attentionPrefix &&
+      prefix !== attentionPrefix &&
+      failedJobIds.length > 0
+    ) {
+      await this.loadConversationTitle(conversationId, entry, failedJobIds, {
+        isClear: false,
+      });
+    }
+
     const baseTitle = entry.baseTitle ?? "";
-    if (!baseTitle) return;
-    const prefix = desiredTitlePrefix(state);
-    if (prefix === entry.lastAppliedPrefix) return;
+    if (!baseTitle) {
+      if (isClear) this.persistSidebarPrefix(conversationId, "");
+      return;
+    }
+
+    if (
+      prefix === attentionPrefix &&
+      this.isAllFailedAcked(conversationId, entry, failedJobIds)
+    ) {
+      prefix = (state.pendingCount ?? 0) > 0 ? prefixes.bell : "";
+    }
+
+    if (prefix === entry.lastAppliedPrefix) {
+      if (isClear) this.persistSidebarPrefix(conversationId, "");
+      return;
+    }
     const target = `${prefix}${baseTitle}`;
     const ok = await this.updateConversationTitle(conversationId, {
       ...entry.annotations,
@@ -606,12 +772,24 @@ export class AgyHostAdapter implements HostAdapter {
     if (!ok) return;
     entry.lastAppliedPrefix = prefix;
     entry.annotations = { ...entry.annotations, title: target };
+    this.persistSidebarPrefix(conversationId, prefix);
   }
 
   private async loadConversationTitle(
     conversationId: string,
     entry: ConversationTitleEntry,
+    failedJobIds: readonly string[],
+    options: { isClear?: boolean } = {},
   ): Promise<boolean> {
+    const isColdStart = entry.baseTitle === null;
+    let prevManagedPrefix = entry.lastAppliedPrefix;
+    if (isColdStart) {
+      const persisted = this.readPersistedSidebarState(conversationId);
+      prevManagedPrefix = persisted.lastPrefix;
+      for (const id of persisted.ackedFailedIds) {
+        entry.ackedFailedIds.add(id);
+      }
+    }
     const payload = await this.postConversation(
       "GetConversation",
       { conversationId },
@@ -632,7 +810,18 @@ export class AgyHostAdapter implements HostAdapter {
     entry.annotations = annotations;
     entry.baseTitle = baseTitle;
     const managedTitle = rawTitle || summary;
-    entry.lastAppliedPrefix = extractManagedPrefix(managedTitle);
+    const livePrefix = extractManagedPrefix(managedTitle);
+    const attentionPrefix = sidebarPrefixes().attention;
+    if (
+      options.isClear !== true &&
+      prevManagedPrefix === attentionPrefix &&
+      livePrefix === ""
+    ) {
+      this.persistManualRedAck(conversationId, entry, failedJobIds);
+      entry.lastAppliedPrefix = "";
+      return true;
+    }
+    entry.lastAppliedPrefix = livePrefix;
     return true;
   }
 

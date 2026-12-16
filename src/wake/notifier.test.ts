@@ -893,6 +893,7 @@ test("buildNotification includes concise failure-closure reminder for failed and
   ]);
   assert.match(failedMsg, /exit 1/);
   assert.match(failedMsg, /resume_task/);
+  assert.match(failedMsg, /supersedes/);
   assert.match(failedMsg, /cancel_task/);
 
   const reviewMsg = notifier.buildNotification([

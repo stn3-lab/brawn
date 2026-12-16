@@ -7,6 +7,8 @@ export interface SidebarTitleState {
   runningCount: number;
   /** Unresolved failures only; resolved history must not light the red badge. */
   failedCount: number;
+  /** Sorted unique job IDs for the unresolved failures counted in `failedCount`. */
+  failedJobIds?: readonly string[];
   /** Unconfirmed completion notifications waiting in the inbox. */
   pendingCount?: number;
   needsAttention?: boolean;

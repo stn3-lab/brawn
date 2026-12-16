@@ -294,7 +294,7 @@ function startEventBridge(
       disabledClearDone = false;
       const titleSnapshotKey = [...states.entries()]
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-        .map(([id, b]) => `${id}:${b.running}:${b.failed}:${b.pending}`)
+        .map(([id, b]) => `${id}:${b.running}:${b.failed}:${b.pending}:${b.failedJobIds.join(",")}`)
         .join(";");
       // Reconcile on startup and whenever title-relevant state changes so
       // stale red lights clear without re-scanning on every idle tick.
@@ -367,16 +367,16 @@ export async function startDaemon(
   }
   const configuredToken = String(env[DAEMON_TOKEN_ENV] ?? "").trim();
   const token = options.token ?? (configuredToken || createDaemonToken());
+  const ensuredStateDir = ensureStateDir(dataDir);
   const registry = options.registry ?? new HostAdapterRegistry();
   const adapter =
     options.adapter ??
     (registry.list().length > 0
       ? registry.resolve()
-      : createHostAdapter({ env }));
+      : createHostAdapter({ env, stateDir: ensuredStateDir }));
   if (registry.get(adapter.name) !== adapter) {
     registry.register(adapter, { active: true });
   }
-  const ensuredStateDir = ensureStateDir(dataDir);
   const manager =
     options.manager ?? new JobManager(ensuredStateDir, { env });
   const monitor =
@@ -435,6 +435,7 @@ export async function startDaemon(
           await adapter.updateSidebarTitle(conversationId, {
             runningCount: bucket.running,
             failedCount: bucket.failed,
+            failedJobIds: bucket.failedJobIds,
             pendingCount: bucket.pending,
             needsAttention: bucket.failed > 0,
           });

@@ -24,6 +24,7 @@ import {
   getHostCapabilities,
 } from "./index";
 import type { HostAdapter } from "./types";
+import { readConversationState } from "../shared/conversation_state";
 
 interface RecordedExec {
   file: string;
@@ -846,4 +847,150 @@ test("declarative HostCapabilities reflect agy, generic, and fallback adapters",
 
   agy.dispose();
   generic.dispose();
+});
+
+test("manual removal of 🔴 persists across Daemon restarts and only a brand-new failure re-lights 🔴", async () => {
+  const stateDir = tmp("brawn-sidebar-ack-");
+  let currentTitle = "Base title";
+  const updates: string[] = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (url.endsWith("GetConversation")) {
+      return response({ conversation: { annotations: { title: currentTitle } } });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      annotations?: { title?: string };
+    };
+    currentTitle = String(body.annotations?.title ?? "");
+    updates.push(currentTitle);
+    return response({});
+  };
+  const env = {
+    ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9020",
+    ANTIGRAVITY_CSRF_TOKEN: "csrf",
+  };
+  const adapter1 = new AgyHostAdapter({
+    env,
+    stateDir,
+    fetchImpl,
+    titleDebounceMs: 0,
+  });
+  let adapter2: AgyHostAdapter | null = null;
+  try {
+    // Brawn stamps 🔴 for job-1.
+    await adapter1.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 1,
+      failedJobIds: ["job-1"],
+      needsAttention: true,
+    });
+    await adapter1.flushSidebarTitles();
+    assert.equal(currentTitle, "🔴 Base title");
+    assert.equal(readConversationState("c-1", stateDir).sidebar_last_prefix, "🔴 ");
+
+    // User manually strips 🔴 from the conversation title.
+    currentTitle = "Base title";
+    await adapter1.dispose();
+
+    // Fresh adapter (simulating Daemon restart) detects manual removal and does NOT re-stamp 🔴.
+    adapter2 = new AgyHostAdapter({
+      env,
+      stateDir,
+      fetchImpl,
+      titleDebounceMs: 0,
+    });
+    await adapter2.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 1,
+      failedJobIds: ["job-1"],
+      needsAttention: true,
+    });
+    await adapter2.flushSidebarTitles();
+    assert.equal(currentTitle, "Base title");
+    assert.deepEqual(updates, ["🔴 Base title"]);
+    const persisted = readConversationState("c-1", stateDir);
+    assert.equal(persisted.sidebar_last_prefix, "");
+    assert.deepEqual(persisted.sidebar_acked_failed_ids, ["job-1"]);
+
+    // Brand-new failure job-2 lights 🔴 again.
+    await adapter2.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 2,
+      failedJobIds: ["job-1", "job-2"],
+      needsAttention: true,
+    });
+    await adapter2.flushSidebarTitles();
+    assert.equal(currentTitle, "🔴 Base title");
+    assert.deepEqual(updates, ["🔴 Base title", "🔴 Base title"]);
+  } finally {
+    await adapter1.dispose();
+    if (adapter2) await adapter2.dispose();
+    cleanup(stateDir);
+  }
+});
+
+test("clearSidebarTitles persists clean prefix and does not falsely ack unresolved failures", async () => {
+  const stateDir = tmp("brawn-sidebar-clear-");
+  let currentTitle = "Base title";
+  const updates: string[] = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (url.endsWith("GetConversation")) {
+      return response({ conversation: { annotations: { title: currentTitle } } });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      annotations?: { title?: string };
+    };
+    currentTitle = String(body.annotations?.title ?? "");
+    updates.push(currentTitle);
+    return response({});
+  };
+  const env = {
+    ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9021",
+    ANTIGRAVITY_CSRF_TOKEN: "csrf",
+  };
+  const adapter1 = new AgyHostAdapter({
+    env,
+    stateDir,
+    fetchImpl,
+    titleDebounceMs: 0,
+  });
+  let adapter2: AgyHostAdapter | null = null;
+  try {
+    await adapter1.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 1,
+      failedJobIds: ["job-1"],
+      needsAttention: true,
+    });
+    await adapter1.flushSidebarTitles();
+    assert.equal(currentTitle, "🔴 Base title");
+
+    // Intentionally clearing titles (e.g., setting disabled) must not ack job-1.
+    await adapter1.clearSidebarTitles(["c-1"]);
+    assert.equal(currentTitle, "Base title");
+    const afterClear = readConversationState("c-1", stateDir);
+    assert.equal(afterClear.sidebar_last_prefix, "");
+    assert.equal(afterClear.sidebar_acked_failed_ids, undefined);
+    await adapter1.dispose();
+
+    // Re-enabling on a fresh adapter still lights 🔴 for job-1.
+    adapter2 = new AgyHostAdapter({
+      env,
+      stateDir,
+      fetchImpl,
+      titleDebounceMs: 0,
+    });
+    await adapter2.updateSidebarTitle("c-1", {
+      runningCount: 0,
+      failedCount: 1,
+      failedJobIds: ["job-1"],
+      needsAttention: true,
+    });
+    await adapter2.flushSidebarTitles();
+    assert.equal(currentTitle, "🔴 Base title");
+    assert.deepEqual(updates, ["🔴 Base title", "Base title", "🔴 Base title"]);
+  } finally {
+    await adapter1.dispose();
+    if (adapter2) await adapter2.dispose();
+    cleanup(stateDir);
+  }
 });
