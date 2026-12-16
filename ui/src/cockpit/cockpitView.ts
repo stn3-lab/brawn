@@ -15,14 +15,18 @@
  */
 
 import { availableExecutorLabel } from "../executorRegistry";
-import { escapeHtml } from "../format";
 import { t, setLanguage, getLanguage, onLanguageChange, type ResolvedLanguage } from "../i18n";
 import { mountOrbs } from "../orbs";
+import {
+  CockpitShell,
+  normalizedProjectRoot,
+  SessionSwitcherMenu,
+} from "../components/CockpitChrome";
+import { h, mountComponent } from "../components/vnodeHtml";
 import {
   type CockpitAdapter,
   type CockpitGranularity,
   type CockpitRecentSession,
-  type CockpitSession,
   type CockpitState,
 } from "./cockpitContract";
 import {
@@ -92,54 +96,6 @@ export interface SessionSwitcherState {
   unbound?: boolean;
 }
 
-function normalizedProjectRoot(value: string | null | undefined): string {
-  return (value ?? "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
-}
-
-function recentProjectTag(
-  session: CockpitRecentSession,
-  currentProjectRoot: string | null | undefined,
-): string {
-  const current = normalizedProjectRoot(currentProjectRoot);
-  const root = normalizedProjectRoot(session.projectRoot);
-  if (!root || !current || root === current) return "";
-  const name = session.projectName.trim();
-  if (name) return name;
-  const parts = root.split("/").filter(Boolean);
-  return parts[parts.length - 1] ?? "";
-}
-
-
-/**
- * Calm "waiting to bind" card for a manually opened (`+` menu) side panel.
- *
- * Until the host reports a live owning conversation, the panel must never paint
- * another session's scorecard / Star Map / Git Graph. The recent-session list
- * gives the user a deliberate one-click way out (and so does the header
- * switcher's "Waiting to bind" reset).
- */
-export function unboundMarkup(
-  session: Pick<CockpitSession, "recentSessions">,
-  currentProjectRoot?: string | null,
-): string {
-  const rows = session.recentSessions
-    .map((entry) => {
-      const tag = recentProjectTag(entry, currentProjectRoot);
-      return `<button class="gi-unbound-session" type="button" data-unbound-session="${escapeHtml(entry.conversationId)}" data-unbound-project="${escapeHtml(entry.projectRoot)}">
-        <span class="gi-unbound-session-title" title="${escapeHtml(entry.title)}">${escapeHtml(entry.title)}</span>
-        ${tag ? `<span class="gi-unbound-session-project" title="${escapeHtml(entry.projectRoot)}">${escapeHtml(tag)}</span>` : ""}
-        ${entry.jobCount > 0 ? `<span class="gi-unbound-session-count mono">${escapeHtml(t("session.jobCount", { n: entry.jobCount }))}</span>` : ""}
-      </button>`;
-    })
-    .join("");
-  return `<section class="gi-unbound" data-unbound-card role="status" aria-live="polite">
-    <div class="gi-unbound-pulse" aria-hidden="true"><span></span></div>
-    <h2 class="gi-unbound-title">${escapeHtml(t("unbound.title"))}</h2>
-    <p class="gi-unbound-body">${escapeHtml(t("unbound.body"))}</p>
-    ${rows ? `<div class="gi-unbound-pick">${escapeHtml(t("unbound.pick"))}</div><div class="gi-unbound-list">${rows}</div>` : ""}
-  </section>`;
-}
-
 /**
  * Compact header session switcher: a clickable title plus a small popover with
  * the unbound reset and the recent-session list. It deliberately adds no
@@ -147,16 +103,15 @@ export function unboundMarkup(
  */
 export class SessionSwitcher {
   private readonly root: HTMLElement;
-  private readonly button: HTMLButtonElement;
-  private readonly label: HTMLElement;
-  private readonly popover: HTMLElement;
+  private title = "";
+  private buttonTitle: string | undefined;
   private activeConversationId = "";
   private unbound = false;
   private sessions: readonly CockpitRecentSession[] = [];
   private currentProjectRoot: string | null = null;
   private onlyCurrentProject = false;
   private open = false;
-  private popoverSignature = "";
+  private unmountMenu: (() => void) | null = null;
   private readonly onSelect: (
     conversationId: string | null,
     projectRoot?: string | null,
@@ -172,7 +127,7 @@ export class SessionSwitcher {
     if (event.key === "Escape" && this.open) {
       event.preventDefault();
       this.setOpen(false);
-      this.button.focus();
+      this.root.querySelector<HTMLButtonElement>("[data-session-toggle]")?.focus();
     }
   };
 
@@ -183,44 +138,7 @@ export class SessionSwitcher {
     this.root = root;
     this.onSelect = onSelect;
     root.classList.add("gi-session-switcher");
-    root.innerHTML = `
-      <button class="side-session-title" type="button" data-session-toggle
-        aria-haspopup="menu" aria-expanded="false">
-        <span class="side-session-label"></span>
-        <span class="side-session-caret" aria-hidden="true">▾</span>
-      </button>
-      <div class="gi-session-popover" data-session-popover role="menu" hidden></div>`;
-    this.button = root.querySelector<HTMLButtonElement>("[data-session-toggle]")!;
-    this.label = root.querySelector<HTMLElement>(".side-session-label")!;
-    this.popover = root.querySelector<HTMLElement>("[data-session-popover]")!;
-    this.button.addEventListener("click", (event) => {
-      event.preventDefault();
-      this.setOpen(!this.open);
-    });
-    root.addEventListener("click", (event) => {
-      const target = event.target;
-      if (!(target instanceof HTMLElement)) return;
-      if (target.closest("[data-session-project-filter]")) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.onlyCurrentProject = !this.onlyCurrentProject;
-        this.popoverSignature = "";
-        this.renderPopover();
-        return;
-      }
-      if (target.closest("[data-session-auto]")) {
-        event.preventDefault();
-        this.setOpen(false);
-        this.onSelect(null);
-        return;
-      }
-      const option = target.closest<HTMLElement>("[data-session-id]");
-      if (option?.dataset.sessionId) {
-        event.preventDefault();
-        this.setOpen(false);
-        this.onSelect(option.dataset.sessionId, option.dataset.sessionProject ?? null);
-      }
-    });
+    this.renderMenu();
     document.addEventListener("click", this.onDocumentClick);
     root.addEventListener("keydown", this.onKey);
   }
@@ -228,6 +146,8 @@ export class SessionSwitcher {
   dispose(): void {
     document.removeEventListener("click", this.onDocumentClick);
     this.root.removeEventListener("keydown", this.onKey);
+    this.unmountMenu?.();
+    this.unmountMenu = null;
   }
 
   update(state: SessionSwitcherState): void {
@@ -235,90 +155,62 @@ export class SessionSwitcher {
     this.sessions = state.recentSessions;
     this.currentProjectRoot = state.currentProjectRoot ?? null;
     this.unbound = state.unbound === true;
-    const title =
+    const nextTitle =
       state.unbound === true
         ? t("unbound.title")
         : state.title.trim() || t("app.session");
-    if (this.label.textContent !== title) this.label.textContent = title;
-    if (this.button.title !== title) this.button.title = `${title} · ${t("session.switch")}`;
-    this.renderPopover();
-  }
-
-  private setOpen(open: boolean): void {
-    this.open = open;
-    this.button.setAttribute("aria-expanded", String(open));
-    this.popover.hidden = !open;
-    if (open) {
-      this.renderPopover();
-      const first = this.popover.querySelector<HTMLElement>("[data-session-auto], [data-session-id]");
-      first?.focus({ preventScroll: true });
-    }
-  }
-
-  private renderPopover(): void {
-    const auto = this.activeConversationId === "" && !this.unbound;
+    this.title = nextTitle;
+    this.buttonTitle = `${nextTitle} · ${t("session.switch")}`;
     const currentRoot = normalizedProjectRoot(this.currentProjectRoot);
     const distinctProjects = new Set(
       this.sessions
         .map((session) => normalizedProjectRoot(session.projectRoot))
         .filter(Boolean),
     );
-    const hasMultipleProjects = distinctProjects.size > 1 && Boolean(currentRoot);
-    if (!hasMultipleProjects && this.onlyCurrentProject) {
+    if (distinctProjects.size <= 1 || !currentRoot) {
       this.onlyCurrentProject = false;
     }
-    const visibleSessions =
-      hasMultipleProjects && this.onlyCurrentProject
-        ? this.sessions.filter((session) => {
-            const active =
-              session.active || this.activeConversationId === session.conversationId;
-            return (
-              active || normalizedProjectRoot(session.projectRoot) === currentRoot
-            );
-          })
-        : this.sessions;
-    const rows = visibleSessions
-      .map((session) => {
-        const active = session.active || this.activeConversationId === session.conversationId;
-        const tag = recentProjectTag(session, this.currentProjectRoot);
-        const alertCount = session.attentionCount ?? 0;
-        const runningCount = session.runningCount ?? 0;
-        const statusDot =
-          alertCount > 0
-            ? `<span class="gi-session-dot is-alert" data-session-status="alert" title="${escapeHtml(t("session.status.alert"))}" aria-label="${escapeHtml(t("session.status.alert"))}"></span>`
-            : runningCount > 0
-              ? `<span class="gi-session-dot is-running" data-session-status="running" title="${escapeHtml(t("session.status.running"))}" aria-label="${escapeHtml(t("session.status.running"))}"></span>`
-              : "";
-        return `<button class="gi-session-option${active ? " is-active" : ""}" type="button"
-          role="menuitemradio" aria-checked="${active}" data-session-id="${escapeHtml(session.conversationId)}"
-          data-session-project="${escapeHtml(session.projectRoot)}">
-          ${statusDot}
-          <span class="gi-session-option-title" title="${escapeHtml(session.title)}">${escapeHtml(session.title)}</span>
-          ${tag ? `<span class="gi-session-project" title="${escapeHtml(session.projectRoot)}">${escapeHtml(tag)}</span>` : ""}
-          ${session.jobCount > 0 ? `<span class="gi-session-badge mono" title="${escapeHtml(t("session.jobCount", { n: session.jobCount }))}">${session.jobCount}</span>` : ""}
-          <span class="gi-session-check" aria-hidden="true">${active ? "✓" : ""}</span>
-        </button>`;
-      })
-      .join("");
-    const filterButton = hasMultipleProjects
-      ? `<button class="gi-session-filter${this.onlyCurrentProject ? " is-active" : ""}" type="button" data-session-project-filter aria-pressed="${this.onlyCurrentProject}">${escapeHtml(this.onlyCurrentProject ? t("session.filterCurrentProject") : t("session.filterAllProjects"))}</button>`
-      : "";
-    const autoOption = this.unbound
-      ? ""
-      : `<button class="gi-session-option${auto ? " is-active" : ""}" type="button"
-          role="menuitemradio" aria-checked="${auto}" data-session-auto>
-          <span class="gi-session-option-title">${escapeHtml(t("session.auto"))}</span>
-          <span class="gi-session-check" aria-hidden="true">${auto ? "✓" : ""}</span>
-        </button>
-        <div class="gi-session-divider" role="separator"></div>`;
-    const html = `
-      ${autoOption}
-      <div class="gi-session-heading-row"><span class="gi-session-heading">${escapeHtml(t("session.recent"))}</span>${filterButton}</div>
-      ${rows || `<div class="gi-session-empty">${escapeHtml(t("session.none"))}</div>`}`;
-    // Re-rendering an open popover on every 2.5s poll would steal focus.
-    if (html === this.popoverSignature) return;
-    this.popoverSignature = html;
-    this.popover.innerHTML = html;
+    this.renderMenu();
+  }
+
+  private setOpen(open: boolean): void {
+    this.open = open;
+    this.renderMenu();
+    if (open) {
+      const first = this.root.querySelector<HTMLElement>(
+        "[data-session-popover] [data-session-auto], [data-session-popover] [data-session-id]",
+      );
+      first?.focus({ preventScroll: true });
+    }
+  }
+
+  private renderMenu(): void {
+    this.unmountMenu = mountComponent(
+      h(SessionSwitcherMenu, {
+        title: this.title,
+        buttonTitle: this.buttonTitle,
+        activeConversationId: this.activeConversationId,
+        recentSessions: this.sessions,
+        currentProjectRoot: this.currentProjectRoot,
+        unbound: this.unbound,
+        open: this.open,
+        onlyCurrentProject: this.onlyCurrentProject,
+        onToggleOpen: () => this.setOpen(!this.open),
+        onToggleProjectFilter: () => {
+          this.onlyCurrentProject = !this.onlyCurrentProject;
+          this.renderMenu();
+        },
+        onSelectAuto: () => {
+          this.setOpen(false);
+          this.onSelect(null);
+        },
+        onSelectSession: (conversationId, projectRoot) => {
+          this.setOpen(false);
+          this.onSelect(conversationId, projectRoot);
+        },
+      }),
+      this.root,
+    );
   }
 }
 
@@ -495,6 +387,7 @@ export class CockpitController {
   private readonly mode: CockpitMode;
 
   private state: CockpitState | null = null;
+  private projectRoot: string | null = null;
   private language: ResolvedLanguage = "zh";
   private languageSetting: UiLanguage | "" = "";
   private pollTimer: number | undefined;
@@ -514,40 +407,20 @@ export class CockpitController {
       this.settings?.hide();
     }
   };
-  private readonly onGraphToggleClick = (event: Event): void => {
-    event.preventDefault();
-    this.setGraphOpen(!this.graphOpen);
-  };
-  private readonly onUnboundClick = (event: Event): void => {
-    const target = event.target;
-    if (!(target instanceof HTMLElement)) return;
-    const option = target.closest<HTMLElement>("[data-unbound-session]");
-    const conversationId = option?.dataset.unboundSession;
-    if (!conversationId) return;
-    event.preventDefault();
-    this.options.onSelectConversation?.(
-      conversationId,
-      option?.dataset.unboundProject || null,
-    );
-  };
   private resizeObserver: ResizeObserver | null = null;
   private readonly unsubscribeLanguage: () => void;
 
   private scorecardEl!: HTMLElement;
-  private unboundEl!: HTMLElement;
   private starHost!: HTMLElement;
   private graphHost!: HTMLElement;
-  private graphSection!: HTMLElement;
-  private graphToggle!: HTMLButtonElement;
-  private graphMeta!: HTMLElement;
-  private graphTitle!: HTMLElement;
   private settingsHost!: HTMLElement;
-  private toast!: HTMLElement;
   private star: MiniTopology | null = null;
   private graph: GitGraphView | null = null;
   private settings: SettingsView | null = null;
   private toastTimer: number | undefined;
-  private unboundSignature = "";
+  private toastMessage = "";
+  private toastVisible = false;
+  private unmountChrome: (() => void) | null = null;
   private unmountScorecard: (() => void) | null = null;
   private graphOpen = true;
   private displayedConversationId = "";
@@ -557,7 +430,8 @@ export class CockpitController {
     this.options = options;
     this.adapter = options.adapter;
     this.mode = options.mode;
-    if (options.projectRoot) this.root.dataset.projectRoot = options.projectRoot;
+    this.projectRoot = options.projectRoot ?? null;
+    if (this.projectRoot) this.root.dataset.projectRoot = this.projectRoot;
     this.build();
     this.bind();
     this.unsubscribeLanguage = onLanguageChange(() => {
@@ -574,38 +448,41 @@ export class CockpitController {
 
   /* ---------------------------- markup ---------------------------- */
 
+  private renderChrome(): void {
+    if (this.destroyed) return;
+    const state = this.state;
+    const unbound = state?.session.unbound === true;
+    const taskCount = state
+      ? state.nodes.filter((node) => node.id !== "brain").length
+      : 0;
+    this.unmountChrome = mountComponent(
+      h(CockpitShell, {
+        mode: this.mode,
+        unbound,
+        recentSessions: state?.session.recentSessions ?? [],
+        currentProjectRoot: this.projectRoot,
+        graphOpen: this.graphOpen,
+        taskCount,
+        toastMessage: this.toastMessage,
+        toastVisible: this.toastVisible,
+        onToggleGraph: () => this.setGraphOpen(!this.graphOpen),
+        onSelectUnboundSession: (conversationId, projectRoot) => {
+          this.options.onSelectConversation?.(conversationId, projectRoot);
+        },
+      }),
+      this.root,
+    );
+  }
+
   private build(): void {
     const root = this.root;
     root.classList.add("gi-cockpit", `is-${this.mode}`);
-    root.innerHTML = `
-      <div class="${this.mode === "embedded" ? "gi-embedded-shell" : "gi-dock"}">
-        <div class="gi-page" data-drawer-body>
-          <div class="gi-unbound-host" data-page-unbound hidden></div>
-          <div class="gi-scorecard-slot" data-page-scorecard></div>
-          <div class="gi-page-topo" data-page-topo></div>
-          <section class="gi-inline-graph" data-inline-graph>
-            <button class="gi-inline-graph-head" type="button" data-graph-accordion-toggle aria-expanded="true">
-              <span class="gi-inline-graph-title" data-graph-accordion-title>⎇ ${t("graph.title")}</span>
-              <span class="gi-inline-graph-meta mono" data-graph-accordion-meta></span>
-              <span class="gi-inline-graph-chevron" data-graph-accordion-chevron aria-hidden="true">▾</span>
-            </button>
-            <div class="gi-page-graph" data-page-graph hidden></div>
-          </section>
-        </div>
-      </div>
-      <div class="gi-settings-host" data-settings-host hidden></div>
-      <div class="gi-toast" data-toast role="status" aria-live="polite" hidden></div>`;
+    this.renderChrome();
     const q = <T extends Element>(selector: string): T => root.querySelector<T>(selector)!;
     this.scorecardEl = q<HTMLElement>("[data-page-scorecard]");
-    this.unboundEl = q<HTMLElement>("[data-page-unbound]");
     this.starHost = q<HTMLElement>("[data-page-topo]");
     this.graphHost = q<HTMLElement>("[data-page-graph]");
-    this.graphSection = q<HTMLElement>("[data-inline-graph]");
-    this.graphToggle = q<HTMLButtonElement>("[data-graph-accordion-toggle]");
-    this.graphMeta = q<HTMLElement>("[data-graph-accordion-meta]");
-    this.graphTitle = q<HTMLElement>("[data-graph-accordion-title]");
     this.settingsHost = q<HTMLElement>("[data-settings-host]");
-    this.toast = q<HTMLElement>("[data-toast]");
 
     this.star = new MiniTopology(this.starHost, {
       adapter: this.adapter,
@@ -654,14 +531,12 @@ export class CockpitController {
       onSettingChange: (patch) => this.handleSettingsChange(patch),
     });
     this.settingsHost.addEventListener("click", this.onSettingsHostClick);
-    this.unboundEl.addEventListener("click", this.onUnboundClick);
     mountOrbs(root);
     this.syncNarrow();
   }
 
   private bind(): void {
     this.root.addEventListener("keydown", this.onRootKeyDown);
-    this.graphToggle.addEventListener("click", this.onGraphToggleClick);
     document.addEventListener("visibilitychange", this.onVisibility);
     window.addEventListener("resize", this.onResize);
     if (typeof ResizeObserver === "function") {
@@ -791,43 +666,18 @@ export class CockpitController {
   private renderContent(state: CockpitState): void {
     const unbound = state.session.unbound === true;
     this.root.classList.toggle("is-unbound", unbound);
-    this.renderUnbound(state, unbound);
+    this.renderChrome();
     if (unbound) {
       // Zero cross-session leak: no scorecard, Star Map, Git Graph or pending
       // capsule from any other conversation while the panel has no owner.
-      this.graphSection.hidden = true;
-      this.starHost.hidden = true;
       this.root.dataset.uiLanguage = getLanguage();
       return;
     }
-    this.graphSection.hidden = false;
-    this.starHost.hidden = false;
     this.renderScorecard(state);
     this.star?.update(state);
     this.graph?.update(state);
-    this.graphTitle.textContent = `⎇ ${t("graph.title")}`;
-    this.graphMeta.textContent = t("graph.taskCount", {
-      n: state.nodes.filter((node) => node.id !== "brain").length,
-    });
     this.applyView();
     this.root.dataset.uiLanguage = getLanguage();
-  }
-
-  private renderUnbound(state: CockpitState, unbound: boolean): void {
-    if (!unbound) {
-      if (this.unboundSignature !== "") {
-        this.unboundSignature = "";
-        this.unboundEl.innerHTML = "";
-        this.unboundEl.hidden = true;
-      }
-      return;
-    }
-    const html = unboundMarkup(state.session, this.options.projectRoot ?? null);
-    if (html !== this.unboundSignature) {
-      this.unboundSignature = html;
-      this.unboundEl.innerHTML = html;
-    }
-    this.unboundEl.hidden = false;
   }
 
   private renderScorecard(state: CockpitState): void {
@@ -838,9 +688,7 @@ export class CockpitController {
   }
 
   private applyView(): void {
-    this.graphHost.hidden = !this.graphOpen;
-    this.graphSection.classList.toggle("is-open", this.graphOpen);
-    this.graphToggle.setAttribute("aria-expanded", String(this.graphOpen));
+    this.renderChrome();
     this.root.dataset.view = this.graphOpen ? "graph" : "star";
   }
 
@@ -935,8 +783,12 @@ export class CockpitController {
 
   setProjectRoot(projectRoot: string | null | undefined): void {
     if (this.destroyed) return;
+    this.projectRoot = projectRoot ?? null;
     if (projectRoot) this.root.dataset.projectRoot = projectRoot;
     else delete this.root.dataset.projectRoot;
+    if (this.state?.session.unbound === true) {
+      this.renderChrome();
+    }
   }
 
   showToast(message: string): void {
@@ -945,11 +797,13 @@ export class CockpitController {
       this.options.notify(message);
       return;
     }
-    this.toast.textContent = message;
-    this.toast.hidden = false;
+    this.toastMessage = message;
+    this.toastVisible = true;
+    this.renderChrome();
     if (this.toastTimer !== undefined) window.clearTimeout(this.toastTimer);
     this.toastTimer = window.setTimeout(() => {
-      this.toast.hidden = true;
+      this.toastVisible = false;
+      this.renderChrome();
     }, 2400);
   }
 
@@ -959,7 +813,6 @@ export class CockpitController {
     if (this.slowTimer !== undefined) window.clearTimeout(this.slowTimer);
     if (this.toastTimer !== undefined) window.clearTimeout(this.toastTimer);
     this.root.removeEventListener("keydown", this.onRootKeyDown);
-    this.graphToggle.removeEventListener("click", this.onGraphToggleClick);
     this.settingsHost.removeEventListener("click", this.onSettingsHostClick);
     document.removeEventListener("visibilitychange", this.onVisibility);
     window.removeEventListener("resize", this.onResize);
@@ -970,6 +823,8 @@ export class CockpitController {
     this.star?.dispose();
     this.graph?.dispose();
     this.settings?.dispose();
+    this.unmountChrome?.();
+    this.unmountChrome = null;
     this.unsubscribeLanguage();
   }
 }

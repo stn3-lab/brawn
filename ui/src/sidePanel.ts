@@ -11,6 +11,15 @@ import type {
   EventStreamStatus,
   UiMode,
 } from "./cockpit/httpClient";
+import {
+  SidePanelErrorBanner,
+  SidePanelReconnectButton,
+  SidePanelUpdateBanners,
+  SidePanelUpdatePanel,
+  type MigrationResult,
+  type MigrationStep,
+} from "./components/SidePanelOverlays";
+import { h, mountComponent } from "./components/vnodeHtml";
 import { onLanguageChange, t } from "./i18n";
 import { SIDE_SETTINGS_ICON } from "./sidePanelIcons";
 
@@ -66,9 +75,7 @@ function shellMarkup(): string {
       </div>
       <div class="side-update-panel" data-update-panel hidden></div>
       <footer class="side-footer" data-side-footer>
-        <div class="side-footer-left">
-          <button class="side-conn-btn" type="button" data-side-reconnect hidden></button>
-        </div>
+        <div class="side-footer-left" data-side-footer-left></div>
         <div class="side-footer-right">
           <button class="side-update-pill mono" type="button" data-update-pill hidden></button>
           <button class="side-gear" type="button" data-side-settings aria-label="${t("view.settings")}" title="${t("view.settings")}">${SIDE_SETTINGS_ICON}</button>
@@ -135,20 +142,23 @@ export class SidePanel {
   private readonly updatePanel: HTMLElement;
   private readonly updatePill: HTMLButtonElement;
   private readonly cockpitSlot: HTMLElement;
-  private readonly reconnectBtn: HTMLButtonElement;
+  private readonly footerLeft: HTMLElement;
   private readonly settingsBtn: HTMLButtonElement;
   private readonly toast: HTMLElement;
+  private unmountMessages: (() => void) | null = null;
+  private unmountUpdateBanners: (() => void) | null = null;
+  private unmountUpdatePanel: (() => void) | null = null;
+  private unmountReconnect: (() => void) | null = null;
   private updatePanelOpen = false;
   private upgradeBusy = false;
   private upgradedVersion = "";
   private migrationDismissed = readMigrationDismissed();
-  private migrationStep: "idle" | "confirm" | "busy" | "ready" = "idle";
-  private migrationResult: { deepLink: string; cliCommand: string } | null = null;
+  private migrationStep: MigrationStep = "idle";
+  private migrationResult: MigrationResult | null = null;
   private cockpit: CockpitController | null = null;
   private cockpitAdapter: CockpitAdapter | null = null;
   private panelRoot: string | null = null;
   private panelProjectPinned = false;
-  private onRetry: (() => void) | undefined;
   private onReconnect: (() => void) | undefined;
   private lastView: SidePanelView | null = null;
   private lastNotice = "";
@@ -167,7 +177,7 @@ export class SidePanel {
     const updatePanel = root.querySelector<HTMLElement>("[data-update-panel]");
     const updatePill = root.querySelector<HTMLButtonElement>("[data-update-pill]");
     const cockpitSlot = root.querySelector<HTMLElement>("[data-side-cockpit]");
-    const reconnectBtn = root.querySelector<HTMLButtonElement>("[data-side-reconnect]");
+    const footerLeft = root.querySelector<HTMLElement>("[data-side-footer-left]");
     const settingsBtn = root.querySelector<HTMLButtonElement>("[data-side-settings]");
     const toast = root.querySelector<HTMLElement>("[data-side-toast]");
     if (
@@ -181,7 +191,7 @@ export class SidePanel {
       !updatePanel ||
       !updatePill ||
       !cockpitSlot ||
-      !reconnectBtn ||
+      !footerLeft ||
       !settingsBtn ||
       !toast
     ) {
@@ -201,24 +211,21 @@ export class SidePanel {
     this.updatePanel = updatePanel;
     this.updatePill = updatePill;
     this.cockpitSlot = cockpitSlot;
-    this.reconnectBtn = reconnectBtn;
+    this.footerLeft = footerLeft;
     this.settingsBtn = settingsBtn;
     this.toast = toast;
-    reconnectBtn.addEventListener("click", () => this.onReconnect?.());
+    this.unmountReconnect = mountComponent(
+      h(SidePanelReconnectButton, {
+        status: "connected",
+        onReconnect: () => this.onReconnect?.(),
+      }),
+      this.footerLeft,
+    );
     updatePill.addEventListener("click", () => {
       this.updatePanelOpen = !this.updatePanelOpen;
       if (this.lastView) this.syncUpdates(this.lastView);
     });
-    updateBanners.addEventListener("click", (event) => void this.onUpdateActionClick(event));
-    updatePanel.addEventListener("click", (event) => void this.onUpdateActionClick(event));
     settingsBtn.addEventListener("click", () => this.cockpit?.toggleSettings());
-    messages.addEventListener("click", (event) => {
-      const target = event.target;
-      if (!(target instanceof HTMLElement)) return;
-      if (!target.closest("[data-side-retry]")) return;
-      event.preventDefault?.();
-      this.onRetry?.();
-    });
     this.unsubscribeLanguage = onLanguageChange(() => this.syncChromeLanguage());
   }
 
@@ -269,6 +276,7 @@ export class SidePanel {
     if (this.lastView) {
       this.syncTopbar(this.lastView);
       this.syncFooterConnection(this.lastView);
+      this.syncMessages(this.lastView);
       this.syncUpdates(this.lastView);
     }
   }
@@ -300,6 +308,14 @@ export class SidePanel {
       this.toastTimer = undefined;
     }
     this.unsubscribeLanguage();
+    this.unmountMessages?.();
+    this.unmountMessages = null;
+    this.unmountUpdateBanners?.();
+    this.unmountUpdateBanners = null;
+    this.unmountUpdatePanel?.();
+    this.unmountUpdatePanel = null;
+    this.unmountReconnect?.();
+    this.unmountReconnect = null;
     this.sessionSwitcher.dispose();
     this.cockpit?.dispose();
     this.cockpit = null;
@@ -312,7 +328,6 @@ export class SidePanel {
 
   update(view: SidePanelView): void {
     this.lastView = view;
-    this.onRetry = view.onRetry;
     this.onReconnect = view.onReconnect;
     const hostMode: UiMode = view.hostMode === "sidecar" ? "sidecar" : "standalone";
     const isSidecar = hostMode === "sidecar";
@@ -350,72 +365,32 @@ export class SidePanel {
           this.migrationStep === "ready",
       );
 
-    const bannerParts: string[] = [];
-    if (isCritical && update?.latestVersion) {
-      const version = update.latestVersion;
-      const summary = update.summary || t("update.defaultSummary");
-      const upgradeBody = this.upgradedVersion
-        ? `<div class="side-update-reload" data-update-reload>${escapeHtml(t("update.reloadRequired", { version: this.upgradedVersion }))}</div>`
-        : `<div class="side-update-actions">
-            ${
-              update.canSelfUpgrade
-                ? `<button class="gi-btn side-update-primary" type="button" data-update-upgrade${this.upgradeBusy ? " disabled" : ""}>${escapeHtml(this.upgradeBusy ? t("update.upgrading") : t("update.upgradeNow"))}</button>`
-                : ""
-            }
-            <button class="gi-btn quiet" type="button" data-update-copy>${escapeHtml(t("update.copyCommand"))}</button>
-          </div>`;
-      bannerParts.push(
-        `<section class="side-update-critical" data-update-critical-banner role="alert">
-          <div class="side-update-critical-head">
-            <strong class="side-update-critical-title">${escapeHtml(t("update.criticalTitle", { version }))}</strong>
-          </div>
-          <p class="side-update-summary">${escapeHtml(summary)}</p>
-          ${upgradeBody}
-        </section>`,
+    if ((isCritical && Boolean(update?.latestVersion)) || showMigration) {
+      this.updateBanners.hidden = false;
+      this.unmountUpdateBanners = mountComponent(
+        h(SidePanelUpdateBanners, {
+          update,
+          isCritical,
+          showMigration,
+          upgradedVersion: this.upgradedVersion,
+          upgradeBusy: this.upgradeBusy,
+          migrationStep: this.migrationStep,
+          migrationResult: this.migrationResult,
+          onUpgrade: () => void this.handleUpgrade(),
+          onCopyCommand: () => void this.handleCopyUpdateCommand(),
+          onMigrationDismiss: () => this.handleMigrationDismiss(),
+          onMigrationStart: () => this.handleMigrationStart(),
+          onMigrationConfirm: () => void this.handleMigrationConfirm(),
+          onMigrationCancel: () => this.handleMigrationCancel(),
+          onMigrationCopyCli: () => void this.handleMigrationCopyCli(),
+        }),
+        this.updateBanners,
       );
+    } else {
+      this.unmountUpdateBanners?.();
+      this.unmountUpdateBanners = null;
+      this.updateBanners.hidden = true;
     }
-
-    if (showMigration) {
-      let migrationBody = "";
-      if (this.migrationStep === "ready" && this.migrationResult) {
-        migrationBody = `
-          <p class="side-update-summary">${escapeHtml(t("update.migration.readyTitle"))}</p>
-          <div class="side-update-actions">
-            <a class="gi-btn side-update-primary" data-migration-deeplink href="${escapeHtml(this.migrationResult.deepLink)}">${escapeHtml(t("update.migration.openLink"))}</a>
-            <button class="gi-btn quiet" type="button" data-migration-copy-cli>${escapeHtml(t("update.migration.copyCli"))}</button>
-          </div>
-          <code class="side-update-cmd mono" data-migration-cli>${escapeHtml(this.migrationResult.cliCommand)}</code>`;
-      } else if (this.migrationStep === "confirm" || this.migrationStep === "busy") {
-        const busy = this.migrationStep === "busy";
-        migrationBody = `
-          <p class="side-update-summary">${escapeHtml(t("update.migration.confirmHint"))}</p>
-          <div class="side-update-actions">
-            <button class="gi-btn side-update-primary" type="button" data-migration-confirm${busy ? " disabled" : ""}>${escapeHtml(busy ? t("update.migration.working") : t("update.migration.confirm"))}</button>
-            <button class="gi-btn quiet" type="button" data-migration-cancel${busy ? " disabled" : ""}>${escapeHtml(t("common.cancel"))}</button>
-          </div>`;
-      } else {
-        migrationBody = `
-          <p class="side-update-summary">${escapeHtml(t("update.migration.body"))}</p>
-          <div class="side-update-actions">
-            <button class="gi-btn quiet" type="button" data-migration-start>${escapeHtml(t("update.migration.start"))}</button>
-          </div>`;
-      }
-      bannerParts.push(
-        `<section class="side-migration-card" data-marketplace-migration>
-          <div class="side-migration-head">
-            <strong class="side-migration-title">${escapeHtml(t("update.migration.title"))}</strong>
-            <button class="side-update-panel-close" type="button" data-migration-dismiss aria-label="${escapeHtml(t("update.migration.dismiss"))}" title="${escapeHtml(t("update.migration.dismiss"))}">×</button>
-          </div>
-          ${migrationBody}
-        </section>`,
-      );
-    }
-
-    const bannersHtml = bannerParts.join("");
-    if (this.updateBanners.innerHTML !== bannersHtml) {
-      this.updateBanners.innerHTML = bannersHtml;
-    }
-    this.updateBanners.hidden = bannerParts.length === 0;
 
     // Quiet footer pill for normal updates (non-critical, non-dismissed).
     const showPill = isNormalAvailable && Boolean(update?.latestVersion);
@@ -437,146 +412,124 @@ export class SidePanel {
       ((isNormalAvailable && Boolean(update?.latestVersion)) ||
         (!isCritical && Boolean(this.upgradedVersion)));
     if (showInlinePanel && update) {
-      const version = update.latestVersion || this.upgradedVersion;
-      const summary = update.summary || t("update.defaultSummary");
-      const panelHtml = `<div class="side-update-panel-head">
-          <strong class="side-update-panel-title">${escapeHtml(t("update.title", { version }))}</strong>
-          <button class="side-update-panel-close" type="button" data-update-panel-close aria-label="${escapeHtml(t("common.close"))}">×</button>
-        </div>
-        <p class="side-update-summary">${escapeHtml(summary)}</p>
-        ${
-          this.upgradedVersion
-            ? `<div class="side-update-reload" data-update-reload>${escapeHtml(t("update.reloadRequired", { version: this.upgradedVersion }))}</div>`
-            : `<div class="side-update-actions">
-                ${
-                  update.canSelfUpgrade
-                    ? `<button class="gi-btn side-update-primary" type="button" data-update-upgrade${this.upgradeBusy ? " disabled" : ""}>${escapeHtml(this.upgradeBusy ? t("update.upgrading") : t("update.upgradeNow"))}</button>`
-                    : ""
-                }
-                <button class="gi-btn quiet" type="button" data-update-copy>${escapeHtml(t("update.copyCommand"))}</button>
-                <button class="gi-btn quiet" type="button" data-update-dismiss>${escapeHtml(t("update.skipVersion"))}</button>
-              </div>`
-        }`;
-      if (this.updatePanel.innerHTML !== panelHtml) {
-        this.updatePanel.innerHTML = panelHtml;
-      }
       this.updatePanel.hidden = false;
+      this.unmountUpdatePanel = mountComponent(
+        h(SidePanelUpdatePanel, {
+          update,
+          upgradedVersion: this.upgradedVersion,
+          upgradeBusy: this.upgradeBusy,
+          onClose: () => {
+            this.updatePanelOpen = false;
+            if (this.lastView) this.syncUpdates(this.lastView);
+          },
+          onUpgrade: () => void this.handleUpgrade(),
+          onCopyCommand: () => void this.handleCopyUpdateCommand(),
+          onDismiss: () => void this.handleDismissUpdate(),
+        }),
+        this.updatePanel,
+      );
     } else {
-      if (this.updatePanel.innerHTML !== "") this.updatePanel.innerHTML = "";
+      this.unmountUpdatePanel?.();
+      this.unmountUpdatePanel = null;
       this.updatePanel.hidden = true;
     }
   }
 
-  private async onUpdateActionClick(event: Event): Promise<void> {
-    const target = event.target;
-    if (!(target instanceof HTMLElement)) return;
+  private async handleCopyUpdateCommand(): Promise<void> {
     const update = this.lastView?.cockpitState?.update ?? null;
+    const command = update?.upgradeCommand?.trim() || "";
+    if (!command) return;
+    const copied = await copyText(command);
+    this.showToast(
+      copied ? t("update.commandCopied") : t("update.copyFailed"),
+      copied ? "success" : "info",
+    );
+  }
 
-    if (target.closest("[data-update-panel-close]")) {
+  private async handleDismissUpdate(): Promise<void> {
+    const update = this.lastView?.cockpitState?.update ?? null;
+    const version = update?.latestVersion?.trim() || "";
+    if (!version || typeof this.cockpitAdapter?.dismissUpdate !== "function") return;
+    try {
+      await this.cockpitAdapter.dismissUpdate(version);
       this.updatePanelOpen = false;
+      this.showToast(t("update.skippedToast", { version }), "info");
       if (this.lastView) this.syncUpdates(this.lastView);
+    } catch {
+      this.showToast(t("main.requestFailed"), "danger");
+    }
+  }
+
+  private async handleUpgrade(): Promise<void> {
+    const update = this.lastView?.cockpitState?.update ?? null;
+    if (this.upgradeBusy || typeof this.cockpitAdapter?.selfUpgrade !== "function") return;
+    this.upgradeBusy = true;
+    if (this.lastView) this.syncUpdates(this.lastView);
+    try {
+      const result = await this.cockpitAdapter.selfUpgrade();
+      if (result.ok) {
+        this.upgradedVersion = result.version || update?.latestVersion || "";
+      }
+    } finally {
+      this.upgradeBusy = false;
+      if (this.lastView) this.syncUpdates(this.lastView);
+    }
+  }
+
+  private handleMigrationDismiss(): void {
+    this.migrationDismissed = true;
+    this.migrationStep = "idle";
+    writeMigrationDismissed();
+    if (this.lastView) this.syncUpdates(this.lastView);
+  }
+
+  private handleMigrationStart(): void {
+    this.migrationStep = "confirm";
+    if (this.lastView) this.syncUpdates(this.lastView);
+  }
+
+  private handleMigrationCancel(): void {
+    this.migrationStep = "idle";
+    if (this.lastView) this.syncUpdates(this.lastView);
+  }
+
+  private async handleMigrationConfirm(): Promise<void> {
+    const update = this.lastView?.cockpitState?.update ?? null;
+    if (
+      this.migrationStep === "busy" ||
+      typeof this.cockpitAdapter?.prepareMarketplaceMigration !== "function"
+    ) {
       return;
     }
-
-    if (target.closest("[data-update-copy]")) {
-      const command = update?.upgradeCommand?.trim() || "";
-      if (!command) return;
-      const copied = await copyText(command);
-      this.showToast(
-        copied ? t("update.commandCopied") : t("update.copyFailed"),
-        copied ? "success" : "info",
+    this.migrationStep = "busy";
+    if (this.lastView) this.syncUpdates(this.lastView);
+    try {
+      const result = await this.cockpitAdapter.prepareMarketplaceMigration(
+        update?.marketplaceId ?? null,
       );
-      return;
-    }
-
-    if (target.closest("[data-update-dismiss]")) {
-      const version = update?.latestVersion?.trim() || "";
-      if (!version || typeof this.cockpitAdapter?.dismissUpdate !== "function") return;
-      try {
-        await this.cockpitAdapter.dismissUpdate(version);
-        this.updatePanelOpen = false;
-        this.showToast(t("update.skippedToast", { version }), "info");
-        if (this.lastView) this.syncUpdates(this.lastView);
-      } catch {
-        this.showToast(t("main.requestFailed"), "danger");
-      }
-      return;
-    }
-
-    if (target.closest("[data-update-upgrade]")) {
-      if (this.upgradeBusy || typeof this.cockpitAdapter?.selfUpgrade !== "function") return;
-      this.upgradeBusy = true;
-      if (this.lastView) this.syncUpdates(this.lastView);
-      try {
-        const result = await this.cockpitAdapter.selfUpgrade();
-        if (result.ok) {
-          this.upgradedVersion = result.version || update?.latestVersion || "";
-        }
-      } finally {
-        this.upgradeBusy = false;
-        if (this.lastView) this.syncUpdates(this.lastView);
-      }
-      return;
-    }
-
-    if (target.closest("[data-migration-dismiss]")) {
-      this.migrationDismissed = true;
-      this.migrationStep = "idle";
-      writeMigrationDismissed();
-      if (this.lastView) this.syncUpdates(this.lastView);
-      return;
-    }
-
-    if (target.closest("[data-migration-start]")) {
-      this.migrationStep = "confirm";
-      if (this.lastView) this.syncUpdates(this.lastView);
-      return;
-    }
-
-    if (target.closest("[data-migration-cancel]")) {
-      this.migrationStep = "idle";
-      if (this.lastView) this.syncUpdates(this.lastView);
-      return;
-    }
-
-    if (target.closest("[data-migration-confirm]")) {
-      if (
-        this.migrationStep === "busy" ||
-        typeof this.cockpitAdapter?.prepareMarketplaceMigration !== "function"
-      ) {
-        return;
-      }
-      this.migrationStep = "busy";
-      if (this.lastView) this.syncUpdates(this.lastView);
-      try {
-        const result = await this.cockpitAdapter.prepareMarketplaceMigration(
-          update?.marketplaceId ?? null,
-        );
-        if (result.ok && result.deepLink && result.cliCommand) {
-          this.migrationStep = "ready";
-          this.migrationResult = {
-            deepLink: result.deepLink,
-            cliCommand: result.cliCommand,
-          };
-        } else {
-          this.migrationStep = "idle";
-        }
-      } catch {
+      if (result.ok && result.deepLink && result.cliCommand) {
+        this.migrationStep = "ready";
+        this.migrationResult = {
+          deepLink: result.deepLink,
+          cliCommand: result.cliCommand,
+        };
+      } else {
         this.migrationStep = "idle";
       }
-      if (this.lastView) this.syncUpdates(this.lastView);
-      return;
+    } catch {
+      this.migrationStep = "idle";
     }
+    if (this.lastView) this.syncUpdates(this.lastView);
+  }
 
-    if (target.closest("[data-migration-copy-cli]")) {
-      const cli = this.migrationResult?.cliCommand ?? "";
-      if (!cli) return;
-      const copied = await copyText(cli);
-      this.showToast(
-        copied ? t("update.migration.cliCopied") : t("update.copyFailed"),
-        copied ? "success" : "info",
-      );
-    }
+  private async handleMigrationCopyCli(): Promise<void> {
+    const cli = this.migrationResult?.cliCommand ?? "";
+    if (!cli) return;
+    const copied = await copyText(cli);
+    this.showToast(
+      copied ? t("update.migration.cliCopied") : t("update.copyFailed"),
+      copied ? "success" : "info",
+    );
   }
 
   /* ---------------------------- top bar & footer ---------------------------- */
@@ -596,21 +549,13 @@ export class SidePanel {
 
   private syncFooterConnection(view: SidePanelView): void {
     const status: EventStreamStatus = view.connectionStatus ?? "connected";
-    const degraded =
-      status === "reconnecting" || status === "disconnected";
-    this.reconnectBtn.hidden = !degraded;
-    if (!degraded) return;
-    this.reconnectBtn.dataset.connStatus = status;
-    this.reconnectBtn.classList.toggle("is-reconnecting", status === "reconnecting");
-    this.reconnectBtn.classList.toggle("is-disconnected", status === "disconnected");
-    const tip =
-      status === "reconnecting"
-        ? t("connection.reconnecting")
-        : t("connection.disconnected");
-    this.reconnectBtn.title = tip;
-    this.reconnectBtn.setAttribute("aria-label", `${tip} · ${t("connection.refreshNow")}`);
-    const html = `<span class="side-conn-dot" aria-hidden="true"></span><span>${escapeHtml(t("connection.refreshNow"))}</span>`;
-    if (this.reconnectBtn.innerHTML !== html) this.reconnectBtn.innerHTML = html;
+    this.unmountReconnect = mountComponent(
+      h(SidePanelReconnectButton, {
+        status,
+        onReconnect: () => this.onReconnect?.(),
+      }),
+      this.footerLeft,
+    );
   }
 
   private syncMessages(view: SidePanelView): void {
@@ -622,13 +567,19 @@ export class SidePanel {
     } else {
       this.lastNotice = "";
     }
-    const retry = view.toolError && view.onRetry
-      ? ` <button class="canvas-retry" type="button" data-side-retry>${escapeHtml(t("common.retry"))}</button>`
-      : "";
-    const html = view.toolError
-      ? `<div class="canvas-banner danger" role="alert">${escapeHtml(view.toolError)}${retry}</div>`
-      : "";
-    if (this.messages.innerHTML !== html) this.messages.innerHTML = html;
-    this.messages.hidden = !view.toolError;
+    if (view.toolError) {
+      this.messages.hidden = false;
+      this.unmountMessages = mountComponent(
+        h(SidePanelErrorBanner, {
+          toolError: view.toolError,
+          onRetry: view.onRetry,
+        }),
+        this.messages,
+      );
+    } else {
+      this.unmountMessages?.();
+      this.unmountMessages = null;
+      this.messages.hidden = true;
+    }
   }
 }

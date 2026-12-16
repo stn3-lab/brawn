@@ -1,19 +1,14 @@
 /**
- * Read-only floating hover popover markup and viewport-clamped positioning
- * for Star Map nodes and the Brain Orb.
+ * Read-only floating hover popover live Preact mounts and viewport-clamped
+ * positioning for Star Map nodes and the Brain Orb.
  */
 
-import { modelDisplayName } from "../../orbFamily";
-import { contextBucketLabel, t } from "../../i18n";
-import { failureBannerMarkup } from "../failureDiagnostics";
-import type { CockpitContext, CockpitNode } from "../cockpitContract";
 import {
-  compactTokenText,
-  esc,
-  formatElapsed,
-  statusLabel,
-  toneFor,
-} from "./markup";
+  ContextPopover,
+  NodePopover,
+} from "../../components/starmap/NodePopover";
+import { h, mountComponent } from "../../components/vnodeHtml";
+import type { CockpitContext, CockpitNode } from "../cockpitContract";
 
 export function currentAttempt(node: CockpitNode): { node: CockpitNode; index: number } {
   const attempts = node.attempts;
@@ -47,56 +42,20 @@ export function currentAttempt(node: CockpitNode): { node: CockpitNode; index: n
   };
 }
 
-/** Read-only preview heading: no pin, close, or mutation controls. */
-function popoverHead(title: string): string {
-  return `<div class="gi-pop-head"><strong>${esc(title)}</strong></div>`;
+export function mountContextPopover(
+  container: HTMLElement,
+  context: CockpitContext,
+): () => void {
+  return mountComponent(h(ContextPopover, { context }), container);
 }
 
-export function contextPopoverHtml(context: CockpitContext): string {
-  const used = context.totalUsedTokens || context.tokens;
-  const pct = Math.max(0, Math.min(100, Math.round(context.usedPct)));
-  const tone = pct >= context.criticalPct ? "critical" : pct >= context.warnPct ? "warn" : "calm";
-  const buckets =
-    context.buckets.length > 0
-      ? context.buckets
-          .map(
-            (bucket) =>
-              `<div class="gi-pop-bucket"><span>${esc(contextBucketLabel(bucket))}</span><span class="mono">${compactTokenText(bucket.tokens)}</span><span class="gi-pop-bucket-bar"><i style="width:${Math.min(100, bucket.pct).toFixed(1)}%"></i></span></div>`,
-          )
-          .join("")
-      : `<div class="gi-pop-empty">${esc(t("context.noData"))}</div>`;
-  const recommendation =
-    pct >= context.warnPct
-      ? `<div class="gi-pop-recommend is-${tone}">${esc(pct >= context.criticalPct ? t("context.compactCritical") : t("context.compact"))}</div>`
-      : "";
-  return `${popoverHead(`${t("scorecard.brain")} · ${t("context.used")} ${pct}%`)}
-      <div class="gi-pop-kv-grid">
-        <div class="gi-pop-kv"><span>${esc(t("context.used"))}</span><strong class="mono">${compactTokenText(used)} / ${compactTokenText(context.windowLimit)}</strong></div>
-        <div class="gi-pop-kv"><span>${esc(t("context.warnThreshold"))}</span><strong class="mono">${Math.round(context.warnPct)}%</strong></div>
-        <div class="gi-pop-kv"><span>${esc(t("context.criticalThreshold"))}</span><strong class="mono">${Math.round(context.criticalPct)}%</strong></div>
-      </div>
-      <div class="gi-pop-section-title">${esc(t("context.buckets"))}</div>
-      <div class="gi-pop-buckets">${buckets}</div>
-      ${recommendation}`;
-}
-
-export function nodePopoverHtml(
+export function mountNodePopover(
+  container: HTMLElement,
   base: CockpitNode,
   node: CockpitNode,
   pending: boolean,
-): string {
-  const status = statusLabel(node);
-  const executor = node.subtitle || modelDisplayName(node.provider);
-  return `${popoverHead(base.title)}
-      ${failureBannerMarkup(node, "popover")}
-      <div class="gi-pop-tags">
-        <span class="gi-pill is-${toneFor(node.tone)}">${esc(status)}</span>
-        ${executor ? `<span class="gi-pop-executor">${esc(executor)}</span>` : ""}
-        <span class="gi-pop-elapsed mono">${formatElapsed(node.elapsedSec)}</span>
-        ${base.attemptCount > 1 ? `<span class="gi-pop-attempt-count mono" title="${esc(t("graph.runsTitle", { n: base.attemptCount }))}">${esc(t("graph.runs", { n: base.attemptCount }))}</span>` : ""}
-      </div>
-      ${pending ? `<div class="gi-pop-pending"><span class="gi-pop-pending-dot" aria-hidden="true"></span>${esc(t("pending.awaitingShort"))}</div>` : ""}
-      <div class="gi-pop-summary">${esc(node.summary || node.activity || t("popover.noSummary"))}</div>`;
+): () => void {
+  return mountComponent(h(NodePopover, { base, node, pending }), container);
 }
 
 export function positionPopoverElement(

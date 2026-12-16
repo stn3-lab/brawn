@@ -1,0 +1,156 @@
+/** @jsxImportSource preact */
+/**
+ * Read-only floating hover popover Preact components for Star Map nodes and
+ * the Brain Orb.
+ */
+
+import type { VNode } from "preact";
+import type { CockpitContext, CockpitNode } from "../../cockpit/cockpitContract";
+import { failureReasonText } from "../../cockpit/failureDiagnostics";
+import {
+  compactTokenText,
+  formatElapsed,
+  statusLabel,
+  toneFor,
+} from "../../cockpit/starmap/markup";
+import { contextBucketLabel, t } from "../../i18n";
+import { modelDisplayName } from "../../orbFamily";
+
+export interface ContextPopoverProps {
+  context: CockpitContext;
+}
+
+export interface NodePopoverProps {
+  base: CockpitNode;
+  node: CockpitNode;
+  pending: boolean;
+}
+
+function PopoverHead({ title }: { title: string }): VNode {
+  return (
+    <div class="gi-pop-head">
+      <strong>{title}</strong>
+    </div>
+  );
+}
+
+function FailureBanner({ node }: { node: CockpitNode }): VNode | null {
+  const code = node.failure_code;
+  if (!code) return null;
+  const reason = failureReasonText(node);
+  if (!reason) return null;
+  return (
+    <div
+      class={`gi-failure-banner is-${code}`}
+      data-failure-code={code}
+      role="status"
+    >
+      <div class="gi-failure-head">
+        <span class="gi-failure-icon" aria-hidden="true">
+          !
+        </span>
+        <strong>{reason}</strong>
+      </div>
+      <div class="gi-failure-hint">{t("failure.hint")}</div>
+      {node.failure_detail ? (
+        <div class="gi-failure-detail">{node.failure_detail}</div>
+      ) : null}
+    </div>
+  );
+}
+
+export function ContextPopover({ context }: ContextPopoverProps): VNode {
+  const used = context.totalUsedTokens || context.tokens;
+  const pct = Math.max(0, Math.min(100, Math.round(context.usedPct)));
+  const tone =
+    pct >= context.criticalPct
+      ? "critical"
+      : pct >= context.warnPct
+        ? "warn"
+        : "calm";
+
+  return (
+    <>
+      <PopoverHead
+        title={`${t("scorecard.brain")} · ${t("context.used")} ${pct}%`}
+      />
+      <div class="gi-pop-kv-grid">
+        <div class="gi-pop-kv">
+          <span>{t("context.used")}</span>
+          <strong class="mono">
+            {`${compactTokenText(used)} / ${compactTokenText(context.windowLimit)}`}
+          </strong>
+        </div>
+        <div class="gi-pop-kv">
+          <span>{t("context.warnThreshold")}</span>
+          <strong class="mono">{`${Math.round(context.warnPct)}%`}</strong>
+        </div>
+        <div class="gi-pop-kv">
+          <span>{t("context.criticalThreshold")}</span>
+          <strong class="mono">{`${Math.round(context.criticalPct)}%`}</strong>
+        </div>
+      </div>
+      <div class="gi-pop-section-title">{t("context.buckets")}</div>
+      <div class="gi-pop-buckets">
+        {context.buckets.length > 0 ? (
+          context.buckets.map((bucket) => (
+            <div key={bucket.key} class="gi-pop-bucket">
+              <span>{contextBucketLabel(bucket)}</span>
+              <span class="mono">{compactTokenText(bucket.tokens)}</span>
+              <span class="gi-pop-bucket-bar">
+                <i style={`width:${Math.min(100, bucket.pct).toFixed(1)}%`} />
+              </span>
+            </div>
+          ))
+        ) : (
+          <div class="gi-pop-empty">{t("context.noData")}</div>
+        )}
+      </div>
+      {pct >= context.warnPct ? (
+        <div class={`gi-pop-recommend is-${tone}`}>
+          {pct >= context.criticalPct
+            ? t("context.compactCritical")
+            : t("context.compact")}
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+export function NodePopover({
+  base,
+  node,
+  pending,
+}: NodePopoverProps): VNode {
+  const status = statusLabel(node);
+  const executor = node.subtitle || modelDisplayName(node.provider);
+
+  return (
+    <>
+      <PopoverHead title={base.title} />
+      <FailureBanner node={node} />
+      <div class="gi-pop-tags">
+        <span class={`gi-pill is-${toneFor(node.tone)}`}>{status}</span>
+        {executor ? <span class="gi-pop-executor">{executor}</span> : null}
+        <span class="gi-pop-elapsed mono">{formatElapsed(node.elapsedSec)}</span>
+        {base.attemptCount > 1 ? (
+          <span
+            class="gi-pop-attempt-count mono"
+            title={t("graph.runsTitle", { n: base.attemptCount })}
+          >
+            {t("graph.runs", { n: base.attemptCount })}
+          </span>
+        ) : null}
+      </div>
+      {pending ? (
+        <div class="gi-pop-pending">
+          <span class="gi-pop-pending-dot" aria-hidden="true" />
+          {t("pending.awaitingShort")}
+        </div>
+      ) : null}
+      <div class="gi-pop-summary">
+        {node.summary || node.activity || t("popover.noSummary")}
+      </div>
+    </>
+  );
+}

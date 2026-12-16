@@ -1,33 +1,68 @@
 /**
- * Topology contract: node/attempt/edge derivation.
- *
- * Explicit scheduler topology nodes and dashboard jobs converge here into the
- * same normalized node/edge shape.
+ * Topology contract: node, attempt and edge normalization.
  */
 
-import { foldJobChains, logLines, readFileStats, readFiles } from "./jobs";
-import type { FoldedJobChain, JobView } from "./jobs";
-import { attentionFromJob, brainPillFor, isFailed, isRunning, isWarn, neutralAttention, nodeActivity, nodeOrbState, nodePill, nodeProvider, nodeTone, providerFor, providerFromValues, readAttention, readFailureDiagnostics, reviewFor, reviewerEngineFor } from "./lifecycle";
-import { arr, firstText, num, pct, pick, rec, stamp, str } from "./schemas";
-import type { Json } from "./schemas";
-import type { CockpitAttempt, CockpitEdge, CockpitLifecycle, CockpitNode, CockpitTone } from "./types";
-import type { OrbState } from "../../orbs";
 import { executorBadge } from "../../executorRegistry";
-import { normalizeOrbState } from "../../orbs";
 import { t } from "../../i18n";
-import { vendorFrom } from "../../orbs";
-import { executorBadge as vendorLabel } from "../../executorRegistry";
+import { normalizeOrbState, vendorFrom } from "../../orbs";
+import type { OrbState } from "../../orbs";
+import { foldJobChains, logLines, readDependsOn, readFileStats, readFiles } from "./jobs";
+import type { FoldedJobChain, JobView } from "./jobs";
+import {
+  attentionFromJob,
+  brainPillFor,
+  isFailed,
+  isRunning,
+  isWarn,
+  neutralAttention,
+  nodeActivity,
+  nodeOrbState,
+  nodePill,
+  nodeTone,
+  providerFor,
+  readAttention,
+  readFailureDiagnostics,
+  reviewFor,
+  reviewerEngineFor,
+} from "./lifecycle";
+import { COCKPIT_TONES, arr, getNum, getPct, getStamp, mapList, nn, oneOfNull, pick, rec, str, text } from "./schemas";
+import type { Json } from "./schemas";
+import type { CockpitAttempt, CockpitEdge, CockpitLifecycle, CockpitNode, CockpitTaskFields, CockpitTone } from "./types";
 
-export function attemptFromJob(job: JobView, fallbackIndex: number): CockpitAttempt {
+type ChainFold = ReturnType<typeof foldJobChains>;
+
+const BRAIN_ORB: Record<CockpitLifecycle, OrbState> = {
+  tripped: "failed", warn: "stalled", running: "queued", done: "completed", idle: "queued",
+};
+const BRAIN_TONE: Record<CockpitLifecycle, CockpitTone> = {
+  tripped: "fail", warn: "warn", running: "queued", done: "pass", idle: "queued",
+};
+const ORB_TO_TONE: Partial<Record<OrbState, CockpitTone>> = {
+  failed: "fail", completed: "pass", stalled: "warn", slow_warn: "warn", verifying: "verify", executing: "run", thinking: "run",
+};
+
+function baseNode(
+  overrides: Partial<CockpitNode> & Pick<CockpitNode, "id" | "title" | "subtitle" | "vendor" | "orbState" | "tone" | "pill" | "col" | "status">,
+): CockpitNode {
+  return {
+    provider: "", model: "", row: 0, jobId: "", diffStat: "", elapsedSec: 0, tokens: 0, cacheHit: null,
+    attemptCount: 1, attempts: [], activity: "", note: "", review: null, files: [], logTail: [], summary: "",
+    effectiveCwd: "", projectRoot: "", attention: neutralAttention(), dependsOn: [],
+    createdAt: null, startedAt: null, finishedAt: null, endedAt: null, batchId: "", sessionId: "",
+    failure_code: null, failure_duration_sec: null, failure_touched_files: false, failure_detail: null,
+    ...overrides,
+  };
+}
+
+function taskFieldsFromJob(job: JobView): CockpitTaskFields {
   return {
     jobId: job.id,
-    attemptIndex: job.attemptIndex ?? fallbackIndex,
     status: job.status,
     tone: nodeTone(job),
     pill: nodePill(job),
     orbState: nodeOrbState(job),
     vendor: job.vendor,
-    provider: nodeProvider(job),
+    provider: providerFor(job),
     model: job.model,
     elapsedSec: job.elapsedSec,
     startedAt: job.startedAt,
@@ -41,208 +76,119 @@ export function attemptFromJob(job: JobView, fallbackIndex: number): CockpitAtte
     tokens: job.tokens,
     cacheHit: job.cacheHit,
     sessionId: job.sessionId,
-    failure_code: job.failureCode,
-    failure_duration_sec: job.failureDurationSec,
-    failure_touched_files: job.failureTouchedFiles,
-    failure_detail: job.failureDetail,
+    failure_code: job.failure_code,
+    failure_duration_sec: job.failure_duration_sec,
+    failure_touched_files: job.failure_touched_files,
+    failure_detail: job.failure_detail,
   };
 }
 
-export function attemptsFromChain(chain: FoldedJobChain | undefined): CockpitAttempt[] {
-  if (!chain) return [];
-  return chain.attempts.map((job, index) => attemptFromJob(job, index));
+const attemptTone = (rawTone: unknown, orbState: OrbState | null, source?: JobView): CockpitTone =>
+  oneOfNull(rawTone, COCKPIT_TONES) ?? (orbState ? ORB_TO_TONE[orbState] : undefined) ?? (source ? nodeTone(source) : "queued");
+
+function taskFieldsFromWire(
+  entry: Json,
+  source: JobView | undefined,
+  opts: { jobId: string; rawOrb: OrbState | null; defaultStatus: string; summary: string },
+): CockpitTaskFields {
+  const providedFiles = readFiles(pick(entry, "changed_files", "files"), source?.outsidePaths ?? [], readFileStats(entry));
+  const emittedLogs = logLines(pick(entry, "log_tail")).slice(-8);
+  const model = text(entry, "resolved_model", "model", "model_name") || source?.model || "";
+  return {
+    jobId: opts.jobId,
+    status: text(entry, "status", "state") || source?.status || opts.defaultStatus,
+    tone: attemptTone(entry.tone, opts.rawOrb, source),
+    pill: text(entry, "pill", "status_label") || (source ? nodePill(source) : ""),
+    orbState: opts.rawOrb ?? (source ? nodeOrbState(source) : "queued"),
+    vendor: vendorFrom(text(entry, "vendor", "executor") || source?.executor || ""),
+    provider: source ? providerFor(source) : providerFor({ modelProvider: text(entry, "model_provider", "provider"), model }),
+    model,
+    elapsedSec: Math.max(0, getNum(entry, "elapsed_sec") ?? source?.elapsedSec ?? 0),
+    startedAt: getStamp(entry, "started_at", "created_at") ?? source?.startedAt ?? null,
+    finishedAt: getStamp(entry, "finished_at", "ended_at") ?? source?.finishedAt ?? null,
+    activity: text(entry, "activity") || source?.activity || "",
+    summary: opts.summary,
+    diffStat: text(entry, "diff_stat") || source?.diffStat || "",
+    review: source ? reviewFor(source) : null,
+    files: providedFiles.length ? providedFiles : (source?.files ?? []),
+    logTail: emittedLogs.length ? emittedLogs : (source?.logTail.slice(-8) ?? []),
+    tokens: source?.tokens ?? nn(entry, "tokens", "total_tokens"),
+    cacheHit: source?.cacheHit ?? getPct(entry, "cache_hit_rate"),
+    sessionId: text(entry, "session_id") || source?.sessionId || "",
+    ...readFailureDiagnostics(entry, source),
+  };
 }
 
-export function buildNodes(jobs: readonly JobView[], lifecycle: CockpitLifecycle): { nodes: CockpitNode[]; edges: CockpitEdge[] } {
+const attemptsFromChain = (chain: FoldedJobChain | undefined): CockpitAttempt[] =>
+  chain ? chain.attempts.map((job, idx) => ({ ...taskFieldsFromJob(job), attemptIndex: job.attemptIndex ?? idx })) : [];
+
+function buildNodes(jobs: readonly JobView[], lifecycle: CockpitLifecycle, folded: ChainFold): { nodes: CockpitNode[]; edges: CockpitEdge[] } {
   if (jobs.length === 0) return { nodes: [], edges: [] };
-  const { chains, originalToRoot } = foldJobChains(jobs);
-  const workers = chains
-    .slice()
-    .sort((left, right) => {
-      const rank = (chain: FoldedJobChain): number => {
-        const job = chain.latest;
-        return isFailed(job) || isWarn(job) ? 0 : isRunning(job) ? 1 : 2;
-      };
-      return rank(left) - rank(right);
-    })
-    .slice(0, 4);
-  const workerIds = new Set(workers.map((chain) => chain.root));
-  const brainOrb: OrbState =
-    lifecycle === "tripped"
-      ? "failed"
-      : lifecycle === "warn"
-        ? "stalled"
-        // Workers are executing; the brain has yielded at 0 tokens, so keep it
-        // calm instead of competing for visual motion with the active orbs.
-        : lifecycle === "running"
-          ? "queued"
-          : lifecycle === "done"
-            ? "completed"
-            : "queued";
-  const brainTone: CockpitTone =
-    lifecycle === "tripped" ? "fail" : lifecycle === "warn" ? "warn" : lifecycle === "running" ? "queued" : lifecycle === "done" ? "pass" : "queued";
-  const brainPill = brainPillFor(lifecycle);
+  const { chains, originalToRoot } = folded;
+  const rank = (c: FoldedJobChain): number => (isFailed(c.latest) || isWarn(c.latest) ? 0 : isRunning(c.latest) ? 1 : 2);
+  const workers = [...chains].sort((a, b) => rank(a) - rank(b)).slice(0, 4);
+  const workerIds = new Set(workers.map((c) => c.root));
+
   const nodes: CockpitNode[] = [
-    {
-      id: "brain",
-      title: t("cockpit.brainTitle"),
-      subtitle: t("cockpit.brainSubtitle"),
-      vendor: "agy",
-      provider: "google",
-      model: "gemini",
-      orbState: brainOrb,
-      tone: brainTone,
-      pill: brainPill,
-      col: 0,
-      row: 0,
-      jobId: "",
-      status: lifecycle,
-      diffStat: "",
-      elapsedSec: 0,
-      tokens: 0,
-      cacheHit: null,
-      attemptCount: 1,
-      attempts: [],
-      activity: "",
-      note: t(`cockpit.brainDetail.${lifecycle}`),
-      review: null,
-      files: [],
-      logTail: [],
-      summary: "",
-      effectiveCwd: "",
-      projectRoot: "",
-      attention: neutralAttention(),
-      dependsOn: [],
-      createdAt: null,
-      startedAt: null,
-      finishedAt: null,
-      endedAt: null,
-      batchId: "",
-      sessionId: "",
-      failure_code: null,
-      failure_duration_sec: null,
-      failure_touched_files: false,
-      failure_detail: null,
-    },
+    baseNode({
+      id: "brain", title: t("cockpit.brainTitle"), subtitle: t("cockpit.brainSubtitle"),
+      vendor: "agy", provider: "google", model: "gemini",
+      orbState: BRAIN_ORB[lifecycle], tone: BRAIN_TONE[lifecycle], pill: brainPillFor(lifecycle),
+      col: 0, status: lifecycle, note: t(`cockpit.brainDetail.${lifecycle}`),
+    }),
+    ...workers.map((chain, row) => {
+      const job = chain.latest;
+      return baseNode({
+        ...taskFieldsFromJob(job),
+        id: chain.root,
+        title: `${executorBadge(job.vendor)} · ${job.title}`,
+        subtitle: executorBadge(job.executor),
+        col: 1,
+        row,
+        attemptCount: chain.attemptCount,
+        attempts: attemptsFromChain(chain),
+        effectiveCwd: job.effectiveCwd,
+        projectRoot: job.projectRoot,
+        attention: attentionFromJob(job),
+        dependsOn: job.dependsOn,
+        createdAt: job.startedAt,
+        endedAt: job.finishedAt,
+        batchId: job.batchId,
+      });
+    }),
   ];
-  workers.forEach((chain, index) => {
-    const job = chain.latest;
-    const attempts = attemptsFromChain(chain);
-    nodes.push({
-      id: chain.root,
-      title: `${vendorLabel(job.vendor)} · ${job.title}`,
-      subtitle: executorBadge(job.executor),
-      vendor: job.vendor,
-      provider: nodeProvider(job),
-      model: job.model,
-      orbState: nodeOrbState(job),
-      tone: nodeTone(job),
-      pill: nodePill(job),
-      col: 1,
-      row: index,
-      jobId: job.id,
-      status: job.status,
-      diffStat: job.diffStat,
-      elapsedSec: job.elapsedSec,
-      tokens: job.tokens,
-      cacheHit: job.cacheHit,
-      attemptCount: chain.attemptCount,
-      attempts,
-      activity: nodeActivity(job),
-      note: "",
-      review: reviewFor(job),
-      files: job.files,
-      logTail: job.logTail.length ? job.logTail.slice(-8) : [],
-      summary: job.summary,
-      effectiveCwd: job.effectiveCwd,
-      projectRoot: job.projectRoot,
-      attention: attentionFromJob(job),
-      dependsOn: job.dependsOn,
-      createdAt: job.startedAt,
-      startedAt: job.startedAt,
-      finishedAt: job.finishedAt,
-      endedAt: job.finishedAt,
-      batchId: job.batchId || "",
-      sessionId: job.sessionId,
-      failure_code: job.failureCode,
-      failure_duration_sec: job.failureDurationSec,
-      failure_touched_files: job.failureTouchedFiles,
-      failure_detail: job.failureDetail,
-    });
-  });
-  const reviews = workers.map((chain) => reviewFor(chain.latest));
-  const hasReview = reviews.some((review) => review !== null);
+
+  const reviews = workers.map((c) => reviewFor(c.latest));
+  const hasReview = reviews.some((r) => r !== null);
   let reviewTone: CockpitTone = "queued";
-  let reviewPill = t("cockpit.reviewPill.pending");
-  let reviewOrb: OrbState = "queued";
   if (hasReview) {
-    const rejected = reviews.some((review) => review?.status === "rejected");
-    const pending = reviews.some((review) => review?.status === "pending");
-    const approved = reviews.every((review) => review === null || review.status === "approved");
-    if (rejected) {
-      reviewTone = "fail";
-      reviewPill = t("cockpit.reviewPill.rejected");
-      reviewOrb = "failed";
-    } else if (pending) {
-      reviewTone = "verify";
-      reviewPill = t("cockpit.reviewPill.reviewing");
-      reviewOrb = "verifying";
-    } else if (approved) {
-      reviewTone = "pass";
-      reviewPill = t("cockpit.reviewPill.approved");
-      reviewOrb = "completed";
-    }
-    const reviewerEngine = reviewerEngineFor(workers.map((chain) => chain.latest));
-    const crossReviewed = reviews.some((review) => review?.crossReviewed === true);
-    nodes.push({
-      id: "review",
-      title: crossReviewed
-        ? t("cockpit.review.title.cross")
-        : t("cockpit.review.title.single"),
-      subtitle: crossReviewed
-        ? t("cockpit.review.subtitle.cross")
-        : t("cockpit.review.subtitle.single"),
-      vendor: reviewerEngine,
-      provider: providerFor({ modelProvider: "", model: "" }),
-      model: "",
-      orbState: reviewOrb,
-      tone: reviewTone,
-      pill: reviewPill,
-      col: 2,
-      row: 0,
-      jobId: "",
-      status: "review",
-      diffStat: "",
-      elapsedSec: 0,
-      tokens: 0,
-      cacheHit: null,
-      attemptCount: 1,
-      attempts: [],
-      activity: "",
-      note:
-        reviews.find((review) => review?.summary)?.summary || t("cockpit.review.note"),
-      review: null,
-      files: [],
-      logTail: [],
-      summary: "",
-      effectiveCwd: workers[0]?.latest.effectiveCwd ?? "",
-      projectRoot: workers[0]?.latest.projectRoot ?? "",
-      attention: neutralAttention(),
-      dependsOn: workers.map((chain) => chain.root),
-      createdAt: null,
-      startedAt: null,
-      finishedAt: null,
-      endedAt: null,
-      batchId: "",
-      sessionId: "",
-      failure_code: null,
-      failure_duration_sec: null,
-      failure_touched_files: false,
-      failure_detail: null,
-    });
+    const rejected = reviews.some((r) => r?.status === "rejected");
+    const pending = reviews.some((r) => r?.status === "pending");
+    const approved = reviews.every((r) => r === null || r.status === "approved");
+    const [tone, pillKey, orb]: [CockpitTone, string, OrbState] = rejected
+      ? ["fail", "rejected", "failed"]
+      : pending
+        ? ["verify", "reviewing", "verifying"]
+        : approved
+          ? ["pass", "approved", "completed"]
+          : ["queued", "pending", "queued"];
+    reviewTone = tone;
+    const kind = reviews.some((r) => r?.crossReviewed === true) ? "cross" : "single";
+    nodes.push(
+      baseNode({
+        id: "review", title: t(`cockpit.review.title.${kind}`), subtitle: t(`cockpit.review.subtitle.${kind}`),
+        vendor: reviewerEngineFor(workers.map((c) => c.latest)), orbState: orb, tone,
+        pill: t(`cockpit.reviewPill.${pillKey}`), col: 2, status: "review",
+        note: reviews.find((r) => r?.summary)?.summary || t("cockpit.review.note"),
+        effectiveCwd: workers[0]?.latest.effectiveCwd ?? "", projectRoot: workers[0]?.latest.projectRoot ?? "",
+        dependsOn: workers.map((c) => c.root),
+      }),
+    );
   }
+
   const edges: CockpitEdge[] = [];
   const seen = new Set<string>();
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
   const addEdge = (from: string, to: string, tone: CockpitTone): void => {
     if (!from || !to || from === to) return;
     const key = `${from}\u0000${to}`;
@@ -251,322 +197,150 @@ export function buildNodes(jobs: readonly JobView[], lifecycle: CockpitLifecycle
     edges.push({ from, to, tone });
   };
   for (const chain of workers) {
-    const node = nodes.find((candidate) => candidate.id === chain.root);
+    const node = nodeById.get(chain.root);
     if (!node) continue;
-    const dependencies = [
-      ...new Set(
-        chain.latest.dependsOn
-          .map((dependency) => originalToRoot.get(dependency) ?? dependency)
-          .filter((dependency) => dependency !== node.id && workerIds.has(dependency)),
-      ),
-    ];
-    if (dependencies.length === 0) addEdge("brain", node.id, node.tone);
-    for (const dependency of dependencies) {
-      const source = nodes.find((candidate) => candidate.id === dependency);
-      addEdge(dependency, node.id, source?.tone === "fail" ? "fail" : node.tone);
-    }
+    const deps = [...new Set(chain.latest.dependsOn.map((d) => originalToRoot.get(d) ?? d).filter((d) => d !== node.id && workerIds.has(d)))];
+    if (deps.length === 0) addEdge("brain", node.id, node.tone);
+    for (const dep of deps) addEdge(dep, node.id, nodeById.get(dep)?.tone === "fail" ? "fail" : node.tone);
     if (hasReview) addEdge(node.id, "review", reviewTone);
   }
   return { nodes, edges };
 }
 
-/**
- * Derive edges from node columns when the payload omits them: brain (col 0) fans
- * out to every worker (col 1), and each worker feeds the downstream review node
- * (col 2). Tone always follows the *target* node so a failed review reddens the
- * incoming edge.
- */
-export function edgesForNodes(nodes: readonly CockpitNode[]): CockpitEdge[] {
-  const byCol = new Map<number, CockpitNode[]>();
-  for (const node of nodes) {
-    const list = byCol.get(node.col) ?? [];
-    list.push(node);
-    byCol.set(node.col, list);
-  }
-  const edges: CockpitEdge[] = [];
-  const sources = byCol.get(0) ?? [];
-  const workers = byCol.get(1) ?? [];
-  const sinks = byCol.get(2) ?? [];
-  for (const worker of workers) {
-    for (const source of sources) edges.push({ from: source.id, to: worker.id, tone: worker.tone });
-    for (const sink of sinks) edges.push({ from: worker.id, to: sink.id, tone: sink.tone });
-  }
-  return edges;
+function readTopologyNodes(value: unknown, jobs: readonly JobView[], lifecycle: CockpitLifecycle, folded: ChainFold): CockpitNode[] {
+  const jobById = new Map(jobs.map((j) => [j.id, j]));
+  const chainByRoot = new Map(folded.chains.map((c) => [c.root, c]));
+  return mapList(value, (entry): CockpitNode | null => {
+    const node = rec(entry);
+    const id = text(node, "id", "node_id", "key");
+    if (!id) return null;
+    const rawJobId = text(node, "job_id");
+    const reserved = id === "brain" || id === "review";
+    const sourceCandidate = reserved ? undefined : jobById.get(rawJobId) ?? jobById.get(id.startsWith("job:") ? id.slice(4) : id);
+    const chain = reserved
+      ? undefined
+      : (sourceCandidate ? chainByRoot.get(folded.originalToRoot.get(sourceCandidate.id) ?? sourceCandidate.id) : undefined) ?? chainByRoot.get(id);
+    const source = chain?.latest ?? sourceCandidate;
+    const canonicalId = chain?.root ?? id;
+    const kind = str(node.kind).toLowerCase();
+    const colRaw = getNum(node, "col", "column");
+    const col: 0 | 1 | 2 = colRaw === 0 || colRaw === 1 || colRaw === 2 ? colRaw : kind === "brain" || canonicalId === "brain" ? 0 : kind === "reviewer" ? 2 : 1;
+    const isBrain = canonicalId === "brain" || (kind === "brain" && col === 0);
+    const calmBrain = isBrain && lifecycle === "running";
+    const rawOrb = normalizeOrbState(str(pick(node, "state", "orb_state")));
+    const rawAttempts = arr(node.attempts);
+    const attempts = rawAttempts.length
+      ? mapList(rawAttempts, (item, idx): CockpitAttempt | null => {
+          const raw = rec(item);
+          const attemptSource = jobById.get(text(raw, "job_id", "id"));
+          const attemptJobId = text(raw, "job_id", "id") || attemptSource?.id || "";
+          if (!attemptJobId) return null;
+          return {
+            ...taskFieldsFromWire(raw, attemptSource, {
+              jobId: attemptJobId,
+              rawOrb: normalizeOrbState(str(pick(raw, "orb_state", "state"))),
+              defaultStatus: "unknown",
+              summary: text(raw, "summary", "summary_excerpt") || attemptSource?.summary || "",
+            }),
+            attemptIndex: getNum(raw, "attempt_index") ?? idx,
+          };
+        })
+      : attemptsFromChain(chain);
+    const fields = taskFieldsFromWire(node, source, {
+      jobId: source?.id ?? rawJobId,
+      rawOrb,
+      defaultStatus: "",
+      summary: text(node, "summary") || source?.summary || text(node, "summary_excerpt"),
+    });
+    const rawDeps = readDependsOn(node);
+    const rawNativeOpen = pick(node, "native_open_supported");
+    return {
+      ...fields,
+      id: canonicalId,
+      title: text(node, "title", "name") || source?.title || t("cockpit.nodeDefault"),
+      subtitle: text(node, "subtitle", "cap") || (source ? executorBadge(source.vendor) : text(node, "executor")),
+      status: text(node, "status") || source?.status || "",
+      orbState: calmBrain ? "queued" : fields.orbState,
+      tone: calmBrain ? "queued" : fields.tone,
+      pill: isBrain ? brainPillFor(lifecycle) : fields.pill,
+      activity: calmBrain ? t("cockpit.brainActivity.working") : fields.activity,
+      sessionId: isBrain ? "" : fields.sessionId,
+      col,
+      row: getNum(node, "row") ?? 0,
+      attemptCount: Math.max(1, attempts.length, getNum(node, "attempt_count") ?? 0, chain?.attemptCount ?? 0),
+      attempts,
+      note: text(node, "note", "detail"),
+      effectiveCwd: text(node, "effective_cwd", "cwd") || source?.effectiveCwd || "",
+      projectRoot: text(node, "project_root") || source?.projectRoot || "",
+      attention: isBrain ? neutralAttention() : node.attention !== undefined ? readAttention(node.attention) : attentionFromJob(source),
+      dependsOn: rawDeps.length ? rawDeps : (source?.dependsOn ?? []),
+      createdAt: getStamp(node, "created_at") ?? source?.startedAt ?? null,
+      startedAt: getStamp(node, "started_at") ?? source?.startedAt ?? null,
+      endedAt: getStamp(node, "ended_at", "finished_at") ?? source?.finishedAt ?? null,
+      batchId: text(node, "batch_id") || source?.batchId || "",
+      ...(typeof rawNativeOpen === "boolean" ? { nativeOpenSupported: rawNativeOpen } : {}),
+    };
+  });
 }
 
-export function attemptTone(
-  rawTone: string,
-  orbState: OrbState | null,
-  source: JobView | undefined,
-): CockpitTone {
-  if (rawTone === "pass" || rawTone === "run" || rawTone === "warn" || rawTone === "fail" || rawTone === "queued" || rawTone === "verify") {
-    return rawTone;
-  }
-  if (orbState === "failed") return "fail";
-  if (orbState === "completed") return "pass";
-  if (orbState === "stalled" || orbState === "slow_warn") return "warn";
-  if (orbState === "verifying") return "verify";
-  if (orbState === "executing" || orbState === "thinking") return "run";
-  if (source) return nodeTone(source);
-  return "queued";
-}
-
-export function readTopologyAttempt(
-  entry: Json,
-  source: JobView | undefined,
-  fallbackIndex: number,
-): CockpitAttempt | null {
-  const jobId = firstText(
-    pick(entry, "job_id", "jobId", "id"),
-    source?.id,
-  );
-  if (!jobId) return null;
-  const rawOrbState = normalizeOrbState(str(pick(entry, "orb_state", "orbState", "state")));
-  const orbState = rawOrbState ?? (source ? nodeOrbState(source) : "queued");
-  const tone = attemptTone(str(pick(entry, "tone")).toLowerCase(), rawOrbState, source);
-  const status = firstText(pick(entry, "status", "state"), source?.status, "unknown");
-  const diffStat = firstText(pick(entry, "diff_stat", "diffStat"), source?.diffStat);
-  const outside = source?.diffScope?.outside ?? [];
-  const nodeFiles = readFiles(
-    pick(entry, "changed_files", "changedFiles", "files"),
-    outside,
-    readFileStats(entry),
-  );
-  const files = nodeFiles.length ? nodeFiles : (source?.files ?? []);
-  const attemptIndex = num(pick(entry, "attempt_index", "attemptIndex"));
-  const providerRaw = firstText(pick(entry, "model_provider", "modelProvider", "provider"));
-  const model = firstText(pick(entry, "resolved_model", "model", "model_name"), source?.model);
-  const vendor = vendorFrom(firstText(pick(entry, "vendor", "executor"), source?.executor));
-  return {
-    jobId,
-    attemptIndex: attemptIndex ?? fallbackIndex,
-    status,
-    tone,
-    pill: firstText(pick(entry, "pill", "status_label", "statusLabel"), source ? nodePill(source) : ""),
-    orbState,
-    vendor,
-    provider: source
-      ? nodeProvider(source)
-      : providerFromValues(providerRaw, model),
-    model,
-    elapsedSec: Math.max(0, num(pick(entry, "elapsed_sec", "elapsedSec")) ?? source?.elapsedSec ?? 0),
-    startedAt: stamp(pick(entry, "started_at", "startedAt", "created_at", "createdAt")) ?? source?.startedAt ?? null,
-    finishedAt: stamp(pick(entry, "finished_at", "finishedAt", "ended_at", "endedAt")) ?? source?.finishedAt ?? null,
-    activity: firstText(pick(entry, "activity"), source?.activity),
-    summary: firstText(pick(entry, "summary", "summary_excerpt", "summaryExcerpt"), source?.summary),
-    diffStat,
-    review: source ? reviewFor(source) : null,
-    files,
-    logTail: (() => {
-      const emitted = logLines(pick(entry, "log_tail", "logTail")).slice(-8);
-      return emitted.length ? emitted : (source?.logTail.slice(-8) ?? []);
-    })(),
-    tokens: source?.tokens ?? Math.max(0, num(pick(entry, "tokens", "total_tokens")) ?? 0),
-    cacheHit: source?.cacheHit ?? pct(pick(entry, "cache_hit_rate", "cacheHitRate")),
-    sessionId: firstText(pick(entry, "session_id", "sessionId"), source?.sessionId),
-    ...readFailureDiagnostics(entry, source),
-  };
-}
-
-export function readTopologyNodes(value: unknown, jobs: readonly JobView[], lifecycle: CockpitLifecycle): CockpitNode[] {
-  const { chains, originalToRoot } = foldJobChains(jobs);
-  const chainByRoot = new Map(chains.map((chain) => [chain.root, chain]));
-  return arr(value)
-    .map((entry): CockpitNode | null => {
-      const node = rec(entry);
-      const id = firstText(pick(node, "id", "node_id", "key"));
-      if (!id) return null;
-      const rawJobId = firstText(pick(node, "job_id", "jobId"));
-      const reserved = id === "brain" || id === "review";
-      // `buildCockpitState()` emits the latest job id on a folded node and uses
-      // the chain root as the node id; recover whichever source is available.
-      const fallbackId = id.startsWith("job:") ? id.slice(4) : id;
-      const sourceCandidate = reserved
-        ? undefined
-        : jobs.find((job) => job.id === rawJobId) ?? jobs.find((job) => job.id === fallbackId);
-      const chain = reserved
-        ? undefined
-        : (sourceCandidate ? chainByRoot.get(originalToRoot.get(sourceCandidate.id) ?? sourceCandidate.id) : undefined) ??
-          chainByRoot.get(id);
-      const source = chain?.latest ?? sourceCandidate;
-      const canonicalId = chain?.root ?? id;
-      const jobId = source?.id ?? rawJobId;
-      const rawState = str(pick(node, "state", "orb_state", "orbState"));
-      const colRaw = num(pick(node, "col", "column"));
-      const kind = str(pick(node, "kind")).toLowerCase();
-      const col: 0 | 1 | 2 =
-        colRaw === 0
-          ? 0
-          : colRaw === 1
-            ? 1
-            : colRaw === 2
-              ? 2
-              : kind === "brain" || canonicalId === "brain"
-                ? 0
-                : kind === "reviewer"
-                  ? 2
-                  : 1;
-      const rawTone = str(pick(node, "tone")).toLowerCase();
-      const orbState = normalizeOrbState(rawState);
-      const tone = attemptTone(rawTone, orbState, source);
-      const providedFiles = readFiles(
-        pick(node, "changed_files", "changedFiles", "files"),
-        source?.diffScope?.outside ?? [],
-        readFileStats(node),
-      );
-      const nodeFiles = providedFiles.length ? providedFiles : (source?.files ?? []);
-      const isBrainNode = canonicalId === "brain" || (kind === "brain" && col === 0);
-      const calmBrain = isBrainNode && lifecycle === "running";
-      const effectiveOrbState: OrbState = calmBrain ? "queued" : orbState ?? (source ? nodeOrbState(source) : "queued");
-      const effectiveTone: CockpitTone = calmBrain ? "queued" : tone;
-      const rawAttempts = arr(pick(node, "attempts"));
-      const attempts = rawAttempts.length
-        ? rawAttempts
-            .map((attempt, index) => {
-              const attemptRaw = rec(attempt);
-              const attemptJobId = firstText(pick(attemptRaw, "job_id", "jobId", "id"));
-              const attemptSource = jobs.find((job) => job.id === attemptJobId) ?? undefined;
-              return readTopologyAttempt(attemptRaw, attemptSource, index);
-            })
-            .filter((attempt): attempt is CockpitAttempt => attempt !== null)
-        : attemptsFromChain(chain);
-      const explicitAttempts = num(pick(node, "attempt_count", "attemptCount"));
-      const attemptCount = Math.max(1, attempts.length, explicitAttempts ?? 0, chain?.attemptCount ?? 0);
-      return {
-        id: canonicalId,
-        title: firstText(
-      pick(node, "title", "name"),
-      source?.title,
-      t("cockpit.nodeDefault"),
-    ),
-        subtitle: firstText(pick(node, "subtitle", "cap"), source ? vendorLabel(source.vendor) : firstText(pick(node, "executor"), "")),
-        vendor: vendorFrom(firstText(pick(node, "vendor"), pick(node, "executor"), source?.executor)),
-        provider: source
-          ? nodeProvider(source)
-          : providerFromValues(
-              firstText(pick(node, "model_provider", "modelProvider", "provider")),
-              firstText(pick(node, "model"), pick(node, "resolved_model")),
-            ),
-        model: firstText(pick(node, "resolved_model", "model", "model_name"), source?.model),
-        orbState: effectiveOrbState,
-        tone: effectiveTone,
-        pill: isBrainNode
-          ? brainPillFor(lifecycle)
-          : firstText(
-              pick(node, "pill", "status_label", "statusLabel"),
-              source ? nodePill(source) : "",
-            ),
-        col,
-        row: num(pick(node, "row")) ?? 0,
-        jobId,
-        status: firstText(pick(node, "status"), source?.status),
-        diffStat: firstText(pick(node, "diff_stat", "diffStat"), source?.diffStat),
-        elapsedSec: Math.max(
-          0,
-          num(pick(node, "elapsed_sec", "elapsedSec")) ?? source?.elapsedSec ?? 0,
-        ),
-        tokens: source?.tokens ?? Math.max(0, num(pick(node, "tokens", "total_tokens")) ?? 0),
-        cacheHit: source?.cacheHit ?? pct(pick(node, "cache_hit_rate", "cacheHitRate")),
-        attemptCount,
-        attempts,
-        activity: calmBrain
-          ? t("cockpit.brainActivity.working")
-          : firstText(pick(node, "activity"), source?.activity),
-        note: firstText(pick(node, "note", "detail"), ""),
-        review: source ? reviewFor(source) : null,
-        files: nodeFiles,
-        summary: firstText(
-          pick(node, "summary"),
-          source?.summary,
-          pick(node, "summary_excerpt", "summaryExcerpt"),
-        ),
-        logTail: (() => {
-          const emitted = logLines(pick(node, "log_tail", "logTail")).slice(-8);
-          return emitted.length ? emitted : (source?.logTail.slice(-8) ?? []);
-        })(),
-        effectiveCwd: firstText(
-          pick(node, "effective_cwd", "effectiveCwd", "cwd"),
-          source?.effectiveCwd,
-        ),
-        projectRoot: firstText(pick(node, "project_root", "projectRoot"), source?.projectRoot),
-        attention: isBrainNode
-          ? neutralAttention()
-          : pick(node, "attention") !== undefined
-            ? readAttention(pick(node, "attention"))
-            : attentionFromJob(source),
-        dependsOn: (() => {
-          const raw = arr(pick(node, "depends_on", "dependsOn", "dependencies"))
-            .map((dependency) => typeof dependency === "string" ? dependency : firstText(pick(rec(dependency), "job_id", "jobId", "id")))
-            .filter(Boolean);
-          return raw.length ? raw : (source?.dependsOn ?? []);
-        })(),
-        createdAt: stamp(pick(node, "created_at", "createdAt")) ?? source?.startedAt ?? null,
-        startedAt: stamp(pick(node, "started_at", "startedAt")) ?? source?.startedAt ?? null,
-        finishedAt: stamp(pick(node, "finished_at", "finishedAt", "ended_at", "endedAt")) ?? source?.finishedAt ?? null,
-        endedAt: stamp(pick(node, "ended_at", "endedAt", "finished_at", "finishedAt")) ?? source?.finishedAt ?? null,
-        batchId: firstText(pick(node, "batch_id", "batchId"), source?.batchId ?? ""),
-        sessionId: isBrainNode ? "" : firstText(pick(node, "session_id", "sessionId"), source?.sessionId),
-        ...(typeof pick(node, "native_open_supported", "nativeOpenSupported") === "boolean"
-          ? {
-              nativeOpenSupported:
-                pick(node, "native_open_supported", "nativeOpenSupported") === true,
-            }
-          : {}),
-        ...readFailureDiagnostics(node, source),
-      };
-    })
-    .filter((node): node is CockpitNode => node !== null);
-}
-
-/**
- * Defensive second pass: a host may emit one topology node per resume attempt.
- * Merge those duplicates by chain root and remap every edge.
- */
-export function foldTopologyNodes(
-  nodes: readonly CockpitNode[],
-  jobs: readonly JobView[],
-): { nodes: CockpitNode[]; alias: Map<string, string> } {
-  const { chains, originalToRoot } = foldJobChains(jobs);
-  const chainByRoot = new Map(chains.map((chain) => [chain.root, chain]));
+export function normalizeTopology(topology: Json, jobs: readonly JobView[], lifecycle: CockpitLifecycle): { nodes: CockpitNode[]; edges: CockpitEdge[] } {
+  const folded = foldJobChains(jobs);
+  const chainByRoot = new Map(folded.chains.map((c) => [c.root, c]));
   const alias = new Map<string, string>();
   for (const job of jobs) {
-    const root = originalToRoot.get(job.id) ?? job.id;
+    const root = folded.originalToRoot.get(job.id) ?? job.id;
     alias.set(job.id, root);
     alias.set(`job:${job.id}`, root);
   }
+  // Fold duplicate per-attempt topology nodes by chain root and collect alias map.
   const groups = new Map<string, CockpitNode[]>();
-  for (const node of nodes) {
-    const reserved = node.id === "brain" || node.id === "review";
-    const canonical = reserved
-      ? node.id
-      : alias.get(node.jobId) ?? chainByRoot.get(node.id)?.root ?? node.id;
+  for (const node of readTopologyNodes(topology.nodes, jobs, lifecycle, folded)) {
+    const canonical = node.id === "brain" || node.id === "review" ? node.id : alias.get(node.jobId) ?? chainByRoot.get(node.id)?.root ?? node.id;
     alias.set(node.id, canonical);
-    const group = groups.get(canonical) ?? [];
-    group.push(node);
-    groups.set(canonical, group);
+    const group = groups.get(canonical);
+    if (group) group.push(node);
+    else groups.set(canonical, [node]);
   }
-  const folded: CockpitNode[] = [];
+  const providedNodes: CockpitNode[] = [];
   for (const [id, group] of groups) {
     const chain = chainByRoot.get(id);
-    const latestJobId = chain?.latest.id;
-    const base = group.find((node) => node.jobId === latestJobId) ?? group[group.length - 1] as CockpitNode;
+    const base = group.find((n) => n.jobId === chain?.latest.id) ?? (group[group.length - 1] as CockpitNode);
     const byJob = new Map<string, CockpitAttempt>();
-    for (const node of group) {
-      for (const attempt of node.attempts) byJob.set(attempt.jobId, attempt);
-    }
-    if (byJob.size === 0) {
-      for (const attempt of attemptsFromChain(chain)) byJob.set(attempt.jobId, attempt);
-    }
-    const attempts = [...byJob.values()].sort((left, right) => {
-      if (left.attemptIndex !== right.attemptIndex) return left.attemptIndex - right.attemptIndex;
-      return (left.startedAt ?? 0) - (right.startedAt ?? 0);
-    });
-    folded.push({
-      ...base,
-      id,
-      attemptCount: Math.max(1, base.attemptCount, attempts.length, group.length, chain?.attemptCount ?? 0),
-      attempts,
-    });
+    for (const n of group) for (const a of n.attempts) byJob.set(a.jobId, a);
+    if (byJob.size === 0) for (const a of attemptsFromChain(chain)) byJob.set(a.jobId, a);
+    const attempts = [...byJob.values()].sort((a, b) => a.attemptIndex - b.attemptIndex || (a.startedAt ?? 0) - (b.startedAt ?? 0));
+    providedNodes.push({ ...base, id, attemptCount: Math.max(1, base.attemptCount, attempts.length, group.length, chain?.attemptCount ?? 0), attempts });
   }
-  return { nodes: folded, alias };
+
+  const derived = providedNodes.length > 0 ? null : buildNodes(jobs, lifecycle, folded);
+  const nodes = providedNodes.length > 0 ? providedNodes : derived!.nodes;
+  const rawEdges = arr(topology.edges);
+  if (rawEdges.length === 0) {
+    if (providedNodes.length === 0) return { nodes, edges: derived!.edges };
+    const sources = nodes.filter((n) => n.col === 0);
+    const workers = nodes.filter((n) => n.col === 1);
+    const sinks = nodes.filter((n) => n.col === 2);
+    const edges: CockpitEdge[] = [];
+    for (const w of workers) {
+      for (const s of sources) edges.push({ from: s.id, to: w.id, tone: w.tone });
+      for (const k of sinks) edges.push({ from: w.id, to: k.id, tone: k.tone });
+    }
+    return { nodes, edges };
+  }
+  const seen = new Set<string>();
+  const nodeById = new Map(nodes.map((n) => [n.id, n]));
+  const edges: CockpitEdge[] = [];
+  for (const entry of rawEdges) {
+    const edge = rec(entry);
+    const rawFrom = text(edge, "from", "source", "source_id");
+    const rawTo = text(edge, "to", "target", "target_id");
+    if (!rawFrom || !rawTo) continue;
+    const from = alias.get(rawFrom) ?? rawFrom;
+    const to = alias.get(rawTo) ?? rawTo;
+    const key = `${from}\u0000${to}`;
+    if (from === to || seen.has(key)) continue;
+    seen.add(key);
+    edges.push({ from, to, tone: oneOfNull(pick(edge, "tone", "state"), COCKPIT_TONES) ?? nodeById.get(to)?.tone ?? "queued" });
+  }
+  return { nodes, edges };
 }

@@ -1,318 +1,176 @@
 /**
  * Top-level cockpit payload normalization plus user-facing copy.
- *
- * Accepts the unified `CockpitState` JSON and the `DashboardState` fallback,
- * then emits the single user-facing shape every view consumes. The
- * takeover/segment labels and standalone readiness hint live here too, since
- * they read i18n at load and are consumed alongside the normalized state.
  */
 
+import { hasDispatchExecutor } from "../../executorRegistry";
+import { t } from "../../i18n";
 import { normalizeContext, normalizeLedger, normalizeUsage } from "./context";
 import { readJob } from "./jobs";
-import type { JobView } from "./jobs";
 import { lifecycleFor } from "./lifecycle";
 import { hotspotFromPayload, progressFor, pulseFor } from "./pulse";
-import { arr, bool, firstText, normalizeGranularity, normalizeLifecycle, num, pick, rec, str } from "./schemas";
+import {
+  CANONICAL_EXECUTORS, bool, firstText, getBool, getNum, hasKeys, mapList,
+  nn, normalizeGranularity, normalizeLifecycle, oneOf, oneOfNull, pick, posInt, rec, text,
+} from "./schemas";
 import type { Json } from "./schemas";
 import { normalizePendingCompletions, normalizeScorecard, normalizeSession } from "./session";
 import { normalizeBrain, normalizeExecutorStatuses, normalizeHostCapabilities, normalizeSettings } from "./settings";
-import { buildNodes, edgesForNodes, foldTopologyNodes, readTopologyNodes } from "./topology";
-import type { CockpitBuildInfo, CockpitCapabilities, CockpitDoctorWire, CockpitEdge, CockpitOnboarding, CockpitSegmentKey, CockpitState, CockpitTone, CockpitUpdate } from "./types";
-import { hasDispatchExecutor } from "../../executorRegistry";
-import { t } from "../../i18n";
+import { normalizeTopology } from "./topology";
+import type {
+  CockpitBuildInfo, CockpitCapabilities, CockpitDoctorWire,
+  CockpitSegmentKey, CockpitState, CockpitUpdate,
+} from "./types";
+
+const SQLITE_MODES = ["node:sqlite", "sqlite3-cli", "degraded"] as const;
+const WAKE_STATUSES = ["ready", "degraded", "unavailable"] as const;
+const INSTALL_SOURCES = ["marketplace", "dev_repo", "github"] as const;
+const URGENCIES = ["critical", "normal"] as const;
 
 function normalizeDoctor(value: unknown): CockpitDoctorWire | null {
   const raw = rec(value);
-  if (Object.keys(raw).length === 0) return null;
-  const storage = rec(pick(raw, "storage"));
-  const sqliteRaw = str(pick(raw, "sqlite_mode", "sqliteMode"));
-  const sqliteMode =
-    sqliteRaw === "node:sqlite" || sqliteRaw === "sqlite3-cli" || sqliteRaw === "degraded"
-      ? sqliteRaw
-      : "degraded";
-  const wakeRaw = str(pick(raw, "wake_status", "wakeStatus"));
-  const wakeStatus =
-    wakeRaw === "ready" || wakeRaw === "degraded" || wakeRaw === "unavailable"
-      ? wakeRaw
-      : "unavailable";
-  const defaultRaw = str(pick(raw, "default_executor", "defaultExecutor")).toLowerCase();
-  const defaultExecutor =
-    defaultRaw === "dsh" || defaultRaw === "claude" || defaultRaw === "codex" || defaultRaw === "agy"
-      ? defaultRaw
-      : null;
-  const executors = arr(pick(raw, "executors"))
-    .map((entry): CockpitDoctorWire["executors"][number] | null => {
-      const item = rec(entry);
-      const name = str(pick(item, "name")).toLowerCase();
-      if (name !== "dsh" && name !== "claude" && name !== "codex" && name !== "agy") return null;
-      const version = firstText(pick(item, "version"));
-      const pathRedacted = firstText(pick(item, "path_redacted", "pathRedacted"));
-      return {
-        name,
-        available: bool(pick(item, "available")),
-        version: version || null,
-        path_redacted: pathRedacted || null,
-      };
-    })
-    .filter((executor): executor is CockpitDoctorWire["executors"][number] => executor !== null);
-  const platform = str(pick(raw, "platform"));
-  const nodeVersion = str(pick(raw, "node_version", "nodeVersion"));
+  const platform = text(raw, "platform");
+  const nodeVersion = text(raw, "node_version");
   if (!platform && !nodeVersion) return null;
-  const totalBytes = Math.max(0, num(pick(storage, "total_bytes", "totalBytes")) ?? 0);
+  const storage = rec(raw.storage);
   return {
     platform,
-    arch: str(pick(raw, "arch")),
+    arch: text(raw, "arch"),
     node_version: nodeVersion,
-    git_available: bool(pick(raw, "git_available", "gitAvailable")),
-    git_version: firstText(pick(raw, "git_version", "gitVersion")) || null,
-    sqlite_mode: sqliteMode,
-    data_dir_writable: bool(pick(raw, "data_dir_writable", "dataDirWritable")),
-    wake_status: wakeStatus,
-    wake_detail: str(pick(raw, "wake_detail", "wakeDetail")),
-    default_executor: defaultExecutor,
-    executors,
-    storage: {
-      total_bytes: totalBytes,
-      jobs_count: Math.max(0, num(pick(storage, "jobs_count", "jobsCount")) ?? 0),
-      orphan_worktrees_count: Math.max(
-        0,
-        num(pick(storage, "orphan_worktrees_count", "orphanWorktreesCount")) ?? 0,
-      ),
-    },
-    checked_at: str(pick(raw, "checked_at", "checkedAt")),
-  };
-}
-
-function normalizeOnboarding(value: unknown): CockpitOnboarding {
-  const raw = rec(value);
-  const completedRaw = num(pick(raw, "completed_at", "completedAt"));
-  return {
-    needed: bool(pick(raw, "needed")),
-    completedAt: completedRaw !== null && completedRaw > 0 ? Math.trunc(completedRaw) : null,
+    git_available: getBool(raw, "git_available"),
+    git_version: text(raw, "git_version") || null,
+    sqlite_mode: oneOf(pick(raw, "sqlite_mode"), SQLITE_MODES, "degraded"),
+    data_dir_writable: getBool(raw, "data_dir_writable"),
+    wake_status: oneOf(pick(raw, "wake_status"), WAKE_STATUSES, "unavailable"),
+    wake_detail: text(raw, "wake_detail"),
+    default_executor: oneOfNull(pick(raw, "default_executor"), CANONICAL_EXECUTORS),
+    executors: mapList(raw.executors, (entry) => {
+      const item = rec(entry);
+      const name = oneOfNull(item.name, CANONICAL_EXECUTORS);
+      return name
+        ? { name, available: getBool(item, "available"), version: text(item, "version") || null, path_redacted: text(item, "path_redacted") || null }
+        : null;
+    }),
+    storage: { total_bytes: nn(storage, "total_bytes"), jobs_count: nn(storage, "jobs_count"), orphan_worktrees_count: nn(storage, "orphan_worktrees_count") },
+    checked_at: text(raw, "checked_at"),
   };
 }
 
 export function normalizeUpdate(value: unknown): CockpitUpdate | null {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = rec(value);
-  if (Object.keys(raw).length === 0) return null;
-  const currentVersion = str(pick(raw, "current_version", "currentVersion"));
-  const installRaw = str(pick(raw, "install_source", "installSource")).toLowerCase();
-  const installSource: CockpitUpdate["installSource"] =
-    installRaw === "marketplace" || installRaw === "dev_repo" ? installRaw : "github";
-  const urgencyRaw = str(pick(raw, "urgency")).toLowerCase();
-  const urgency: CockpitUpdate["urgency"] = urgencyRaw === "critical" ? "critical" : "normal";
-  const checkedRaw = num(pick(raw, "checked_at", "checkedAt"));
+  if (!hasKeys(raw)) return null;
   return {
-    currentVersion,
-    latestVersion: firstText(pick(raw, "latest_version", "latestVersion")) || null,
-    available: bool(pick(raw, "available")),
-    urgency,
-    summary: firstText(pick(raw, "summary")) || null,
-    releaseUrl: firstText(pick(raw, "release_url", "releaseUrl")) || null,
-    checkedAt: checkedRaw !== null && checkedRaw > 0 ? Math.trunc(checkedRaw) : null,
-    installSource,
-    canSelfUpgrade: bool(pick(raw, "can_self_upgrade", "canSelfUpgrade")),
-    dismissed: bool(pick(raw, "dismissed")),
-    marketplaceId: firstText(pick(raw, "marketplace_id", "marketplaceId")) || null,
-    marketplaceUrl: firstText(pick(raw, "marketplace_url", "marketplaceUrl")) || null,
-    upgradeCommand: str(pick(raw, "upgrade_command", "upgradeCommand")),
+    currentVersion: text(raw, "current_version"),
+    latestVersion: text(raw, "latest_version") || null,
+    available: getBool(raw, "available"),
+    urgency: oneOf(raw.urgency, URGENCIES, "normal"),
+    summary: text(raw, "summary") || null,
+    releaseUrl: text(raw, "release_url") || null,
+    checkedAt: posInt(pick(raw, "checked_at")),
+    installSource: oneOf(pick(raw, "install_source"), INSTALL_SOURCES, "github"),
+    canSelfUpgrade: getBool(raw, "can_self_upgrade"),
+    dismissed: getBool(raw, "dismissed"),
+    marketplaceId: text(raw, "marketplace_id") || null,
+    marketplaceUrl: text(raw, "marketplace_url") || null,
+    upgradeCommand: text(raw, "upgrade_command"),
   };
 }
 
 function normalizeBuildInfo(value: unknown): CockpitBuildInfo | null {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const raw = rec(value);
-  const version = str(raw.version);
-  const gitSha = str(pick(raw, "git_sha", "gitSha"));
-  const builtAt = str(pick(raw, "built_at", "builtAt"));
-  const buildId = str(pick(raw, "build_id", "buildId"));
-  if (!version && !gitSha && !builtAt && !buildId) return null;
-  return { version, gitSha, builtAt, buildId };
+  const version = text(raw, "version");
+  const gitSha = text(raw, "git_sha");
+  const builtAt = text(raw, "built_at");
+  const buildId = text(raw, "build_id");
+  return version || gitSha || builtAt || buildId ? { version, gitSha, builtAt, buildId } : null;
 }
 
 export function normalizeCockpitState(raw: unknown): CockpitState {
   const root = rec(raw);
-  const nested = rec(pick(root, "dashboard_state", "dashboardState", "dashboard", "state", "data"));
-  // Nested dashboard payloads act as *defaults*: explicit top-level cockpit keys
-  // (`context`, `topology`, `priority_state`, …) always win.
-  const source: Json = Object.keys(nested).length ? { ...nested, ...root } : root;
-  const jobs = arr(pick(source, "jobs", "tasks", "workers"))
-    .map(readJob)
-    .filter((job): job is JobView => job !== null);
-  const scopeBatchId = firstText(
-    pick(source, "focus_batch_id", "focusBatchId"),
-    pick(rec(pick(source, "topology")), "batch_id", "batchId"),
-  );
-  // The server scopes the payload to the focused batch; retain that id so
-  // read-only actions (details/cancel) can still identify their job.
-  for (const job of jobs) {
-    if (!job.batchId) job.batchId = scopeBatchId;
-  }
+  const nested = rec(pick(root, "dashboard_state", "dashboard", "state", "data"));
+  const source: Json = hasKeys(nested) ? { ...nested, ...root } : root;
+  const jobs = mapList(pick(source, "jobs", "tasks", "workers"), readJob);
+  const topology = rec(pick(source, "topology", "topology_state"));
+  const scopeBatchId = text(source, "focus_batch_id") || text(topology, "batch_id");
+  for (const job of jobs) if (!job.batchId) job.batchId = scopeBatchId;
 
-  const priority = rec(pick(source, "priority_state", "priorityState"));
-  const priorityLifecycle =
-    normalizeLifecycle(pick(source, "priority_state", "priorityState")) ??
+  const priority = rec(pick(source, "priority_state"));
+  const lifecycle =
+    normalizeLifecycle(pick(source, "priority_state")) ??
     normalizeLifecycle(pick(priority, "lifecycle", "state", "tone", "level")) ??
-    normalizeLifecycle(pick(source, "lifecycle", "status"));
-  const lifecycle = priorityLifecycle ?? lifecycleFor(jobs);
+    normalizeLifecycle(pick(source, "lifecycle", "status")) ??
+    lifecycleFor(jobs);
 
-  const topology = rec(pick(source, "topology", "topology_state", "topologyState"));
-  const parsedProvidedNodes = readTopologyNodes(topology.nodes, jobs, lifecycle);
-  const foldedProvided = foldTopologyNodes(parsedProvidedNodes, jobs);
-  const providedNodes = foldedProvided.nodes;
-  const derived = buildNodes(jobs, lifecycle);
-  const nodes = providedNodes.length > 0 ? providedNodes : derived.nodes;
-  const rawEdges = arr(topology.edges);
-  let edges: CockpitEdge[];
-  if (rawEdges.length) {
-    const seen = new Set<string>();
-    edges = [];
-    for (const entry of rawEdges) {
-      const edge = rec(entry);
-      const rawFrom = firstText(pick(edge, "from", "source", "source_id", "sourceId"));
-      const rawTo = firstText(pick(edge, "to", "target", "target_id", "targetId"));
-      if (!rawFrom || !rawTo) continue;
-      const from = foldedProvided.alias.get(rawFrom) ?? rawFrom;
-      const to = foldedProvided.alias.get(rawTo) ?? rawTo;
-      if (from === to) continue;
-      const key = `${from}\u0000${to}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const rawTone = str(pick(edge, "tone", "state")).toLowerCase();
-      const tone: CockpitTone =
-        rawTone === "pass" || rawTone === "run" || rawTone === "warn" || rawTone === "fail" || rawTone === "queued" || rawTone === "verify"
-          ? rawTone
-          : nodes.find((node) => node.id === to)?.tone ?? "queued";
-      edges.push({ from, to, tone });
-    }
-  } else if (providedNodes.length > 0) {
-    edges = edgesForNodes(nodes);
-  } else {
-    edges = derived.edges;
-  }
-
-  const pulseRaw = pick(source, "pulse", "priority_pulse", "priorityPulse");
-  const pulseObject = rec(pulseRaw);
+  const { nodes, edges } = normalizeTopology(topology, jobs, lifecycle);
   const computedPulse = pulseFor(lifecycle, jobs, nodes);
-  // Derive the status strip from the actual job states. A stale backend pulse
-  // label would show a scary triangle while merely running (or hide the real
-  // warning), which is the false-alarm behaviour to avoid.
-  const pulseText = computedPulse.text;
-  const pulseTip = computedPulse.tip;
-
-  const contextRaw = rec(pick(source, "context", "context_breakdown", "contextBreakdown"));
+  const contextRaw = rec(pick(source, "context", "context_breakdown"));
   const context = normalizeContext(contextRaw, source, jobs);
-  const ledger = normalizeLedger(source, jobs, context);
-  const session = normalizeSession(source, context);
   const pendingCompletions = normalizePendingCompletions(source);
-  const pendingCompletionsCount =
-    Math.max(0, num(pick(source, "pending_completions_count", "pendingCompletionsCount")) ?? pendingCompletions.length);
-  const scorecard = normalizeScorecard(source, jobs, context, pendingCompletionsCount);
+  const pendingCompletionsCount = Math.max(0, getNum(source, "pending_completions_count") ?? pendingCompletions.length);
   const settings = normalizeSettings(source, context);
-  const brain = normalizeBrain(source, {
-    lifecycle,
-    activeSubagents: nodes.filter((node) => node.id !== "brain" && node.tone === "run").length,
-    usedPct: context.usedPct,
-    warnPct: context.warnPct,
-    ttlRisk: context.ttlRisk,
-    pendingCount: pendingCompletionsCount,
-    attentionOpenCount: Math.max(
-      num(pick(source, "attention_open_count", "attentionOpenCount")) ?? 0,
-      nodes.filter((node) => node.attention.active).length,
-    ),
-  });
-  const executors = normalizeExecutorStatuses(
-    pick(source, "executors"),
-    firstText(pick(source, "default_executor", "defaultExecutor"), settings.defaultExecutor),
-  );
-  const attentionOpenCount =
-    num(pick(source, "attention_open_count", "attentionOpenCount")) ??
-    nodes.filter((node) => node.attention.active).length;
-
-  const projectRaw = rec(pick(source, "active_project", "activeProject", "project"));
-  const projectName =
-    firstText(
-      pick(projectRaw, "project_name", "projectName"),
-      pick(source, "project_name", "projectName"),
-    ) || t("cockpit.currentProject");
-  const capabilitiesRaw = rec(pick(source, "capabilities"));
-  const hasCapabilities = Object.keys(capabilitiesRaw).length > 0;
+  const openNodeAttention = nodes.filter((n) => n.attention.active).length;
+  const rawAttentionCount = getNum(source, "attention_open_count");
+  const executors = normalizeExecutorStatuses(source.executors, text(source, "default_executor") || settings.defaultExecutor);
+  const capsRaw = rec(source.capabilities);
+  const hasCaps = hasKeys(capsRaw);
   const capabilities: CockpitCapabilities = {
-    dsh: hasCapabilities ? bool(pick(capabilitiesRaw, "dsh")) : true,
-    claude: hasCapabilities ? bool(pick(capabilitiesRaw, "claude")) : true,
-    codex: hasCapabilities ? bool(pick(capabilitiesRaw, "codex")) : true,
-    agy: hasCapabilities ? bool(pick(capabilitiesRaw, "agy")) : false,
-    agentapi: hasCapabilities ? bool(pick(capabilitiesRaw, "agentapi")) : true,
+    dsh: hasCaps ? getBool(capsRaw, "dsh") : true,
+    claude: hasCaps ? getBool(capsRaw, "claude") : true,
+    codex: hasCaps ? getBool(capsRaw, "codex") : true,
+    agy: hasCaps ? getBool(capsRaw, "agy") : false,
+    agentapi: hasCaps ? getBool(capsRaw, "agentapi") : true,
   };
-  const rawDshTui = pick(capabilitiesRaw, "dsh_tui_available", "dshTuiAvailable");
-  const dshTuiAvailable =
-    typeof rawDshTui === "boolean"
-      ? rawDshTui
-      : executors.find((entry) => entry.name === "dsh")?.nativeOpenSupported;
-  if (typeof dshTuiAvailable === "boolean") {
-    for (const executor of executors) {
-      if (executor.name === "dsh" && executor.nativeOpenSupported === undefined) {
-        executor.nativeOpenSupported = dshTuiAvailable;
-      }
-    }
-    for (const node of nodes) {
-      if (
-        node.id !== "brain" &&
-        node.vendor === "dsh" &&
-        node.nativeOpenSupported === undefined
-      ) {
-        node.nativeOpenSupported = dshTuiAvailable;
-      }
-    }
+  const rawDshTui = pick(capsRaw, "dsh_tui_available");
+  const dshTui = typeof rawDshTui === "boolean" ? rawDshTui : executors.find((e) => e.name === "dsh")?.nativeOpenSupported;
+  if (typeof dshTui === "boolean") {
+    for (const exec of executors) if (exec.name === "dsh" && exec.nativeOpenSupported === undefined) exec.nativeOpenSupported = dshTui;
+    for (const node of nodes) if (node.id !== "brain" && node.vendor === "dsh" && node.nativeOpenSupported === undefined) node.nativeOpenSupported = dshTui;
   }
-
-  const hostCapabilities = normalizeHostCapabilities(
-    pick(source, "host_capabilities", "hostCapabilities"),
-  );
+  const hostCapabilities = normalizeHostCapabilities(pick(source, "host_capabilities"));
+  const onboardingRaw = rec(source.onboarding);
 
   return {
     lifecycle,
-    pulseText,
-    pulseTip,
-    granularity: normalizeGranularity(pick(source, "delegation_granularity", "delegationGranularity", "granularity")),
-    projectName,
-    progress: firstText(pick(source, "progress"), progressFor(lifecycle, nodes)),
+    pulseText: computedPulse.text,
+    pulseTip: computedPulse.tip,
+    granularity: normalizeGranularity(pick(source, "delegation_granularity", "granularity")),
+    projectName: text(rec(pick(source, "active_project", "project")), "project_name") || text(source, "project_name") || t("cockpit.currentProject"),
+    progress: firstText(source.progress, progressFor(lifecycle, nodes)),
     capabilities,
     nodes,
     edges,
-    hotspot: hotspotFromPayload(pulseObject, jobs, nodes),
+    hotspot: hotspotFromPayload(rec(pick(source, "pulse", "priority_pulse")), jobs, nodes),
     context,
-    ledger,
+    ledger: normalizeLedger(source, jobs, context),
     usage: normalizeUsage(source, contextRaw, jobs),
     degraded: bool(pick(source, "degraded", "offline")),
-    session,
+    session: normalizeSession(source, context),
     pendingCompletions,
     pendingCompletionsCount,
-    scorecard,
-    brain,
+    scorecard: normalizeScorecard(source, jobs, context, pendingCompletionsCount),
+    brain: normalizeBrain(source, {
+      lifecycle,
+      activeSubagents: nodes.filter((n) => n.id !== "brain" && n.tone === "run").length,
+      usedPct: context.usedPct,
+      warnPct: context.warnPct,
+      ttlRisk: context.ttlRisk,
+      pendingCount: pendingCompletionsCount,
+      attentionOpenCount: Math.max(rawAttentionCount ?? 0, openNodeAttention),
+    }),
     settings,
-    buildInfo: normalizeBuildInfo(pick(source, "build_info", "buildInfo")),
-    doctor: normalizeDoctor(pick(source, "doctor")),
-    onboarding: normalizeOnboarding(pick(source, "onboarding")),
-    update: normalizeUpdate(pick(source, "update")),
+    buildInfo: normalizeBuildInfo(pick(source, "build_info")),
+    doctor: normalizeDoctor(source.doctor),
+    onboarding: { needed: getBool(onboardingRaw, "needed"), completedAt: posInt(pick(onboardingRaw, "completed_at")) },
+    update: normalizeUpdate(source.update),
     ...(hostCapabilities ? { hostCapabilities } : {}),
     executors,
-    attentionOpenCount: Math.max(0, attentionOpenCount),
-    projectRoot: firstText(pick(source, "project_root", "projectRoot"), context.activeProjectRoot),
+    attentionOpenCount: Math.max(0, rawAttentionCount ?? openNodeAttention),
+    projectRoot: text(source, "project_root") || context.activeProjectRoot,
   };
 }
 
-export function standaloneReadinessHint(
-  state: Pick<CockpitState, "lifecycle" | "capabilities">,
-): string | null {
-  if (state.lifecycle !== "idle") return null;
-  return hasDispatchExecutor(state.capabilities)
-    ? null
-    : t("cockpit.standalone");
-}
+export const standaloneReadinessHint = (state: Pick<CockpitState, "lifecycle" | "capabilities">): string | null =>
+  state.lifecycle === "idle" && !hasDispatchExecutor(state.capabilities) ? t("cockpit.standalone") : null;
 
-/** Clearer takeover copy shared by the quick action and node cards. */
 export const TAKEOVER_LABEL = t("cockpit.takeoverLabel");
 export const TAKEOVER_TITLE = t("cockpit.takeoverTitle");
 

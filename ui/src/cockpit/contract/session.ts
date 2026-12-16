@@ -1,179 +1,96 @@
 /**
  * Session scope, deferred completions and the session scorecard.
- *
- * `pinned` is backend provenance: only an authoritative response may carry
- * it, and the panel never echoes an inferred id back. The scorecard is
- * objective accounting; a missing comparison block degrades to zeros.
  */
 
-import { emptyComparisonMain, readComparisonMain, readComparisonSubagents } from "./context";
+import { t } from "../../i18n";
+import { readComparisonMain, readComparisonSubagents } from "./context";
 import type { JobView } from "./jobs";
 import { isDone, isFailed, isRunning } from "./lifecycle";
-import { arr, bool, firstText, num, pct, pct100, pick, rec, stamp, str } from "./schemas";
+import {
+  CANONICAL_EXECUTORS, clamp, getBool, getNum, getPct, getPct100, getStamp,
+  hasKeys, mapList, nn, oneOf, oneOfNull, pick, rec, text,
+} from "./schemas";
 import type { Json } from "./schemas";
-import type { CockpitContext, CockpitPendingAutoReturnStatus, CockpitPendingCompletion, CockpitRecentSession, CockpitSession, CockpitSessionScorecard, CockpitSessionScorecardExecutor } from "./types";
-import { t } from "../../i18n";
+import type {
+  CockpitContext, CockpitPendingAutoReturnStatus, CockpitPendingCompletion,
+  CockpitRecentSession, CockpitSession, CockpitSessionScorecard,
+  CockpitSessionScorecardExecutor, CockpitSessionSource, ExecutorName,
+} from "./types";
+
+const SESSION_SOURCES: readonly CockpitSessionSource[] = ["explicit", "host", "hook_active", "monitor", "bound", "unbound"];
+const AUTO_RETURN_STATUSES: readonly CockpitPendingAutoReturnStatus[] = [
+  "counting_down", "waiting_idle", "manual_held", "manual_mode", "manual_topic_switched", "manual_paused",
+];
+const HOLD_REASONS = ["user_held", "topic_switched", "manual_mode", "orchestration_paused"] as const;
 
 export function normalizeSession(source: Json, context: CockpitContext): CockpitSession {
-  const session = rec(pick(source, "session"));
-  const conversationId = firstText(
-    pick(session, "conversation_id", "conversationId"),
-    context.conversationId,
-  );
-  const title = firstText(
-    pick(session, "title"),
-    pick(rec(pick(source, "context")), "title"),
-  );
-  const rawSource = str(pick(session, "source")).toLowerCase();
-  const resolvedSource: CockpitSession["source"] =
-    rawSource === "explicit" ||
-    rawSource === "host" ||
-    rawSource === "hook_active" ||
-    rawSource === "monitor" ||
-    rawSource === "bound" ||
-    rawSource === "unbound"
-      ? rawSource
-      : "none";
-  const unbound =
-    bool(pick(session, "unbound")) || resolvedSource === "unbound";
-  const recentSessions = arr(pick(session, "recent_sessions", "recentSessions"))
-    .map((entry): CockpitRecentSession | null => {
-      const item = rec(entry);
-      const id = firstText(pick(item, "conversation_id", "conversationId", "id"));
-      if (!id) return null;
-      return {
-        conversationId: id,
-        title: firstText(pick(item, "title"), id.slice(0, 8)),
-        updatedAt: stamp(pick(item, "updated_at", "updatedAt")) ?? 0,
-        jobCount: Math.max(0, num(pick(item, "job_count", "jobCount")) ?? 0),
-        active: bool(pick(item, "active")),
-        projectRoot: firstText(pick(item, "project_root", "projectRoot")),
-        projectName: firstText(pick(item, "project_name", "projectName")),
-        runningCount: Math.max(0, num(pick(item, "running_count", "runningCount")) ?? 0),
-        attentionCount: Math.max(0, num(pick(item, "attention_count", "attentionCount")) ?? 0),
-      };
-    })
-    .filter((entry): entry is CockpitRecentSession => entry !== null)
-    .slice(0, 10);
-  const rawOrchestrationEnabled = pick(
-    session,
-    "orchestration_enabled",
-    "orchestrationEnabled",
-  );
-  const rawOrchestrationExplicit = pick(
-    session,
-    "orchestration_explicit",
-    "orchestrationExplicit",
-  );
+  const session = rec(source.session);
+  const resolvedSource = oneOf(session.source, SESSION_SOURCES, "none");
+  const unbound = getBool(session, "unbound") || resolvedSource === "unbound";
+  const recentSessions = mapList(pick(session, "recent_sessions"), (entry): CockpitRecentSession | null => {
+    const item = rec(entry);
+    const id = text(item, "conversation_id", "id");
+    if (!id) return null;
+    return {
+      conversationId: id,
+      title: text(item, "title") || id.slice(0, 8),
+      updatedAt: getStamp(item, "updated_at") ?? 0,
+      jobCount: nn(item, "job_count"),
+      active: getBool(item, "active"),
+      projectRoot: text(item, "project_root"),
+      projectName: text(item, "project_name"),
+      runningCount: nn(item, "running_count"),
+      attentionCount: nn(item, "attention_count"),
+    };
+  }).slice(0, 10);
+  const rawOrchEnabled = pick(session, "orchestration_enabled");
+  const rawOrchExplicit = pick(session, "orchestration_explicit");
   return {
-    conversationId: unbound ? "" : conversationId,
-    title: unbound ? "" : title,
+    conversationId: unbound ? "" : text(session, "conversation_id") || context.conversationId,
+    title: unbound ? "" : text(session, "title") || text(rec(source.context), "title"),
     scoped: session.scoped === true,
     source: resolvedSource,
-    // Read-only backend provenance; never used to lock the UI session.
-    pinned: !unbound && bool(pick(session, "pinned")),
+    pinned: !unbound && getBool(session, "pinned"),
     unbound,
-    openedAt: unbound ? stamp(pick(session, "opened_at", "openedAt")) : null,
-    ...(typeof rawOrchestrationEnabled === "boolean"
-      ? { orchestrationEnabled: rawOrchestrationEnabled }
-      : {}),
-    ...(typeof rawOrchestrationExplicit === "boolean" ||
-    rawOrchestrationExplicit === null
-      ? { orchestrationExplicit: rawOrchestrationExplicit }
-      : {}),
+    openedAt: unbound ? getStamp(session, "opened_at") : null,
+    ...(typeof rawOrchEnabled === "boolean" ? { orchestrationEnabled: rawOrchEnabled } : {}),
+    ...(typeof rawOrchExplicit === "boolean" || rawOrchExplicit === null ? { orchestrationExplicit: rawOrchExplicit } : {}),
     recentSessions,
   };
 }
 
 export function normalizePendingCompletions(source: Json): CockpitPendingCompletion[] {
-  return arr(pick(source, "pending_completions", "pendingCompletions"))
-    .map((entry): CockpitPendingCompletion | null => {
-      const item = rec(entry);
-      const jobId = firstText(pick(item, "job_id", "jobId", "id"));
-      if (!jobId) return null;
-      const rawStatus = str(
-        pick(item, "auto_return_status", "autoReturnStatus"),
-      ).toLowerCase();
-      const holdManual = pick(item, "hold_manual", "holdManual") === true;
-      const holdReasonRaw = str(pick(item, "hold_reason", "holdReason"));
-      const autoReturnAt = num(pick(item, "auto_return_at", "autoReturnAt"));
-      const autoReturnStatus: CockpitPendingAutoReturnStatus =
-        rawStatus === "counting_down" ||
-        rawStatus === "waiting_idle" ||
-        rawStatus === "manual_held" ||
-        rawStatus === "manual_mode" ||
-        rawStatus === "manual_topic_switched" ||
-        rawStatus === "manual_paused"
-          ? rawStatus
-          : holdManual
-            ? holdReasonRaw === "topic_switched"
-              ? "manual_topic_switched"
-              : holdReasonRaw === "orchestration_paused"
-                ? "manual_paused"
-                : "manual_held"
-            : // Older payloads had no auto-return state: preserve the old
-              // strict manual-confirmation capsule.
-              "manual_held";
-      return {
-        id: firstText(pick(item, "id"), jobId),
-        jobId,
-        title: firstText(
-          pick(item, "task_title", "taskTitle", "title"),
-          t("cockpit.completedTask"),
-        ),
-        executor: firstText(pick(item, "executor", "agent")),
-        completedAt: num(pick(item, "completed_at", "completedAt", "finished_at", "finishedAt")),
-        wakeDeferredAt: num(pick(item, "wake_deferred_at", "wakeDeferredAt")),
-        autoReturnStatus,
-        autoReturnAt:
-          autoReturnStatus === "counting_down" &&
-          autoReturnAt !== null &&
-          Number.isFinite(autoReturnAt)
-            ? autoReturnAt
-            : null,
-        graceSec: Math.round(
-          Math.min(
-            300,
-            Math.max(0, num(pick(item, "grace_sec", "graceSec")) ?? 15),
-          ),
-        ),
-        holdManual,
-        holdReason:
-          holdReasonRaw === "user_held" ||
-          holdReasonRaw === "topic_switched" ||
-          holdReasonRaw === "manual_mode" ||
-          holdReasonRaw === "orchestration_paused"
-            ? holdReasonRaw
-            : null,
-      };
-    })
-    .filter((item): item is CockpitPendingCompletion => item !== null);
+  return mapList(pick(source, "pending_completions"), (entry): CockpitPendingCompletion | null => {
+    const item = rec(entry);
+    const jobId = text(item, "job_id", "id");
+    if (!jobId) return null;
+    const holdManual = pick(item, "hold_manual") === true;
+    const holdReason = oneOfNull(pick(item, "hold_reason"), HOLD_REASONS);
+    const autoReturnStatus: CockpitPendingAutoReturnStatus =
+      oneOfNull(pick(item, "auto_return_status"), AUTO_RETURN_STATUSES) ??
+      (holdManual
+        ? holdReason === "topic_switched" ? "manual_topic_switched" : holdReason === "orchestration_paused" ? "manual_paused" : "manual_held"
+        : "manual_held");
+    const autoReturnAt = getNum(item, "auto_return_at");
+    return {
+      id: text(item, "id") || jobId,
+      jobId,
+      title: text(item, "task_title", "title") || t("cockpit.completedTask"),
+      executor: text(item, "executor", "agent"),
+      completedAt: getNum(item, "completed_at", "finished_at"),
+      wakeDeferredAt: getNum(item, "wake_deferred_at"),
+      autoReturnStatus,
+      autoReturnAt: autoReturnStatus === "counting_down" && autoReturnAt !== null ? autoReturnAt : null,
+      graceSec: Math.round(clamp(getNum(item, "grace_sec") ?? 15, 0, 300)),
+      holdManual,
+      holdReason,
+    };
+  });
 }
 
-export function scorecardExecutor(value: unknown): CockpitSessionScorecardExecutor {
-  const entry = rec(value);
-  return {
-    tasks: Math.max(0, num(pick(entry, "tasks", "count")) ?? 0),
-    tokens: Math.max(0, num(pick(entry, "tokens", "tok")) ?? 0),
-    tokenShare: pct(pick(entry, "token_share", "tokenShare", "share")) ?? 0,
-  };
-}
-
-export function deriveScorecard(
-  jobs: readonly JobView[],
-  context: CockpitContext,
-  pendingCount: number,
-): CockpitSessionScorecard {
-  let completed = 0;
-  let running = 0;
-  let failed = 0;
-  let tokens = 0;
-  let cached = 0;
-  let input = 0;
-  let toolCalls = 0;
-  let wallMs = 0;
-  let netNew = 0;
-  const byExecutor = {
+function deriveScorecard(jobs: readonly JobView[], context: CockpitContext, pendingCount: number): CockpitSessionScorecard {
+  let completed = 0, running = 0, failed = 0, tokens = 0, cached = 0, input = 0, toolCalls = 0, wallMs = 0, netNew = 0;
+  const byExecutor: Record<ExecutorName, CockpitSessionScorecardExecutor> = {
     dsh: { tasks: 0, tokens: 0, tokenShare: 0 },
     claude: { tasks: 0, tokens: 0, tokenShare: 0 },
     codex: { tasks: 0, tokens: 0, tokenShare: 0 },
@@ -189,52 +106,31 @@ export function deriveScorecard(
     toolCalls += job.toolCalls;
     wallMs += Math.round(job.elapsedSec * 1000);
     netNew += job.netNewInput;
-    if (job.executor === "dsh" || job.executor === "claude" || job.executor === "codex" || job.executor === "agy") {
-      byExecutor[job.executor].tasks += 1;
-      byExecutor[job.executor].tokens += job.tokens;
-    }
+    const exec = oneOfNull(job.executor, CANONICAL_EXECUTORS);
+    if (exec) { byExecutor[exec].tasks += 1; byExecutor[exec].tokens += job.tokens; }
   }
-  for (const key of Object.keys(byExecutor) as Array<keyof typeof byExecutor>) {
+  for (const key of CANONICAL_EXECUTORS) {
     byExecutor[key].tokenShare = tokens > 0 ? Math.round((byExecutor[key].tokens / tokens) * 1000) / 10 : 0;
   }
   const combined = tokens + context.tokens;
+  const hitRate = input > 0 ? Math.round((cached / input) * 10_000) / 100 : null;
   return {
-    tasksTotal: jobs.length,
-    tasksCompleted: completed,
-    tasksRunning: running,
-    tasksFailed: failed,
-    subagentTokensTotal: tokens,
-    subagentCachedTokens: cached,
-    subagentCacheHitRate: input > 0 ? Math.round((cached / input) * 10_000) / 100 : 0,
-    subagentToolCalls: toolCalls,
-    subagentWallMs: wallMs,
-    byExecutor,
-    brainContextTokens: context.tokens,
-    brainContextLimit: context.windowLimit,
-    brainUsedPct: context.usedPct,
+    tasksTotal: jobs.length, tasksCompleted: completed, tasksRunning: running, tasksFailed: failed,
+    subagentTokensTotal: tokens, subagentCachedTokens: cached, subagentCacheHitRate: hitRate ?? 0,
+    subagentToolCalls: toolCalls, subagentWallMs: wallMs, byExecutor,
+    brainContextTokens: context.tokens, brainContextLimit: context.windowLimit, brainUsedPct: context.usedPct,
     offloadRatio: combined > 0 ? Math.round((tokens / combined) * 1000) / 10 : 0,
-    offloadRatioBasis:
-      t("cockpit.savedBasisShare"),
+    offloadRatioBasis: t("cockpit.savedBasisShare"),
     estimatedBrainTokensSaved: netNew,
-    estimatedBrainTokensSavedBasis:
-      t("cockpit.savedBasisNet"),
+    estimatedBrainTokensSavedBasis: t("cockpit.savedBasisNet"),
     pendingCompletionsCount: pendingCount,
     comparison: {
-      // Never fabricate a main-session row from subagent telemetry. When the
-      // backend has no main-session usage, render an explicit empty brain row
-      // (zeros / null cache rate) instead of mixing subagent cached tokens in.
-      main: context.mainSessionUsage.hasData
-        ? { ...context.mainSessionUsage }
-        : emptyComparisonMain(),
+      // Never fabricate a main-session row from subagent telemetry.
+      main: context.mainSessionUsage.hasData ? { ...context.mainSessionUsage } : readComparisonMain(null),
       subagents: {
-        totalTokens: tokens,
-        cachedTokens: cached,
-        uncachedInputTokens: Math.max(0, input - cached),
-        outputTokens: Math.max(0, tokens - input),
-        cacheHitRate: input > 0 ? Math.round((cached / input) * 10_000) / 100 : null,
-        jobCount: jobs.length,
-        toolCalls,
-        hasData: jobs.length > 0 && tokens > 0,
+        totalTokens: tokens, cachedTokens: cached,
+        uncachedInputTokens: Math.max(0, input - cached), outputTokens: Math.max(0, tokens - input),
+        cacheHitRate: hitRate, jobCount: jobs.length, toolCalls, hasData: jobs.length > 0 && tokens > 0,
       },
     },
   };
@@ -246,65 +142,41 @@ export function normalizeScorecard(
   context: CockpitContext,
   pendingCount: number,
 ): CockpitSessionScorecard {
-  const fallback = deriveScorecard(jobs, context, pendingCount);
-  const raw = rec(pick(source, "session_scorecard", "sessionScorecard", "scorecard"));
-  if (Object.keys(raw).length === 0) return fallback;
-  const byExecutorRaw = rec(pick(raw, "by_executor", "byExecutor"));
+  const fb = deriveScorecard(jobs, context, pendingCount);
+  const raw = rec(pick(source, "session_scorecard", "scorecard"));
+  if (!hasKeys(raw)) return fb;
+  const byExecRaw = rec(pick(raw, "by_executor"));
+  const pickExec = (name: ExecutorName): CockpitSessionScorecardExecutor => {
+    const e = rec(byExecRaw[name]);
+    return hasKeys(e)
+      ? { tasks: nn(e, "tasks", "count"), tokens: nn(e, "tokens", "tok"), tokenShare: getPct(e, "token_share", "share") ?? 0 }
+      : (fb.byExecutor[name] ?? { tasks: 0, tokens: 0, tokenShare: 0 });
+  };
+  const comp = rec(raw.comparison);
   return {
-    tasksTotal: Math.max(0, num(pick(raw, "tasks_total", "tasksTotal")) ?? fallback.tasksTotal),
-    tasksCompleted: Math.max(0, num(pick(raw, "tasks_completed", "tasksCompleted")) ?? fallback.tasksCompleted),
-    tasksRunning: Math.max(0, num(pick(raw, "tasks_running", "tasksRunning")) ?? fallback.tasksRunning),
-    tasksFailed: Math.max(0, num(pick(raw, "tasks_failed", "tasksFailed")) ?? fallback.tasksFailed),
-    subagentTokensTotal:
-      num(pick(raw, "subagent_tokens_total", "subagentTokensTotal")) ?? fallback.subagentTokensTotal,
-    subagentCachedTokens:
-      num(pick(raw, "subagent_cached_tokens", "subagentCachedTokens")) ?? fallback.subagentCachedTokens,
-    subagentCacheHitRate:
-      pct(pick(raw, "subagent_cache_hit_rate", "subagentCacheHitRate")) ?? fallback.subagentCacheHitRate,
-    subagentToolCalls:
-      num(pick(raw, "subagent_tool_calls", "subagentToolCalls")) ?? fallback.subagentToolCalls,
-    subagentWallMs: num(pick(raw, "subagent_wall_ms", "subagentWallMs")) ?? fallback.subagentWallMs,
-    byExecutor: {
-      dsh: Object.keys(rec(pick(byExecutorRaw, "dsh"))).length
-        ? scorecardExecutor(pick(byExecutorRaw, "dsh"))
-        : fallback.byExecutor.dsh,
-      claude: Object.keys(rec(pick(byExecutorRaw, "claude"))).length
-        ? scorecardExecutor(pick(byExecutorRaw, "claude"))
-        : fallback.byExecutor.claude,
-      codex: Object.keys(rec(pick(byExecutorRaw, "codex"))).length
-        ? scorecardExecutor(pick(byExecutorRaw, "codex"))
-        : fallback.byExecutor.codex,
-      agy: Object.keys(rec(pick(byExecutorRaw, "agy"))).length
-        ? scorecardExecutor(pick(byExecutorRaw, "agy"))
-        : fallback.byExecutor.agy,
-    },
-    brainContextTokens:
-      num(pick(raw, "brain_context_tokens", "brainContextTokens")) ?? fallback.brainContextTokens,
-    brainContextLimit:
-      num(pick(raw, "brain_context_limit", "brainContextLimit")) ?? fallback.brainContextLimit,
-    brainUsedPct: pct100(pick(raw, "brain_used_pct", "brainUsedPct")) ?? fallback.brainUsedPct,
-    offloadRatio: pct100(pick(raw, "offload_ratio", "offloadRatio")) ?? fallback.offloadRatio,
-    offloadRatioBasis:
-      firstText(pick(raw, "offload_ratio_basis", "offloadRatioBasis")) || fallback.offloadRatioBasis,
-    estimatedBrainTokensSaved:
-      num(pick(raw, "estimated_brain_tokens_saved", "estimatedBrainTokensSaved")) ??
-      fallback.estimatedBrainTokensSaved,
-    estimatedBrainTokensSavedBasis:
-      firstText(pick(raw, "estimated_brain_tokens_saved_basis", "estimatedBrainTokensSavedBasis")) ||
-      fallback.estimatedBrainTokensSavedBasis,
-    pendingCompletionsCount:
-      num(pick(raw, "pending_completions_count", "pendingCompletionsCount")) ?? pendingCount,
-    comparison: (() => {
-      const comparison = rec(pick(raw, "comparison"));
-      if (Object.keys(comparison).length === 0) return fallback.comparison;
-      return {
-        main: Object.keys(rec(pick(comparison, "main"))).length
-          ? readComparisonMain(pick(comparison, "main"))
-          : fallback.comparison.main,
-        subagents: Object.keys(rec(pick(comparison, "subagents"))).length
-          ? readComparisonSubagents(pick(comparison, "subagents"))
-          : fallback.comparison.subagents,
-      };
-    })(),
+    tasksTotal: Math.max(0, getNum(raw, "tasks_total") ?? fb.tasksTotal),
+    tasksCompleted: Math.max(0, getNum(raw, "tasks_completed") ?? fb.tasksCompleted),
+    tasksRunning: Math.max(0, getNum(raw, "tasks_running") ?? fb.tasksRunning),
+    tasksFailed: Math.max(0, getNum(raw, "tasks_failed") ?? fb.tasksFailed),
+    subagentTokensTotal: getNum(raw, "subagent_tokens_total") ?? fb.subagentTokensTotal,
+    subagentCachedTokens: getNum(raw, "subagent_cached_tokens") ?? fb.subagentCachedTokens,
+    subagentCacheHitRate: getPct(raw, "subagent_cache_hit_rate") ?? fb.subagentCacheHitRate,
+    subagentToolCalls: getNum(raw, "subagent_tool_calls") ?? fb.subagentToolCalls,
+    subagentWallMs: getNum(raw, "subagent_wall_ms") ?? fb.subagentWallMs,
+    byExecutor: { dsh: pickExec("dsh"), claude: pickExec("claude"), codex: pickExec("codex"), agy: pickExec("agy") },
+    brainContextTokens: getNum(raw, "brain_context_tokens") ?? fb.brainContextTokens,
+    brainContextLimit: getNum(raw, "brain_context_limit") ?? fb.brainContextLimit,
+    brainUsedPct: getPct100(raw, "brain_used_pct") ?? fb.brainUsedPct,
+    offloadRatio: getPct100(raw, "offload_ratio") ?? fb.offloadRatio,
+    offloadRatioBasis: text(raw, "offload_ratio_basis") || fb.offloadRatioBasis,
+    estimatedBrainTokensSaved: getNum(raw, "estimated_brain_tokens_saved") ?? fb.estimatedBrainTokensSaved,
+    estimatedBrainTokensSavedBasis: text(raw, "estimated_brain_tokens_saved_basis") || fb.estimatedBrainTokensSavedBasis,
+    pendingCompletionsCount: getNum(raw, "pending_completions_count") ?? pendingCount,
+    comparison: hasKeys(comp)
+      ? {
+          main: hasKeys(rec(comp.main)) ? readComparisonMain(comp.main) : fb.comparison.main,
+          subagents: hasKeys(rec(comp.subagents)) ? readComparisonSubagents(comp.subagents) : fb.comparison.subagents,
+        }
+      : fb.comparison,
   };
 }

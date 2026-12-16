@@ -1,212 +1,120 @@
 /**
  * Lifecycle, review, attention and failure-diagnostic rules.
- *
- * Pure predicates keep the Brain's tripped/warn/run/done signal deterministic
- * for both the live and topology payloads. `vendorLabel` is shared with the
- * dashboard and imported from `src/labels.ts` rather than duplicated.
  */
 
+import { executorBadge, normalizeExecutor } from "../../executorRegistry";
+import { t } from "../../i18n";
+import type { OrbModel } from "../../orbFamily";
+import { normalizeProvider } from "../../orbs";
+import type { OrbState, OrbVendor } from "../../orbs";
 import { RUNNING_STATUSES, foldJobChains } from "./jobs";
 import type { JobView } from "./jobs";
-import { bool, firstText, formatCompact, normalizeFailureCode, num, pick, rec } from "./schemas";
+import { bool, formatCompact, getNum, normalizeFailureCode, pick, rec, text } from "./schemas";
 import type { Json } from "./schemas";
 import type { CockpitAttention, CockpitFailureDiagnostics, CockpitLifecycle, CockpitReview, CockpitReviewStatus, CockpitTone } from "./types";
-import type { OrbModel } from "../../orbFamily";
-import type { OrbState } from "../../orbs";
-import type { OrbVendor } from "../../orbs";
-import { executorBadge } from "../../executorRegistry";
-import { normalizeExecutor } from "../../executorRegistry";
-import { normalizeProvider } from "../../orbs";
-import { t } from "../../i18n";
-import { executorBadge as vendorLabel } from "../../executorRegistry";
+
+const HUMAN_EXECUTOR_MATCHERS: ReadonlyArray<[RegExp, OrbVendor]> = [
+  [/deepseek|^dsh$/, "dsh"],
+  [/claude|anthropic/, "claude"],
+  [/codex|openai|gpt/, "codex"],
+  [/agy|gemini|google/, "agy"],
+];
+
+function humanExecutor(value: string): string {
+  const raw = value.trim().toLowerCase();
+  const match = HUMAN_EXECUTOR_MATCHERS.find(([re]) => re.test(raw));
+  return match ? executorBadge(match[1]) : value;
+}
 
 export function reviewFor(job: JobView): CockpitReview | null {
   if (!job.review) return null;
-  const status = job.review.status;
-  const normalized: CockpitReviewStatus =
-    status === "approved"
-      ? "approved"
-      : status === "changes_requested" || status === "rejected"
-        ? "rejected"
-        : status === "pending"
-          ? "pending"
-          : "none";
-  if (normalized === "none" && !job.review?.crossReviewed && !job.review?.reviewer) return null;
-  const implementer = vendorLabel(job.vendor);
-  const reviewer = job.review.reviewer
-    ? humanExecutor(job.review.reviewer)
-    : t("cockpit.reviewer");
+  const s = job.review.status;
+  const status: CockpitReviewStatus =
+    s === "approved" ? "approved" : s === "changes_requested" || s === "rejected" ? "rejected" : s === "pending" ? "pending" : "none";
+  if (status === "none" && !job.review.crossReviewed && !job.review.reviewer) return null;
   return {
-    status: normalized,
+    status,
     summary: job.review.summary,
-    implementer,
-    reviewer,
-    // Trust the backend flag exclusively: same-engine reviews must never be
-    // upgraded to "跨审" by guessing from executor names.
+    implementer: executorBadge(job.vendor),
+    reviewer: job.review.reviewer ? humanExecutor(job.review.reviewer) : t("cockpit.reviewer"),
+    // Trust backend flag exclusively; never guess cross-engine status from names.
     crossReviewed: job.review.crossReviewed === true,
   };
 }
 
-export function humanExecutor(value: string): string {
-  const raw = value.trim().toLowerCase();
-  if (raw.includes("deepseek") || raw === "dsh") return executorBadge("dsh");
-  if (raw.includes("claude") || raw.includes("anthropic")) return executorBadge("claude");
-  if (raw.includes("codex") || raw.includes("openai") || raw.includes("gpt")) return executorBadge("codex");
-  if (raw.includes("agy") || raw.includes("gemini") || raw.includes("google")) return executorBadge("agy");
-  return value;
-}
-
-
-/**
- * Pick the reviewer harness shown in the topology sink. Prefer the engine of a
- * real reviewer job; otherwise pick an engine different from the implementers
- * so the "cross-engine" label is always truthful (`dsh` ↔ `claude`/`codex`).
- */
+/** Pick reviewer harness for the topology sink, preferring an engine distinct from implementers. */
 export function reviewerEngineFor(workers: readonly JobView[]): OrbVendor {
-  const explicit = workers
-    .map((job) => job.review?.reviewer)
-    .find((reviewer) => Boolean(reviewer));
+  const explicit = workers.map((job) => job.review?.reviewer).find(Boolean);
   if (explicit) return normalizeExecutor(explicit);
   const implementers = new Set(workers.map((job) => normalizeExecutor(job.executor)));
-  if (implementers.has("dsh")) {
-    return implementers.has("codex") ? "claude" : "codex";
-  }
-  if (implementers.has("claude")) return "codex";
-  if (implementers.has("codex")) return "dsh";
-  return "dsh";
+  if (implementers.has("dsh")) return implementers.has("codex") ? "claude" : "codex";
+  return implementers.has("claude") ? "codex" : "dsh";
 }
 
-/* ------------------------------------------------------------------ *
- * Lifecycle
- * ------------------------------------------------------------------ */
+export const isRunning = (job: JobView): boolean =>
+  RUNNING_STATUSES.test(job.status) || job.orbState === "executing" || job.orbState === "thinking" || job.orbState === "verifying";
 
-export function isRunning(job: JobView): boolean {
-  return RUNNING_STATUSES.test(job.status) || job.orbState === "executing" || job.orbState === "thinking" || job.orbState === "verifying";
-}
+export const isDone = (job: JobView): boolean =>
+  /(^|_)(done|completed|complete|success|succeeded|passed|finished)($|_)/.test(job.status) || job.orbState === "completed";
 
-export function isDone(job: JobView): boolean {
-  return /(^|_)(done|completed|complete|success|succeeded|passed|finished)($|_)/.test(job.status) || job.orbState === "completed";
-}
+export const isFailed = (job: JobView): boolean =>
+  job.loopHealth === "tripped" || /fail|error|cancel|timeout|blocked|tripped/.test(job.status) || job.orbState === "failed";
 
-export function isFailed(job: JobView): boolean {
-  return job.loopHealth === "tripped" || /fail|error|cancel|timeout|blocked|tripped/.test(job.status) || job.orbState === "failed";
-}
+/** Only a still-running job with positive idle duration and explicit stall state is stalled. */
+export const isIdleStalled = (job: JobView): boolean =>
+  isRunning(job) &&
+  job.idleSec > 0 &&
+  (job.idleState === "warn" || job.idleState === "stalled" || job.idleState === "slow" || job.orbState === "stalled" || job.orbState === "slow_warn");
 
-/**
- * Idle/stall warning: ONLY a still-running job that explicitly reports an idle
- * warn/stalled state and a positive idle duration. A completed job can never
- * be "stalled", so the bogus "已 0 秒没有新的输出" copy never appears.
- */
-export function isIdleStalled(job: JobView): boolean {
-  if (!isRunning(job)) return false;
-  if (!(job.idleSec > 0)) return false;
-  return (
-    job.idleState === "warn" ||
-    job.idleState === "stalled" ||
-    job.idleState === "slow" ||
-    job.orbState === "stalled" ||
-    job.orbState === "slow_warn"
-  );
-}
+export const isLoopWarning = (job: JobView): boolean => job.loopHealth === "warning";
+export const isWarn = (job: JobView): boolean => isIdleStalled(job) || isLoopWarning(job);
+export const reviewRejected = (job: JobView): boolean =>
+  job.review?.status === "changes_requested" || job.review?.status === "rejected";
 
-/** Loop-health warning (consecutive errors / turn budget), independent of idle. */
-export function isLoopWarning(job: JobView): boolean {
-  return job.loopHealth === "warning";
-}
-
-export function isWarn(job: JobView): boolean {
-  return isIdleStalled(job) || isLoopWarning(job);
-}
-
-/**
- * A rejected cross-engine review is a real, objective signal: a different
- * implementer/reviewer engine read the diff and asked for changes. There is no
- * longer a synthetic verification "gate" to fail, so this is review-only.
- */
-export function reviewRejected(job: JobView): boolean {
-  return job.review?.status === "changes_requested" || job.review?.status === "rejected";
-}
-
-/**
- * Human-readable review evidence, used instead of a stall tip.
- *
- * The backend emits `changes_requested` (see `computeReview()` in
- * `src/telemetry/telemetry.ts`); `rejected` is the normalized frontend alias. Both must
- * surface the reviewer's own summary first — that is the objective evidence.
- */
 export function reviewDetailText(job: JobView): string {
-  const status = job.review?.status;
-  if (status === "changes_requested" || status === "rejected") {
-    // The sentence template already adds its own terminator; a reviewer summary
-    // that ends in one must not render as "……。。".
+  if (reviewRejected(job)) {
     const summary = job.review?.summary?.trim().replace(/[。.!！?？]+$/u, "") ?? "";
     return summary || t("cockpit.reviewRejected");
   }
-  const outside = job.diffScope?.outside ?? [];
-  if (outside.length > 0) {
-    return t("cockpit.scopeOutside", { paths: outside.slice(0, 3).join(", ") });
-  }
-  return t("cockpit.reviewRejected");
+  return job.outsidePaths.length > 0
+    ? t("cockpit.scopeOutside", { paths: job.outsidePaths.slice(0, 3).join(", ") })
+    : t("cockpit.reviewRejected");
 }
 
-/**
- * Latest attempt per resume/retry chain. Historical failures must never keep a
- * chain in `tripped` once a later attempt completed cleanly (B2 regression).
- */
-export function latestHealthJobs(jobs: readonly JobView[]): JobView[] {
-  return foldJobChains(jobs).chains.map((chain) => chain.latest);
-}
+export const latestHealthJobs = (jobs: readonly JobView[]): JobView[] => foldJobChains(jobs).chains.map((chain) => chain.latest);
 
 export function lifecycleFor(jobs: readonly JobView[]): CockpitLifecycle {
   const current = latestHealthJobs(jobs);
-  if (current.some((job) => job.loopHealth === "tripped" || isFailed(job) || reviewRejected(job))) return "tripped";
-  if (current.some((job) => isWarn(job) || reviewRejected(job))) return "warn";
+  if (current.some((job) => isFailed(job) || reviewRejected(job))) return "tripped";
+  if (current.some(isWarn)) return "warn";
   if (current.some(isRunning)) return "running";
-  if (current.length > 0 && current.every(isDone)) return "done";
-  return "idle";
+  return current.length > 0 && current.every(isDone) ? "done" : "idle";
 }
-
-/* ------------------------------------------------------------------ *
- * Topology
- * ------------------------------------------------------------------ */
 
 export const ACTIVE_TONES = new Set<CockpitTone>(["run", "verify"]);
 
 export function nodeTone(job: JobView): CockpitTone {
-  if (job.loopHealth === "tripped" || isFailed(job) || reviewRejected(job)) return "fail";
-  if (isIdleStalled(job) || isLoopWarning(job)) return "warn";
+  if (isFailed(job) || reviewRejected(job)) return "fail";
+  if (isWarn(job)) return "warn";
   if (isDone(job)) return "pass";
   if (job.orbState === "verifying" || job.stage === "verify") return "verify";
-  if (isRunning(job)) return "run";
-  return "queued";
+  return isRunning(job) ? "run" : "queued";
 }
 
 export function nodeOrbState(job: JobView): OrbState {
   if (job.orbState) return job.orbState;
-  if (job.loopHealth === "tripped" || isFailed(job) || reviewRejected(job)) return "failed";
+  if (isFailed(job) || reviewRejected(job)) return "failed";
   if (isIdleStalled(job)) return "stalled";
   if (isLoopWarning(job)) return "slow_warn";
   if (isDone(job)) return "completed";
   if (job.stage === "verify" || job.status.includes("verif")) return "verifying";
-  if (isRunning(job)) return "executing";
-  return "queued";
+  return isRunning(job) ? "executing" : "queued";
 }
 
-export function providerFor(source: { modelProvider: string; model: string }): OrbModel | "" {
-  return normalizeProvider(`${source.modelProvider} ${source.model}`);
-}
+export const providerFor = (source: { modelProvider: string; model: string }): OrbModel | "" =>
+  normalizeProvider(`${source.modelProvider} ${source.model}`);
 
-export function nodeProvider(job: JobView): OrbModel | "" {
-  return providerFor(job);
-}
-
-export function providerFromValues(provider: string, model: string): OrbModel | "" {
-  return providerFor({ modelProvider: provider, model });
-}
-
-export function brainPillFor(lifecycle: CockpitLifecycle): string {
-  return t(`cockpit.brainPill.${lifecycle}`);
-}
+export const brainPillFor = (lifecycle: CockpitLifecycle): string => t(`cockpit.brainPill.${lifecycle}`);
 
 export function nodePill(job: JobView): string {
   if (job.loopHealth === "tripped") return t("cockpit.nodePill.tripped");
@@ -215,94 +123,52 @@ export function nodePill(job: JobView): string {
   if (isIdleStalled(job)) return t("cockpit.nodePill.stalled");
   if (isLoopWarning(job)) return t("cockpit.nodePill.loopWarn");
   if (isDone(job)) return t("cockpit.nodePill.passed");
-  if (job.orbState === "verifying" || job.stage === "verify") {
-    return t("cockpit.nodePill.verifying");
-  }
-  if (isRunning(job)) return t("cockpit.nodePill.running");
-  return t("cockpit.nodePill.queued");
+  if (job.orbState === "verifying" || job.stage === "verify") return t("cockpit.nodePill.verifying");
+  return isRunning(job) ? t("cockpit.nodePill.running") : t("cockpit.nodePill.queued");
 }
 
 export function nodeActivity(job: JobView): string {
   if (job.activity) return job.activity;
   if (job.loopHealth === "tripped") return t("cockpit.nodeActivity.tripped");
-  if (isIdleStalled(job)) {
-    return t("cockpit.nodeActivity.stalled", { idle: formatCompact(job.idleSec) });
-  }
+  if (isIdleStalled(job)) return t("cockpit.nodeActivity.stalled", { idle: formatCompact(job.idleSec) });
   if (isLoopWarning(job)) return t("cockpit.nodeActivity.loopWarn");
-  if (reviewRejected(job)) {
-    return t("cockpit.nodeActivity.reviewRejected", { detail: reviewDetailText(job) });
-  }
+  if (reviewRejected(job)) return t("cockpit.nodeActivity.reviewRejected", { detail: reviewDetailText(job) });
   if (isDone(job)) return t("cockpit.nodeActivity.done");
-  if (isRunning(job)) return t("cockpit.nodeActivity.running");
-  return t("cockpit.nodeActivity.waiting");
+  return isRunning(job) ? t("cockpit.nodeActivity.running") : t("cockpit.nodeActivity.waiting");
 }
 
 export function readFailureDiagnostics(entry: Json, source?: JobView): CockpitFailureDiagnostics {
-  const code =
-    normalizeFailureCode(pick(entry, "failure_code", "failureCode")) ??
-    source?.failureCode ??
-    null;
+  const code = normalizeFailureCode(pick(entry, "failure_code")) ?? source?.failure_code ?? null;
   if (code === null) {
-    return {
-      failure_code: null,
-      failure_duration_sec: null,
-      failure_touched_files: false,
-      failure_detail: null,
-    };
+    return { failure_code: null, failure_duration_sec: null, failure_touched_files: false, failure_detail: null };
   }
+  const touchedRaw = pick(entry, "failure_touched_files");
   return {
     failure_code: code,
-    failure_duration_sec:
-      num(pick(entry, "failure_duration_sec", "failureDurationSec")) ??
-      source?.failureDurationSec ??
-      null,
-    failure_touched_files:
-      pick(entry, "failure_touched_files", "failureTouchedFiles") === undefined
-        ? (source?.failureTouchedFiles ?? false)
-        : bool(pick(entry, "failure_touched_files", "failureTouchedFiles")),
-    failure_detail:
-      firstText(pick(entry, "failure_detail", "failureDetail")) ||
-      source?.failureDetail ||
-      null,
+    failure_duration_sec: getNum(entry, "failure_duration_sec") ?? source?.failure_duration_sec ?? null,
+    failure_touched_files: touchedRaw === undefined ? (source?.failure_touched_files ?? false) : bool(touchedRaw),
+    failure_detail: text(entry, "failure_detail") || source?.failure_detail || null,
   };
 }
 
-export function neutralAttention(): CockpitAttention {
-  return {
-    active: false,
-    code: "",
-    sourceJobId: "",
-    resolved: false,
-    resolvedBy: "",
-    resolvedByJobId: "",
-    resolvedAt: null,
-  };
-}
+export const neutralAttention = (): CockpitAttention => ({
+  active: false, code: "", sourceJobId: "", resolved: false, resolvedBy: "", resolvedByJobId: "", resolvedAt: null,
+});
 
 export function readAttention(value: unknown): CockpitAttention {
-  const attention = rec(value);
-  const rawCode = firstText(pick(attention, "code", "reason", "kind"));
+  const a = rec(value);
   return {
-    active: bool(pick(attention, "active", "open", "unresolved")),
-    code: rawCode,
-    sourceJobId: firstText(pick(attention, "source_job_id", "sourceJobId", "job_id", "jobId")),
-    resolved: bool(pick(attention, "resolved")),
-    resolvedBy: firstText(pick(attention, "resolved_by", "resolvedBy")),
-    resolvedByJobId: firstText(pick(attention, "resolved_by_job_id", "resolvedByJobId")),
-    resolvedAt: num(pick(attention, "resolved_at", "resolvedAt")),
+    active: bool(pick(a, "active", "open", "unresolved")),
+    code: text(a, "code", "reason", "kind"),
+    sourceJobId: text(a, "source_job_id", "job_id"),
+    resolved: bool(pick(a, "resolved")),
+    resolvedBy: text(a, "resolved_by"),
+    resolvedByJobId: text(a, "resolved_by_job_id"),
+    resolvedAt: getNum(a, "resolved_at"),
   };
 }
 
 export function attentionFromJob(job: JobView | undefined): CockpitAttention {
-  if (!job) return neutralAttention();
-  const failed = isFailed(job);
-  return {
-    active: failed && !isDone(job),
-    code: failed ? job.loopHealth === "tripped" ? "loop" : "failed" : "",
-    sourceJobId: failed ? job.id : "",
-    resolved: false,
-    resolvedBy: "",
-    resolvedByJobId: "",
-    resolvedAt: null,
-  };
+  if (!job || !isFailed(job)) return neutralAttention();
+  return { ...neutralAttention(), active: !isDone(job), code: job.loopHealth === "tripped" ? "loop" : "failed", sourceJobId: job.id };
 }

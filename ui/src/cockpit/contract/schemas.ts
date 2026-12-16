@@ -1,148 +1,141 @@
 /**
  * Defensive payload readers and shared scalar normalizers.
  *
- * Every backend value is coerced exactly once here so the rest of the contract
- * can assume a normalized shape.
+ * `pick()` checks snake_case keys and their camelCase twins automatically so
+ * wire payloads and re-hydrated view models normalize through one path.
  */
 
-import type { CockpitFailureCode, CockpitGranularity, CockpitLifecycle } from "./types";
+import type { CockpitFailureCode, CockpitGranularity, CockpitLifecycle, CockpitTone, ExecutorName } from "./types";
 
 export type Json = Record<string, unknown>;
 
-export function rec(value: unknown): Json {
-  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Json) : {};
-}
+export const CANONICAL_EXECUTORS: readonly ExecutorName[] = ["dsh", "claude", "codex", "agy"];
+export const COCKPIT_TONES: readonly CockpitTone[] = ["pass", "run", "warn", "fail", "queued", "verify"];
 
-export function arr(value: unknown): unknown[] {
-  return Array.isArray(value) ? value : [];
-}
+const toCamel = (key: string): string => key.replace(/_([a-z0-9])/g, (_, ch: string) => ch.toUpperCase());
+
+export const rec = (v: unknown): Json => (v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Json) : {});
+export const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+export const hasKeys = (v: Json): boolean => Object.keys(v).length > 0;
 
 export function pick(source: Json, ...keys: string[]): unknown {
   for (const key of keys) {
-    if (source[key] !== undefined && source[key] !== null) return source[key];
+    const direct = source[key];
+    if (direct !== undefined && direct !== null) return direct;
+    if (key.includes("_")) {
+      const camel = source[toCamel(key)];
+      if (camel !== undefined && camel !== null) return camel;
+    }
   }
   return undefined;
 }
 
-export function str(value: unknown, fallback = ""): string {
-  if (typeof value === "string") return value.trim();
-  if (typeof value === "number" && Number.isFinite(value)) return String(value);
-  return fallback;
-}
+export const str = (v: unknown, fallback = ""): string =>
+  typeof v === "string" ? v.trim() : typeof v === "number" && Number.isFinite(v) ? String(v) : fallback;
 
-export function num(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value);
+export function num(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if (typeof v === "string" && v.trim()) {
+    const parsed = Number(v);
     return Number.isFinite(parsed) ? parsed : null;
   }
   return null;
 }
 
 /** Epoch-seconds timestamp: numbers pass through, ISO strings parse to seconds. */
-export function stamp(value: unknown): number | null {
-  const numeric = num(value);
-  if (numeric !== null) return numeric;
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Date.parse(value);
+export function stamp(v: unknown): number | null {
+  const n = num(v);
+  if (n !== null) return n;
+  if (typeof v === "string" && v.trim()) {
+    const parsed = Date.parse(v);
     if (Number.isFinite(parsed)) return parsed / 1000;
   }
   return null;
 }
 
-export function bool(value: unknown, fallback = false): boolean {
-  if (typeof value === "boolean") return value;
-  if (typeof value === "string") {
-    const normalized = value.trim();
-    if (!normalized) return fallback;
-    return /^(1|true|yes|on)$/i.test(normalized);
+export function bool(v: unknown, fallback = false): boolean {
+  if (typeof v === "boolean") return v;
+  if (typeof v === "string") {
+    const t = v.trim();
+    return t ? /^(1|true|yes|on)$/i.test(t) : fallback;
   }
   return fallback;
 }
 
+export const clamp = (v: number, min: number, max: number): number => Math.min(max, Math.max(min, v));
 /** Accept 0..1 fractions or 0..100 percentages; always return 0..100. */
-export function pct(value: unknown): number | null {
-  const raw = num(value);
-  if (raw === null) return null;
-  return raw > 0 && raw <= 1 ? raw * 100 : raw;
-}
-
-export function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
+export const pct = (v: unknown): number | null => { const n = num(v); return n === null ? null : n > 0 && n <= 1 ? n * 100 : n; };
 /** Accept an already-percentage 0..100 value without rescaling; clamp to 0..100. */
-export function pct100(value: unknown): number | null {
-  const raw = num(value);
-  return raw === null ? null : clamp(raw, 0, 100);
+export const pct100 = (v: unknown): number | null => { const n = num(v); return n === null ? null : clamp(n, 0, 100); };
+export const posInt = (v: unknown): number | null => { const n = num(v); return n !== null && n > 0 ? Math.trunc(n) : null; };
+
+export function firstText(...values: unknown[]): string {
+  for (const v of values) { const s = str(v); if (s) return s; }
+  return "";
 }
 
-/**
- * The backend persists `critical >= warn + 5` within [40, 98]. Mirror that
- * exact invariant here so a partial payload can never display (or send) a
- * value that silently jumps on the next authoritative read.
- */
+/** First non-empty trimmed string across snake/camel keys. */
+export function text(source: Json, ...keys: string[]): string {
+  for (const k of keys) { const s = str(pick(source, k)); if (s) return s; }
+  return "";
+}
+
+export const getNum = (s: Json, ...k: string[]): number | null => num(pick(s, ...k));
+export const nn = (s: Json, ...k: string[]): number => Math.max(0, getNum(s, ...k) ?? 0);
+export const getBool = (s: Json, k: string, fallback = false): boolean => bool(pick(s, k), fallback);
+export const getPct = (s: Json, ...k: string[]): number | null => pct(pick(s, ...k));
+export const getPct100 = (s: Json, ...k: string[]): number | null => pct100(pick(s, ...k));
+export const getStamp = (s: Json, ...k: string[]): number | null => stamp(pick(s, ...k));
+
+export function oneOfNull<T extends string>(v: unknown, allowed: readonly T[]): T | null {
+  const raw = str(v).toLowerCase();
+  return (allowed as readonly string[]).includes(raw) ? (raw as T) : null;
+}
+export const oneOf = <T extends string>(v: unknown, allowed: readonly T[], fallback: T): T => oneOfNull(v, allowed) ?? fallback;
+
+export function mapList<T>(value: unknown, mapper: (entry: unknown, index: number) => T | null): T[] {
+  const out: T[] = [];
+  const items = arr(value);
+  for (let i = 0; i < items.length; i += 1) {
+    const mapped = mapper(items[i], i);
+    if (mapped !== null) out.push(mapped);
+  }
+  return out;
+}
+
+/** Mirrors backend invariant: `critical >= warn + 5` within [40, 98]. */
 export const CONTEXT_WARN_MIN = 30;
 export const CONTEXT_WARN_MAX = 90;
 export const CONTEXT_CRITICAL_MIN = 40;
 export const CONTEXT_CRITICAL_MAX = 98;
 export const CONTEXT_THRESHOLD_GAP = 5;
 
-export function clampContextThresholds(
-  warnValue: number,
-  criticalValue: number,
-): { warn: number; critical: number } {
-  const warn = clamp(
-    Math.trunc(Number.isFinite(warnValue) ? warnValue : 60),
-    CONTEXT_WARN_MIN,
-    CONTEXT_WARN_MAX,
-  );
-  const minimum = Math.min(
-    CONTEXT_CRITICAL_MAX,
-    Math.max(CONTEXT_CRITICAL_MIN, warn + CONTEXT_THRESHOLD_GAP),
-  );
-  const critical = clamp(
-    Math.trunc(Number.isFinite(criticalValue) ? criticalValue : CONTEXT_CRITICAL_MAX),
-    minimum,
-    CONTEXT_CRITICAL_MAX,
-  );
+export function clampContextThresholds(warnValue: number, criticalValue: number): { warn: number; critical: number } {
+  const warn = clamp(Math.trunc(Number.isFinite(warnValue) ? warnValue : 60), CONTEXT_WARN_MIN, CONTEXT_WARN_MAX);
+  const minCritical = Math.min(CONTEXT_CRITICAL_MAX, Math.max(CONTEXT_CRITICAL_MIN, warn + CONTEXT_THRESHOLD_GAP));
+  const critical = clamp(Math.trunc(Number.isFinite(criticalValue) ? criticalValue : CONTEXT_CRITICAL_MAX), minCritical, CONTEXT_CRITICAL_MAX);
   return { warn, critical };
 }
 
-export function firstText(...values: unknown[]): string {
-  for (const value of values) {
-    const text = str(value);
-    if (text) return text;
-  }
-  return "";
-}
+const GRANULARITY_MAP: Record<string, CockpitGranularity> = { coarse: "coarse", 粗: "coarse", fine: "fine", 细: "fine" };
+const FAILURE_CODE_MAP: Record<string, Exclude<CockpitFailureCode, null>> = {
+  timed_out: "timed_out", timeout: "timed_out",
+  idle_timeout: "idle_timeout", idle: "idle_timeout",
+  loop_guard: "loop_guard", loop: "loop_guard", tripped: "loop_guard",
+  cancelled: "cancelled", canceled: "cancelled", cancel: "cancelled",
+  failed: "failed", failure: "failed", error: "failed",
+};
+const LIFECYCLE_MAP: Record<string, CockpitLifecycle> = {
+  tripped: "tripped", trip: "tripped", fault: "tripped", p0: "tripped",
+  warn: "warn", warning: "warn", stalled: "warn", p1: "warn",
+  running: "running", busy: "running", p2: "running",
+  done: "done", ready: "done", complete: "done", p3: "done",
+  idle: "idle", quiet: "idle", p4: "idle",
+};
 
-export function normalizeGranularity(value: unknown): CockpitGranularity {
-  const raw = str(value).toLowerCase();
-  if (raw === "coarse" || raw === "细" || raw === "粗") return raw === "细" ? "fine" : "coarse";
-  if (raw === "fine") return "fine";
-  return "balanced";
-}
-
-export function normalizeFailureCode(value: unknown): CockpitFailureCode {
-  const raw = str(value).toLowerCase();
-  if (raw === "timed_out" || raw === "timeout") return "timed_out";
-  if (raw === "idle_timeout" || raw === "idle") return "idle_timeout";
-  if (raw === "loop_guard" || raw === "loop" || raw === "tripped") return "loop_guard";
-  if (raw === "cancelled" || raw === "canceled" || raw === "cancel") return "cancelled";
-  if (raw === "failed" || raw === "failure" || raw === "error") return "failed";
-  return null;
-}
-
-export function normalizeLifecycle(value: unknown): CockpitLifecycle | null {
-  const raw = str(value).toLowerCase();
-  if (raw === "tripped" || raw === "trip" || raw === "fault" || raw === "p0") return "tripped";
-  if (raw === "warn" || raw === "warning" || raw === "stalled" || raw === "p1") return "warn";
-  if (raw === "running" || raw === "busy" || raw === "p2") return "running";
-  if (raw === "done" || raw === "ready" || raw === "complete" || raw === "p3") return "done";
-  if (raw === "idle" || raw === "quiet" || raw === "p4") return "idle";
-  return null;
-}
+export const normalizeGranularity = (v: unknown): CockpitGranularity => GRANULARITY_MAP[str(v).toLowerCase()] ?? "balanced";
+export const normalizeFailureCode = (v: unknown): CockpitFailureCode => FAILURE_CODE_MAP[str(v).toLowerCase()] ?? null;
+export const normalizeLifecycle = (v: unknown): CockpitLifecycle | null => LIFECYCLE_MAP[str(v).toLowerCase()] ?? null;
 
 export function formatCompact(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));

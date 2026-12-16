@@ -47,16 +47,19 @@ import {
   type MiniTopoOptions,
 } from "./markup";
 import {
-  pendingCapsuleMarkup,
+  mountPendingCapsule,
+  pendingCapsuleSignature,
   PendingCountdownTicker,
   pendingIsAuto,
   pendingJobIds,
 } from "./capsule";
-import { renderOnboardingMarkup } from "./onboarding";
+import type { PendingCapsuleActionPayload } from "../../components/starmap/PendingCapsule";
+import type { OnboardingAction } from "../../components/starmap/OnboardingCard";
+import { mountOnboardingCard, onboardingSignature } from "./onboarding";
 import {
-  contextPopoverHtml,
   currentAttempt,
-  nodePopoverHtml,
+  mountContextPopover,
+  mountNodePopover,
   positionPopoverElement,
 } from "./popover";
 
@@ -117,6 +120,9 @@ export class MiniTopology {
   private onboardingSignature = "";
   private onboardingDismissedLocal = false;
   private onboardingRecheckBusy = false;
+  private unmountOnboarding: (() => void) | null = null;
+  private unmountPending: (() => void) | null = null;
+  private unmountPopover: (() => void) | null = null;
   private readonly tiers = new Map<string, StarTier>();
   /** Tier override for settled ancestors promoted to in-stage bridge micro-orbs. */
   private readonly stageTiers = new Map<string, StarTier>();
@@ -159,12 +165,6 @@ export class MiniTopology {
     void this.handleModeToggleClick();
   };
   private readonly onStarClick = (event: Event): void => this.onCanvasClick(event);
-  private readonly onPendingClick = (event: Event): void => {
-    void this.handlePendingClick(event);
-  };
-  private readonly onOnboardingClick = (event: Event): void => {
-    void this.handleOnboardingClick(event);
-  };
   private readonly onStarHoverIn = (event: Event): void => this.onHoverIn(event);
   private readonly onStarHoverOut = (event: Event): void => this.onHoverOut(event);
   private readonly onPopoverEnter = (): void => this.cancelClose();
@@ -233,8 +233,6 @@ export class MiniTopology {
     this.canvasEl.addEventListener("keydown", this.onCanvasKeyDown);
     this.root.addEventListener("keydown", this.onKey);
     document.addEventListener("keydown", this.onKey);
-    this.onboardingEl.addEventListener("click", this.onOnboardingClick);
-    this.root.addEventListener("click", this.onPendingClick);
 
     mountOrbs(brain);
     updateOrb(this.brainCanvas, { orbState: "queued", vendor: "agy", brainState: "idle" });
@@ -293,8 +291,12 @@ export class MiniTopology {
     this.popover.removeEventListener("mouseleave", this.onPopoverLeave);
     this.canvasEl.removeEventListener("click", this.onCanvasBlankClick);
     this.canvasEl.removeEventListener("keydown", this.onCanvasKeyDown);
-    this.onboardingEl.removeEventListener("click", this.onOnboardingClick);
-    this.root.removeEventListener("click", this.onPendingClick);
+    this.unmountOnboarding?.();
+    this.unmountOnboarding = null;
+    this.unmountPending?.();
+    this.unmountPending = null;
+    this.unmountPopover?.();
+    this.unmountPopover = null;
   }
 
   /* ---------------------------- update ---------------------------- */
@@ -586,38 +588,37 @@ export class MiniTopology {
     const state = this.state;
     if (!state) {
       this.onboardingEl.hidden = true;
-      if (this.onboardingEl.innerHTML !== "") this.onboardingEl.innerHTML = "";
+      this.unmountOnboarding?.();
+      this.unmountOnboarding = null;
       this.onboardingSignature = "";
       return;
     }
 
-    const html = renderOnboardingMarkup(state, {
+    const options = {
       onboardingDismissedLocal: this.onboardingDismissedLocal,
       recheckBusy: this.onboardingRecheckBusy,
-    });
-    if (!html) {
+    };
+    const signature = onboardingSignature(state, options);
+    if (!signature) {
       this.onboardingEl.hidden = true;
-      if (this.onboardingEl.innerHTML !== "") this.onboardingEl.innerHTML = "";
+      this.unmountOnboarding?.();
+      this.unmountOnboarding = null;
       this.onboardingSignature = "";
       return;
     }
     this.onboardingEl.hidden = false;
-    if (force || html !== this.onboardingSignature) {
-      this.onboardingSignature = html;
-      this.onboardingEl.innerHTML = html;
+    if (force || signature !== this.onboardingSignature) {
+      this.onboardingSignature = signature;
+      this.unmountOnboarding = mountOnboardingCard(
+        this.onboardingEl,
+        state,
+        options,
+        (action) => void this.handleOnboardingAction(action),
+      );
     }
   }
 
-  private async handleOnboardingClick(event: Event): Promise<void> {
-    const target = event.target;
-    if (!(target instanceof HTMLElement)) return;
-    const button = target.closest<HTMLElement>("[data-onboarding-act]");
-    if (!button) return;
-    const action = button.dataset.onboardingAct;
-    if (!action) return;
-    event.preventDefault();
-    event.stopPropagation();
-
+  private async handleOnboardingAction(action: OnboardingAction): Promise<void> {
     if (action === "recheck") {
       if (this.onboardingRecheckBusy || typeof this.adapter?.probeExecutors !== "function") {
         return;
@@ -701,28 +702,29 @@ export class MiniTopology {
       this.pendingSignature = "";
       this.stopPendingCountdown();
       this.pendingEl.hidden = true;
-      if (this.pendingEl.innerHTML !== "") this.pendingEl.innerHTML = "";
+      this.unmountPending?.();
+      this.unmountPending = null;
       return;
     }
     if (items.length <= 1) this.pendingOpen = false;
     const now = Date.now();
-    const html = pendingCapsuleMarkup(items, {
-      expanded: this.pendingOpen,
-      busy: this.pendingBusy,
-      now,
-    });
     // Keep live seconds out of the identity: a poll that only changes the
     // countdown must not replace the buttons under the user's pointer.
-    const signature = pendingCapsuleMarkup(items, {
-      expanded: this.pendingOpen,
-      busy: this.pendingBusy,
-      now,
-      countdownPlaceholder: true,
-    });
+    const signature = pendingCapsuleSignature(items, this.pendingOpen, this.pendingBusy);
     this.pendingEl.hidden = false;
     if (force || signature !== this.pendingSignature) {
       this.pendingSignature = signature;
-      this.pendingEl.innerHTML = html;
+      this.unmountPending = mountPendingCapsule(this.pendingEl, {
+        items,
+        expanded: this.pendingOpen,
+        busy: this.pendingBusy,
+        now,
+        onToggle: () => {
+          this.pendingOpen = !this.pendingOpen;
+          this.syncPendingHud(true);
+        },
+        onAction: (payload) => void this.handlePendingAction(payload),
+      });
     }
     const counting = items.some(
       (item) =>
@@ -744,30 +746,14 @@ export class MiniTopology {
     this.pendingCountdown.stop();
   }
 
-  private async handlePendingClick(event: Event): Promise<void> {
-    const target = event.target;
-    if (!(target instanceof HTMLElement)) return;
-    const toggle = target.closest<HTMLElement>("[data-pending-toggle]");
-    if (toggle) {
-      event.preventDefault();
-      event.stopPropagation();
-      this.pendingOpen = !this.pendingOpen;
-      this.syncPendingHud(true);
-      return;
-    }
-    const button = target.closest<HTMLElement>("[data-pending-act]");
-    if (!button) return;
-    const action = button.dataset.pendingAct;
-    if (action !== "report" && action !== "dismiss" && action !== "hold") return;
-    event.preventDefault();
-    event.stopPropagation();
+  private async handlePendingAction(
+    payload: PendingCapsuleActionPayload,
+  ): Promise<void> {
+    const { action, id = "", all, autoOnly } = payload;
     if (this.pendingBusy.size > 0) return;
     const items = this.state?.pendingCompletions ?? [];
-    const id = button.dataset.pendingId ?? "";
-    const all = button.dataset.pendingAll === "1" || !id;
-    const autoOnly = button.dataset.pendingAutoOnly === "1";
     const targetItems = autoOnly ? items.filter((item) => pendingIsAuto(item)) : items;
-    const ids = all ? targetItems.map((item) => item.id) : [id];
+    const ids = all || !id ? targetItems.map((item) => item.id) : [id];
     if (ids.length === 0) return;
     const handler =
       action === "report"
@@ -787,7 +773,7 @@ export class MiniTopology {
       );
       return;
     }
-    const key = `${all ? "all" : id}:${action}`;
+    const key = `${all || !id ? "all" : id}:${action}`;
     this.pendingBusy.add(key);
     this.syncPendingHud(true);
     try {
@@ -806,7 +792,7 @@ export class MiniTopology {
     } finally {
       this.pendingBusy.delete(key);
       const remaining = this.state?.pendingCompletions.length ?? 0;
-      if (all || remaining <= 1) {
+      if (all || !id || remaining <= 1) {
         this.pendingOpen = false;
       }
       this.syncPendingHud(true);
@@ -1180,7 +1166,8 @@ export class MiniTopology {
     this.hoverHighlightId = null;
     this.hoverRelated = new Set<string>();
     this.popover.hidden = true;
-    this.popover.innerHTML = "";
+    this.unmountPopover?.();
+    this.unmountPopover = null;
     for (const refs of this.nodeRefs.values()) {
       refs.button.classList.remove("is-hovered", "is-related");
     }
@@ -1244,16 +1231,19 @@ export class MiniTopology {
     const state = this.state;
     if (!state) return;
     if (id === "brain") {
-      this.popover.innerHTML = contextPopoverHtml(state.context);
+      this.unmountPopover = mountContextPopover(this.popover, state.context);
     } else {
       const base = this.nodeById(id);
       if (!base) {
         this.popover.hidden = true;
+        this.unmountPopover?.();
+        this.unmountPopover = null;
         return;
       }
       const view = currentAttempt(base);
       const pending = this.nodeNeedsPending(base) || this.nodeNeedsPending(view.node);
-      this.popover.innerHTML = nodePopoverHtml(
+      this.unmountPopover = mountNodePopover(
+        this.popover,
         base,
         view.node,
         pending,

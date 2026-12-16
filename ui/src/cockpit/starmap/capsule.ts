@@ -1,17 +1,15 @@
 /**
- * Pending Action Capsule rendered directly inside the Star Map stage,
- * together with its 1-second countdown ticker.
- *
- * Simplified 2-state model:
- * - `auto`: waiting to report automatically -> concise text + Report now + Defer
- * - `manual`: deferred / manual confirmation -> concise text + Report + × (dismiss)
+ * Pending Action Capsule helpers, live Preact mount entry, pure-HTML
+ * compatibility wrapper, and 1-second countdown ticker.
  */
 
+import {
+  PendingCapsule,
+  type PendingCapsuleProps,
+} from "../../components/starmap/PendingCapsule";
+import { h, mountComponent, renderToHtml } from "../../components/vnodeHtml";
 import { t } from "../../i18n";
 import type { CockpitPendingCompletion } from "../cockpitContract";
-import { esc } from "./markup";
-
-type CapsuleMode = "auto" | "manual";
 
 function pendingStatusOf(item: CockpitPendingCompletion): string {
   return item.autoReturnStatus ?? "manual_held";
@@ -22,10 +20,6 @@ export function pendingIsAuto(item: CockpitPendingCompletion): boolean {
   return status === "counting_down" || status === "waiting_idle";
 }
 
-function capsuleMode(items: readonly CockpitPendingCompletion[]): CapsuleMode {
-  return items.some(pendingIsAuto) ? "auto" : "manual";
-}
-
 function pendingCountdownSeconds(
   items: readonly CockpitPendingCompletion[],
   now: number,
@@ -33,18 +27,45 @@ function pendingCountdownSeconds(
   const targets = items
     .filter((item) => pendingStatusOf(item) === "counting_down")
     .map((item) => item.autoReturnAt)
-    .filter((value): value is number => typeof value === "number" && Number.isFinite(value));
+    .filter(
+      (value): value is number =>
+        typeof value === "number" && Number.isFinite(value),
+    );
   if (targets.length === 0) return 0;
   return Math.max(0, Math.ceil((Math.min(...targets) - now) / 1000));
 }
 
-export function pendingJobIds(items: readonly CockpitPendingCompletion[]): Set<string> {
+export function pendingJobIds(
+  items: readonly CockpitPendingCompletion[],
+): Set<string> {
   const ids = new Set<string>();
   for (const item of items) {
     if (item.id) ids.add(item.id);
     if (item.jobId) ids.add(item.jobId);
   }
   return ids;
+}
+
+/**
+ * Structural identity for the Pending Action Capsule that ignores live
+ * countdown seconds so background polls do not clobber pointer/focus state.
+ */
+export function pendingCapsuleSignature(
+  items: readonly CockpitPendingCompletion[],
+  expanded: boolean,
+  busy: ReadonlySet<string>,
+): string {
+  return JSON.stringify([
+    t("pending.title"),
+    expanded,
+    [...busy].sort(),
+    items.map((item) => [
+      item.id,
+      item.title,
+      item.autoReturnStatus ?? null,
+      item.holdReason ?? null,
+    ]),
+  ]);
 }
 
 /**
@@ -89,7 +110,8 @@ export class PendingCountdownTicker {
     for (const node of root.querySelectorAll<HTMLElement>(
       "[data-pending-countdown]",
     )) {
-      const count = Number(node.dataset.pendingCount ?? items.length) || items.length;
+      const count =
+        Number(node.dataset.pendingCount ?? items.length) || items.length;
       node.textContent = t("pending.countdown", { n: count, s: seconds });
     }
   }
@@ -101,47 +123,19 @@ export class PendingCountdownTicker {
   }
 }
 
-function manualStatusCopy(item: CockpitPendingCompletion): string {
-  // Only explain an explicitly held/switch item. Legacy payloads (no new
-  // fields) keep the original quiet capsule.
-  if (item.autoReturnStatus === undefined && item.holdReason === undefined) return "";
-  const status = pendingStatusOf(item);
-  if (status === "manual_topic_switched" || item.holdReason === "topic_switched") {
-    return `<span class="gi-star-pending-status" data-pending-status>${esc(t("pending.topicSwitched"))}</span>`;
-  }
-  if (status === "manual_mode" || item.holdReason === "manual_mode") {
-    return `<span class="gi-star-pending-status" data-pending-status>${esc(t("pending.manualMode"))}</span>`;
-  }
-  if (status === "manual_paused" || item.holdReason === "orchestration_paused") {
-    return `<span class="gi-star-pending-status" data-pending-status>${esc(t("pending.pausedStatus"))}</span>`;
-  }
-  return `<span class="gi-star-pending-status" data-pending-status>${esc(t("pending.heldStatus"))}</span>`;
-}
-
-function pendingActionButtons(
-  id: string,
-  mode: CapsuleMode,
-  busy: ReadonlySet<string>,
-  disabled: string,
-): string {
-  const reportBusy = busy.has(`${id}:report`);
-  if (mode === "manual") {
-    return `<button class="gi-btn is-primary gi-star-pending-report" type="button" data-pending-act="report" data-pending-id="${esc(id)}"${disabled}>${reportBusy ? "…" : esc(t("pending.reportShort"))}</button>`;
-  }
-  const holdBusy = busy.has(`${id}:hold`);
-  return `<span class="gi-star-pending-actions">
-    <button class="gi-btn is-primary gi-star-pending-report" type="button" data-pending-act="report" data-pending-id="${esc(id)}"${disabled}>${reportBusy ? "…" : esc(t("pending.reportNow"))}</button>
-    <button class="gi-btn quiet gi-star-pending-hold" type="button" data-pending-act="hold" data-pending-id="${esc(id)}"${disabled}>${holdBusy ? "…" : esc(t("pending.hold"))}</button>
-  </span>`;
+/** Live-mount `PendingCapsule` into its Star Map host container. */
+export function mountPendingCapsule(
+  container: HTMLElement,
+  props: PendingCapsuleProps,
+): () => void {
+  return mountComponent(h(PendingCapsule, props), container);
 }
 
 /**
- * Pending Action Capsule rendered directly inside the Star Map stage.
+ * Pure-HTML compatibility wrapper delegating directly to `PendingCapsule`.
  *
- * Pure and exported so the stored-XSS regression can assert every task title is
- * escaped before it reaches `innerHTML`. The capsule is a normal-flow HUD strip
- * (never absolutely over the canvas), so at 360px it can never cover the Brain
- * or any subagent orb.
+ * Keeps embedders and existing unit tests backed by the single Preact component
+ * source of truth without requiring a DOM environment.
  */
 export function pendingCapsuleMarkup(
   items: readonly CockpitPendingCompletion[],
@@ -154,119 +148,13 @@ export function pendingCapsuleMarkup(
   } = {},
 ): string {
   if (items.length === 0) return "";
-  const expanded = items.length > 1 && options.expanded === true;
-  const busy = options.busy ?? new Set<string>();
-  const disabled = busy.size > 0 ? " disabled" : "";
-  const now = typeof options.now === "number" ? options.now : Date.now();
-  const mode = capsuleMode(items);
-  const titleOf = (item: CockpitPendingCompletion): string =>
-    item.title.trim() || t("pending.untitled");
-  const single = items[0] as CockpitPendingCompletion;
-  const autoItems = items.filter(pendingIsAuto);
-  const hasManualSiblings = autoItems.length < items.length;
-  const hasAutoCountdown = items.some(
-    (item) => pendingStatusOf(item) === "counting_down",
+  return renderToHtml(
+    h(PendingCapsule, {
+      items,
+      expanded: options.expanded,
+      busy: options.busy,
+      now: options.now,
+      countdownPlaceholder: options.countdownPlaceholder,
+    }),
   );
-  const countdownValue = options.countdownPlaceholder
-    ? "…"
-    : pendingCountdownSeconds(items, now);
-  const summary =
-    mode === "auto"
-      ? hasAutoCountdown
-        ? t("pending.countdown", { n: items.length, s: countdownValue })
-        : t("pending.waitingIdle", { n: items.length })
-      : items.length === 1
-        ? t("pending.item")
-        : t("pending.summary", { n: items.length });
-  const pulse = `<span class="gi-star-pending-pulse" aria-hidden="true">🔔</span>`;
-  const countdownAttr =
-    mode === "auto" && hasAutoCountdown
-      ? ` data-pending-countdown data-pending-count="${items.length}"`
-      : "";
-  const holdAutoOnly = hasManualSiblings ? ` data-pending-auto-only="1"` : "";
-
-  let body: string;
-  if (items.length === 1) {
-    if (mode === "manual") {
-      body = `<div class="gi-star-pending-single" data-star-pending-single>
-        <div class="gi-star-pending-single-head">
-          ${pulse}
-          <span class="gi-star-pending-title" title="${esc(summary)}">${esc(summary)}</span>
-          <button class="gi-star-pending-dismiss" type="button" data-pending-act="dismiss" data-pending-id="${esc(single.id)}" aria-label="${esc(t("pending.dismissItem"))}" title="${esc(t("pending.dismissItem"))}"${disabled}>${busy.has(`${single.id}:dismiss`) ? "…" : "×"}</button>
-        </div>
-        <div class="gi-star-pending-single-body">
-          <span class="gi-star-pending-name" title="${esc(titleOf(single))}">${esc(titleOf(single))}</span>
-          ${manualStatusCopy(single)}
-          ${pendingActionButtons(single.id, "manual", busy, disabled)}
-        </div>
-      </div>`;
-    } else {
-      body = `<div class="gi-star-pending-single" data-star-pending-single>
-        <div class="gi-star-pending-single-head">
-          ${pulse}
-          <span class="gi-star-pending-title" title="${esc(summary)}"${countdownAttr}>${esc(summary)}</span>
-        </div>
-        <div class="gi-star-pending-single-body">
-          <span class="gi-star-pending-name" title="${esc(titleOf(single))}">${esc(titleOf(single))}</span>
-          ${pendingActionButtons(single.id, "auto", busy, disabled)}
-        </div>
-      </div>`;
-    }
-  } else if (mode === "manual") {
-    const copy =
-      `<span class="gi-star-pending-copy">` +
-      `<span class="gi-star-pending-title">${esc(summary)}</span>` +
-      `</span>`;
-    body = `<div class="gi-star-pending-bar">` +
-      `<button class="gi-star-pending-summary" type="button" data-pending-toggle aria-expanded="${expanded}" aria-label="${esc(expanded ? t("pending.collapse") : t("pending.expand"))}" title="${esc(expanded ? t("pending.collapse") : t("pending.expand"))}">${pulse}${copy}<span class="gi-star-pending-chevron" aria-hidden="true">${expanded ? "▴" : "▾"}</span></button>` +
-      `<span class="gi-star-pending-actions">` +
-      `<button class="gi-btn is-primary gi-star-pending-report" type="button" data-pending-act="report" data-pending-all="1"${disabled}>${busy.has("all:report") ? "…" : esc(t("pending.reportAll"))}</button>` +
-      `<button class="gi-star-pending-dismiss" type="button" data-pending-act="dismiss" data-pending-all="1" aria-label="${esc(t("pending.dismissAll"))}" title="${esc(t("pending.dismissAll"))}"${disabled}>${busy.has("all:dismiss") ? "…" : "×"}</button>` +
-      `</span>` +
-      `</div>`;
-  } else {
-    const copy =
-      `<span class="gi-star-pending-copy">` +
-      `<span class="gi-star-pending-title"${countdownAttr}>${esc(summary)}</span>` +
-      `</span>`;
-    body = `<div class="gi-star-pending-bar">` +
-      `<button class="gi-star-pending-summary" type="button" data-pending-toggle aria-expanded="${expanded}" aria-label="${esc(expanded ? t("pending.collapse") : t("pending.expand"))}" title="${esc(expanded ? t("pending.collapse") : t("pending.expand"))}">${pulse}${copy}<span class="gi-star-pending-chevron" aria-hidden="true">${expanded ? "▴" : "▾"}</span></button>` +
-      `<span class="gi-star-pending-actions">` +
-      `<button class="gi-btn is-primary gi-star-pending-report" type="button" data-pending-act="report" data-pending-all="1"${disabled}>${busy.has("all:report") ? "…" : esc(t("pending.reportNow"))}</button>` +
-      `<button class="gi-btn quiet gi-star-pending-hold" type="button" data-pending-act="hold" data-pending-all="1"${holdAutoOnly}${disabled}>${busy.has("all:hold") ? "…" : esc(t("pending.hold"))}</button>` +
-      `</span>` +
-      `</div>`;
-  }
-
-  let list = "";
-  if (expanded) {
-    const rows = items
-      .map((item) => {
-        const actions = pendingIsAuto(item)
-          ? pendingActionButtons(item.id, "auto", busy, disabled)
-          : `<button class="gi-btn quiet" type="button" data-pending-act="report" data-pending-id="${esc(item.id)}"${disabled}>${esc(busy.has(`${item.id}:report`) ? "…" : t("pending.reportShort"))}</button>
-             ${manualStatusCopy(item)}
-             <button class="gi-star-pending-dismiss" type="button" data-pending-act="dismiss" data-pending-id="${esc(item.id)}" aria-label="${esc(t("pending.dismissItem"))}" title="${esc(t("pending.dismissItem"))}"${disabled}>${busy.has(`${item.id}:dismiss`) ? "…" : "×"}</button>`;
-        return `<div class="gi-star-pending-item" role="listitem">
-            <span class="gi-star-pending-item-title" title="${esc(titleOf(item))}">${esc(titleOf(item))}</span>
-            <span class="gi-star-pending-item-actions">${actions}</span>
-          </div>`;
-      })
-      .join("");
-    const foot =
-      mode === "manual"
-        ? `<button class="gi-btn quiet" type="button" data-pending-act="report" data-pending-all="1"${disabled}>${esc(busy.has("all:report") ? "…" : t("pending.reportAll"))}</button>
-           <button class="gi-btn quiet" type="button" data-pending-act="dismiss" data-pending-all="1"${disabled}>${esc(busy.has("all:dismiss") ? "…" : t("pending.dismissAll"))}</button>`
-        : `<button class="gi-btn quiet" type="button" data-pending-act="report" data-pending-all="1"${disabled}>${esc(busy.has("all:report") ? "…" : t("pending.reportAll"))}</button>
-           <button class="gi-btn quiet" type="button" data-pending-act="hold" data-pending-all="1"${holdAutoOnly}${disabled}>${esc(busy.has("all:hold") ? "…" : t("pending.holdAll"))}</button>`;
-    list = `<div class="gi-star-pending-list" role="list">${rows}</div>
-      <div class="gi-star-pending-foot">${foot}</div>`;
-  }
-
-  const modeClass = mode === "auto" ? " is-auto" : "";
-  return `<div class="gi-star-pending${busy.size > 0 ? " is-busy" : ""}${items.length === 1 ? " is-single" : " is-multi"}${modeClass}" data-star-pending-card data-pending-auto-status="${mode}" role="region" aria-label="${esc(t("pending.title"))}" aria-busy="${busy.size > 0}">
-    <span class="gi-star-pending-live" data-pending-live aria-live="polite">${esc(summary)}</span>
-    ${body}
-    ${list}
-  </div>`;
 }
