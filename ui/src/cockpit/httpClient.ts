@@ -815,18 +815,10 @@ export class HttpDaemonClient implements TelemetrySource {
 
     const pageWindow = typeof window !== "undefined" ? window : null;
     const addPageListener = (type: string, listener: () => void): void => {
-      try {
-        pageWindow?.addEventListener(type, listener as EventListener);
-      } catch {
-        // A minimal test/document shim may not expose window listeners.
-      }
+      pageWindow?.addEventListener?.(type, listener as EventListener);
     };
     const removePageListener = (type: string, listener: () => void): void => {
-      try {
-        pageWindow?.removeEventListener(type, listener as EventListener);
-      } catch {
-        // Ignore a shim without removal support.
-      }
+      pageWindow?.removeEventListener?.(type, listener as EventListener);
     };
     const suspendForPage = (reason: "pagehide" | "beforeunload"): void => {
       if (closed) return;

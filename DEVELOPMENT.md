@@ -524,7 +524,7 @@ Tests are organised by *module*, not by development phase or version:
 | `ui/src/**/<module>.test.ts` | Frontend unit tests next to their module: `ui/src/cockpit/cockpitContract.test.ts`, `topology.test.ts`, `gitGraph.test.ts`, `gitGraphMerge.test.ts`, `cockpitView.test.ts`, `ui/src/trajectoryTimeline.test.ts`, … |
 | `shared/contracts/contracts.test.ts` | Wire-contract integrity: static import-boundary enforcement plus a live backend -> panel normalization round-trip. |
 | `tests/e2e/` | End-to-end and cross-subsystem contracts: the real stdio MCP session, settings persistence across the host boundary, plugin packaging/publish, prompt contract, UI workbench. |
-| `tests/helpers/` | Shared, non-test fixtures (`serverHarness.ts`, `fakeCli.ts`, `pluginRoot.ts`, `miniDom.ts`). |
+| `tests/helpers/` | Shared, non-test fixtures (`serverHarness.ts`, `fakeCli.ts`, `pluginRoot.ts`, `happyDom.ts`). |
 
 The root of `tests/` intentionally contains only `e2e/` and `helpers/`; no `*.test.ts` may sit
 directly under `tests/`. Tests live beside the module they exercise, and bug-specific cases are

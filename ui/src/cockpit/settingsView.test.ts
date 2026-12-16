@@ -5,12 +5,12 @@ import { Window } from "happy-dom";
 import { EN, ZH, setLanguage } from "../i18n";
 import { normalizeCockpitState, normalizeSettingsPatch } from "./cockpitContract";
 import {
-  renderSettingsMarkup,
   SETTINGS_GROUP_KEYS,
   SETTINGS_PATCH_TO_FIELD,
   SettingsView,
   themeLabel,
 } from "./settingsView";
+import { renderSettingsHtml } from "../../../tests/helpers/happyDom";
 
 async function flush(turns = 6): Promise<void> {
   for (let index = 0; index < turns; index += 1) {
@@ -62,7 +62,7 @@ function baseState() {
 test("SettingsView renders 4 compact groups without legacy controls or verbose hints", () => {
   setLanguage("zh");
   try {
-    const html = renderSettingsMarkup(baseState());
+    const html = renderSettingsHtml(baseState());
     const groups = html.match(/data-settings-group="[^"]+"/g) ?? [];
     assert.deepEqual(
       groups,
@@ -94,8 +94,8 @@ test("SettingsView renders 4 compact groups without legacy controls or verbose h
     assert.match(html, /data-sidebar-mode="emoji">Emoji</);
     assert.match(html, /data-sidebar-mode="symbols">符号</);
     // Context & Cache + Interface live inside default-collapsed Advanced Settings.
-    assert.match(html, /<details class="gi-settings-advanced" data-settings-advanced>/);
-    assert.doesNotMatch(html, /<details class="gi-settings-advanced" data-settings-advanced open/);
+    assert.match(html, /<details class="gi-settings-advanced" data-settings-advanced(?:="(?:true)?")?>/);
+    assert.doesNotMatch(html, /<details class="gi-settings-advanced" data-settings-advanced(?:="(?:true)?")? open/);
     assert.match(html, /高级设置/);
     assert.match(html, /data-setting="interjected-auto"/);
     assert.match(html, /data-setting="developer-tools"/);
@@ -124,7 +124,7 @@ test("SettingsView omits DSH effort UI, renders English trade-off hint, and keep
     const effortState = baseState();
     effortState.settings.dshReasoningEffort = "low";
     effortState.settings.dshExplorerReasoningEffort = "max";
-    const html = renderSettingsMarkup(effortState);
+    const html = renderSettingsHtml(effortState);
     assert.doesNotMatch(html, /DSH Reasoning Effort/);
     assert.doesNotMatch(html, /data-effort="dsh"/);
     assert.doesNotMatch(html, /data-effort="explorer"/);
@@ -153,7 +153,7 @@ test("SettingsView omits DSH effort UI, renders English trade-off hint, and keep
       executors: [],
       checked_at: new Date(0).toISOString(),
     };
-    const withDoctor = renderSettingsMarkup(doctorState);
+    const withDoctor = renderSettingsHtml(doctorState);
     assert.match(withDoctor, /<details class="gi-health-details">/);
     assert.equal((withDoctor.match(/data-health-row=/g) ?? []).length, 7);
     assert.doesNotMatch(withDoctor, /<details class="gi-health-details" open/);
@@ -412,7 +412,7 @@ test("SettingsPanel hides sidebar controls and adjusts sidecar hints based on ho
         build_id: "b-1",
       },
     });
-    const html = renderSettingsMarkup(
+    const html = renderSettingsHtml(
       genericState,
       "",
       {

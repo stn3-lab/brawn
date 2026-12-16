@@ -97,18 +97,6 @@ test("normalizeCockpitState preserves server percentage fields without rescaling
   }
 });
 
-test("normalizeCockpitState still accepts fractional legacy segment maps", () => {
-  const state = normalizeCockpitState({
-    context: {
-      window_limit: 1_000_000,
-      total_tokens: 1_000,
-      segments: { sys: 0.4 },
-    },
-  });
-
-  assert.equal(state.context.segments.find((segment) => segment.key === "system")?.pct, 40);
-});
-
 test("normalizeCockpitState honors context.warn_tokens and settings thresholds", () => {
   const fromContext = normalizeCockpitState({
     context: { warn_tokens: 234_000 },
@@ -698,7 +686,7 @@ test("#2 git diff summary exposes per-file numstat additions/deletions", () => {
   }
 });
 
-test("#2 cockpit nodes merge changed_file_stats and diff_stat fallbacks into files", () => {
+test("#2 cockpit nodes merge structured changed_file_stats into files without ASCII diff_stat estimation", () => {
   const fromStats = normalizeCockpitState({
     priority_state: "done",
     dashboard: {
@@ -726,8 +714,8 @@ test("#2 cockpit nodes merge changed_file_stats and diff_stat fallbacks into fil
   assert.deepEqual(byPath.get("src/app.ts"), { path: "src/app.ts", additions: 7, deletions: 3, outside: false });
   assert.deepEqual(byPath.get("src/new.ts"), { path: "src/new.ts", additions: 12, deletions: 0, outside: false });
 
-  // No changed_file_stats: parse the `--stat` body instead of showing +0 -0.
-  const fromStat = normalizeCockpitState({
+  // Without structured changed_file_stats, do not fabricate line counts from ASCII +/- bars.
+  const withoutStats = normalizeCockpitState({
     priority_state: "done",
     dashboard: {
       jobs: [
@@ -741,10 +729,10 @@ test("#2 cockpit nodes merge changed_file_stats and diff_stat fallbacks into fil
       ],
     },
   });
-  const parsed = fromStat.nodes.find((node) => node.jobId === "stat-job")?.files[0];
-  assert.equal(parsed?.path, "docs/readme.md");
-  assert.equal(parsed?.additions, 7);
-  assert.equal(parsed?.deletions, 2);
+  const uncounted = withoutStats.nodes.find((node) => node.jobId === "stat-job")?.files[0];
+  assert.equal(uncounted?.path, "docs/readme.md");
+  assert.equal(uncounted?.additions, 0);
+  assert.equal(uncounted?.deletions, 0);
 });
 
 /* ------------------------------------------------------------------ *

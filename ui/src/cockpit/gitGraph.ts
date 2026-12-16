@@ -905,12 +905,8 @@ export function fanInCurve(
  */
 export function graphSvgHeightWithMerges(
   rows: readonly GraphRowMetrics[],
-  assignment: Pick<GraphLaneAssignment, "links" | "nodes">,
   minimum = 1,
 ): number {
-  // Geometry is clamped inside the rows, so the canvas is exactly the stack.
-  // The parameters stay for API compatibility with the view's call site.
-  void assignment;
   return graphSvgHeight(rows, minimum);
 }
 

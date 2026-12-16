@@ -1,12 +1,12 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 
-import { installMiniDom } from "../../../tests/helpers/miniDom";
+import { installHappyDomGlobals } from "../../../tests/helpers/happyDom";
 import { applyStarModelBadge } from "./miniTopo";
 import { providerFor } from "./contract/lifecycle";
 
 test("the .gi-star-model badge hides for unknown models and reuses the slot", () => {
-  const dom = installMiniDom();
+  const dom = installHappyDomGlobals();
   const host = dom.document.createElement("button");
   host.innerHTML = '<span class="gi-star-model" data-star-model hidden></span>';
   const badge = host.querySelector("[data-star-model]") as unknown as HTMLElement;
@@ -42,7 +42,7 @@ test("codex and o-series model ids classify as OpenAI on the badge", () => {
   assert.equal(providerFor({ modelProvider: "", model: "openai/o4-mini" }), "openai");
   assert.equal(providerFor({ modelProvider: "", model: "no1thing" }), "");
 
-  const dom = installMiniDom();
+  const dom = installHappyDomGlobals();
   const badge = dom.document.createElement("span") as unknown as HTMLElement;
   try {
     applyStarModelBadge(badge, providerFor({ modelProvider: "", model: "codex-mini-latest" }), "codex-mini-latest");

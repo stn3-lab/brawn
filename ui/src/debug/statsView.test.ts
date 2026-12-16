@@ -1,7 +1,7 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 
-import { installMiniDom, flush } from "../../../tests/helpers/miniDom";
+import { installHappyDomGlobals, flush } from "../../../tests/helpers/happyDom";
 import {
   HttpDaemonClient,
   type TelemetryRequest,
@@ -10,14 +10,7 @@ import {
 import { StatsView } from "./statsView";
 
 test("StatsView renders metrics from /api/stats envelope and loads step detail on row click", async () => {
-  const dom = installMiniDom();
-  const doc = dom.document as unknown as {
-    addEventListener: () => void;
-    removeEventListener: () => void;
-  };
-  doc.addEventListener = () => undefined;
-  doc.removeEventListener = () => undefined;
-
+  const dom = installHappyDomGlobals();
   const root = dom.document.createElement("div");
   dom.document.body.append(root);
 
@@ -147,7 +140,7 @@ test("StatsView renders metrics from /api/stats envelope and loads step detail o
     assert.match(root.innerHTML, /billing/);
     assert.match(root.innerHTML, /read_file/);
 
-    const stepRow = root.querySelector('[data-st-step="5"]');
+    const stepRow = root.querySelector<HTMLElement>('[data-st-step="5"]');
     assert.ok(stepRow, "step row should render for the latest expanded turn");
     stepRow.click();
     await flush(8);
@@ -167,13 +160,7 @@ test("StatsView renders metrics from /api/stats envelope and loads step detail o
 });
 
 test("StatsView By Model aggregates main-brain steps with every executor source", async () => {
-  const dom = installMiniDom();
-  const doc = dom.document as unknown as {
-    addEventListener: () => void;
-    removeEventListener: () => void;
-  };
-  doc.addEventListener = () => undefined;
-  doc.removeEventListener = () => undefined;
+  const dom = installHappyDomGlobals();
   const root = dom.document.createElement("div");
   dom.document.body.append(root);
 
@@ -255,7 +242,7 @@ test("StatsView By Model aggregates main-brain steps with every executor source"
     });
     await flush(8);
 
-    root.querySelector('[data-st-view="model"]')!.click();
+    root.querySelector<HTMLElement>('[data-st-view="model"]')!.click();
     await flush(8);
 
     assert.match(root.innerHTML, /Model Mix/);
@@ -277,14 +264,7 @@ test("StatsView By Model aggregates main-brain steps with every executor source"
 });
 
 test("StatsView handles stats payload without explicit surface via TelemetrySource", async () => {
-  const dom = installMiniDom();
-  const doc = dom.document as unknown as {
-    addEventListener: () => void;
-    removeEventListener: () => void;
-  };
-  doc.addEventListener = () => undefined;
-  doc.removeEventListener = () => undefined;
-
+  const dom = installHappyDomGlobals();
   const root = dom.document.createElement("div");
   dom.document.body.append(root);
   const stepCalls: TelemetryRequest[] = [];
@@ -333,7 +313,7 @@ test("StatsView handles stats payload without explicit surface via TelemetrySour
     });
     await flush(8);
     assert.match(root.innerHTML, /Fallback Stats/);
-    root.querySelector('[data-st-step="2"]')?.click();
+    root.querySelector<HTMLElement>('[data-st-step="2"]')?.click();
     await flush(8);
     assert.equal(stepCalls.length, 1);
     assert.equal(stepCalls[0]?.conversation_id, "conv-fallback");

@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { setLanguage } from "../i18n";
 import { normalizeSettings, normalizeSettingsPatch } from "./contract/settings";
 import { emptyState } from "./cockpitView";
-import { renderSettingsMarkup, SETTINGS_PATCH_TO_FIELD } from "./settingsView";
+import { SETTINGS_PATCH_TO_FIELD } from "./settingsView";
+import { renderSettingsHtml } from "../../../tests/helpers/happyDom";
 import type { CockpitState } from "./contract/types";
 
 afterEach(() => {
@@ -21,7 +22,7 @@ function stateWithPanel(enabled: boolean): CockpitState {
 
 test("settings render the compact auto_open_panel toggle", () => {
   setLanguage("en");
-  const enabled = renderSettingsMarkup(stateWithPanel(true));
+  const enabled = renderSettingsHtml(stateWithPanel(true));
   assert.match(enabled, /Auto-open Cockpit/);
   assert.match(enabled, /data-setting="auto-open-panel"/);
   assert.match(enabled, /aria-checked="true" data-setting="auto-open-panel"/);
@@ -29,11 +30,11 @@ test("settings render the compact auto_open_panel toggle", () => {
   assert.doesNotMatch(enabled, /Antigravity Sidecar mode/);
   assert.doesNotMatch(enabled, /Standalone browser mode/);
 
-  const disabled = renderSettingsMarkup(stateWithPanel(false));
+  const disabled = renderSettingsHtml(stateWithPanel(false));
   assert.match(disabled, /aria-checked="false" data-setting="auto-open-panel"/);
 
   setLanguage("zh");
-  const zh = renderSettingsMarkup(stateWithPanel(true));
+  const zh = renderSettingsHtml(stateWithPanel(true));
   assert.match(zh, /自动打开驾驶舱/);
   assert.doesNotMatch(zh, /独立浏览器模式/);
 });
@@ -45,7 +46,7 @@ test("auto_open_panel env lock disables the toggle and names the variable", () =
     ...state.settings.envOverrides,
     autoOpenPanel: "BRAWN_AUTO_OPEN_PANEL",
   };
-  const markup = renderSettingsMarkup(state);
+  const markup = renderSettingsHtml(state);
   assert.match(markup, /BRAWN_AUTO_OPEN_PANEL/);
   assert.match(markup, /data-setting="auto-open-panel" aria-label="[^"]*" disabled/);
 });
@@ -80,7 +81,7 @@ test("dsh effort UI stays omitted even when env overrides are present", () => {
     dshReasoningEffort: "BRAWN_DSH_REASONING_EFFORT",
     dshExplorerReasoningEffort: "BRAWN_DSH_EXPLORER_REASONING_EFFORT",
   };
-  const markup = renderSettingsMarkup(state);
+  const markup = renderSettingsHtml(state);
   assert.ok(!markup.includes('data-effort-lock="dsh"'));
   assert.ok(!markup.includes('data-effort-lock="explorer"'));
   assert.ok(!markup.includes('data-effort="dsh"'));

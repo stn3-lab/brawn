@@ -29,7 +29,6 @@ import {
   stackedBarGeometry,
   comparisonScaleMax,
   formatCompactTokens,
-  renderDualBarScorecard,
   formatBrainMeta,
   formatSubagentMeta,
 } from "./scorecard";
@@ -51,7 +50,6 @@ import {
   graphTrackWidth,
 } from "./gitGraph";
 import {
-  renderSettingsMarkup,
   SETTINGS_SECTION_KEYS,
   guardSettingsSnapshot,
   SettingsView,
@@ -78,7 +76,11 @@ import {
   brainOrbState,
 } from "../orbFamily";
 import { brainGraphStatus, formatNativeLaunchTarget, GitGraphView } from "./gitGraphView";
-import { installMiniDom } from "../../../tests/helpers/miniDom";
+import {
+  installHappyDomGlobals,
+  renderScorecardHtml,
+  renderSettingsHtml,
+} from "../../../tests/helpers/happyDom";
 import { emptyState } from "./cockpitView";
 import { createFetchCoordinator } from "./fetchCoordinator";
 import {
@@ -122,10 +124,10 @@ test("scorecard uses one shared scale and stacks cached vs net-new", () => {
   assert.equal(formatCompactTokens(128_000), "128k");
   assert.equal(formatCompactTokens(1_250_000), "1.3M");
 
-  const markup = renderDualBarScorecard(comparison);
+  const markup = renderScorecardHtml(comparison);
   assert.match(markup, /data-score-row="brain"/);
   assert.match(markup, /data-score-row="subagents"/);
-  assert.match(markup, /width:50\.000%/);
+  assert.match(markup, /width:\s*50\.000%/);
   assert.match(markup, /4 个子代理 · 19 次工具/);
   assert.match(markup, /3 轮对话 · 派发 4 次子代理/);
   assert.equal((markup.match(/class="gi-dual-track"/g) ?? []).length, 2);
@@ -138,9 +140,9 @@ test("empty scorecard is graceful in both languages", () => {
     subagents: { totalTokens: 0, cachedTokens: 0, uncachedInputTokens: 0, outputTokens: 0, cacheHitRate: null, jobCount: 0, toolCalls: 0, hasData: false },
   };
   setLanguage("zh");
-  assert.match(renderDualBarScorecard(empty), /等待首个任务/);
+  assert.match(renderScorecardHtml(empty), /等待首个任务/);
   setLanguage("en");
-  assert.match(renderDualBarScorecard(empty), /Waiting for first task/);
+  assert.match(renderScorecardHtml(empty), /Waiting for first task/);
   setLanguage("auto");
 });
 
@@ -435,7 +437,7 @@ test("orb popover uses a 150ms hover intent delay", () => {
 test("settings exposes every section and switches zh/en live", async () => {
   const state = await fixtureState();
   setLanguage("zh");
-  const zh = renderSettingsMarkup(state);
+  const zh = renderSettingsHtml(state);
   for (const key of SETTINGS_SECTION_KEYS) assert.ok(key.length > 0);
   assert.equal((zh.match(/class="gi-settings-section"/g) ?? []).length, SETTINGS_SECTION_KEYS.length);
   assert.match(zh, /编排与执行器/);
@@ -450,7 +452,7 @@ test("settings exposes every section and switches zh/en live", async () => {
   assert.match(zh, /data-setting="strict-delegate"/);
   assert.match(zh, /data-guard-hint="strict-delegate"/);
   assert.doesNotMatch(zh, /data-setting="poll-guard"/);
-  assert.match(zh, /<details class="gi-settings-advanced" data-settings-advanced>/);
+  assert.match(zh, /<details class="gi-settings-advanced" data-settings-advanced(?:="(?:true)?")?>/);
   assert.match(zh, /高级设置/);
   assert.match(zh, /data-reset-defaults/);
   assert.match(zh, /上下文预警/);
@@ -483,7 +485,7 @@ test("settings exposes every section and switches zh/en live", async () => {
 
   setLanguage("en");
   assert.equal(t("settings.title"), "Settings");
-  const en = renderSettingsMarkup(state);
+  const en = renderSettingsHtml(state);
   assert.match(en, /Orchestration &amp; Executors/);
   assert.doesNotMatch(en, /DSH Reasoning Effort/);
   assert.doesNotMatch(en, /data-effort="explorer"/);
@@ -507,13 +509,13 @@ test("environment card renders doctor health and copies sanitized diagnostics", 
   const state = await fixtureState();
   assert.ok(state.doctor, "fixture must include realistic doctor data");
   setLanguage("zh");
-  const zh = renderSettingsMarkup(state);
+  const zh = renderSettingsHtml(state);
   assert.match(zh, /环境自检/);
   assert.match(zh, /data-health-row="0"/);
   assert.match(zh, /data-health-executor="claude"/);
   assert.match(zh, /孤儿工作树/);
   setLanguage("en");
-  const en = renderSettingsMarkup(state);
+  const en = renderSettingsHtml(state);
   assert.match(en, /Environment &amp; Health/);
   assert.match(en, /orphan worktrees/);
   assert.match(en, /data-copy-diagnostics/);
@@ -550,13 +552,13 @@ test("environment card escapes hostile doctor fields and disables cleanup while 
       },
     ],
   };
-  const html = renderSettingsMarkup({ ...state, doctor: hostile });
+  const html = renderSettingsHtml({ ...state, doctor: hostile });
   assert.doesNotMatch(html, /<img src=x|<script>alert|<svg onload|<b onmouseover|<iframe src=javascript/);
   assert.match(html, /&lt;img src=x/);
   assert.match(html, /&lt;svg onload/);
 
-  const busy = renderSettingsMarkup(state, "", null, { cleanupBusy: true });
-  assert.match(busy, /data-cleanup disabled/);
+  const busy = renderSettingsHtml(state, "", null, { cleanupBusy: true });
+  assert.match(busy, /data-cleanup(?:="(?:true)?")? disabled/);
   assert.match(busy, /Cleaning…/);
 });
 
@@ -766,7 +768,7 @@ test("Developer Tools switch hides or reveals Trajectory/Statistics tabs", async
   const { state, respond } = await fixtureState();
   setLanguage("zh");
   assert.equal(state.settings.developerToolsEnabled, false, "defaults to hidden");
-  const off = renderSettingsMarkup(state);
+  const off = renderSettingsHtml(state);
   assert.match(off, /开发者工具/);
   assert.match(off, /data-setting="developer-tools"/);
   assert.match(off, /<button class="gi-switch"[^>]*role="switch" aria-checked="false"[^>]*data-setting="developer-tools"/);
@@ -776,7 +778,7 @@ test("Developer Tools switch hides or reveals Trajectory/Statistics tabs", async
     ...state,
     settings: { ...state.settings, developerToolsEnabled: true },
   };
-  const on = renderSettingsMarkup(onState);
+  const on = renderSettingsHtml(onState);
   assert.match(on, /<button class="gi-switch is-on"[^>]*role="switch" aria-checked="true"[^>]*data-setting="developer-tools"/);
   assert.match(on, /class="gi-switch is-on"/);
 
@@ -788,7 +790,7 @@ test("Developer Tools switch hides or reveals Trajectory/Statistics tabs", async
   assert.equal(normalizeCockpitState(next.structuredContent).settings.developerToolsEnabled, true);
 
   setLanguage("en");
-  assert.match(renderSettingsMarkup(onState), /Show Trajectory &amp; Statistics tabs/);
+  assert.match(renderSettingsHtml(onState), /Show Trajectory &amp; Statistics tabs/);
   setLanguage("auto");
 });
 
@@ -1219,13 +1221,13 @@ test("both scorecard rows use full-width equal tracks and subagent wording", () 
       hasData: true,
     },
   };
-  const markup = renderDualBarScorecard(comparison);
+  const markup = renderScorecardHtml(comparison);
   assert.equal((markup.match(/class="gi-dual-track"/g) ?? []).length, 2);
   assert.equal((markup.match(/class="gi-dual-head"/g) ?? []).length, 2);
   assert.match(markup, /5 轮对话 · 派发 2 次子代理/);
   assert.match(markup, /2 个子代理 · 7 次工具/);
   assert.doesNotMatch(markup, /jobs|任务 ·/);
-  assert.match(markup, /width:50\.000%/);
+  assert.match(markup, /width:\s*50\.000%/);
   assert.equal(formatBrainMeta({ calls: 2 }, { jobCount: 0 }), "2 轮对话 · 未派发子代理");
   assert.equal(formatSubagentMeta({ jobCount: 1, toolCalls: 2 }), "1 个子代理 · 2 次工具");
   assert.equal(formatSubagentMeta({ jobCount: 0, toolCalls: 0 }), "0 个子代理 · 0 次工具");
@@ -1235,7 +1237,7 @@ test("both scorecard rows use full-width equal tracks and subagent wording", () 
   assert.equal(formatSubagentMeta({ jobCount: 1, toolCalls: 2 }), "1 subagent · 2 tools");
   assert.equal(formatSubagentMeta({ jobCount: 2, toolCalls: 1 }), "2 subagents · 1 tool");
   assert.equal(formatBrainMeta({ calls: 1 }, { jobCount: 1 }), "1 turn · 1 subagent");
-  assert.match(renderDualBarScorecard(comparison), /5 turns · 2 subagents/);
+  assert.match(renderScorecardHtml(comparison), /5 turns · 2 subagents/);
   setLanguage("auto");
 });
 
@@ -1427,13 +1429,13 @@ test("env-overridden settings controls lock with a bilingual hint", () => {
   });
 
   setLanguage("zh");
-  const zh = renderSettingsMarkup(state);
+  const zh = renderSettingsHtml(state);
   assert.doesNotMatch(zh, /data-gran-opt/);
   assert.match(zh, /由环境变量 BRAWN_DEFAULT_EXECUTOR 锁定/);
   assert.match(zh, /data-executor="claude"[^>]*disabled/);
 
   setLanguage("en");
-  const en = renderSettingsMarkup(state);
+  const en = renderSettingsHtml(state);
   assert.match(en, /Locked by env BRAWN_DEFAULT_EXECUTOR/);
   setLanguage("auto");
 });
@@ -1601,18 +1603,18 @@ test("SettingsView renders amber setup-needed badge and ZH/EN hints for dsh read
 
   try {
     setLanguage("zh");
-    const zhDesktop = renderSettingsMarkup(makeState("desktop_account_only"));
+    const zhDesktop = renderSettingsHtml(makeState("desktop_account_only"));
     assert.match(zhDesktop, /gi-badge is-warn">需配置 API Key</);
     assert.match(zhDesktop, /DeepSeek 网页账号仅限桌面端使用；请在 DeepSeek Harness → Models 中配置 API Key（或配置 headless profile）后点击重新检测。/);
-    const zhMissing = renderSettingsMarkup(makeState("missing_api_key"));
+    const zhMissing = renderSettingsHtml(makeState("missing_api_key"));
     assert.match(zhMissing, /data-readiness-reason="missing_api_key"/);
     assert.match(zhMissing, /DEEPSEEK_API_KEY/);
 
     setLanguage("en");
-    const enDesktop = renderSettingsMarkup(makeState("desktop_account_only"));
+    const enDesktop = renderSettingsHtml(makeState("desktop_account_only"));
     assert.match(enDesktop, /gi-badge is-warn">Setup needed</);
     assert.match(enDesktop, /DeepSeek web account login only works in the desktop app; add an API key in DeepSeek Harness → Models \(or configure the headless profile\), then click Re-check\./);
-    const enMissing = renderSettingsMarkup(makeState("missing_api_key"));
+    const enMissing = renderSettingsHtml(makeState("missing_api_key"));
     assert.match(enMissing, /data-readiness-reason="missing_api_key"/);
     assert.match(enMissing, /DEEPSEEK_API_KEY/);
   } finally {
@@ -1626,16 +1628,11 @@ test("native-open maps launch_target names cleanly and hides dsh buttons when tu
   assert.equal(formatNativeLaunchTarget("iterm2"), "iTerm2");
   assert.equal(formatNativeLaunchTarget("custom-app"), "custom-app");
 
-  const dom = installMiniDom();
-  const win = globalThis.window as unknown as Record<string, unknown>;
-  const origRaf = win.requestAnimationFrame;
-  const origCaf = win.cancelAnimationFrame;
-  win.requestAnimationFrame = () => 1;
-  win.cancelAnimationFrame = () => undefined;
+  const dom = installHappyDomGlobals();
   try {
     const root = dom.document.createElement("div");
     dom.document.body.append(root);
-    const graph = new GitGraphView(root as unknown as HTMLElement);
+    const graph = new GitGraphView(root);
     const makePayload = (dshTuiAvailable: boolean) =>
       normalizeCockpitState({
         priority_state: "done",
@@ -1699,10 +1696,6 @@ test("native-open maps launch_target names cleanly and hides dsh buttons when tu
     assert.ok(dshRowWithTui.querySelector("[data-graph-copy-command]"));
     graph.dispose();
   } finally {
-    if (origRaf === undefined) delete win.requestAnimationFrame;
-    else win.requestAnimationFrame = origRaf;
-    if (origCaf === undefined) delete win.cancelAnimationFrame;
-    else win.cancelAnimationFrame = origCaf;
     dom.restore();
   }
 });

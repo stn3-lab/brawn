@@ -14,8 +14,15 @@ import { DEFAULT_UNIFIED_SETTINGS, configPath, readConfig, readUnifiedSettings, 
 import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
 import { EN, ZH, getLanguage, readStoredLanguage, setLanguage, storeLanguage } from "../../ui/src/i18n";
 import { emptyState } from "../../ui/src/cockpit/cockpitView";
-import { renderSettingsMarkup, SettingsView } from "../../ui/src/cockpit/settingsView";
+import { SettingsView } from "../../ui/src/cockpit/settingsView";
 import { applyStoredLanguageOnBoot, sanitizeCachedCockpit } from "../../ui/src/cockpit/firstPaint";
+import {
+  createAppRoot,
+  createHappyDom,
+  flush,
+  installHappyDomGlobals,
+  renderSettingsHtml,
+} from "../helpers/happyDom";
 import { PLUGIN_ROOT } from "../helpers/pluginRoot";
 
 /// <reference lib="dom" />
@@ -752,7 +759,7 @@ test("stored language initializes first paint and a stale cache never overrides 
 test("developer views and settings render with zero leftover Chinese in EN mode", () => {
   setLanguage("en");
   try {
-    const settingsMarkup = renderSettingsMarkup(emptyState());
+    const settingsMarkup = renderSettingsHtml(emptyState());
     // The language switcher intentionally shows the Chinese language name.
     const withoutLanguageName = settingsMarkup.replaceAll("简体中文", "");
     assert.doesNotMatch(withoutLanguageName, /[\u4e00-\u9fff]/u);
@@ -839,7 +846,7 @@ test("developer_tools_enabled persists and gates the developer views", async () 
   assert.equal(enabled.developer_tools_enabled, true);
   const cockpit = buildCockpitState(fixture.manager, fixture.monitor, {});
   assert.equal(cockpit.settings.developer_tools_enabled, true);
-  const markup = renderSettingsMarkup({
+  const markup = renderSettingsHtml({
     settings: {
       delegationGranularity: cockpit.settings.delegation_granularity as "balanced",
       defaultExecutor: String(cockpit.settings.default_executor),
@@ -856,32 +863,30 @@ test("developer_tools_enabled persists and gates the developer views", async () 
       envOverrides: {},
     },
     executors: [],
-  } as unknown as Parameters<typeof renderSettingsMarkup>[0]);
+  } as unknown as Parameters<typeof renderSettingsHtml>[0]);
   assert.match(
     markup,
     /(?:data-setting="developer-tools"[^>]*aria-checked="true"|aria-checked="true"[^>]*data-setting="developer-tools")/,
   );
 
   // SettingsView applies the toggle locally and persists it.
-  const host = {
-    hidden: false,
-    innerHTML: "",
-    addEventListener: () => undefined,
-    querySelector: () => null,
-    querySelectorAll: () => [],
-  } as unknown as HTMLElement;
+  const { host, cleanup } = createHappyDom();
   const patches: Dict[] = [];
-  const view = new SettingsView(host, {
-    updateSettings: async (patch) => {
-      patches.push(patch);
-      return { settings: patch };
-    },
-    notify: () => undefined,
-  }) as unknown as { state: Dict; persist(patch: Dict): Promise<void> };
-  view.state = emptyState() as unknown as Dict;
-  await view.persist({ developer_tools_enabled: true });
-  assert.deepEqual(patches[0], { developer_tools_enabled: true });
-  assert.equal(view.state.settings.developerToolsEnabled, true);
+  try {
+    const view = new SettingsView(host, {
+      updateSettings: async (patch) => {
+        patches.push(patch);
+        return { settings: patch };
+      },
+      notify: () => undefined,
+    }) as unknown as { state: Dict; persist(patch: Dict): Promise<void> };
+    view.state = emptyState() as unknown as Dict;
+    await view.persist({ developer_tools_enabled: true });
+    assert.deepEqual(patches[0], { developer_tools_enabled: true });
+    assert.equal(view.state.settings.developerToolsEnabled, true);
+  } finally {
+    await cleanup();
+  }
 });
 
 /* ------------------------------------------------------------------ *
@@ -891,19 +896,13 @@ test("developer_tools_enabled persists and gates the developer views", async () 
 test("SettingsView renders save failures and never reports Settings saved", async () => {
   setLanguage("en");
   const notices: string[] = [];
-  const host = {
-    hidden: false,
-    innerHTML: "",
-    addEventListener: () => undefined,
-    querySelector: () => null,
-    querySelectorAll: () => [],
-  } as unknown as HTMLElement;
+  const { host, cleanup } = createHappyDom();
   const view = new SettingsView(host, {
     updateSettings: async () => {
       throw new Error("ttl_warning_minutes must be between 1 and 30.");
     },
     notify: (message) => notices.push(message),
-  }) as unknown as { state: Dict; show(state: unknown): void; persist(patch: Dict): Promise<void> };
+  }) as unknown as { state: Dict; show(state: unknown): void; persist(patch: Dict): Promise<void>; dispose(): void };
   try {
     view.show(emptyState());
     await view.persist({ ttl_warning_minutes: 0 });
@@ -923,49 +922,51 @@ test("SettingsView renders save failures and never reports Settings saved", asyn
       "the drawer renders an inline error, not just a toast",
     );
   } finally {
+    view.dispose();
+    await cleanup();
     setLanguage("auto");
   }
 });
 
 test("SettingsView reset control restores defaults with visible feedback", async () => {
   const notices: string[] = [];
-  const host = {
-    hidden: false,
-    innerHTML: "",
-    addEventListener: () => undefined,
-    querySelector: () => null,
-    querySelectorAll: () => [],
-  } as unknown as HTMLElement;
-  const defaults = emptyState().settings;
-  const view = new SettingsView(host, {
-    resetSettings: async () => ({ settings: defaults }),
-    notify: (message) => notices.push(message),
-  }) as unknown as { state: Dict; resetToDefaults(): Promise<void> };
-  view.state = emptyState() as unknown as Dict;
-  view.state.settings.ttlWarningMinutes = 22;
-  view.state.settings.language = "zh";
-  setLanguage("en");
-  await view.resetToDefaults();
-  assert.ok(notices.includes("Defaults restored"), `reset feedback missing: ${notices.join(" | ")}`);
-  assert.equal(view.state.settings.ttlWarningMinutes, 5);
-  assert.equal(view.state.settings.language, "auto");
+  const { host, cleanup } = createHappyDom();
+  try {
+    const defaults = emptyState().settings;
+    const view = new SettingsView(host, {
+      resetSettings: async () => ({ settings: defaults }),
+      notify: (message) => notices.push(message),
+    }) as unknown as { state: Dict; resetToDefaults(): Promise<void>; dispose(): void };
+    view.state = emptyState() as unknown as Dict;
+    view.state.settings.ttlWarningMinutes = 22;
+    view.state.settings.language = "zh";
+    setLanguage("en");
+    await view.resetToDefaults();
+    assert.ok(notices.includes("Defaults restored"), `reset feedback missing: ${notices.join(" | ")}`);
+    assert.equal(view.state.settings.ttlWarningMinutes, 5);
+    assert.equal(view.state.settings.language, "auto");
+    view.dispose();
 
-  // A rejected reset is surfaced and never claims success.
-  const failing = new SettingsView(host, {
-    resetSettings: async () => {
-      throw new Error("reset endpoint unavailable");
-    },
-    notify: (message) => notices.push(message),
-  }) as unknown as { state: Dict; resetToDefaults(): Promise<void> };
-  failing.state = emptyState() as unknown as Dict;
-  await failing.resetToDefaults();
-  assert.ok(notices.some((message) => message.includes("reset endpoint unavailable")));
-  assert.equal(
-    notices.filter((message) => message === "Defaults restored").length,
-    1,
-    "a failed reset must not report success",
-  );
-  setLanguage("auto");
+    // A rejected reset is surfaced and never claims success.
+    const failing = new SettingsView(host, {
+      resetSettings: async () => {
+        throw new Error("reset endpoint unavailable");
+      },
+      notify: (message) => notices.push(message),
+    }) as unknown as { state: Dict; resetToDefaults(): Promise<void>; dispose(): void };
+    failing.state = emptyState() as unknown as Dict;
+    await failing.resetToDefaults();
+    assert.ok(notices.some((message) => message.includes("reset endpoint unavailable")));
+    assert.equal(
+      notices.filter((message) => message === "Defaults restored").length,
+      1,
+      "a failed reset must not report success",
+    );
+    failing.dispose();
+  } finally {
+    await cleanup();
+    setLanguage("auto");
+  }
 });
 
 test("reset settings via /api/settings restores defaults, keeps unrelated keys, and honours env locks", async () => {
@@ -1049,93 +1050,6 @@ test("built side-panel bundle stays strictly under the 10 MiB platform limit", (
  *    results, bridge 400s, malformed stored pairs, unreadable config
  * ------------------------------------------------------------------ */
 
-class FakeClickElement {
-  private readonly attrs = new Map<string, string>();
-  textContent = "";
-
-  constructor(private readonly isResetButton = false) {}
-
-  getAttribute(name: string): string | null {
-    return this.attrs.get(name) ?? null;
-  }
-
-  setAttribute(name: string, value: string): void {
-    this.attrs.set(name, String(value));
-  }
-
-  removeAttribute(name: string): void {
-    this.attrs.delete(name);
-  }
-
-  closest(selector: string): FakeClickElement | null {
-    if (!this.isResetButton) return null;
-    return selector === "[data-reset-defaults]" || selector === "button[data-reset-defaults]"
-      ? this
-      : null;
-  }
-
-  addEventListener(): void {
-    /* no-op: the two-step flow is asserted through attributes + reset calls */
-  }
-
-  removeEventListener(): void {
-    /* no-op */
-  }
-
-  focus(): void {
-    /* no-op */
-  }
-}
-
-class FakeClickHost {
-  hidden = false;
-  innerHTML = "";
-  private readonly clickListeners: Array<(event: { target: unknown }) => void> = [];
-
-  addEventListener(type: string, listener: (event: { target: unknown }) => void): void {
-    if (type === "click") this.clickListeners.push(listener);
-  }
-
-  querySelector<T>(selector: string): T | null {
-    void selector;
-    return null;
-  }
-
-  querySelectorAll<T>(): T[] {
-    return [];
-  }
-
-  contains(node: unknown): boolean {
-    return node !== null && node !== undefined;
-  }
-
-  click(target: unknown): void {
-    for (const listener of this.clickListeners) listener({ target });
-  }
-}
-
-function installFakeDom(confirmImpl: () => boolean): () => void {
-  const globals = globalThis as unknown as {
-    HTMLElement?: unknown;
-    Element?: unknown;
-    window?: unknown;
-  };
-  const originalElement = globals.HTMLElement;
-  const originalDomElement = globals.Element;
-  const originalWindow = globals.window;
-  globals.HTMLElement = FakeClickElement;
-  globals.Element = FakeClickElement;
-  globals.window = { confirm: confirmImpl };
-  return () => {
-    if (originalElement === undefined) delete globals.HTMLElement;
-    else globals.HTMLElement = originalElement;
-    if (originalDomElement === undefined) delete globals.Element;
-    else globals.Element = originalDomElement;
-    if (originalWindow === undefined) delete globals.window;
-    else globals.window = originalWindow;
-  };
-}
-
 test("Reset requires two in-DOM clicks even when window.confirm throws or returns false", async () => {
   for (const confirmImpl of [
     () => {
@@ -1144,95 +1058,98 @@ test("Reset requires two in-DOM clicks even when window.confirm throws or return
     () => false,
   ]) {
     setLanguage("en");
-    const restore = installFakeDom(confirmImpl);
+    const dom = installHappyDomGlobals();
+    (dom.window as unknown as { confirm: () => boolean }).confirm = confirmImpl;
     try {
       let resetCalls = 0;
       const notices: string[] = [];
-      const host = new FakeClickHost();
-      const button = new FakeClickElement(true);
-      const view = new SettingsView(host as unknown as HTMLElement, {
+      const host = dom.document.createElement("div");
+      dom.document.body.appendChild(host);
+      const view = new SettingsView(host, {
         resetSettings: async () => {
           resetCalls += 1;
           return { settings: emptyState().settings };
         },
         notify: (message) => notices.push(message),
-      }) as unknown as {
-        state: Dict;
-        show(state: unknown): void;
-        resetToDefaults(): Promise<void>;
-        dispose(): void;
-      };
+      });
       view.show(emptyState());
+      const button = host.querySelector<HTMLButtonElement>("button[data-reset-defaults]");
+      assert.ok(button);
 
-      host.click(button);
+      button.click();
       assert.equal(
         button.getAttribute("data-confirming"),
         "true",
         "first click must only arm the in-DOM confirmation",
       );
       assert.equal(resetCalls, 0, "first click must never reset");
-      assert.match(button.textContent, /Confirm reset/);
+      assert.match(button.textContent ?? "", /Confirm reset/);
       assert.equal(
         notices.includes("Defaults restored"),
         false,
         "armed confirmation must not announce success",
       );
 
-      host.click(button);
+      button.click();
       await waitFor(() => resetCalls === 1);
       assert.equal(button.getAttribute("data-confirming"), null);
       assert.ok(notices.includes("Defaults restored"));
       view.dispose();
     } finally {
-      restore();
+      dom.restore();
       setLanguage("auto");
     }
   }
 });
 
 test("Reset prefers authoritative state.settings and normalizes partial patches", async () => {
-  const host = new FakeClickHost();
+  const { host, cleanup } = createHappyDom();
   const base = emptyState();
-
-  const authoritative = new SettingsView(host as unknown as HTMLElement, {
-    resetSettings: async () => ({
-      state: {
-        ...base,
-        settings: {
-          ...base.settings,
-          ttlWarningMinutes: 7,
-          strictDelegate: false,
+  try {
+    const authoritative = new SettingsView(host, {
+      resetSettings: async () => ({
+        state: {
+          ...base,
+          settings: {
+            ...base.settings,
+            ttlWarningMinutes: 7,
+            strictDelegate: false,
+          },
         },
-      },
-      // A stale/raw patch must never win over `state.settings`.
-      settings: { ttlWarningMinutes: 99 },
-    }),
-    notify: () => undefined,
-  }) as unknown as { state: Dict; resetToDefaults(): Promise<void> };
-  authoritative.state = emptyState() as unknown as Dict;
-  authoritative.state.settings.ttlWarningMinutes = 22;
-  await authoritative.resetToDefaults();
-  assert.equal(authoritative.state.settings.ttlWarningMinutes, 7);
-  assert.equal(authoritative.state.settings.strictDelegate, false);
+        // A stale/raw patch must never win over `state.settings`.
+        settings: { ttlWarningMinutes: 99 },
+      }),
+      notify: () => undefined,
+    }) as unknown as { state: Dict; resetToDefaults(): Promise<void>; dispose(): void };
+    authoritative.state = emptyState() as unknown as Dict;
+    authoritative.state.settings.ttlWarningMinutes = 22;
+    await authoritative.resetToDefaults();
+    assert.equal(authoritative.state.settings.ttlWarningMinutes, 7);
+    assert.equal(authoritative.state.settings.strictDelegate, false);
+    authoritative.dispose();
 
-  const partial = new SettingsView(host as unknown as HTMLElement, {
-    resetSettings: async () => ({
-      // snake_case partial response, no authoritative state
-      settings: { ttl_warning_minutes: 4, strict_delegate: true } as unknown as Dict,
-    }),
-    notify: () => undefined,
-  }) as unknown as { state: Dict; resetToDefaults(): Promise<void> };
-  partial.state = emptyState() as unknown as Dict;
-  partial.state.settings.ttlWarningMinutes = 22;
-  partial.state.settings.strictDelegate = false;
-  await partial.resetToDefaults();
-  assert.equal(partial.state.settings.ttlWarningMinutes, 4);
-  assert.equal(partial.state.settings.strictDelegate, true);
-  assert.equal(
-    "ttl_warning_minutes" in partial.state.settings,
-    false,
-    "raw snake_case keys must not pollute CockpitUiSettings",
-  );
+    const partial = new SettingsView(host, {
+      resetSettings: async () => ({
+        // snake_case partial response, no authoritative state
+        settings: { ttl_warning_minutes: 4, strict_delegate: true } as unknown as Dict,
+      }),
+      notify: () => undefined,
+    }) as unknown as { state: Dict; resetToDefaults(): Promise<void>; dispose(): void };
+    partial.state = emptyState() as unknown as Dict;
+    partial.state.settings.ttlWarningMinutes = 22;
+    partial.state.settings.strictDelegate = false;
+    await partial.resetToDefaults();
+    assert.equal(partial.state.settings.ttlWarningMinutes, 4);
+    assert.equal(partial.state.settings.strictDelegate, true);
+    assert.equal(
+      "ttl_warning_minutes" in partial.state.settings,
+      false,
+      "raw snake_case keys must not pollute CockpitUiSettings",
+    );
+    partial.dispose();
+  } finally {
+    await cleanup();
+  }
 });
 
 test("Reset with no authoritative result shows an error and never claims success", async () => {
@@ -1240,20 +1157,25 @@ test("Reset with no authoritative result shows an error and never claims success
   try {
     for (const resetResult of [undefined, {} as Dict] as const) {
       const notices: string[] = [];
-      const host = new FakeClickHost();
-      const view = new SettingsView(host as unknown as HTMLElement, {
+      const { host, cleanup } = createHappyDom();
+      const view = new SettingsView(host, {
         resetSettings: async () => resetResult,
         notify: (message) => notices.push(message),
-      }) as unknown as { state: Dict; show(state: unknown): void; resetToDefaults(): Promise<void> };
-      view.state = emptyState() as unknown as Dict;
-      view.show(emptyState());
-      await view.resetToDefaults();
-      assert.equal(notices.includes("Defaults restored"), false);
-      assert.ok(
-        notices.some((message) => message.includes("no authoritative settings")),
-        `expected a reset failure message, got: ${notices.join(" | ")}`,
-      );
-      assert.match(host.innerHTML, /data-settings-error/);
+      }) as unknown as { state: Dict; show(state: unknown): void; resetToDefaults(): Promise<void>; dispose(): void };
+      try {
+        view.state = emptyState() as unknown as Dict;
+        view.show(emptyState());
+        await view.resetToDefaults();
+        assert.equal(notices.includes("Defaults restored"), false);
+        assert.ok(
+          notices.some((message) => message.includes("no authoritative settings")),
+          `expected a reset failure message, got: ${notices.join(" | ")}`,
+        );
+        assert.match(host.innerHTML, /data-settings-error/);
+      } finally {
+        view.dispose();
+        await cleanup();
+      }
     }
   } finally {
     setLanguage("auto");
@@ -1323,8 +1245,7 @@ test("hook guard fails safe when config.json is unreadable (EISDIR)", () => {
  * ------------------------------------------------------------------ */
 
 test("every Settings control dispatches its own payload inside an ancestor data-language root", async () => {
-  const { installMiniDom, createAppRoot, flush } = await import("../helpers/miniDom");
-  const dom = installMiniDom();
+  const dom = installHappyDomGlobals();
   setLanguage("zh");
   try {
     // Mirror the real app shape: `.gi-root` carried `data-language="zh"` and
@@ -1351,7 +1272,7 @@ test("every Settings control dispatches its own payload inside an ancestor data-
         isDefault: name === "dsh",
       })),
     };
-    const view = new SettingsView(host as unknown as HTMLElement, {
+    const view = new SettingsView(host, {
       updateSettings: async (patch) => {
         payloads.push(patch);
         return { settings: patch };
@@ -1365,22 +1286,21 @@ test("every Settings control dispatches its own payload inside an ancestor data-
         return state.executors;
       },
       notify: (message) => notices.push(message),
-    }) as unknown as {
-      state: Dict;
-      show(state: unknown): void;
-      persist(patch: Dict): Promise<void>;
-    };
+    });
     view.show(state);
     await flush();
 
-    const q = (selector: string) => {
-      const found = host.querySelector(selector);
+    const q = <T extends HTMLElement = HTMLElement>(selector: string): T => {
+      const found = host.querySelector<T>(selector);
       assert.ok(found, `missing control: ${selector}`);
       return found!;
     };
     const click = async (selector: string): Promise<void> => {
       q(selector).click();
       await flush();
+    };
+    const emitChange = (el: HTMLElement): void => {
+      el.dispatchEvent(new dom.window.Event("change", { bubbles: true }) as unknown as Event);
     };
 
     // 1. Granularity selector was intentionally removed from Settings UI.
@@ -1393,7 +1313,7 @@ test("every Settings control dispatches its own payload inside an ancestor data-
     await click('button[data-setting="ttl"]');
     assert.deepEqual(payloads.at(-1), { ttl_warning_enabled: false });
     assert.equal(
-      host.querySelector("[data-ttl-minutes-row]")?.hidden,
+      host.querySelector<HTMLElement>("[data-ttl-minutes-row]")?.hidden,
       true,
     );
     await click('button[data-setting="ttl"]');
@@ -1418,28 +1338,28 @@ test("every Settings control dispatches its own payload inside an ancestor data-
     assert.deepEqual(payloads.at(-1), { developer_tools_enabled: true });
 
     // 3. Sliders (change events, not clicks).
-    const warn = q('[data-range="warn"]');
+    const warn = q<HTMLInputElement>('[data-range="warn"]');
     warn.value = "70";
-    warn.emit("change");
+    emitChange(warn);
     await flush();
     assert.deepEqual(payloads.at(-1), { context_warn_pct: 70, context_critical_pct: 80 });
 
-    const critical = q('[data-range="critical"]');
+    const critical = q<HTMLInputElement>('[data-range="critical"]');
     critical.value = "90";
-    critical.emit("change");
+    emitChange(critical);
     await flush();
     assert.deepEqual(payloads.at(-1), { context_warn_pct: 70, context_critical_pct: 90 });
 
-    const ttlMinutes = q('[data-range="ttl-minutes"]');
+    const ttlMinutes = q<HTMLInputElement>('[data-range="ttl-minutes"]');
     ttlMinutes.value = "12";
-    ttlMinutes.emit("change");
+    emitChange(ttlMinutes);
     await flush();
     assert.deepEqual(payloads.at(-1), { ttl_warning_minutes: 12 });
 
     await click('button[data-setting="interjected-auto"]');
     assert.deepEqual(payloads.at(-1), { interjected_wake_mode: "manual" });
     assert.equal(
-      host.querySelector("[data-grace-group]")?.hidden,
+      host.querySelector<HTMLElement>("[data-grace-group]")?.hidden,
       true,
     );
     await click('button[data-setting="interjected-auto"]');
@@ -1509,6 +1429,7 @@ test("every Settings control dispatches its own payload inside an ancestor data-
     }
     assert.ok(notices.some((message) => message.length > 0));
     assert.ok(root.getAttribute("data-language") === "zh");
+    view.dispose();
   } finally {
     dom.restore();
     setLanguage("auto");

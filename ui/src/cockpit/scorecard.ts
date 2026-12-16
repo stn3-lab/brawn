@@ -8,7 +8,7 @@
  */
 
 import { DualBarScorecard } from "../components/DualBarScorecard";
-import { h, mountComponent, renderVNodeToHtml } from "../components/vnodeHtml";
+import { h, mountComponent } from "../components/vnodeHtml";
 import type { CockpitSessionComparison } from "./scorecardMath";
 
 export {
@@ -28,8 +28,4 @@ export function mountDualBarScorecard(
   comparison: CockpitSessionComparison,
 ): () => void {
   return mountComponent(h(DualBarScorecard, { comparison }), container);
-}
-
-export function renderDualBarScorecard(comparison: CockpitSessionComparison): string {
-  return renderVNodeToHtml(h(DualBarScorecard, { comparison }));
 }

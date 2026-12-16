@@ -2,10 +2,10 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 
 import { normalizeCockpitState } from "../cockpit/cockpitContract";
+import { installHappyDomGlobals } from "../../../tests/helpers/happyDom";
 
 test("the side-panel tab title is posted only when it changes", async () => {
-  const { installMiniDom } = await import("../../../tests/helpers/miniDom");
-  const dom = installMiniDom();
+  const dom = installHappyDomGlobals();
   const app = dom.document.createElement("div");
   app.setAttribute("id", "app");
   dom.document.body.append(app);
@@ -41,5 +41,6 @@ test("the side-panel tab title is posted only when it changes", async () => {
     assert.deepEqual(calls, ["Brawn · Alpha", "Brawn · Beta"]);
   } finally {
     client.setTabTitle = original;
+    dom.restore();
   }
 });

@@ -8,10 +8,13 @@ import {
   PendingCountdownTicker,
   pendingCapsuleMarkup,
 } from "./miniTopo";
-import { installMiniDom, parseHtml } from "../../../tests/helpers/miniDom";
+import {
+  createHappyDom,
+  installHappyDomGlobals,
+  renderSettingsHtml,
+} from "../../../tests/helpers/happyDom";
 import {
   INTERJECTED_GRACE_PRESETS,
-  renderSettingsMarkup,
   SETTINGS_PATCH_TO_FIELD,
   SettingsView,
 } from "./settingsView";
@@ -53,16 +56,6 @@ function buildInfo(overrides: Partial<CockpitBuildInfo> = {}): CockpitBuildInfo 
     buildId: "build-a",
     ...overrides,
   };
-}
-
-function fakeHost(): HTMLElement {
-  return {
-    hidden: false,
-    innerHTML: "",
-    addEventListener: () => undefined,
-    querySelector: () => null,
-    querySelectorAll: () => [],
-  } as unknown as HTMLElement;
 }
 
 test("counting-down capsule renders a live countdown with Report and Hold", () => {
@@ -200,7 +193,7 @@ test("settings view renders the compact Interjected Auto-Return switch with pres
       interjectedWakeGraceSec: 30,
     },
   } as CockpitState;
-  const zh = renderSettingsMarkup(state);
+  const zh = renderSettingsHtml(state);
   assert.match(zh, /插话后自动回流/);
   assert.match(zh, /空闲静默后自动汇报（推荐）/);
   assert.match(zh, /data-setting="interjected-auto"/);
@@ -215,18 +208,18 @@ test("settings view renders the compact Interjected Auto-Return switch with pres
   assert.doesNotMatch(zh, /data-grace-group hidden/);
 
   setLanguage("en");
-  const en = renderSettingsMarkup(state);
+  const en = renderSettingsHtml(state);
   assert.match(en, /Interjected Auto-Return/);
   assert.match(en, /Auto-report after quiet idle \(recommended\)/);
   assert.match(en, /Quiet buffer \(seconds\)/);
 
-  const manual = renderSettingsMarkup({
+  const manual = renderSettingsHtml({
     ...state,
     settings: { ...state.settings, interjectedWakeMode: "manual" },
   });
   assert.match(manual, /Always wait for manual confirmation/);
   assert.match(manual, /aria-checked="false" data-setting="interjected-auto"/);
-  assert.match(manual, /data-grace-group hidden/);
+  assert.match(manual, /data-grace-group(?:="(?:true)?")? hidden/);
 });
 
 test("settings mutations persist the interjected mode and grace seconds through the shared patch map", async () => {
@@ -236,27 +229,32 @@ test("settings mutations persist the interjected mode and grace seconds through 
     "interjectedWakeGraceSec",
   );
   const patches: Array<Record<string, unknown>> = [];
-  const view = new SettingsView(fakeHost(), {
-    updateSettings: async (patch) => {
-      patches.push(patch);
-    },
-  }) as unknown as {
-    state: CockpitState;
-    persist(patch: Record<string, unknown>): Promise<void>;
-  };
-  view.state = emptyState();
-  await view.persist({ interjected_wake_mode: "manual" });
-  await view.persist({ interjected_wake_grace_sec: 45 });
-  assert.deepEqual(patches, [
-    { interjected_wake_mode: "manual" },
-    { interjected_wake_grace_sec: 45 },
-  ]);
-  assert.equal(view.state.settings.interjectedWakeMode, "manual");
-  assert.equal(view.state.settings.interjectedWakeGraceSec, 45);
+  const { host, cleanup } = createHappyDom();
+  try {
+    const view = new SettingsView(host, {
+      updateSettings: async (patch) => {
+        patches.push(patch);
+      },
+    }) as unknown as {
+      state: CockpitState;
+      persist(patch: Record<string, unknown>): Promise<void>;
+    };
+    view.state = emptyState();
+    await view.persist({ interjected_wake_mode: "manual" });
+    await view.persist({ interjected_wake_grace_sec: 45 });
+    assert.deepEqual(patches, [
+      { interjected_wake_mode: "manual" },
+      { interjected_wake_grace_sec: 45 },
+    ]);
+    assert.equal(view.state.settings.interjectedWakeMode, "manual");
+    assert.equal(view.state.settings.interjectedWakeGraceSec, 45);
+  } finally {
+    await cleanup();
+  }
 });
 
 test("mixed countdown ticks keep the manual suffix and clean up timers", () => {
-  const dom = installMiniDom();
+  const dom = installHappyDomGlobals();
   const base = 1_700_000_000_000;
   vi.useFakeTimers({ now: base });
   let items: CockpitPendingCompletion[] = [
@@ -269,26 +267,22 @@ test("mixed countdown ticks keep the manual suffix and clean up timers", () => {
       holdReason: "user_held",
     }),
   ];
-  const root = parseHtml(
-    pendingCapsuleMarkup(items, { expanded: true, now: base }),
-    dom.document,
-  )[0];
-  const node = root.querySelector("[data-pending-countdown]") as unknown as {
-    textContent: string;
-    dataset: Record<string, string>;
-  };
+  const wrapper = dom.document.createElement("div");
+  wrapper.innerHTML = pendingCapsuleMarkup(items, { expanded: true, now: base });
+  const root = wrapper.firstElementChild as HTMLElement;
+  const node = root.querySelector<HTMLElement>("[data-pending-countdown]");
   assert.ok(node);
   assert.equal(node.dataset.pendingManualCount, "1");
   const ticker = new PendingCountdownTicker(
-    () => root as unknown as ParentNode,
+    () => root,
     () => items,
   );
   try {
     ticker.sync(true);
-    assert.match(node.textContent, /12s \(1 manual\)/);
+    assert.match(node.textContent ?? "", /12s \(1 manual\)/);
     vi.advanceTimersByTime(1000);
-    assert.match(node.textContent, /11s \(1 manual\)/);
-    assert.match(node.textContent, /auto-reporting/);
+    assert.match(node.textContent ?? "", /11s \(1 manual\)/);
+    assert.match(node.textContent ?? "", /auto-reporting/);
 
     ticker.sync(false);
     const stopped = node.textContent;
@@ -308,105 +302,30 @@ test("mixed countdown ticks keep the manual suffix and clean up timers", () => {
 });
 
 test("the pending countdown timer is cleared on empty state and dispose", () => {
-  const dom = installMiniDom();
-  const originalAppendChild = Object.getOwnPropertyDescriptor(
-    dom.document.documentElement.constructor.prototype,
-    "appendChild",
-  );
-  Object.defineProperty(
-    dom.document.documentElement.constructor.prototype,
-    "appendChild",
-    {
-      configurable: true,
-      value(this: { append: (child: unknown) => void }, child: unknown): void {
-        this.append(child);
-      },
-    },
-  );
-  const documentWithListeners = dom.document as unknown as {
-    addEventListener?: (type: string, listener: unknown) => void;
-    removeEventListener?: (type: string, listener: unknown) => void;
-  };
-  documentWithListeners.addEventListener = () => undefined;
-  documentWithListeners.removeEventListener = () => undefined;
-  const canvasProto = dom.document.createElement("canvas").constructor
-    .prototype as { getContext?: (id: string) => null };
-  canvasProto.getContext = () => null;
-  const windowWithListeners = globalThis.window as unknown as {
-    addEventListener?: (type: string, listener: unknown) => void;
-    removeEventListener?: (type: string, listener: unknown) => void;
-  };
-  windowWithListeners.addEventListener = () => undefined;
-  windowWithListeners.removeEventListener = () => undefined;
-  const elementProto = dom.document.documentElement.constructor.prototype as {
-    style?: {
-      setProperty(name: string, value: string): void;
-      getPropertyValue(name: string): string;
-      removeProperty(name: string): string;
-    };
-    getBoundingClientRect?: () => {
-      top: number;
-      left: number;
-      right: number;
-      bottom: number;
-      width: number;
-      height: number;
-    };
-  };
-  const styleValues = new Map<string, string>();
-  elementProto.style = {
-    setProperty(name, value) {
-      styleValues.set(name, value);
-    },
-    getPropertyValue(name) {
-      return styleValues.get(name) ?? "";
-    },
-    removeProperty(name) {
-      const previous = styleValues.get(name) ?? "";
-      styleValues.delete(name);
-      return previous;
-    },
-  };
-  elementProto.getBoundingClientRect = () => ({
-    top: 0,
-    left: 0,
-    right: 440,
-    bottom: 40,
+  const dom = installHappyDomGlobals({
     width: 440,
-    height: 40,
+    height: 720,
+    layoutBox: { width: 440, height: 40 },
+    noopRaf: true,
   });
-  const windowWithStyles = globalThis.window as unknown as {
-    getComputedStyle?: () => { borderWidth: string };
-    innerWidth?: number;
-    requestAnimationFrame?: (callback: () => void) => number;
-    cancelAnimationFrame?: (id: number) => void;
-  };
-  windowWithStyles.getComputedStyle = () => ({ borderWidth: "0px" });
-  windowWithStyles.innerWidth = 440;
-  windowWithStyles.requestAnimationFrame = () => 1;
-  windowWithStyles.cancelAnimationFrame = () => undefined;
   const base = 1_700_000_000_000;
   vi.useFakeTimers({ now: base });
   try {
     const root = dom.document.createElement("div");
     dom.document.body.append(root);
-    const topo = new MiniTopology(root as unknown as HTMLElement);
-    const countdown = root.querySelector(
-      "[data-pending-countdown]",
-    ) as unknown as { textContent: string } | null;
+    const topo = new MiniTopology(root);
+    const countdown = root.querySelector<HTMLElement>("[data-pending-countdown]");
 
     topo.update({
       ...emptyState(),
       pendingCompletions: [pending({ autoReturnAt: base + 12_000 })],
     });
-    const node = root.querySelector(
-      "[data-pending-countdown]",
-    ) as unknown as { textContent: string } | null;
+    const node = root.querySelector<HTMLElement>("[data-pending-countdown]");
     assert.ok(node);
-    assert.match(node.textContent, /12s/);
+    assert.match(node.textContent ?? "", /12s/);
     assert.equal(vi.getTimerCount(), 1);
     vi.advanceTimersByTime(1000);
-    assert.match(node.textContent, /11s/);
+    assert.match(node.textContent ?? "", /11s/);
 
     topo.update({ ...emptyState(), pendingCompletions: [] });
     assert.equal(vi.getTimerCount(), 0, "an empty inbox clears the interval");
@@ -421,28 +340,6 @@ test("the pending countdown timer is cleared on empty state and dispose", () => 
     assert.equal(countdown, null);
   } finally {
     vi.useRealTimers();
-    delete windowWithStyles.requestAnimationFrame;
-    delete windowWithStyles.cancelAnimationFrame;
-    delete windowWithStyles.getComputedStyle;
-    delete windowWithStyles.innerWidth;
-    delete elementProto.getBoundingClientRect;
-    delete elementProto.style;
-    delete windowWithListeners.addEventListener;
-    delete windowWithListeners.removeEventListener;
-    delete canvasProto.getContext;
-    delete documentWithListeners.addEventListener;
-    delete documentWithListeners.removeEventListener;
-    if (originalAppendChild) {
-      Object.defineProperty(
-        dom.document.documentElement.constructor.prototype,
-        "appendChild",
-        originalAppendChild,
-      );
-    } else {
-      delete (dom.document.documentElement.constructor.prototype as {
-        appendChild?: unknown;
-      }).appendChild;
-    }
     dom.restore();
   }
 });
@@ -453,13 +350,13 @@ test("settings build footer uses the requested mismatch copy in zh and en", () =
   const state = { ...emptyState(), buildInfo: backend } as CockpitState;
 
   setLanguage("zh");
-  const zh = renderSettingsMarkup(state, "", ui);
+  const zh = renderSettingsHtml(state, "", ui);
   assert.match(zh, /Brawn v0\.2\.0 · abc1234 · 2026-12-10 03:26/);
   assert.match(zh, /data-build-mismatch/);
   assert.match(zh, /界面与后台构建版本不一致，关闭并重开侧边栏可同步刷新/);
 
   setLanguage("en");
-  const en = renderSettingsMarkup(state, "", ui);
+  const en = renderSettingsHtml(state, "", ui);
   assert.match(
     en,
     /UI and backend builds differ — close and reopen the side panel to sync/,

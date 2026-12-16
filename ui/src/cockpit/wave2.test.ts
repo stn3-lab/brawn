@@ -2,11 +2,10 @@ import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
 
 import {
-  installMiniDom,
-  MiniElement,
-  MiniDocument,
+  installHappyDomGlobals,
+  renderScorecardHtml,
   flush,
-} from "../../../tests/helpers/miniDom";
+} from "../../../tests/helpers/happyDom";
 import { topologyFor } from "../../../src/cockpit/bridge/topology";
 import { setLanguage } from "../i18n";
 import { SidePanel, type SidePanelView } from "../sidePanel";
@@ -21,7 +20,6 @@ import type {
 import { emptyState, SessionSwitcher } from "./cockpitView";
 import { GitGraphView } from "./gitGraphView";
 import { HOVER_INTENT_MS, MiniTopology, pendingCapsuleMarkup } from "./miniTopo";
-import { renderDualBarScorecard } from "./scorecard";
 import {
   computeStarMapLayout,
   STAR_ACTIVE_MIN_HEIGHT,
@@ -33,253 +31,17 @@ afterEach(() => {
   setLanguage("auto");
 });
 
-/**
- * Extend MiniDom just enough for interactive widget tests (`MiniTopology`,
- * `GitGraphView`, `SessionSwitcher`, `SidePanel`) without modifying the shared
- * harness.
- */
-function installRichDom(): {
-  document: MiniDocument;
-  window: Record<string, unknown>;
-  restore: () => void;
-} {
-  const base = installMiniDom();
-  const globals = globalThis as unknown as Record<string, unknown>;
-  const origNode = globals.Node;
-  const origCSS = globals.CSS;
-  const origSVGElement = globals.SVGElement;
-  const origRAF = globals.requestAnimationFrame;
-  const origCAF = globals.cancelAnimationFrame;
-
-  const docListeners = new Map<string, Array<(e: unknown) => void>>();
-  const winListeners = new Map<string, Array<(e: unknown) => void>>();
-  const pendingRafs = new Set<ReturnType<typeof setTimeout>>();
-
-  const proto = MiniElement.prototype as unknown as Record<string, unknown>;
-  const origQueryAll = MiniElement.prototype.querySelectorAll;
-  const origClosest = MiniElement.prototype.closest;
-
-  function matchesExtended(el: MiniElement, selector: string): boolean {
-    for (const raw of selector.split(",")) {
-      const part = raw.trim();
-      if (!part) continue;
-      // Split classes and tag/attr fragments
-      const classMatches = [...part.matchAll(/\.([a-zA-Z0-9_-]+)/g)].map((m) => m[1]);
-      const stripped = part.replace(/\.[a-zA-Z0-9_-]+/g, "").trim();
-      if (stripped && !el.matches(stripped)) continue;
-      if (classMatches.every((cls) => el.classList.contains(cls))) return true;
-    }
-    return false;
-  }
-
-  const patchEl = () => {
-    proto.querySelectorAll = function (this: MiniElement, selector: string) {
-      if (!selector.includes(".")) return origQueryAll.call(this, selector);
-      const out: MiniElement[] = [];
-      const visit = (node: MiniElement): void => {
-        for (const child of node.children) {
-          if (matchesExtended(child, selector)) out.push(child);
-          visit(child);
-        }
-      };
-      visit(this);
-      return out;
-    };
-    proto.closest = function (this: MiniElement, selector: string) {
-      if (!selector.includes(".")) return origClosest.call(this, selector);
-      let current: MiniElement | null = this;
-      while (current) {
-        if (matchesExtended(current, selector)) return current;
-        current = current.parent;
-      }
-      return null;
-    };
-    proto.appendChild = function (this: MiniElement, child: MiniElement) {
-      this.append(child);
-      return child;
-    };
-    proto.replaceWith = function (this: MiniElement, next: MiniElement) {
-      const parent = this.parent;
-      if (!parent) return;
-      const idx = parent.children.indexOf(this);
-      if (idx >= 0) {
-        this.parent = null;
-        next.parent = parent;
-        parent.children.splice(idx, 1, next);
-      }
-    };
-    proto.remove = function (this: MiniElement) {
-      if (this.parent) this.parent.removeChild(this);
-    };
-    proto.getBoundingClientRect = function () {
-      return { top: 0, left: 0, right: 440, bottom: 40, width: 440, height: 40 };
-    };
-    proto.scrollIntoView = function () {
-      /* no-op */
-    };
-    proto.getContext = function () {
-      return null;
-    };
-    Object.defineProperty(proto, "style", {
-      configurable: true,
-      get(this: MiniElement & { _style?: Record<string, unknown> }) {
-        if (!this._style) {
-          const props = new Map<string, string>();
-          this._style = {
-            setProperty(name: string, value: string) {
-              props.set(name, value);
-            },
-            getPropertyValue(name: string) {
-              return props.get(name) ?? "";
-            },
-            removeProperty(name: string) {
-              props.delete(name);
-            },
-            height: "",
-            left: "",
-            top: "",
-            width: "",
-          };
-        }
-        return this._style;
-      },
-    });
-    Object.defineProperty(proto, "clientWidth", { configurable: true, get: () => 440 });
-    Object.defineProperty(proto, "clientHeight", { configurable: true, get: () => 164 });
-    Object.defineProperty(proto, "scrollHeight", { configurable: true, get: () => 200 });
-    Object.defineProperty(proto, "offsetHeight", { configurable: true, get: () => 40 });
-    Object.defineProperty(proto, "offsetWidth", { configurable: true, get: () => 440 });
-    Object.defineProperty(proto, "firstElementChild", {
-      configurable: true,
-      get(this: MiniElement) {
-        return this.children[0] ?? null;
-      },
-    });
-    Object.defineProperty(proto, "title", {
-      configurable: true,
-      get(this: MiniElement) {
-        return this.getAttribute("title") ?? "";
-      },
-      set(this: MiniElement, value: string) {
-        this.setAttribute("title", value);
-      },
-    });
-    Object.defineProperty(proto, "type", {
-      configurable: true,
-      get(this: MiniElement) {
-        return this.getAttribute("type") ?? "";
-      },
-      set(this: MiniElement, value: string) {
-        this.setAttribute("type", value);
-      },
-    });
-    Object.defineProperty(proto, "className", {
-      configurable: true,
-      get(this: MiniElement) {
-        return this.getAttribute("class") ?? "";
-      },
-      set(this: MiniElement, value: string) {
-        this.setAttribute("class", value);
-      },
-    });
-  };
-  patchEl();
-
-  const doc = base.document as unknown as Record<string, unknown>;
-  doc.addEventListener = (type: string, fn: (e: unknown) => void) => {
-    const list = docListeners.get(type) ?? [];
-    list.push(fn);
-    docListeners.set(type, list);
-  };
-  doc.removeEventListener = (type: string, fn: (e: unknown) => void) => {
-    const list = docListeners.get(type);
-    if (!list) return;
-    const idx = list.indexOf(fn);
-    if (idx >= 0) list.splice(idx, 1);
-  };
-  doc.dispatchEvent = (event: { type: string }) => {
-    for (const fn of [...(docListeners.get(event.type) ?? [])]) fn(event);
-  };
-  doc.visibilityState = "visible";
-
-  const win: Record<string, unknown> = {
-    document: base.document,
-    setTimeout: globalThis.setTimeout.bind(globalThis),
-    clearTimeout: globalThis.clearTimeout.bind(globalThis),
-    setInterval: globalThis.setInterval.bind(globalThis),
-    clearInterval: globalThis.clearInterval.bind(globalThis),
-    requestAnimationFrame: (cb: FrameRequestCallback) => {
-      const id = globalThis.setTimeout(() => {
-        pendingRafs.delete(id);
-        cb(Date.now());
-      }, 0);
-      pendingRafs.add(id);
-      return id as unknown as number;
+function installRichDom() {
+  return installHappyDomGlobals({
+    width: 440,
+    height: 720,
+    layoutBox: {
+      width: 440,
+      height: 40,
+      clientHeight: 164,
+      scrollHeight: 200,
     },
-    cancelAnimationFrame: (id: number) => {
-      pendingRafs.delete(id as unknown as ReturnType<typeof setTimeout>);
-      globalThis.clearTimeout(id);
-    },
-    addEventListener: (type: string, fn: (e: unknown) => void) => {
-      const list = winListeners.get(type) ?? [];
-      list.push(fn);
-      winListeners.set(type, list);
-    },
-    removeEventListener: (type: string, fn: (e: unknown) => void) => {
-      const list = winListeners.get(type);
-      if (!list) return;
-      const idx = list.indexOf(fn);
-      if (idx >= 0) list.splice(idx, 1);
-    },
-    innerWidth: 440,
-    innerHeight: 720,
-    matchMedia: () => ({ matches: false }),
-  };
-
-  globals.Node = MiniElement;
-  globals.SVGElement = MiniElement;
-  globals.CSS = { escape: (v: string) => v };
-  globals.window = win;
-  globals.requestAnimationFrame = win.requestAnimationFrame;
-  globals.cancelAnimationFrame = win.cancelAnimationFrame;
-
-  return {
-    document: base.document,
-    window: win,
-    restore: () => {
-      for (const id of pendingRafs) globalThis.clearTimeout(id);
-      pendingRafs.clear();
-      proto.querySelectorAll = origQueryAll;
-      proto.closest = origClosest;
-      delete proto.appendChild;
-      delete proto.replaceWith;
-      delete proto.remove;
-      delete proto.getBoundingClientRect;
-      delete proto.scrollIntoView;
-      delete proto.getContext;
-      delete proto.style;
-      delete proto.clientWidth;
-      delete proto.clientHeight;
-      delete proto.scrollHeight;
-      delete proto.offsetHeight;
-      delete proto.offsetWidth;
-      delete proto.firstElementChild;
-      delete proto.title;
-      delete proto.type;
-      delete proto.className;
-      if (origNode === undefined) delete globals.Node;
-      else globals.Node = origNode;
-      if (origCSS === undefined) delete globals.CSS;
-      else globals.CSS = origCSS;
-      if (origSVGElement === undefined) delete globals.SVGElement;
-      else globals.SVGElement = origSVGElement;
-      if (origRAF === undefined) delete globals.requestAnimationFrame;
-      else globals.requestAnimationFrame = origRAF;
-      if (origCAF === undefined) delete globals.cancelAnimationFrame;
-      else globals.cancelAnimationFrame = origCAF;
-      base.restore();
-    },
-  };
+  });
 }
 
 function makeNode(overrides: Partial<CockpitNode> = {}): CockpitNode {
@@ -439,13 +201,13 @@ test("SidePanel hides topbar in sidecar mode, renders minimal footer controls, t
     // Sidecar mode: frameless (topbar hidden), reconnect hidden while connected,
     // dev tabs hidden when developerToolsEnabled === false, no dead side-detail.
     panel.update(baseView());
-    const shell = root.querySelector(".side-shell")!;
-    const topbar = root.querySelector("[data-side-topbar]")!;
-    const footer = root.querySelector("[data-side-footer]")!;
-    const reconnect = root.querySelector("[data-side-reconnect]")!;
-    const tabs = root.querySelector("[data-side-tabs]")!;
-    const settings = root.querySelector("[data-side-settings]")!;
-    const toast = root.querySelector("[data-side-toast]")!;
+    const shell = root.querySelector<HTMLElement>(".side-shell")!;
+    const topbar = root.querySelector<HTMLElement>("[data-side-topbar]")!;
+    const footer = root.querySelector<HTMLElement>("[data-side-footer]")!;
+    const reconnect = root.querySelector<HTMLElement>("[data-side-reconnect]")!;
+    const tabs = root.querySelector<HTMLElement>("[data-side-tabs]")!;
+    const settings = root.querySelector<HTMLElement>("[data-side-settings]")!;
+    const toast = root.querySelector<HTMLElement>("[data-side-toast]")!;
 
     assert.equal(shell.dataset.hostMode, "sidecar");
     assert.equal(shell.classList.contains("is-sidecar"), true);
@@ -457,7 +219,7 @@ test("SidePanel hides topbar in sidecar mode, renders minimal footer controls, t
     assert.equal(tabs.hidden, true);
     assert.equal(shell.classList.contains("is-cockpit-only"), true);
     assert.equal(root.classList.contains("is-cockpit-only"), false);
-    assert.equal(root.querySelector("[data-side-detail]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-side-detail]"), null);
 
     // Reconnecting/disconnected shows the button and invokes onReconnect on click.
     panel.update(baseView({ connectionStatus: "reconnecting" }));
@@ -541,30 +303,30 @@ test("SessionSwitcher renders running/alert status dots and multi-project filter
     });
 
     // Open popover
-    const trigger = host.querySelector("[data-session-toggle]")!;
+    const trigger = host.querySelector<HTMLElement>("[data-session-toggle]")!;
     trigger.click();
 
     assert.equal(host.querySelectorAll("[data-session-id]").length, 2);
-    assert.ok(host.querySelector(".gi-session-dot.is-running"));
-    assert.ok(host.querySelector(".gi-session-dot.is-alert"));
+    assert.ok(host.querySelector<HTMLElement>(".gi-session-dot.is-running"));
+    assert.ok(host.querySelector<HTMLElement>(".gi-session-dot.is-alert"));
 
     // Multi-project filter toggle filters down to current project without closing popover.
-    const filterBtn = host.querySelector("[data-session-project-filter]")!;
+    const filterBtn = host.querySelector<HTMLElement>("[data-session-project-filter]")!;
     assert.ok(filterBtn);
     filterBtn.click();
     assert.equal(host.querySelectorAll("[data-session-id]").length, 1);
     assert.equal(
-      host.querySelector("[data-session-id]")?.dataset.sessionId,
+      host.querySelector<HTMLElement>("[data-session-id]")?.dataset.sessionId,
       "conv-a",
     );
-    assert.equal(host.querySelector("[data-session-popover]")?.hidden, false);
+    assert.equal(host.querySelector<HTMLElement>("[data-session-popover]")?.hidden, false);
 
     // Toggle back to all projects.
-    host.querySelector("[data-session-project-filter]")!.click();
+    host.querySelector<HTMLElement>("[data-session-project-filter]")!.click();
     assert.equal(host.querySelectorAll("[data-session-id]").length, 2);
 
     // Clicking a session row invokes callback.
-    host.querySelector('[data-session-id="conv-b"]')!.click();
+    host.querySelector<HTMLElement>('[data-session-id="conv-b"]')!.click();
     assert.deepEqual(selected, [["conv-b", "/workspace/other"]]);
 
     switcher.dispose();
@@ -645,21 +407,21 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
       windowLimit: 200_000,
     };
     topo.update(makeBaseState({ context: standbyContext }));
-    const canvas = root.querySelector("[data-star-canvas]")!;
-    const brainCanvas = root.querySelector("[data-brain-orb]")!;
-    const brainBtn = root.querySelector('[data-star-node="brain"]')!;
-    const contextBadge = root.querySelector("[data-context-badge]")!;
+    const canvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
+    const brainCanvas = root.querySelector<HTMLElement>("[data-brain-orb]")!;
+    const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
+    const contextBadge = root.querySelector<HTMLElement>("[data-context-badge]")!;
     assert.equal(canvas.classList.contains("is-idle"), true);
-    assert.equal(root.querySelector("[data-star-empty]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-star-empty]"), null);
     assert.equal(brainCanvas.dataset.orbOrchestration, "standby");
-    assert.equal(root.querySelector(".gi-star-brain-standby-badge"), null);
-    const standbyOverlay = root.querySelector("[data-brain-standby-overlay]");
+    assert.equal(root.querySelector<HTMLElement>(".gi-star-brain-standby-badge"), null);
+    const standbyOverlay = root.querySelector<HTMLElement>("[data-brain-standby-overlay]");
     assert.ok(standbyOverlay, "standby Brain Orb renders the centered power-socket overlay");
     assert.match(standbyOverlay.innerHTML, /<svg[^>]*viewBox="0 0 24 24"/i);
     assert.match(standbyOverlay.innerHTML, /M12 3v9M6\.34 6\.64a8 8 0 1 0 11\.32 0/);
-    const armOverlay = root.querySelector(".gi-star-brain-arm-overlay")!;
+    const armOverlay = root.querySelector<HTMLElement>(".gi-star-brain-arm-overlay")!;
     assert.match(armOverlay.innerHTML, /<svg[^>]*viewBox="0 0 24 24"/i);
-    assert.ok(root.querySelector(".gi-brain-preheat-ring"), "pre-heat SVG ring exists inside the orb arc");
+    assert.ok(root.querySelector<HTMLElement>(".gi-brain-preheat-ring"), "pre-heat SVG ring exists inside the orb arc");
     assert.equal(contextBadge.textContent, "点击开启");
     assert.equal(contextBadge.classList.contains("is-standby"), true);
     // Repeated Standby polling ticks must never overwrite the Standby prompt back to XX% · XXk.
@@ -668,9 +430,9 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     assert.equal(contextBadge.classList.contains("is-standby"), true);
 
     // Standby hover popover still preserves context telemetry breakdown.
-    brainBtn.dispatchEvent(dom.document.createEvent("mouseover", brainBtn));
+    brainBtn.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true }) as unknown as Event);
     await vi.advanceTimersByTimeAsync(HOVER_INTENT_MS + 40);
-    const standbyPop = root.querySelector("[data-star-popover]")!;
+    const standbyPop = root.querySelector<HTMLElement>("[data-star-popover]")!;
     assert.equal(standbyPop.hidden, false);
     assert.match(standbyPop.innerHTML, /43%/);
     assert.match(standbyPop.innerHTML, /86\.0k/);
@@ -693,7 +455,7 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     });
     topo.update(activeState);
     assert.equal(canvas.classList.contains("is-idle"), false);
-    assert.equal(root.querySelector("[data-brain-orb]"), brainCanvas);
+    assert.equal(root.querySelector<HTMLElement>("[data-brain-orb]"), brainCanvas);
     assert.equal(brainCanvas.dataset.orbOrchestration, "active");
     assert.equal(brainBtn.getAttribute("data-orchestration"), "active");
     assert.equal(contextBadge.classList.contains("is-standby"), false);
@@ -702,25 +464,23 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     // 1st click in Active arms on-orb pause confirmation (no adapter call yet).
     brainBtn.click();
     assert.equal(brainBtn.getAttribute("data-pause-armed"), "true");
-    const armRing = root.querySelector("[data-brain-arm-ring]")!;
+    const armRing = root.querySelector<HTMLElement>("[data-brain-arm-ring]")!;
     const armRingStyle = (armRing as unknown as {
       style: { getPropertyValue(name: string): string };
     }).style;
     assert.equal(contextBadge.textContent, "再点暂停 · 1 运行中");
-    assert.equal(root.querySelector("[data-brain-pause-confirm]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-brain-pause-confirm]"), null);
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
     assert.deepEqual(openedGraph, []);
     // Armed state suppresses the hover tooltip even after the intent delay.
-    brainBtn.dispatchEvent(dom.document.createEvent("mouseover", brainBtn));
+    brainBtn.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true }) as unknown as Event);
     await vi.advanceTimersByTimeAsync(HOVER_INTENT_MS + 40);
-    assert.equal(root.querySelector("[data-star-popover]")!.hidden, true);
+    assert.equal(root.querySelector<HTMLElement>("[data-star-popover]")!.hidden, true);
 
     // Escape aborts without pausing and restores the live context badge.
-    const docDispatch = (event: { type: string }): void =>
-      (dom.document as unknown as { dispatchEvent(e: { type: string }): void }).dispatchEvent(event);
-    const esc = dom.document.createEvent("keydown", brainBtn);
-    esc.key = "Escape";
-    docDispatch(esc);
+    dom.document.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as Event,
+    );
     assert.equal(brainBtn.getAttribute("data-pause-armed"), null);
     assert.notEqual(contextBadge.textContent, "再点暂停");
     // Cancellation rewinds the ring to signal "still active" and then clears.
@@ -734,7 +494,7 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     // Outside click also aborts with a rewind and without pausing.
     brainBtn.click();
     assert.equal(brainBtn.getAttribute("data-pause-armed"), "true");
-    docDispatch(dom.document.createEvent("click", root));
+    root.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }) as unknown as Event);
     assert.equal(brainBtn.getAttribute("data-pause-armed"), null);
     assert.equal(brainBtn.getAttribute("data-pause-rewinding"), "true");
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
@@ -768,7 +528,7 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     assert.deepEqual(openedGraph, []);
 
     // Clicking a subagent node still opens Git Graph for that node.
-    const workerBtn = root.querySelector('[data-star-node="run-1"]')!;
+    const workerBtn = root.querySelector<HTMLElement>('[data-star-node="run-1"]')!;
     workerBtn.click();
     assert.deepEqual(openedGraph, ["run-1"]);
 
@@ -812,7 +572,7 @@ test("Standby Brain Orb click stays in Standby and warns when all local agents a
         ],
       }),
     );
-    const brainBtn = root.querySelector('[data-star-node="brain"]')!;
+    const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
     brainBtn.click();
     await flush();
     assert.deepEqual(modeCalls, [], "must not call setSessionOrchestrationMode when 0 available agents are enabled");
@@ -885,15 +645,15 @@ test("Pending Capsule shows Report All on collapsed manual multi-item bar and st
     );
 
     // Expand multi-item capsule.
-    root.querySelector("[data-pending-toggle]")!.click();
-    assert.ok(root.querySelector(".gi-star-pending-list"));
+    root.querySelector<HTMLElement>("[data-pending-toggle]")!.click();
+    assert.ok(root.querySelector<HTMLElement>(".gi-star-pending-list"));
 
     // Report single item j1 -> 2 items remain -> list remains expanded!
-    root.querySelector('[data-pending-act="report"][data-pending-id="j1"]')!.click();
+    root.querySelector<HTMLElement>('[data-pending-act="report"][data-pending-id="j1"]')!.click();
     await flush();
     assert.deepEqual(reported, [["j1"]]);
     assert.ok(
-      root.querySelector(".gi-star-pending-list"),
+      root.querySelector<HTMLElement>(".gi-star-pending-list"),
       "expanded multi-item list must remain open while >1 items remain",
     );
 
@@ -919,7 +679,7 @@ test("Scorecard renders hover legend tooltip with net-new/cached swatches", () =
   state.scorecard.comparison.subagents.cachedTokens = 210_000;
   state.scorecard.comparison.subagents.cacheHitRate = 70;
 
-  const html = renderDualBarScorecard(state.scorecard.comparison);
+  const html = renderScorecardHtml(state.scorecard.comparison);
   assert.match(html, /data-scorecard-legend/);
   assert.match(html, /gi-dual-legend-tip/);
   assert.match(html, /gi-dual-swatch is-net/);
@@ -1018,29 +778,29 @@ test("GitGraphView emits data-graph-row-head, 2-step cancel, split native open/c
     assert.equal(root.querySelectorAll("[data-graph-row-head]").length, 5);
 
     // Running node: 2-step cancel, no native open buttons while running.
-    const runRow = root.querySelector('[data-graph-row="run-1"]')!;
-    assert.equal(runRow.querySelector("[data-graph-open-native]"), null);
-    const cancelBtn1 = runRow.querySelector("[data-graph-cancel]")!;
+    const runRow = root.querySelector<HTMLElement>('[data-graph-row="run-1"]')!;
+    assert.equal(runRow.querySelector<HTMLElement>("[data-graph-open-native]"), null);
+    const cancelBtn1 = runRow.querySelector<HTMLElement>("[data-graph-cancel]")!;
     assert.match(cancelBtn1.textContent, /中止任务/);
     cancelBtn1.click();
     assert.equal(cancelled.length, 0);
     const cancelBtn2 = root
-      .querySelector('[data-graph-row="run-1"]')!
-      .querySelector("[data-graph-cancel]")!;
+      .querySelector<HTMLElement>('[data-graph-row="run-1"]')!
+      .querySelector<HTMLElement>("[data-graph-cancel]")!;
     assert.match(cancelBtn2.textContent, /确认中止/);
     cancelBtn2.click();
     await flush();
     assert.deepEqual(cancelled, ["run-1"]);
 
     // Settled node with sessionId: split Open in DSH + Copy command.
-    const doneRow = root.querySelector('[data-graph-row="done-1"]')!;
-    const openBtn = doneRow.querySelector("[data-graph-open-native]")!;
+    const doneRow = root.querySelector<HTMLElement>('[data-graph-row="done-1"]')!;
+    const openBtn = doneRow.querySelector<HTMLElement>("[data-graph-open-native]")!;
     assert.match(openBtn.textContent, /在 DSH 中打开/);
     openBtn.click();
     await flush();
     root
-      .querySelector('[data-graph-row="done-1"]')!
-      .querySelector("[data-graph-copy-command]")!
+      .querySelector<HTMLElement>('[data-graph-row="done-1"]')!
+      .querySelector<HTMLElement>("[data-graph-copy-command]")!
       .click();
     await flush();
     assert.deepEqual(nativeCalls, [
@@ -1049,14 +809,14 @@ test("GitGraphView emits data-graph-row-head, 2-step cancel, split native open/c
     ]);
 
     // Settled node without sessionId: no native open buttons.
-    const noSessRow = root.querySelector('[data-graph-row="done-2"]')!;
-    assert.equal(noSessRow.querySelector("[data-graph-open-native]"), null);
-    assert.equal(noSessRow.querySelector("[data-graph-copy-command]"), null);
+    const noSessRow = root.querySelector<HTMLElement>('[data-graph-row="done-2"]')!;
+    assert.equal(noSessRow.querySelector<HTMLElement>("[data-graph-open-native]"), null);
+    assert.equal(noSessRow.querySelector<HTMLElement>("[data-graph-copy-command]"), null);
 
     // Unresolved failure alert: lightweight dismiss button + native open (since settled & has sessionId).
-    const failRow = root.querySelector('[data-graph-row="fail-1"]')!;
-    assert.ok(failRow.querySelector("[data-graph-open-native]"));
-    failRow.querySelector("[data-graph-dismiss]")!.click();
+    const failRow = root.querySelector<HTMLElement>('[data-graph-row="fail-1"]')!;
+    assert.ok(failRow.querySelector<HTMLElement>("[data-graph-open-native]"));
+    failRow.querySelector<HTMLElement>("[data-graph-dismiss]")!.click();
     await flush();
     assert.deepEqual(dismissed, ["fail-1"]);
 
@@ -1134,7 +894,7 @@ test("armed pause badge shows the live subagent count and standby dataset state"
       setSessionOrchestrationMode: async () => undefined,
     });
     const topo = new MiniTopology(root as unknown as HTMLElement, { adapter });
-    const canvas = root.querySelector("[data-star-canvas]")!;
+    const canvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
     const base = makeBaseState();
     const running = (id: string): CockpitNode =>
       makeNode({ id, status: "running", tone: "run", orbState: "executing" });
@@ -1155,9 +915,9 @@ test("armed pause badge shows the live subagent count and standby dataset state"
       }),
     );
     assert.equal(canvas.dataset.brainOrchestration, "active");
-    const brainBtn = root.querySelector('[data-star-node="brain"]')!;
+    const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
     brainBtn.click();
-    const contextBadge = root.querySelector("[data-context-badge]")!;
+    const contextBadge = root.querySelector<HTMLElement>("[data-context-badge]")!;
     assert.equal(contextBadge.textContent, "再点暂停 · 2 运行中");
   } finally {
     dom.restore();
@@ -1217,14 +977,14 @@ test("Star Map renders first-run onboarding card when needed and hides once dism
         },
       }),
     );
-    const card = root.querySelector("[data-onboarding-card]");
+    const card = root.querySelector<HTMLElement>("[data-onboarding-card]");
     assert.ok(card, "first-run onboarding card should render");
-    assert.ok(card.querySelector('[data-onboarding-agent="dsh"][data-agent-default="true"]'));
-    assert.ok(card.querySelector('[data-onboarding-agent="codex"]'));
-    assert.equal(card.querySelector('[data-onboarding-agent="claude"]'), null);
+    assert.ok(card.querySelector<HTMLElement>('[data-onboarding-agent="dsh"][data-agent-default="true"]'));
+    assert.ok(card.querySelector<HTMLElement>('[data-onboarding-agent="codex"]'));
+    assert.equal(card.querySelector<HTMLElement>('[data-onboarding-agent="claude"]'), null);
 
     // Manage agents button fires onOpenSettings.
-    card.querySelector('[data-onboarding-act="open-settings"]')!.click();
+    card.querySelector<HTMLElement>('[data-onboarding-act="open-settings"]')!.click();
     assert.equal(settingsOpened, 1);
 
     // When a task exists, the onboarding card hides automatically.
@@ -1239,7 +999,7 @@ test("Star Map renders first-run onboarding card when needed and hides once dism
         },
       }),
     );
-    assert.equal(root.querySelector("[data-onboarding-card]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-onboarding-card]"), null);
 
     // Back to empty session -> shows again, then clicking "Got it" dismisses cleanly.
     topo.update(
@@ -1253,12 +1013,12 @@ test("Star Map renders first-run onboarding card when needed and hides once dism
         },
       }),
     );
-    const dismissBtn = root.querySelector('[data-onboarding-act="dismiss-onboarding"]');
+    const dismissBtn = root.querySelector<HTMLElement>('[data-onboarding-act="dismiss-onboarding"]');
     assert.ok(dismissBtn);
     dismissBtn.click();
     await flush();
     assert.deepEqual(dismissedKinds, ["onboarding"]);
-    assert.equal(root.querySelector("[data-onboarding-card]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-onboarding-card]"), null);
 
     topo.dispose();
   } finally {
@@ -1299,19 +1059,19 @@ test("Star Map renders 0-agent card when all executors are unavailable and Reche
       }),
     );
 
-    const card = root.querySelector("[data-onboarding-no-agents]");
+    const card = root.querySelector<HTMLElement>("[data-onboarding-no-agents]");
     assert.ok(card, "0-agent card should render");
-    assert.equal(root.querySelector("[data-onboarding-card]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-onboarding-card]"), null);
     for (const cli of ["dsh", "claude", "codex", "agy"]) {
-      assert.ok(card.querySelector(`[data-onboarding-cli="${cli}"]`), `should list ${cli}`);
+      assert.ok(card.querySelector<HTMLElement>(`[data-onboarding-cli="${cli}"]`), `should list ${cli}`);
     }
 
-    card.querySelector('[data-onboarding-act="recheck"]')!.click();
+    card.querySelector<HTMLElement>('[data-onboarding-act="recheck"]')!.click();
     await flush();
     assert.equal(probeCalls, 1);
     // After recheck finds dsh, the 0-agent card disappears and welcome card shows.
-    assert.equal(root.querySelector("[data-onboarding-no-agents]"), null);
-    assert.ok(root.querySelector("[data-onboarding-card]"));
+    assert.equal(root.querySelector<HTMLElement>("[data-onboarding-no-agents]"), null);
+    assert.ok(root.querySelector<HTMLElement>("[data-onboarding-card]"));
 
     topo.dispose();
   } finally {
@@ -1343,12 +1103,12 @@ test("Star Map renders dismissible legacy geminiron banner", async () => {
       }),
     );
 
-    const banner = root.querySelector("[data-legacy-geminiron-banner]");
+    const banner = root.querySelector<HTMLElement>("[data-legacy-geminiron-banner]");
     assert.ok(banner, "legacy geminiron banner should render");
-    banner.querySelector('[data-onboarding-act="dismiss-legacy"]')!.click();
+    banner.querySelector<HTMLElement>('[data-onboarding-act="dismiss-legacy"]')!.click();
     await flush();
     assert.deepEqual(dismissedKinds, ["legacy_geminiron"]);
-    assert.equal(root.querySelector("[data-legacy-geminiron-banner]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-legacy-geminiron-banner]"), null);
 
     topo.dispose();
   } finally {
@@ -1395,21 +1155,21 @@ test("GitGraphView displays subagent resolved model alongside executor with full
       }),
     );
 
-    const agyRow = root.querySelector('[data-graph-row="agy-1"]')!;
-    const agyEngine = agyRow.querySelector(".gi-graph-engine")!;
+    const agyRow = root.querySelector<HTMLElement>('[data-graph-row="agy-1"]')!;
+    const agyEngine = agyRow.querySelector<HTMLElement>(".gi-graph-engine")!;
     assert.equal(agyEngine.dataset.provider, "google");
     assert.equal(agyEngine.getAttribute("title"), "AGY · gemini-4-neon-high");
     assert.match(agyEngine.textContent ?? "", /AGY.*gemini-4-neon-high/);
-    assert.equal(agyRow.querySelector("[data-graph-model]")?.textContent, "gemini-4-neon-high");
+    assert.equal(agyRow.querySelector<HTMLElement>("[data-graph-model]")?.textContent, "gemini-4-neon-high");
 
-    const claudeRow = root.querySelector('[data-graph-row="claude-1"]')!;
-    const claudeEngine = claudeRow.querySelector(".gi-graph-engine")!;
+    const claudeRow = root.querySelector<HTMLElement>('[data-graph-row="claude-1"]')!;
+    const claudeEngine = claudeRow.querySelector<HTMLElement>(".gi-graph-engine")!;
     assert.equal(claudeEngine.getAttribute("title"), "Claude · deepseek-chat");
     assert.match(claudeEngine.textContent ?? "", /Claude.*deepseek-chat/);
 
     // Brain trunk row stays clean without a subagent model suffix.
-    const brainRow = root.querySelector('[data-graph-row="brain"]')!;
-    assert.equal(brainRow.querySelector("[data-graph-model]"), null);
+    const brainRow = root.querySelector<HTMLElement>('[data-graph-row="brain"]')!;
+    assert.equal(brainRow.querySelector<HTMLElement>("[data-graph-model]"), null);
 
     graph.dispose();
   } finally {
@@ -1482,22 +1242,22 @@ test("SidePanel renders quiet footer update pill + inline panel for normal updat
       }),
     );
 
-    const pill = root.querySelector("[data-update-pill]")!;
+    const pill = root.querySelector<HTMLElement>("[data-update-pill]")!;
     assert.equal(pill.hidden, false);
     assert.equal(pill.textContent, "v0.2.1 ↑");
-    assert.equal(root.querySelector("[data-update-critical-banner]"), null);
-    assert.equal(root.querySelector("[data-marketplace-migration]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-update-critical-banner]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-marketplace-migration]"), null);
 
     // Clicking pill opens compact inline panel with upgrade/copy/skip actions.
     pill.click();
-    const inlinePanel = root.querySelector("[data-update-panel]")!;
+    const inlinePanel = root.querySelector<HTMLElement>("[data-update-panel]")!;
     assert.equal(inlinePanel.hidden, false);
-    assert.ok(inlinePanel.querySelector("[data-update-upgrade]"));
-    assert.ok(inlinePanel.querySelector("[data-update-copy]"));
-    assert.ok(inlinePanel.querySelector("[data-update-dismiss]"));
+    assert.ok(inlinePanel.querySelector<HTMLElement>("[data-update-upgrade]"));
+    assert.ok(inlinePanel.querySelector<HTMLElement>("[data-update-copy]"));
+    assert.ok(inlinePanel.querySelector<HTMLElement>("[data-update-dismiss]"));
 
     // Clicking Skip dismisses version and closes inline panel.
-    inlinePanel.querySelector("[data-update-dismiss]")!.click();
+    inlinePanel.querySelector<HTMLElement>("[data-update-dismiss]")!.click();
     await flush();
     assert.deepEqual(dismissedVersions, ["0.2.1"]);
     assert.equal(inlinePanel.hidden, true);
@@ -1521,29 +1281,29 @@ test("SidePanel renders quiet footer update pill + inline panel for normal updat
       }),
     );
     assert.equal(pill.hidden, true);
-    const criticalBanner = root.querySelector("[data-update-critical-banner]")!;
+    const criticalBanner = root.querySelector<HTMLElement>("[data-update-critical-banner]")!;
     assert.ok(criticalBanner);
-    criticalBanner.querySelector("[data-update-upgrade]")!.click();
+    criticalBanner.querySelector<HTMLElement>("[data-update-upgrade]")!.click();
     await flush();
     assert.equal(upgradeCalls, 1);
-    assert.ok(root.querySelector("[data-update-reload]"));
+    assert.ok(root.querySelector<HTMLElement>("[data-update-reload]"));
 
     // 3) Marketplace migration card renders ONLY for github + marketplaceId, with 2-step safe switch.
-    const migrationCard = root.querySelector("[data-marketplace-migration]")!;
+    const migrationCard = root.querySelector<HTMLElement>("[data-marketplace-migration]")!;
     assert.ok(migrationCard);
-    migrationCard.querySelector("[data-migration-start]")!.click();
-    const confirmBtn = root.querySelector("[data-migration-confirm]")!;
+    migrationCard.querySelector<HTMLElement>("[data-migration-start]")!.click();
+    const confirmBtn = root.querySelector<HTMLElement>("[data-migration-confirm]")!;
     assert.ok(confirmBtn);
     confirmBtn.click();
     await flush();
     assert.equal(migrationCalls, 1);
-    const deepLink = root.querySelector("[data-migration-deeplink]")!;
+    const deepLink = root.querySelector<HTMLElement>("[data-migration-deeplink]")!;
     assert.equal(
       deepLink.getAttribute("href"),
       "antigravity://plugin/brawn?marketplace=antigravity-plugins-partners",
     );
     assert.match(
-      root.querySelector("[data-migration-cli]")?.textContent ?? "",
+      root.querySelector<HTMLElement>("[data-migration-cli]")?.textContent ?? "",
       /agy plugin install brawn@antigravity-plugins-partners/,
     );
 

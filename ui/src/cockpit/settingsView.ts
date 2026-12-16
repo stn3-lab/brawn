@@ -11,7 +11,6 @@ export {
 } from "../components/settings/shared";
 export {
   guardSettingsSnapshot,
-  renderSettingsMarkup,
   SETTINGS_GROUP_KEYS,
   SETTINGS_OPTIMISTIC_HOLD_MS,
   SETTINGS_PATCH_TO_FIELD,

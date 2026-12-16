@@ -1,10 +1,10 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 
-import { installMiniDom } from "../../../tests/helpers/miniDom";
+import { installHappyDomGlobals } from "../../../tests/helpers/happyDom";
 
 test("model labels never invent a model when the job has none", async () => {
-  const dom = installMiniDom();
+  const dom = installHappyDomGlobals();
   const app = dom.document.createElement("div");
   app.setAttribute("id", "app");
   dom.document.body.append(app);

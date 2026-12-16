@@ -31,8 +31,8 @@ export {
   applyCockpitSession,
   cockpitRequestArgs,
   fetchCockpitState,
+  focusPanelSession,
   scheduleCockpitPolling,
-  selectPanelSession,
 } from "./app/session";
 export { render, refreshView, syncDrawerClass } from "./app/render";
 export { graph } from "./app/state";

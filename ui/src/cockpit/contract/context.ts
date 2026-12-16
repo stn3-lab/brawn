@@ -60,23 +60,6 @@ export function readSegments(context: Json, tokens: number, windowLimit: number)
     const pctValue = pct100(pick(bucket, "pct")) ?? (windowLimit > 0 ? (bucketTokens / windowLimit) * 100 : 0);
     items.push({ key, label: segmentLabel(key), pct: pctValue, tokens: bucketTokens });
   }
-  const legacy = rec(pick(context, "segments", "segs"));
-  if (items.length === 0 && Object.keys(legacy).length > 0) {
-    const mapping: Record<string, CockpitSegmentKey> = {
-      sys: "system",
-      system: "system",
-      tools: "tools",
-      mcp: "mcp",
-      rules: "rules",
-      history: "history",
-    };
-    for (const [rawKey, rawValue] of Object.entries(legacy)) {
-      const key = mapping[rawKey.toLowerCase()];
-      if (!key) continue;
-      const pctValue = pct(rawValue) ?? 0;
-      items.push({ key, label: segmentLabel(key), pct: pctValue, tokens: Math.round((tokens * pctValue) / 100) });
-    }
-  }
   if (items.length === 0 && tokens > 0) {
     items.push({ key: "history", label: segmentLabel("history"), pct: windowLimit > 0 ? (tokens / windowLimit) * 100 : 0, tokens });
   }
@@ -287,8 +270,7 @@ export function normalizeContext(contextRaw: unknown, source: Json, jobs: readon
     bool(pick(context, "cache_drop", "cacheDrop")) ||
     (bool(pick(turnSummary, "latest_is_cold_start", "latestIsColdStart")) &&
       bool(pick(context, "unexpected_drop", "unexpectedDrop")));
-  const hasSegments =
-    arr(context.buckets).length > 0 || Object.keys(rec(pick(context, "segments", "segs"))).length > 0;
+  const hasSegments = arr(context.buckets).length > 0;
   const buckets = arr(context.buckets)
     .map(readContextBucket)
     .filter((bucket): bucket is CockpitContextBucket => bucket !== null);

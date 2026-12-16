@@ -211,14 +211,6 @@ export function focusPanelSession(
   void refreshTelemetryAndDashboard();
 }
 
-/** Backward-compatible alias for the picker entrypoint. */
-export function selectPanelSession(
-  conversationId: string | null,
-  projectRoot?: string | null,
-): void {
-  focusPanelSession(conversationId, projectRoot);
-}
-
 export function sidePanelView(): SidePanelView {
   return {
     jobs: state.dashboard?.jobs ?? [],

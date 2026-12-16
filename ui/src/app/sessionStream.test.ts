@@ -1,6 +1,8 @@
 import { afterEach, test } from "vitest";
 import assert from "node:assert/strict";
 
+import { installHappyDomGlobals } from "../../../tests/helpers/happyDom";
+
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
   closed = false;
@@ -34,10 +36,8 @@ test("hidden pauses the WebSocket stream and visible resumes it with the active 
     json: async () => ({ ok: true }),
     text: async () => "",
   })) as unknown as typeof fetch;
+  const dom = installHappyDomGlobals({ url: "http://127.0.0.1:7777/" });
   try {
-    const { installMiniDom } = await import("../../../tests/helpers/miniDom");
-    const dom = installMiniDom();
-    ((globalThis as unknown as { window: Record<string, unknown> }).window).location = { href: "http://127.0.0.1:7777/" };
     const app = dom.document.createElement("div");
     app.setAttribute("id", "app");
     dom.document.body.append(app);
@@ -72,6 +72,7 @@ test("hidden pauses the WebSocket stream and visible resumes it with the active 
     assert.equal(FakeWebSocket.instances.at(-1)?.closed, false);
     session.pauseEventStream();
   } finally {
+    dom.restore();
     (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
     globalThis.fetch = originalFetch;
   }
@@ -80,21 +81,23 @@ test("hidden pauses the WebSocket stream and visible resumes it with the active 
 test("hidden -> visible resumes the WebSocket even when autoRefresh is off", async () => {
   const originalWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
   (globalThis as { WebSocket?: unknown }).WebSocket = FakeWebSocket;
+  const dom = installHappyDomGlobals({ url: "http://127.0.0.1:7777/" });
   try {
-    const { installMiniDom } = await import("../../../tests/helpers/miniDom");
-    const dom = installMiniDom();
-    ((globalThis as unknown as { window: Record<string, unknown> }).window).location = { href: "http://127.0.0.1:7777/" };
-    const visibilityListeners: Array<() => void> = [];
-    const documentShim = dom.document as unknown as {
-      hidden: boolean;
-      addEventListener: (type: string, listener: () => void) => void;
-      removeEventListener: () => void;
-    };
-    documentShim.hidden = false;
-    documentShim.addEventListener = (type, listener) => {
-      if (type === "visibilitychange") visibilityListeners.push(listener);
-    };
-    documentShim.removeEventListener = () => undefined;
+    let hidden = false;
+    Object.defineProperty(dom.document, "hidden", {
+      configurable: true,
+      get: () => hidden,
+    });
+    const origAdd = dom.document.addEventListener.bind(dom.document);
+    let visibilityAdds = 0;
+    dom.document.addEventListener = ((
+      type: string,
+      listener: EventListenerOrEventListenerObject,
+      options?: boolean | AddEventListenerOptions,
+    ) => {
+      if (type === "visibilitychange") visibilityAdds += 1;
+      origAdd(type, listener, options);
+    }) as typeof dom.document.addEventListener;
 
     const app = dom.document.createElement("div");
     app.setAttribute("id", "app");
@@ -110,19 +113,19 @@ test("hidden -> visible resumes the WebSocket even when autoRefresh is off", asy
     FakeWebSocket.instances = [];
 
     session.installCockpitVisibilityRefresh();
-    assert.equal(visibilityListeners.length, 1, "the visibility listener is installed once");
+    assert.equal(visibilityAdds, 1, "the visibility listener is installed once");
     session.syncEventStream();
     const first = FakeWebSocket.instances[0];
     assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
     assert.ok(first);
 
-    documentShim.hidden = true;
-    visibilityListeners[0]?.();
+    hidden = true;
+    dom.document.dispatchEvent(new dom.window.Event("visibilitychange") as unknown as Event);
     assert.equal(session.activeEventStreamKey(), null);
     assert.equal(first.closed, true);
 
-    documentShim.hidden = false;
-    visibilityListeners[0]?.();
+    hidden = false;
+    dom.document.dispatchEvent(new dom.window.Event("visibilitychange") as unknown as Event);
     assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
     const resumed = FakeWebSocket.instances.at(-1);
     assert.ok(resumed);
@@ -132,6 +135,7 @@ test("hidden -> visible resumes the WebSocket even when autoRefresh is off", asy
     assert.equal(state.cockpitPollTimer, undefined);
     session.pauseEventStream();
   } finally {
+    dom.restore();
     (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
   }
 });
@@ -146,18 +150,8 @@ test("a failed cockpit read exits loading with a retry action and recovers", asy
     json: async () => ({ ok: true }),
     text: async () => "",
   })) as unknown as typeof fetch;
+  const dom = installHappyDomGlobals();
   try {
-    const { installMiniDom, MiniElement } = await import("../../../tests/helpers/miniDom");
-    const dom = installMiniDom();
-    // The real panel relies on inline `style` and event listeners on document;
-    // add just those browser primitives to the minimal shim.
-    (MiniElement.prototype as unknown as { style: Record<string, string> }).style = {};
-    const documentShim = dom.document as unknown as {
-      addEventListener: () => void;
-      removeEventListener: () => void;
-    };
-    documentShim.addEventListener = () => undefined;
-    documentShim.removeEventListener = () => undefined;
     const app = dom.document.createElement("div");
     app.setAttribute("id", "app");
     dom.document.body.append(app);
@@ -182,9 +176,9 @@ test("a failed cockpit read exits loading with a retry action and recovers", asy
     assert.match(state.toolError, /daemon is unreachable/);
     assert.equal(state.cockpitState, null);
 
-    const panel = new SidePanel(app as unknown as HTMLElement);
+    const panel = new SidePanel(app);
     panel.update(session.sidePanelView());
-    const loading = app.querySelector("[data-side-loading]");
+    const loading = app.querySelector<HTMLElement>("[data-side-loading]");
     assert.equal(loading?.hidden, true, "a failed boot must hide the spinner");
     const retry = app.querySelector("[data-side-retry]");
     assert.ok(retry, "the error banner exposes an actionable Retry button");
@@ -201,15 +195,15 @@ test("a failed cockpit read exits loading with a retry action and recovers", asy
     client.state = originalState;
     panel.dispose();
   } finally {
+    dom.restore();
     (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
     globalThis.fetch = originalFetch;
   }
 });
 
 test("cockpit polling runs at 2.5s while the stream is offline and 45s once connected", async () => {
-  const { installMiniDom } = await import("../../../tests/helpers/miniDom");
-  const dom = installMiniDom();
-  const win = (globalThis as unknown as { window: Record<string, unknown> }).window;
+  const dom = installHappyDomGlobals();
+  const win = dom.window as unknown as Record<string, unknown>;
   const delays: number[] = [];
   win.setInterval = (_fn: unknown, ms: number) => {
     delays.push(Number(ms));

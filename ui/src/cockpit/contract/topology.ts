@@ -330,7 +330,7 @@ export function readTopologyAttempt(
   const nodeFiles = readFiles(
     pick(entry, "changed_files", "changedFiles", "files"),
     outside,
-    readFileStats(entry, diffStat),
+    readFileStats(entry),
   );
   const files = nodeFiles.length ? nodeFiles : (source?.files ?? []);
   const attemptIndex = num(pick(entry, "attempt_index", "attemptIndex"));
@@ -412,7 +412,7 @@ export function readTopologyNodes(value: unknown, jobs: readonly JobView[], life
       const providedFiles = readFiles(
         pick(node, "changed_files", "changedFiles", "files"),
         source?.diffScope?.outside ?? [],
-        readFileStats(node, firstText(pick(node, "diff_stat", "diffStat"), source?.diffStat)),
+        readFileStats(node),
       );
       const nodeFiles = providedFiles.length ? providedFiles : (source?.files ?? []);
       const isBrainNode = canonicalId === "brain" || (kind === "brain" && col === 0);

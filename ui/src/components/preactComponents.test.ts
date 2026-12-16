@@ -9,7 +9,7 @@ import type { CockpitSessionComparison } from "../cockpit/scorecardMath";
 import { SETTINGS_GROUP_KEYS, SettingsView } from "../cockpit/settingsView";
 import { DualBarScorecard } from "./DualBarScorecard";
 import { SettingsPanel } from "./settings/SettingsPanel";
-import { canMountDom, h, mountComponent } from "./vnodeHtml";
+import { h, mountComponent } from "./vnodeHtml";
 
 function createHappyDom(): {
   window: Window;
@@ -95,8 +95,6 @@ test("SettingsPanel mounts live via preact.render, gates hostCapabilities, and r
   const { host, cleanup } = createHappyDom();
   setLanguage("en");
   try {
-    assert.equal(canMountDom(host), true);
-
     const antigravityState = makeSettingsState({
       build_info: {
         version: "0.2.3",

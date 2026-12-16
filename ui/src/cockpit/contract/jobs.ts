@@ -118,10 +118,9 @@ export function cleanStatPath(rawPath: string): string {
 }
 
 /**
- * Per-file additions/deletions from `changed_file_stats` (preferred) or parsed
- * from a `git diff --stat` body. This is what fixes the `+0 -0` chips.
+ * Per-file additions/deletions from structured `changed_file_stats`.
  */
-export function readFileStats(job: Json, diffStat: string): Map<string, { additions: number; deletions: number }> {
+export function readFileStats(job: Json): Map<string, { additions: number; deletions: number }> {
   const stats = new Map<string, { additions: number; deletions: number }>();
   const raw = pick(job, "changed_file_stats", "changedFileStats", "file_stats", "fileStats");
   for (const entry of arr(raw)) {
@@ -132,20 +131,6 @@ export function readFileStats(job: Json, diffStat: string): Map<string, { additi
       additions: Math.max(0, num(pick(file, "additions", "added", "add", "insertions")) ?? 0),
       deletions: Math.max(0, num(pick(file, "deletions", "deleted", "del", "removed")) ?? 0),
     });
-  }
-  if (stats.size === 0 && diffStat) {
-    for (const line of diffStat.split(/\r?\n/)) {
-      // Example: ` src/app.ts | 12 +++++-----`
-      const match = /^\s*(.+?)\s*\|\s*(\d+)\s*([+-]*)\s*$/.exec(line);
-      if (!match) continue;
-      const path = cleanStatPath(match[1]);
-      if (!path || /^\d+\s+files?\s+changed/.test(path)) continue;
-      const marks = match[3] ?? "";
-      stats.set(path, {
-        additions: (marks.match(/\+/g) ?? []).length,
-        deletions: (marks.match(/-/g) ?? []).length,
-      });
-    }
   }
   return stats;
 }
@@ -208,7 +193,7 @@ export function readJob(value: unknown): JobView | null {
       : null;
   const baseFiles = readFiles(pick(job, "changed_files", "changedFiles", "files"), outside);
   const diffStat = firstText(pick(job, "diff_stat", "diffStat"));
-  const fileStats = readFileStats(job, diffStat);
+  const fileStats = readFileStats(job);
   const filesWithStats = readFiles(
     pick(job, "changed_files", "changedFiles", "files"),
     outside,

@@ -25,11 +25,9 @@ import {
   type CockpitSession,
   type CockpitState,
 } from "./cockpitContract";
-import { canMountDom } from "../components/vnodeHtml";
 import {
   emptyScorecard,
   mountDualBarScorecard,
-  renderDualBarScorecard,
 } from "./scorecard";
 import { MiniTopology, pendingCapsuleMarkup } from "./miniTopo";
 import { GitGraphView } from "./gitGraphView";
@@ -52,8 +50,6 @@ export interface CockpitControllerOptions {
   pollMs?: number;
   manualPolling?: boolean;
   notify?: (message: string) => void;
-  /** Accepted for API compatibility; embedded mode does not mount a Context card. */
-  mountTelemetry?: (host: HTMLElement) => void;
   projectRoot?: string | null;
   /** Bubble a locally-applied settings toggle to the surrounding shell. */
   onSettingsChanged?: (patch: Record<string, unknown>) => void;
@@ -551,7 +547,6 @@ export class CockpitController {
   private settings: SettingsView | null = null;
   private toastTimer: number | undefined;
   private unboundSignature = "";
-  private scorecardSignature = "";
   private unmountScorecard: (() => void) | null = null;
   private graphOpen = true;
   private displayedConversationId = "";
@@ -842,18 +837,10 @@ export class CockpitController {
   }
 
   private renderScorecard(state: CockpitState): void {
-    if (canMountDom(this.scorecardEl)) {
-      this.unmountScorecard = mountDualBarScorecard(
-        this.scorecardEl,
-        state.scorecard.comparison,
-      );
-      return;
-    }
-    const html = renderDualBarScorecard(state.scorecard.comparison);
-    if (html !== this.scorecardSignature) {
-      this.scorecardSignature = html;
-      this.scorecardEl.innerHTML = html;
-    }
+    this.unmountScorecard = mountDualBarScorecard(
+      this.scorecardEl,
+      state.scorecard.comparison,
+    );
   }
 
   private applyView(): void {

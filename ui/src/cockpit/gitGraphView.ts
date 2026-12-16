@@ -769,7 +769,7 @@ export class GitGraphView {
       1,
       this.rowsHost.scrollHeight || this.rowsHost.clientHeight,
       graphSvgHeight(metrics),
-      graphSvgHeightWithMerges(metrics, assignment),
+      graphSvgHeightWithMerges(metrics),
     );
     const trackWidth = graphTrackWidth(assignment.laneCount);
     this.body.style.setProperty("--graph-track-width", `${trackWidth}px`);

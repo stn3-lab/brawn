@@ -1,7 +1,7 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 
-import { installMiniDom, flush, MiniElement } from "../../../tests/helpers/miniDom";
+import { installHappyDomGlobals, flush } from "../../../tests/helpers/happyDom";
 import type { TelemetrySource } from "../cockpit/httpClient";
 import { TrajectoryView } from "./trajectoryView";
 
@@ -76,33 +76,7 @@ function samplePayload(): Record<string, unknown> {
 }
 
 test("TrajectoryView keeps calls/subcalls collapse sets independent and syncs toolbar aria-pressed", async () => {
-  const dom = installMiniDom();
-  const proto = MiniElement.prototype as unknown as {
-    style?: Record<string, unknown>;
-    after?: (this: MiniElement, node: MiniElement) => void;
-    remove?: (this: MiniElement) => void;
-  };
-  const prevStyle = proto.style;
-  const prevAfter = proto.after;
-  const prevRemove = proto.remove;
-  Object.defineProperty(MiniElement.prototype, "style", {
-    configurable: true,
-    get() {
-      const target = this as Record<symbol, Record<string, unknown>>;
-      const key = Symbol.for("miniDomStyle");
-      if (!target[key]) {
-        target[key] = { setProperty: () => undefined };
-      }
-      return target[key];
-    },
-  });
-  proto.after = function after(this: MiniElement, node: MiniElement) {
-    this.parent?.append(node);
-  };
-  proto.remove = function remove(this: MiniElement) {
-    this.parent?.removeChild(this);
-  };
-
+  const dom = installHappyDomGlobals();
   const root = dom.document.createElement("div");
   dom.document.body.append(root);
   const source: TelemetrySource = {
@@ -121,10 +95,10 @@ test("TrajectoryView keeps calls/subcalls collapse sets independent and syncs to
     });
     await flush(8);
 
-    const durationBtn = root.querySelector("[data-tj-duration]");
-    const turnsBtn = root.querySelector("[data-tj-toggle-turns]");
-    const callsBtn = root.querySelector("[data-tj-toggle-calls]");
-    const subcallsBtn = root.querySelector("[data-tj-toggle-subcalls]");
+    const durationBtn = root.querySelector<HTMLElement>("[data-tj-duration]");
+    const turnsBtn = root.querySelector<HTMLElement>("[data-tj-toggle-turns]");
+    const callsBtn = root.querySelector<HTMLElement>("[data-tj-toggle-calls]");
+    const subcallsBtn = root.querySelector<HTMLElement>("[data-tj-toggle-subcalls]");
     assert.ok(durationBtn && turnsBtn && callsBtn && subcallsBtn);
 
     // Initial duration button matches default actualDuration = false and updates title on toggle.
@@ -170,41 +144,12 @@ test("TrajectoryView keeps calls/subcalls collapse sets independent and syncs to
 
     view.dispose();
   } finally {
-    if (prevStyle === undefined) delete proto.style;
-    else proto.style = prevStyle;
-    if (prevAfter === undefined) delete proto.after;
-    else proto.after = prevAfter;
-    if (prevRemove === undefined) delete proto.remove;
-    else proto.remove = prevRemove;
     dom.restore();
   }
 });
 
 test("TrajectoryView renders subagent rows inline after their dispatch call and adds a Sub lane", async () => {
-  const dom = installMiniDom();
-  const proto = MiniElement.prototype as unknown as {
-    style?: Record<string, unknown>;
-    after?: (this: MiniElement, node: MiniElement) => void;
-    remove?: (this: MiniElement) => void;
-  };
-  const prevStyle = proto.style;
-  const prevAfter = proto.after;
-  const prevRemove = proto.remove;
-  Object.defineProperty(MiniElement.prototype, "style", {
-    configurable: true,
-    get() {
-      const target = this as Record<symbol, Record<string, unknown>>;
-      const key = Symbol.for("miniDomStyle");
-      if (!target[key]) target[key] = { setProperty: () => undefined };
-      return target[key];
-    },
-  });
-  proto.after = function after(this: MiniElement, node: MiniElement) {
-    this.parent?.append(node);
-  };
-  proto.remove = function remove(this: MiniElement) {
-    this.parent?.removeChild(this);
-  };
+  const dom = installHappyDomGlobals();
 
   const payload = samplePayload();
   const turn = (payload.turns as Array<Record<string, any>>)[0]!;
@@ -271,12 +216,6 @@ test("TrajectoryView renders subagent rows inline after their dispatch call and 
     );
     view.dispose();
   } finally {
-    if (prevStyle === undefined) delete proto.style;
-    else proto.style = prevStyle;
-    if (prevAfter === undefined) delete proto.after;
-    else proto.after = prevAfter;
-    if (prevRemove === undefined) delete proto.remove;
-    else proto.remove = prevRemove;
     dom.restore();
   }
 });

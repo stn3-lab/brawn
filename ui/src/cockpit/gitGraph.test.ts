@@ -47,7 +47,7 @@ import {
   shouldHydrateCachedSession,
 } from "./sessionState";
 import { CockpitController, emptyState } from "./cockpitView";
-import { installMiniDom } from "../../../tests/helpers/miniDom";
+import { installHappyDomGlobals } from "../../../tests/helpers/happyDom";
 
 type Dict = Record<string, any>;
 
@@ -140,85 +140,15 @@ function sampleMonotonic(
 }
 
 test("Execution Graph stays expanded across session switches", () => {
-  const dom = installMiniDom();
-  const originalAppendChild = Object.getOwnPropertyDescriptor(
-    dom.document.documentElement.constructor.prototype,
-    "appendChild",
-  );
-  Object.defineProperty(
-    dom.document.documentElement.constructor.prototype,
-    "appendChild",
-    {
-      configurable: true,
-      value(this: { append: (child: unknown) => void }, child: unknown): void {
-        this.append(child);
-      },
-    },
-  );
-  const documentWithListeners = dom.document as unknown as {
-    addEventListener?: (type: string, listener: unknown) => void;
-    removeEventListener?: (type: string, listener: unknown) => void;
-  };
-  documentWithListeners.addEventListener = () => undefined;
-  documentWithListeners.removeEventListener = () => undefined;
-  const canvasProto = dom.document.createElement("canvas").constructor
-    .prototype as { getContext?: (id: string) => null };
-  canvasProto.getContext = () => null;
-  const windowWithListeners = globalThis.window as unknown as {
-    addEventListener?: (type: string, listener: unknown) => void;
-    removeEventListener?: (type: string, listener: unknown) => void;
-    getComputedStyle?: () => { borderWidth: string };
-    innerWidth?: number;
-    requestAnimationFrame?: (callback: () => void) => number;
-    cancelAnimationFrame?: (id: number) => void;
-  };
-  windowWithListeners.addEventListener = () => undefined;
-  windowWithListeners.removeEventListener = () => undefined;
-  windowWithListeners.getComputedStyle = () => ({ borderWidth: "0px" });
-  windowWithListeners.innerWidth = 440;
-  windowWithListeners.requestAnimationFrame = () => 1;
-  windowWithListeners.cancelAnimationFrame = () => undefined;
-  const elementProto = dom.document.documentElement.constructor.prototype as {
-    getBoundingClientRect?: () => {
-      top: number;
-      left: number;
-      right: number;
-      bottom: number;
-      width: number;
-      height: number;
-    };
-    style?: {
-      setProperty(name: string, value: string): void;
-      getPropertyValue(name: string): string;
-      removeProperty(name: string): string;
-    };
-  };
-  elementProto.getBoundingClientRect = () => ({
-    top: 0,
-    left: 0,
-    right: 440,
-    bottom: 40,
+  const dom = installHappyDomGlobals({
     width: 440,
-    height: 40,
+    height: 720,
+    layoutBox: { width: 440, height: 40 },
   });
-  const styleValues = new Map<string, string>();
-  elementProto.style = {
-    setProperty(name, value) {
-      styleValues.set(name, value);
-    },
-    getPropertyValue(name) {
-      return styleValues.get(name) ?? "";
-    },
-    removeProperty(name) {
-      const previous = styleValues.get(name) ?? "";
-      styleValues.delete(name);
-      return previous;
-    },
-  };
   try {
     const root = dom.document.createElement("div");
     dom.document.body.append(root);
-    const view = new CockpitController(root as unknown as HTMLElement, {
+    const view = new CockpitController(root, {
       mode: "embedded",
       manualPolling: true,
       adapter: {
@@ -226,12 +156,8 @@ test("Execution Graph stays expanded across session switches", () => {
       } as never,
     });
     try {
-      const toggle = root.querySelector(
-        "[data-graph-accordion-toggle]",
-      ) as unknown as { getAttribute(name: string): string | null };
-      const graphHost = root.querySelector(
-        "[data-page-graph]",
-      ) as unknown as { hidden: boolean };
+      const toggle = root.querySelector<HTMLElement>("[data-graph-accordion-toggle]")!;
+      const graphHost = root.querySelector<HTMLElement>("[data-page-graph]")!;
       assert.equal(toggle.getAttribute("aria-expanded"), "true");
       assert.equal(graphHost.hidden, false);
       assert.equal(view.getView(), "graph");
@@ -259,29 +185,6 @@ test("Execution Graph stays expanded across session switches", () => {
       view.dispose();
     }
   } finally {
-    delete windowWithListeners.requestAnimationFrame;
-    delete windowWithListeners.cancelAnimationFrame;
-    delete windowWithListeners.getComputedStyle;
-    delete windowWithListeners.innerWidth;
-    styleValues.clear();
-    delete elementProto.style;
-    delete elementProto.getBoundingClientRect;
-    delete windowWithListeners.addEventListener;
-    delete windowWithListeners.removeEventListener;
-    delete canvasProto.getContext;
-    delete documentWithListeners.addEventListener;
-    delete documentWithListeners.removeEventListener;
-    if (originalAppendChild) {
-      Object.defineProperty(
-        dom.document.documentElement.constructor.prototype,
-        "appendChild",
-        originalAppendChild,
-      );
-    } else {
-      delete (dom.document.documentElement.constructor.prototype as {
-        appendChild?: unknown;
-      }).appendChild;
-    }
     dom.restore();
   }
 });
@@ -497,7 +400,7 @@ test("edge rendering never emits a duplicate line and covers bottom fork oversho
   assert.equal(new Set(logical).size, logical.length);
 
   const rowById = new Map(rows.map((row) => [row.id, row]));
-  const height = graphSvgHeightWithMerges(rows, assignment);
+  const height = graphSvgHeightWithMerges(rows);
   const lastRow = rows[rows.length - 1]!;
   assert.equal(
     height,
@@ -646,7 +549,7 @@ test("Main session is the bottom row (rowIndex === taskCount) and tasks grow upw
   assert.ok((trunk[0]?.top ?? 0) <= brainY);
 
   // Exact SVG height: the row stack, with zero wasted space below the brain.
-  const height = graphSvgHeightWithMerges(rows, assignment);
+  const height = graphSvgHeightWithMerges(rows);
   assert.equal(height, brainRow.top + brainRow.height);
 });
 
@@ -729,7 +632,7 @@ test("only Main session: row 0, finite height, in-bounds trunk and no negative c
   assert.equal(assignment.nodes.length, 1);
   assert.equal(assignment.byId.get("brain")?.row, 0, "solo Main session is row 0");
   const rows: GraphRowMetrics[] = [{ id: "brain", top: 0, height: 40 }];
-  const height = graphSvgHeightWithMerges(rows, assignment);
+  const height = graphSvgHeightWithMerges(rows);
   assert.ok(Number.isFinite(height), "SVG height is finite");
   assert.ok(height > 0, "SVG height is positive");
 
@@ -1598,7 +1501,7 @@ test("M1 expanded rows keep upward fork/merge geometry inside their bounds", () 
 
   // With the Main session at the very bottom, upward forks never overshoot the
   // row stack: the SVG height is exactly the measured stack.
-  const svgHeight = graphSvgHeightWithMerges(rows, assignment);
+  const svgHeight = graphSvgHeightWithMerges(rows);
   assert.equal(svgHeight, rows[rows.length - 1].top + rows[rows.length - 1].height);
   for (const node of assignment.nodes) {
     const fork = forkCurve(node, rowById);
@@ -1642,7 +1545,7 @@ test("merge curves use the mirrored symmetric S-curve and stay below the top pad
   // The merge uses the exact same cubic as the fork helper.
   assert.equal(curve!.d, bezierPath(curve!.fromX, curve!.fromY, curve!.toX, curve!.toY));
 
-  const withMerges = graphSvgHeightWithMerges(rows, assignment);
+  const withMerges = graphSvgHeightWithMerges(rows);
   assert.equal(withMerges, graphSvgHeight(rows), "exact row stack height");
   assert.ok(withMerges >= curve!.toY);
   // The oldest task's root fork starts at the Main-session dot, inside the rows.

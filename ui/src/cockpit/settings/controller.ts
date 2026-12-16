@@ -18,14 +18,10 @@ import {
   type ExecutorName,
 } from "../cockpitContract";
 import { getUiBuildInfo } from "../buildInfo";
+import { copyText } from "../httpClient";
 import { SettingsPanel } from "../../components/settings/SettingsPanel";
 import { formatBytes } from "../../components/settings/shared";
-import {
-  canMountDom,
-  h,
-  mountComponent,
-  renderVNodeToHtml,
-} from "../../components/vnodeHtml";
+import { h, mountComponent } from "../../components/vnodeHtml";
 import {
   guardSettingsSnapshot,
   SETTINGS_OPTIMISTIC_HOLD_MS,
@@ -239,20 +235,7 @@ export class SettingsView {
         this.advancedOpen = open;
       },
     });
-    if (canMountDom(this.host)) {
-      this.unmountPanel = mountComponent(vnode, this.host);
-      return;
-    }
-    this.host.innerHTML = renderVNodeToHtml(vnode);
-    const advanced = this.host.querySelector<HTMLDetailsElement>("[data-settings-advanced]");
-    if (advanced) {
-      advanced.addEventListener("toggle", () => {
-        this.advancedOpen =
-          typeof advanced.open === "boolean"
-            ? advanced.open
-            : advanced.hasAttribute("open");
-      });
-    }
+    this.unmountPanel = mountComponent(vnode, this.host);
   }
 
   /** Mark controls as locally authoritative before the host round-trip. */
@@ -520,34 +503,6 @@ export class SettingsView {
     });
   }
 
-  private async writeClipboard(text: string): Promise<boolean> {
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch {
-      // Fall back to textarea selection copy when the Clipboard API is unavailable.
-    }
-    try {
-      if (typeof document !== "undefined" && document.body) {
-        const area = document.createElement("textarea");
-        area.value = text;
-        area.setAttribute("readonly", "");
-        area.style.position = "fixed";
-        area.style.opacity = "0";
-        document.body.appendChild(area);
-        area.select();
-        const copied = document.execCommand("copy");
-        document.body.removeChild(area);
-        return copied;
-      }
-    } catch {
-      // No clipboard API available in this host.
-    }
-    return false;
-  }
-
   private async copyDiagnostics(): Promise<void> {
     const buildInfo = this.state?.buildInfo;
     const report = formatSanitizedDiagnostics(
@@ -561,7 +516,7 @@ export class SettingsView {
           }
         : null,
     );
-    const copied = await this.writeClipboard(report);
+    const copied = await copyText(report);
     this.copyState = copied ? "copied" : "failed";
     this.options.notify?.(
       copied

@@ -13,10 +13,6 @@ import type {
   CockpitUiSettings,
   CockpitUpdate,
 } from "../cockpitContract";
-import { getUiBuildInfo } from "../buildInfo";
-import { h, renderVNodeToHtml } from "../../components/vnodeHtml";
-import { SettingsPanel } from "../../components/settings/SettingsPanel";
-import type { EnvironmentCardState } from "../../components/settings/shared";
 
 export {
   SETTINGS_GROUP_KEYS,
@@ -64,24 +60,6 @@ export function themeLabel(): string {
     typeof window.matchMedia === "function" &&
     window.matchMedia("(prefers-color-scheme: light)")?.matches === true;
   return prefersLight ? t("settings.appearance.light") : t("settings.appearance.dark");
-}
-
-export function renderSettingsMarkup(
-  state: CockpitState | null,
-  errorMessage = "",
-  uiBuildInfo: CockpitBuildInfo | null = getUiBuildInfo(),
-  environment: EnvironmentCardState = {},
-  advancedOpen = false,
-): string {
-  return renderVNodeToHtml(
-    h(SettingsPanel, {
-      state,
-      errorMessage,
-      uiBuildInfo,
-      environment,
-      advancedOpen,
-    }),
-  );
 }
 
 export const SETTINGS_OPTIMISTIC_HOLD_MS = 4000;
