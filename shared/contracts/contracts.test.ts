@@ -21,6 +21,7 @@ import { fileURLToPath } from "node:url";
 
 import { buildCockpitState } from "../../src/cockpit/cockpit_bridge";
 import { ContextMonitor } from "../../src/cockpit/context_monitor";
+import { createTrajectoryMonitor } from "../../src/debug/trajectory";
 import { JobManager } from "../../src/jobs/jobs";
 import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
 import { normalizeTrajectoryPayload } from "../../ui/src/debug/trajectoryContract";
@@ -522,7 +523,7 @@ function buildLiveFixture(): LiveFixture {
   );
   seedJob(fixture);
   const monitorPayload = fixture.monitor.snapshot(CONVERSATION, "5h", fixture.project);
-  const trajectoryPayload = fixture.monitor.trajectorySnapshot({
+  const trajectoryPayload = createTrajectoryMonitor(fixture.monitor).trajectorySnapshot({
     conversationId: CONVERSATION,
     projectRoot: fixture.project,
     limit: 50,

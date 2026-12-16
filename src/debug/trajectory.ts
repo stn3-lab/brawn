@@ -1,21 +1,84 @@
 // Trajectory snapshot/detail payloads, executor refs and paged timeline projection.
+//
+// Isolated under `src/debug/` so core Cockpit/Daemon orchestration never pays
+// for or fails on trajectory projection, on-disk projection caches, or
+// undocumented AGY SQLite/protobuf timing reads.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import type { TrajectoryConversationRef, TrajectoryExecutorDetail, TrajectoryPayload, TrajectoryStep, TrajectoryStepDetail, TrajectoryToolCallDetail, TrajectoryTurn } from "../../../shared/contracts/trajectory";
-import * as stream_parser from "../../telemetry/stream_parser";
-import { Dict, MAX_CONVERSATIONS, TRAJECTORY_DEFAULT_LIMIT, TRAJECTORY_DETAIL_CHARS, TRAJECTORY_DETAIL_FIELD_CHARS, TRAJECTORY_MAX_LIMIT, TrajectoryExecutorRef } from "./types";
-import { asInt, epoch, isDir, isFile, isRecord, iso, projectMatches, rate, snippet, sortedEntries, text } from "./helpers";
-import { trajectoryCallId, trajectoryCallParts, trajectoryResultText } from "./trajectory_rows";
+import type {
+  TrajectoryConversationRef,
+  TrajectoryExecutorDetail,
+  TrajectoryPayload,
+  TrajectoryStats,
+  TrajectoryStep,
+  TrajectoryStepDetail,
+  TrajectoryToolCallDetail,
+  TrajectoryTurn,
+} from "../../shared/contracts/trajectory";
+import { atomicWriteText } from "../shared/utils";
+import * as stream_parser from "../telemetry/stream_parser";
+import { Dict, MAX_CONVERSATIONS } from "../cockpit/context/types";
+import {
+  asInt,
+  epoch,
+  isDir,
+  isFile,
+  isRecord,
+  iso,
+  projectMatches,
+  rate,
+  snippet,
+  sortedEntries,
+  text,
+} from "../cockpit/context/helpers";
+import type { ContextMonitorCache } from "../cockpit/context/cache";
+import type { JobTelemetryMonitor } from "../cockpit/context/jobs_reader";
+import type { TranscriptMonitor } from "../cockpit/context/transcript_reader";
+import type { ContextMonitorState } from "../cockpit/context/state";
+import type { ContextMonitor } from "../cockpit/context/monitor";
+import { selectActive } from "../cockpit/context/conversation_select";
+import { beginTiming, finishTiming, measureTiming } from "../cockpit/context/timing";
+import {
+  type AgyTimingTable,
+  conversationTimingSignature,
+  readConversationTiming,
+} from "./agy_timing";
+import {
+  TRAJECTORY_DEFAULT_LIMIT,
+  TRAJECTORY_DETAIL_CHARS,
+  TRAJECTORY_DETAIL_FIELD_CHARS,
+  TRAJECTORY_MAX_LIMIT,
+  type TrajectoryExecutorRef,
+  trajectoryCallId,
+  trajectoryCallParts,
+  trajectoryResultText,
+} from "./trajectory_rows";
 import { emptyUsage, trajectoryStats } from "./trajectory_stats";
-import { ContextMonitorCache } from "./cache";
-import { JobTelemetryMonitor } from "./jobs_reader";
-import { TranscriptMonitor } from "./transcript_reader";
-import { ContextMonitorState } from "./state";
-import { selectActive } from "./conversation_select";
-import { beginTiming, finishTiming, measureTiming } from "./timing";
+import { trajectoryTurns } from "./trajectory_turns";
 
-// -- public snapshot ---------------------------------------------------
+export interface TrajectoryMonitorOptions {
+  /** Test seam for native AGY step timing. */
+  agyTiming?: (conversationId: string) => AgyTimingTable;
+}
+
+export interface TrajectorySnapshotOptions {
+  conversationId?: string | null;
+  conversation_id?: string | null;
+  projectRoot?: string | null;
+  project_root?: string | null;
+  limit?: number;
+  beforeStep?: number | null;
+  before_step?: number | null;
+}
+
+interface TrajectoryDiskCacheEntry {
+  key: string;
+  turns: TrajectoryTurn[];
+  stats: TrajectoryStats;
+}
+
+// -- public helpers ----------------------------------------------------
 
 export function trajectoryConversationRefs(conversations: Dict[]): TrajectoryConversationRef[] {
   return conversations.slice(0, MAX_CONVERSATIONS).map((conversation) => ({
@@ -129,12 +192,171 @@ export function clipTrajectoryDetail(
 }
 
 export class TrajectoryMonitor {
+  private readonly agyTimingReader: ((conversationId: string) => AgyTimingTable) | null;
+  private readonly diskCacheDir: string;
+  private readonly diskCache = new Map<string, TrajectoryDiskCacheEntry>();
+  private readonly projectionCache = new WeakMap<Dict, TrajectoryDiskCacheEntry>();
+
   constructor(
     readonly state: ContextMonitorState,
     readonly jobs: JobTelemetryMonitor,
     readonly transcript: TranscriptMonitor,
     readonly cache: ContextMonitorCache,
-  ) {}
+    options: TrajectoryMonitorOptions = {},
+  ) {
+    this.agyTimingReader = options.agyTiming ?? null;
+    this.diskCacheDir = path.join(this.state.stateDir, "trajectory-cache");
+  }
+
+  private timingSignatureFor(conversationId: string): string {
+    if (!conversationId) return "missing";
+    if (this.agyTimingReader !== null) {
+      try {
+        return this.agyTimingReader(conversationId)?.signature ?? "custom";
+      } catch {
+        return "error";
+      }
+    }
+    return measureTiming("stat_sqlite_signature", () =>
+      conversationTimingSignature(this.state.antigravityDir, conversationId),
+    );
+  }
+
+  private readTimingFor(conversationId: string): AgyTimingTable | null {
+    if (!conversationId) return null;
+    return measureTiming("read_sqlite", () =>
+      readConversationTiming(
+        this.state.antigravityDir,
+        conversationId,
+        this.agyTimingReader,
+      ),
+    );
+  }
+
+  private projectionCacheKey(conversation: Dict): string | null {
+    const transcriptSig = text(conversation._transcriptSignature);
+    const id = text(conversation.id);
+    if (!transcriptSig || !id) return null;
+    return `${transcriptSig}:${this.timingSignatureFor(id)}`;
+  }
+
+  private trajectoryDiskCachePath(conversation: Dict): string | null {
+    const id = text(conversation.id);
+    if (!id) return null;
+    return path.join(
+      this.diskCacheDir,
+      `${id.replace(/[^\w.-]/g, "_")}.json`,
+    );
+  }
+
+  private readTrajectoryDiskCache(
+    conversation: Dict,
+    key: string | null,
+  ): { turns: TrajectoryTurn[]; stats: TrajectoryStats } | null {
+    const target = this.trajectoryDiskCachePath(conversation);
+    if (!key || target === null) return null;
+    try {
+      const cached = this.diskCache.get(target);
+      if (cached && cached.key === key) {
+        return { turns: cached.turns, stats: cached.stats };
+      }
+      const parsed = JSON.parse(fs.readFileSync(target, "utf8")) as Dict;
+      if (parsed.v !== 2 || parsed.key !== key || !Array.isArray(parsed.turns)) {
+        return null;
+      }
+      const entry: TrajectoryDiskCacheEntry = {
+        key,
+        turns: parsed.turns as TrajectoryTurn[],
+        stats: parsed.stats as TrajectoryStats,
+      };
+      this.diskCache.set(target, entry);
+      return { turns: entry.turns, stats: entry.stats };
+    } catch {
+      return null;
+    }
+  }
+
+  private writeTrajectoryDiskCache(
+    conversation: Dict,
+    key: string | null,
+    projection: { turns: TrajectoryTurn[]; stats: TrajectoryStats },
+  ): void {
+    const target = this.trajectoryDiskCachePath(conversation);
+    if (!key || target === null) return;
+    try {
+      fs.mkdirSync(this.diskCacheDir, { recursive: true });
+      // Compact JSON: this is a private cache, not user-facing state, and the
+      // pretty printer roughly doubles the size of a large projection.
+      atomicWriteText(target, `${JSON.stringify({ v: 2, key, ...projection })}\n`);
+      this.diskCache.set(target, { key, ...projection });
+      this.pruneTrajectoryDiskCache();
+    } catch {
+      // Cache writes are best-effort; a full or read-only state dir must not
+      // break the trajectory tab.
+    }
+  }
+
+  /** Keep the cache bounded; the newest files survive. */
+  private pruneTrajectoryDiskCache(): void {
+    const limit = 24;
+    try {
+      const entries = fs
+        .readdirSync(this.diskCacheDir, { withFileTypes: true })
+        .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+        .map((entry) => {
+          const file = path.join(this.diskCacheDir, entry.name);
+          try {
+            return { file, mtimeMs: fs.statSync(file).mtimeMs };
+          } catch {
+            return null;
+          }
+        })
+        .filter((entry): entry is { file: string; mtimeMs: number } => entry !== null)
+        .sort((left, right) => right.mtimeMs - left.mtimeMs);
+      for (const entry of entries.slice(limit)) {
+        try {
+          fs.unlinkSync(entry.file);
+          this.diskCache.delete(entry.file);
+        } catch {
+          // best effort
+        }
+      }
+    } catch {
+      // best effort
+    }
+  }
+
+  /**
+   * Lazily project one conversation into turns plus whole-conversation stats.
+   *
+   * Native AGY SQLite timing is only read here on demand and wrapped in
+   * `try/catch` so any protobuf/SQLite failure degrades cleanly to transcript
+   * timestamps without ever affecting core Cockpit state.
+   */
+  private trajectoryProjection(
+    conversation: Dict,
+  ): { turns: TrajectoryTurn[]; stats: TrajectoryStats } {
+    const key = this.projectionCacheKey(conversation);
+    const cached = this.projectionCache.get(conversation);
+    if (cached !== undefined && (key === null || cached.key === key)) {
+      return { turns: cached.turns, stats: cached.stats };
+    }
+    const projection =
+      this.readTrajectoryDiskCache(conversation, key)
+      ?? (() => {
+        const timing = this.readTimingFor(text(conversation.id));
+        const turns = trajectoryTurns(
+          Array.isArray(conversation.steps) ? (conversation.steps as Dict[]) : [],
+          timing,
+        );
+        return { turns, stats: trajectoryStats(turns) };
+      })();
+    if (key !== null) {
+      this.projectionCache.set(conversation, { key, ...projection });
+    }
+    this.writeTrajectoryDiskCache(conversation, key, projection);
+    return projection;
+  }
 
   /**
    * Local executor jobs are the second half of the loop: the AGY transcript
@@ -263,15 +485,7 @@ export class TrajectoryMonitor {
    * numbers. `turns` is the paged slice used for rendering.
    */
   trajectorySnapshot(
-    options: {
-      conversationId?: string | null;
-      conversation_id?: string | null;
-      projectRoot?: string | null;
-      project_root?: string | null;
-      limit?: number;
-      beforeStep?: number | null;
-      before_step?: number | null;
-    } = {},
+    options: TrajectorySnapshotOptions = {},
   ): TrajectoryPayload {
     const timing = beginTiming("trajectory_snapshot");
     try {
@@ -282,15 +496,7 @@ export class TrajectoryMonitor {
   }
 
   private trajectorySnapshotInternal(
-    options: {
-      conversationId?: string | null;
-      conversation_id?: string | null;
-      projectRoot?: string | null;
-      project_root?: string | null;
-      limit?: number;
-      beforeStep?: number | null;
-      before_step?: number | null;
-    } = {},
+    options: TrajectorySnapshotOptions = {},
   ): TrajectoryPayload {
     const conversationId = options.conversationId ?? options.conversation_id ?? null;
     const projectRoot = options.projectRoot ?? options.project_root ?? null;
@@ -334,7 +540,7 @@ export class TrajectoryMonitor {
     }
 
     const { turns, stats } = measureTiming("project_trajectory", () =>
-      this.cache.trajectoryProjection(active),
+      this.trajectoryProjection(active),
     );
     const totalSteps = turns.reduce((total, turn) => total + turn.steps.length, 0);
     const paged = measureTiming("paginate", () =>
@@ -369,7 +575,6 @@ export class TrajectoryMonitor {
     stepIndex: number,
     maxChars = TRAJECTORY_DETAIL_CHARS,
   ): TrajectoryStepDetail | null {
-    const now = this.state._clock();
     const jobs = this.jobs.scanJobs();
     const conversations = this.cache.scanConversations(
       this.transcript.jobRoots(jobs),
@@ -380,7 +585,7 @@ export class TrajectoryMonitor {
       return null;
     }
     const rawSteps = conversation.steps as Dict[];
-    const projected = this.cache.trajectoryProjection(conversation).turns;
+    const projected = this.trajectoryProjection(conversation).turns;
     let step: TrajectoryStep | null = null;
     for (const turn of projected) {
       step = turn.steps.find((entry) => entry.step_index === stepIndex) ?? null;
@@ -500,3 +705,33 @@ export class TrajectoryMonitor {
   }
 }
 
+const trajectoryMonitors = new WeakMap<ContextMonitor, TrajectoryMonitor>();
+
+/** Construct a dedicated debug TrajectoryMonitor bound to a ContextMonitor. */
+export function createTrajectoryMonitor(
+  monitor: ContextMonitor,
+  options: TrajectoryMonitorOptions = {},
+): TrajectoryMonitor {
+  return new TrajectoryMonitor(
+    monitor.state,
+    monitor.jobs,
+    monitor.transcript,
+    monitor.cache,
+    options,
+  );
+}
+
+/**
+ * Lazily obtain the cached debug TrajectoryMonitor for a ContextMonitor.
+ *
+ * Core Cockpit snapshots never call this, so Trajectory caches and SQLite
+ * timing shims are only instantiated when a debug route or test requests them.
+ */
+export function getTrajectoryMonitor(monitor: ContextMonitor): TrajectoryMonitor {
+  let instance = trajectoryMonitors.get(monitor);
+  if (instance === undefined) {
+    instance = createTrajectoryMonitor(monitor);
+    trajectoryMonitors.set(monitor, instance);
+  }
+  return instance;
+}

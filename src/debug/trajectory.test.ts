@@ -3,7 +3,12 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { ContextMonitor } from "./context_monitor";
+import { ContextMonitor } from "../cockpit/context_monitor";
+import {
+  TrajectoryMonitor,
+  createTrajectoryMonitor,
+  type TrajectoryMonitorOptions,
+} from "./trajectory";
 type Dict = Record<string, any>;
 
 const NOW = new Date(2026, 11, 1, 12, 0, 0);
@@ -62,6 +67,13 @@ function monitor(ants: { antigravity: string; plugins: string; state: string }):
     stateDir: ants.state,
     clock: () => NOW,
   });
+}
+
+function trajectoryMonitor(
+  ants: { antigravity: string; plugins: string; state: string },
+  options?: TrajectoryMonitorOptions,
+): TrajectoryMonitor {
+  return createTrajectoryMonitor(monitor(ants), options);
 }
 
 const USER_AT = "2026-12-01T10:00:00Z";
@@ -146,7 +158,7 @@ test("trajectory groups turns and pairs tool results by call index", () => {
         tool_calls: [],
       },
     ]);
-    const payload = monitor(ants).trajectorySnapshot({ conversationId: "conv-a" });
+    const payload = trajectoryMonitor(ants).trajectorySnapshot({ conversationId: "conv-a" });
     assert.equal(payload.turns.length, 1);
     const turn = payload.turns[0];
     assert.equal(turn.kind, "turn");
@@ -192,7 +204,7 @@ test("explicit tool completion time drives tool and turn wall clocks", () => {
         tool_calls: [],
       },
     ]);
-    const payload = monitor(ants).trajectorySnapshot({ conversationId: "conv-b" });
+    const payload = trajectoryMonitor(ants).trajectorySnapshot({ conversationId: "conv-b" });
     const turn = payload.turns[0];
     const tool = turn.steps.find((step) => step.kind === "tool");
     assert.ok(tool);
@@ -290,7 +302,7 @@ test("renamed workspace resolves through the conversation's job metadata", () =>
       "utf8",
     );
 
-    const payload = monitor(ants).trajectorySnapshot({ projectRoot: currentRoot });
+    const payload = trajectoryMonitor(ants).trajectorySnapshot({ projectRoot: currentRoot });
     assert.equal(payload.conversation_id, "conv-renamed");
     assert.equal(payload.project_root, fs.realpathSync.native(currentRoot));
     assert.ok(payload.total_steps > 0);
@@ -346,7 +358,7 @@ test("stale project paths do not override a current candidate in the transcript"
       },
     ]);
 
-    const payload = monitor(ants).trajectorySnapshot({ projectRoot: currentRoot });
+    const payload = trajectoryMonitor(ants).trajectorySnapshot({ projectRoot: currentRoot });
     assert.equal(payload.conversation_id, "conv-path");
     assert.equal(payload.project_root, fs.realpathSync.native(currentRoot));
   });
@@ -369,7 +381,7 @@ test("repeated banner pairs do not multiply a tool span", () => {
           "Created At: 2026-12-01T10:00:02Z\nCompleted At: 2026-12-01T10:00:04Z\nbody",
       },
     ]);
-    const payload = monitor(ants).trajectorySnapshot({ conversationId: "conv-repeat" });
+    const payload = trajectoryMonitor(ants).trajectorySnapshot({ conversationId: "conv-repeat" });
     const tool = payload.turns[0].steps.find((step) => step.kind === "tool");
     assert.equal(tool?.duration_ms, 2000);
     assert.equal(tool?.tool_calls[0]?.result_preview, "body");
@@ -392,7 +404,7 @@ test("explicit subtools stay nested and never look pending", () => {
       }),
       resultStep(2, "2026-12-01T10:00:02Z", "2026-12-01T10:00:06Z", "done"),
     ]);
-    const payload = monitor(ants).trajectorySnapshot({ conversationId: "conv-sub" });
+    const payload = trajectoryMonitor(ants).trajectorySnapshot({ conversationId: "conv-sub" });
     const tool = payload.turns[0].steps.find((step) => step.kind === "tool");
     assert.equal(tool?.tool_calls[0]?.subtools.length, 1);
     assert.equal(tool?.tool_calls[0]?.subtools[0]?.duration_ms, null);
@@ -423,7 +435,7 @@ test("user label strips the AGY local-time suffix", () => {
         tool_calls: [],
       }),
     ]);
-    const payload = monitor(ants).trajectorySnapshot({ conversationId: "conv-label" });
+    const payload = trajectoryMonitor(ants).trajectorySnapshot({ conversationId: "conv-label" });
     assert.equal(payload.turns[0].steps[0].label, "只保留正文");
     assert.equal(payload.stats.by_turn[0].label, "只保留正文");
     assert.ok(payload.turns[1].label.length <= 48);
@@ -461,7 +473,7 @@ test("error and compaction remain structural events with stable stats", () => {
         content: "compacted",
       },
     ]);
-    const payload = monitor(ants).trajectorySnapshot({ conversationId: "conv-events" });
+    const payload = trajectoryMonitor(ants).trajectorySnapshot({ conversationId: "conv-events" });
     const kinds = payload.turns[0].steps.map((step) => step.kind);
     assert.ok(kinds.includes("error"));
     assert.ok(kinds.includes("compaction"));
@@ -479,7 +491,7 @@ test("step detail is paged and returned on demand", () => {
       modelStep({ tool_calls: [{ name: "read_file", args: { Path: "/tmp/a.ts" } }] }),
       resultStep(2, "2026-12-01T10:00:02Z", "2026-12-01T10:00:03Z", "content"),
     ]);
-    const instance = monitor(ants);
+    const instance = trajectoryMonitor(ants);
     const payload = instance.trajectorySnapshot({ conversationId: "conv-detail", limit: 1 });
     assert.equal(payload.returned_steps, 1);
     assert.equal(payload.truncated, true);
@@ -507,7 +519,7 @@ test("step detail resolves the transcript step id, not its array offset", () => 
         "actual file content",
       ),
     ]);
-    const instance = monitor(ants);
+    const instance = trajectoryMonitor(ants);
     const payload = instance.trajectorySnapshot({ conversationId: "conv-detail-gap" });
     const assistant = payload.turns[0].steps.find((step) => step.kind === "assistant");
     const tool = payload.turns[0].steps.find((step) => step.kind === "tool");
@@ -557,8 +569,8 @@ test("stats aggregate all turns even when the ledger is paged", () => {
         tool_calls: [],
       }),
     ]);
-    const full = monitor(ants).trajectorySnapshot({ conversationId: "conv-page" });
-    const paged = monitor(ants).trajectorySnapshot({ conversationId: "conv-page", limit: 1 });
+    const full = trajectoryMonitor(ants).trajectorySnapshot({ conversationId: "conv-page" });
+    const paged = trajectoryMonitor(ants).trajectorySnapshot({ conversationId: "conv-page", limit: 1 });
     assert.equal(paged.returned_steps, 1);
     assert.equal(paged.stats.turns, full.stats.turns);
     assert.equal(paged.stats.output_tokens, full.stats.output_tokens);
@@ -573,7 +585,7 @@ test("repeat snapshots reuse the projection until the transcript changes", () =>
       userStep(),
       modelStep({ tool_calls: [] }),
     ]);
-    const instance = monitor(ants);
+    const instance = trajectoryMonitor(ants);
     const first = instance.trajectorySnapshot({ conversationId: "conv-cache" });
     const second = instance.trajectorySnapshot({ conversationId: "conv-cache" });
     assert.equal(second.turns[0].steps[0], first.turns[0].steps[0]);
@@ -596,11 +608,11 @@ test("projection survives a monitor restart through the disk cache", () => {
       userStep(),
       modelStep({ tool_calls: [] }),
     ]);
-    const first = monitor(ants).trajectorySnapshot({ conversationId: "conv-disk" });
+    const first = trajectoryMonitor(ants).trajectorySnapshot({ conversationId: "conv-disk" });
     const cacheDir = path.join(ants.state, "trajectory-cache");
     assert.ok(fs.existsSync(path.join(cacheDir, "conv-disk.json")));
 
-    const restarted = monitor(ants).trajectorySnapshot({ conversationId: "conv-disk" });
+    const restarted = trajectoryMonitor(ants).trajectorySnapshot({ conversationId: "conv-disk" });
     assert.deepEqual(restarted.stats, first.stats);
     assert.equal(restarted.total_steps, first.total_steps);
   });
@@ -633,11 +645,7 @@ test("native step timing splits TTFT from generation and fixes TPS", () => {
       },
     ]);
     const at = (value: string): number => Date.parse(value);
-    const instance = new ContextMonitor({
-      antigravityDir: ants.antigravity,
-      pluginsDir: ants.plugins,
-      stateDir: ants.state,
-      clock: () => NOW,
+    const instance = trajectoryMonitor(ants, {
       agyTiming: () => ({
         signature: "test",
         steps: new Map([
@@ -703,5 +711,28 @@ test("native step timing splits TTFT from generation and fixes TPS", () => {
     assert.equal(projected[1].duration_ms, 2000);
     assert.equal(projected[1].duration_estimated, false);
     assert.equal(projected[3].duration_ms, 3000);
+  });
+});
+
+test("failing AGY timing reader degrades cleanly without breaking trajectory or core snapshots", () => {
+  withTemp((base) => {
+    const ants = setup(base);
+    writeTranscript(ants.antigravity, "conv-fail-isolated", [
+      userStep(),
+      modelStep({ tool_calls: [] }),
+    ]);
+    const core = monitor(ants);
+    const coreSnapshot = core.snapshot("conv-fail-isolated", "7d", null);
+    assert.equal(coreSnapshot.active_conversation_id, "conv-fail-isolated");
+
+    const debugMonitor = createTrajectoryMonitor(core, {
+      agyTiming: () => {
+        throw new Error("corrupt sqlite/protobuf");
+      },
+    });
+    const payload = debugMonitor.trajectorySnapshot({ conversationId: "conv-fail-isolated" });
+    assert.equal(payload.conversation_id, "conv-fail-isolated");
+    assert.equal(payload.stats.estimated, true);
+    assert.equal(payload.stats.turns, 1);
   });
 });

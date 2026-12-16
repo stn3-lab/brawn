@@ -16,8 +16,7 @@ import {
 //   1. disabled profiling costs nothing and emits nothing;
 //   2. nested `measureTiming` spans are attributed by self time, so stages are
 //      mutually exclusive and add up to the measured total;
-//   3. sqlite signature stats are labelled `stat_sqlite_signature` while
-//      `read_sqlite` stays reserved for the real SQLite read.
+//   3. core `ContextMonitor.snapshot` does not eagerly touch SQLite timing.
 
 
 
@@ -218,7 +217,7 @@ test("a parent stage never charges an already-counted child span", () => {
 // Stage labels on a real snapshot
 // ---------------------------------------------------------------------------
 
-test("snapshot labels sqlite signature stats separately from the sqlite read", () => {
+test("core snapshot does not eagerly stat or read AGY sqlite timing", () => {
   const base = tmpDir();
   const antigravity = path.join(base, "antigravity");
   const plugins = path.join(base, "plugins");
@@ -264,13 +263,19 @@ test("snapshot labels sqlite signature stats separately from the sqlite read", (
     const [payload] = timingPayloads(output);
     assert.ok(payload, `expected one timing line, got: ${output}`);
     assert.equal(payload.surface, "snapshot");
-    assert.ok(
+    assert.equal(
       "stat_sqlite_signature" in payload.stages,
-      `expected stat_sqlite_signature, got ${JSON.stringify(payload.stages)}`,
+      false,
+      `core snapshot must not stat sqlite timing, got ${JSON.stringify(payload.stages)}`,
+    );
+    assert.equal(
+      "read_sqlite" in payload.stages,
+      false,
+      `core snapshot must not read sqlite timing, got ${JSON.stringify(payload.stages)}`,
     );
     assert.ok(
-      "read_sqlite" in payload.stages,
-      `expected the real sqlite read to stay labelled read_sqlite, got ${JSON.stringify(payload.stages)}`,
+      "build_conversation" in payload.stages,
+      `expected build_conversation stage, got ${JSON.stringify(payload.stages)}`,
     );
   } finally {
     fs.rmSync(base, { recursive: true, force: true });

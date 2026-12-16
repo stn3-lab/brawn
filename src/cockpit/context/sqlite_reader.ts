@@ -1,41 +1,9 @@
-// SQLite-backed AGY conversation database and adjacent session metadata readers.
+// Adjacent AGY session metadata readers (`annotations/<id>.pbtxt`, `brain/<id>` dirs).
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { AgyTimingTable, readAgyTiming, timingSignature } from "../agy_timing";
 import { TITLE_RE } from "./types";
 import { isDir, statSignature, unescapePbtxt } from "./helpers";
-
-/**
- * Read native AGY step timing from `conversations/<id>.db`.
- *
- * The actual SQLite parsing lives in `agy_timing`; this module only owns the
- * conversation-database pathing and the metadata files that sit next to it
- * (`annotations/<id>.pbtxt`, `brain/<id>` directories).
- */
-export function readConversationTiming(
-  antigravityDir: string,
-  conversationId: string,
-  reader: ((id: string) => AgyTimingTable) | null,
-): AgyTimingTable {
-  if (reader !== null) {
-    return reader(conversationId);
-  }
-  return readAgyTiming(
-    path.join(antigravityDir, "conversations", `${conversationId}.db`),
-  );
-}
-
-export function conversationTimingSignature(
-  antigravityDir: string,
-  conversationId: string,
-): string {
-  return (
-    timingSignature(
-      path.join(antigravityDir, "conversations", `${conversationId}.db`),
-    ) ?? "missing"
-  );
-}
 
 export function annotationTitle(
   antigravityDir: string,

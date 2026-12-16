@@ -3,7 +3,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { roundHalfEven } from "../../shared/utils";
-import { AgyTimingTable } from "../agy_timing";
 import { Dict, FILE_URI_RE, MODEL_TURN_TYPES, Signature, USAGE_TYPES } from "./types";
 import {
   asInt,
@@ -23,16 +22,14 @@ import {
   snippet,
   statSignature,
   text,
+  toolLabel,
+  turnLabel,
 } from "./helpers";
 import {
   annotationTitle,
   brainConversationDirs,
-  conversationTimingSignature,
-  readConversationTiming,
 } from "./sqlite_reader";
 import { ContextMonitorState } from "./state";
-import { measureTiming } from "./timing";
-import { toolLabel, trajectoryTurnLabel } from "./trajectory_rows";
 
 export function projectCandidates(steps: Dict[]): string[] {
   const candidates: string[] = [];
@@ -113,20 +110,6 @@ export class TranscriptMonitor {
   ) {
     this.parse =
       parseTranscript ?? ((target, signature) => this.parseTranscript(target, signature));
-  }
-
-  agyTiming(conversationId: string): AgyTimingTable {
-    return measureTiming("read_sqlite", () =>
-      readConversationTiming(
-        this.state.antigravityDir,
-        conversationId,
-        this.state._agyTimingReader,
-      ),
-    );
-  }
-
-  agyTimingSignature(conversationId: string): string {
-    return conversationTimingSignature(this.state.antigravityDir, conversationId);
   }
 
   brainConversationDirs(): Array<{
@@ -405,7 +388,6 @@ export class TranscriptMonitor {
       turns_count: turns.filter((turn) => turn.kind === "turn").length,
       updated_dt: updatedDt,
       created_dt: createdDt,
-      _agyTiming: this.agyTiming(conversationId),
     };
   }
 
@@ -443,7 +425,7 @@ export class TranscriptMonitor {
     steps.forEach((step, position) => {
       if (step.type === "USER_INPUT") {
         lastUserPos = position;
-        lastUserText = trajectoryTurnLabel(step);
+        lastUserText = turnLabel(step);
         return;
       }
       if (!USAGE_TYPES.has(step.type)) {

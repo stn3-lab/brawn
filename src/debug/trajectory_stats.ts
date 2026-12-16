@@ -1,9 +1,16 @@
 // Whole-conversation trajectory statistics and per-step detail aggregation.
 
-import type { TrajectoryStats, TrajectoryStep, TrajectoryStepStat, TrajectoryTurn, TrajectoryTurnStat, TrajectoryUsage } from "../../../shared/contracts/trajectory";
-import { roundHalfEven } from "../../shared/utils";
-import { Dict } from "./types";
-import { rate } from "./helpers";
+import type {
+  TrajectoryStats,
+  TrajectoryStep,
+  TrajectoryStepStat,
+  TrajectoryTurn,
+  TrajectoryTurnStat,
+  TrajectoryUsage,
+} from "../../shared/contracts/trajectory";
+import { roundHalfEven } from "../shared/utils";
+import { Dict } from "../cockpit/context/types";
+import { rate } from "../cockpit/context/helpers";
 import { trajectoryUsage } from "./trajectory_rows";
 
 export function emptyUsage(): TrajectoryUsage {
@@ -234,4 +241,3 @@ export function trajectoryStats(turns: TrajectoryTurn[]): TrajectoryStats {
     by_turn: byTurn,
   };
 }
-

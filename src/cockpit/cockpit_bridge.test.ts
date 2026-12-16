@@ -325,10 +325,9 @@ test("buildCockpitState exposes the unified snake_case schema", () => {
       "5h",
       "7d",
       "all",
-      "since_reset",
       "today",
     ]);
-    assert.equal(state.context.usage_window, "since_reset");
+    assert.equal(state.context.usage_window, "7d");
     assert.equal(state.delegation_granularity, "balanced");
     assert.equal(state.capabilities.claude, false);
     assert.equal(state.capabilities.codex, false);

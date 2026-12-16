@@ -15,11 +15,13 @@
 // boundary AGY exposes, so it is what lets the panel separate TTFT from
 // decode instead of reporting the whole model span as decoding.
 //
-// Everything here is defensive: the database is an internal implementation
-// detail, may be locked mid-write, or may be absent on another AGY build. Any
-// failure degrades to "no native timing" rather than throwing.
+// Everything here is defensive and isolated under `src/debug/`: the database
+// is an undocumented host implementation detail, may be locked mid-write, or
+// may be absent on another AGY build. Any failure degrades to "no native
+// timing" rather than throwing.
 
 import * as fs from "node:fs";
+import * as path from "node:path";
 
 import { loadNodeSqlite, type NodeSqliteModule } from "../shared/sqlite_loader";
 
@@ -50,7 +52,7 @@ export interface AgyTimingTable {
   signature: string | null;
 }
 
-function emptyTable(): AgyTimingTable {
+export function emptyTimingTable(): AgyTimingTable {
   return { steps: new Map(), signature: null };
 }
 
@@ -222,13 +224,13 @@ export function timingSignature(dbPath: string): string | null {
  */
 export function readAgyTiming(dbPath: string): AgyTimingTable {
   const signature = timingSignature(dbPath);
-  if (signature === null) return emptyTable();
+  if (signature === null) return emptyTimingTable();
   const cached = timingCache.get(dbPath);
   if (cached !== undefined && cached.signature === signature) {
     return cached;
   }
   const sqlite = loadSqliteWithWarning();
-  if (sqlite === null) return emptyTable();
+  if (sqlite === null) return emptyTimingTable();
   let db: InstanceType<NodeSqliteModule["DatabaseSync"]> | null = null;
   try {
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
@@ -255,12 +257,49 @@ export function readAgyTiming(dbPath: string): AgyTimingTable {
     timingCache.set(dbPath, table);
     return table;
   } catch {
-    return emptyTable();
+    return emptyTimingTable();
   } finally {
     try {
       db?.close();
     } catch {
       // already closed / never opened
     }
+  }
+}
+
+/**
+ * Fail-isolated helper to read native AGY step timing for one conversation.
+ * Any SQLite, protobuf, or injected reader error degrades to an empty table.
+ */
+export function readConversationTiming(
+  antigravityDir: string,
+  conversationId: string,
+  reader: ((id: string) => AgyTimingTable) | null,
+): AgyTimingTable {
+  try {
+    if (reader !== null) {
+      return reader(conversationId);
+    }
+    return readAgyTiming(
+      path.join(antigravityDir, "conversations", `${conversationId}.db`),
+    );
+  } catch {
+    return emptyTimingTable();
+  }
+}
+
+/** Fail-isolated signature for `<antigravity>/conversations/<id>.db`. */
+export function conversationTimingSignature(
+  antigravityDir: string,
+  conversationId: string,
+): string {
+  try {
+    return (
+      timingSignature(
+        path.join(antigravityDir, "conversations", `${conversationId}.db`),
+      ) ?? "missing"
+    );
+  } catch {
+    return "missing";
   }
 }

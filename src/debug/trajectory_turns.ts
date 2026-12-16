@@ -1,10 +1,22 @@
 // Group transcript rows into DSH-shaped turns, preserving compaction boundaries.
 
-import type { TrajectoryStep, TrajectoryStepKind, TrajectoryTurn } from "../../../shared/contracts/trajectory";
-import { AgyTimingTable } from "../agy_timing";
-import { Dict, TRAJECTORY_MAX_CALLS, TrajectoryRowSeed } from "./types";
-import { asInt, rate } from "./helpers";
-import { trajectoryCallId, trajectoryResultSpan, trajectorySeedStep, trajectoryStepKind, trajectoryTurnLabel } from "./trajectory_rows";
+import type {
+  TrajectoryStep,
+  TrajectoryStepKind,
+  TrajectoryTurn,
+} from "../../shared/contracts/trajectory";
+import { Dict } from "../cockpit/context/types";
+import { asInt, rate } from "../cockpit/context/helpers";
+import type { AgyTimingTable } from "./agy_timing";
+import {
+  TRAJECTORY_MAX_CALLS,
+  type TrajectoryRowSeed,
+  trajectoryCallId,
+  trajectoryResultSpan,
+  trajectorySeedStep,
+  trajectoryStepKind,
+  trajectoryTurnLabel,
+} from "./trajectory_rows";
 import { addUsage, emptyUsage } from "./trajectory_stats";
 
 /**
@@ -282,4 +294,3 @@ export function trajectoryTurns(
   }
   return turns;
 }
-

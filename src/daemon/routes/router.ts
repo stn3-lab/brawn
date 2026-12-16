@@ -1,6 +1,6 @@
 // Declarative zero-dependency HTTP route table for the local Brawn Daemon.
 //
-// Each domain owns its own handler file (`tasks.ts`, `cockpit.ts`,
+// Each domain owns its own handler file (`tasks.ts`, `cockpit.ts`, `debug.ts`,
 // `settings.ts`, `actions.ts`, `sidecar.ts`, `static.ts`, `handoff.ts`).
 
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -15,14 +15,13 @@ import {
   sessionCookie,
 } from "../auth";
 import { handleActions, handleHookEvent, handleShutdown } from "./actions";
+import { handleBenchmark, handleCockpitState } from "./cockpit";
 import {
-  handleBenchmark,
-  handleCockpitState,
   handleStats,
   handleTrajectory,
   handleTrajectoryExecutor,
   handleTrajectoryStep,
-} from "./cockpit";
+} from "./debug";
 import { proxyToHandoff } from "./handoff";
 import { handleSettings } from "./settings";
 import {

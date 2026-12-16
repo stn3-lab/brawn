@@ -597,3 +597,59 @@ export function projectMatches(left: string | null, right: string | null): boole
   );
 }
 
+/** Strip host wrapper tags and local-time suffixes from a user prompt step. */
+export function userRequestText(step: Dict): string {
+  let source = text(step.content)
+    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, " ")
+    .replace(/The current local time is:[^\n]*/gi, " ");
+  const request = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i.exec(source);
+  if (request) {
+    source = request[1];
+  }
+  return source
+    .replace(/<\/?USER_REQUEST>/gi, " ")
+    .replace(/[ \t]+/g, " ")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+export function turnLabel(step: Dict): string {
+  return snippet(userRequestText(step), 48) || "用户输入";
+}
+
+export function toolLabel(step: Dict): string {
+  for (const call of step.tool_calls) {
+    const name = call.name;
+    const args = call.args;
+    if (name === "call_mcp_tool") {
+      const server = argValue(args, "ServerName", "server");
+      const tool = argValue(args, "ToolName", "tool_name");
+      if (server || tool) {
+        return snippet(`MCP: ${[server, tool].filter(Boolean).join(".")}`, 60);
+      }
+    }
+    if (["read_file", "read", "view_file", "open_file"].includes(name)) {
+      const target = argValue(args, "Path", "path", "TargetFile", "file_path");
+      if (target) {
+        return snippet(`读取: ${path.basename(target)}`, 60);
+      }
+    }
+    if (["write_file", "edit_file", "replace_file_content"].includes(name)) {
+      const target = argValue(args, "Path", "path", "TargetFile", "file_path");
+      if (target) {
+        return snippet(`编辑: ${path.basename(target)}`, 60);
+      }
+    }
+    if (["run_command", "bash", "shell"].includes(name)) {
+      const command = argValue(args, "CommandLine", "command", "cmd");
+      if (command) {
+        return snippet(`运行: ${command}`, 60);
+      }
+    }
+    if (name && !["update_focus", "update_steps", "send_message"].includes(name)) {
+      return snippet(name, 60);
+    }
+  }
+  return "";
+}
+

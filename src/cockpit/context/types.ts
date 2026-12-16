@@ -1,18 +1,16 @@
 // Shared context-monitor types, constants and internal data structures.
 //
-// Kept dependency free apart from the monitor/trajectory contracts so every
+// Kept dependency free apart from the monitor contracts so every
 // other context module can import these without creating a cycle.
 
 import type { MonitorSettings, UsageWindow } from "../../../shared/contracts/monitor";
-import type { TrajectoryExecutor, TrajectoryStepKind } from "../../../shared/contracts/trajectory";
 import { DEFAULT_UNIFIED_SETTINGS } from "../../shared/settings";
 
 export type { MonitorSettings, SessionTokenUsage, UsageWindow } from "../../../shared/contracts/monitor";
-export type { TrajectoryExecutor, TrajectoryStepKind } from "../../../shared/contracts/trajectory";
 
 export const SURFACE = "context_monitor";
-export const DEFAULT_WINDOW: UsageWindow = "since_reset";
-export const VALID_WINDOWS: readonly UsageWindow[] = ["5h", "since_reset", "today", "7d", "all"];
+export const DEFAULT_WINDOW: UsageWindow = "7d";
+export const VALID_WINDOWS: readonly UsageWindow[] = ["5h", "today", "7d", "all"];
 
 /**
  * `<stateDir>/config.json` is the single source of truth for user settings.
@@ -49,26 +47,15 @@ export const DEFAULT_SETTINGS: MonitorSettingsV2 = {
 
 export type Dict = Record<string, any>;
 
-/** Alias for the trajectory executor identifier. */
-export type TrajectoryExecutorRef = TrajectoryExecutor;
-
 /** File signature used for mtime/size based incremental cache invalidation. */
 export interface Signature {
   mtimeNs: bigint;
   size: number;
 }
 
-/**
- * Weekly reset window: an internal product default, not a user setting. The
- * `since_reset` window keeps the documented Thursday 06:00 boundary and is not
- * configurable.
- */
-export const INTERNAL_RESET_WEEKDAY = 4;
-export const INTERNAL_RESET_HOUR = 6;
 /** No context-window override: the model's real window is authoritative. */
 export const INTERNAL_WINDOW_OVERRIDE = 0;
 
-export const WEEKDAY_CN = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"] as const;
 export const KNOWN_STEP_TYPES = new Set([
   "USER_INPUT",
   "PLANNER_RESPONSE",
@@ -94,31 +81,6 @@ export const MAX_FILES = 400;
 /** Antigravity conversation directories are UUIDs; skip unrelated scratch dirs. */
 export const UUID_CONVERSATION_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export const TRAJECTORY_DEFAULT_LIMIT = 160;
-export const TRAJECTORY_MAX_LIMIT = 800;
-export const TRAJECTORY_MAX_CALLS = 40;
-export const TRAJECTORY_DETAIL_CHARS = 120_000;
-export const TRAJECTORY_DETAIL_FIELD_CHARS = 60_000;
-export const TRAJECTORY_MAX_ACTIVITY_GAP_MS = 10 * 60_000;
-
-/** One projected ledger row before it is grouped into a turn. */
-export interface TrajectoryRowSeed {
-  kind: TrajectoryStepKind;
-  source: Dict;
-  sourceIndex: number;
-  call: Dict | null;
-  callIndex: number | null;
-  result: Dict | null;
-  /** AGY's explicit `Created At` for this call, when present. */
-  activityStart: Date | null;
-  /** AGY's explicit `Completed At` for this call, when present. */
-  activityEnd: Date | null;
-  callId: string | null;
-  parentCallId: string | null;
-  depth: number;
-  parent: TrajectoryRowSeed | null;
-}
 
 export const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/gu;
 export const FILE_URI_RE =

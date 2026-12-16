@@ -32,7 +32,6 @@ import { ContextMonitorOptions, ContextMonitorState, SnapshotOptions } from "./s
 import { JobTelemetryMonitor } from "./jobs_reader";
 import { TranscriptMonitor } from "./transcript_reader";
 import { ContextMonitorCache } from "./cache";
-import { TrajectoryMonitor } from "./trajectory";
 import { ResourcesMonitor } from "./resources";
 import { ContextBuilderMonitor } from "./context_builder";
 import { UsageMonitor, executorUsage, inWindow } from "./usage_windows";
@@ -56,7 +55,6 @@ export class ContextMonitor {
   private readonly _jobs: JobTelemetryMonitor;
   private readonly _transcript: TranscriptMonitor;
   private readonly _cache: ContextMonitorCache;
-  private readonly _trajectory: TrajectoryMonitor;
   private readonly _resources: ResourcesMonitor;
   private readonly _builder: ContextBuilderMonitor;
   private readonly _usage: UsageMonitor;
@@ -78,15 +76,22 @@ export class ContextMonitor {
       this._parseTranscript(target, signature),
     );
     this._cache = new ContextMonitorCache(this.state, this._transcript);
-    this._trajectory = new TrajectoryMonitor(
-      this.state,
-      this._jobs,
-      this._transcript,
-      this._cache,
-    );
     this._resources = new ResourcesMonitor(this.state);
     this._builder = new ContextBuilderMonitor(this._resources);
     this._usage = new UsageMonitor(this.state);
+  }
+
+  /** Core collaborators exposed for lazy debug consumers outside `src/cockpit/`. */
+  get jobs(): JobTelemetryMonitor {
+    return this._jobs;
+  }
+
+  get transcript(): TranscriptMonitor {
+    return this._transcript;
+  }
+
+  get cache(): ContextMonitorCache {
+    return this._cache;
   }
 
   /** Clock seam shared by the facade and every collaborator. */
@@ -126,27 +131,6 @@ export class ContextMonitor {
   protected _scanConversations(jobRoots: string[], jobs: Dict[] = []): Dict[] {
     if (!this.supportsContextTelemetry) return [];
     return this._cache.scanConversations(jobRoots, jobs);
-  }
-
-  trajectoryExecutorDetail(
-    jobId: string,
-    maxChars?: number,
-  ): ReturnType<TrajectoryMonitor["trajectoryExecutorDetail"]> {
-    return this._trajectory.trajectoryExecutorDetail(jobId, maxChars);
-  }
-
-  trajectorySnapshot(
-    options?: Parameters<TrajectoryMonitor["trajectorySnapshot"]>[0],
-  ): ReturnType<TrajectoryMonitor["trajectorySnapshot"]> {
-    return this._trajectory.trajectorySnapshot(options);
-  }
-
-  trajectoryStepDetail(
-    conversationId: string,
-    stepIndex: number,
-    maxChars?: number,
-  ): ReturnType<TrajectoryMonitor["trajectoryStepDetail"]> {
-    return this._trajectory.trajectoryStepDetail(conversationId, stepIndex, maxChars);
   }
 
   // -- context and usage -------------------------------------------------
@@ -416,7 +400,7 @@ export class ContextMonitor {
   ): {
     primary: ContextMonitorPayload;
     windows: Record<
-      UsageWindow,
+      string,
       {
         total_tokens: number;
         input_tokens: number;
@@ -450,7 +434,7 @@ export class ContextMonitor {
   ): {
     primary: ContextMonitorPayload;
     windows: Record<
-      UsageWindow,
+      string,
       {
         total_tokens: number;
         input_tokens: number;
@@ -524,8 +508,8 @@ export class ContextMonitor {
       settings: { ...settings },
     } as unknown as ContextMonitorPayload;
 
-    const windows = {} as Record<
-      UsageWindow,
+    const windows: Record<
+      string,
       {
         total_tokens: number;
         input_tokens: number;
@@ -536,7 +520,7 @@ export class ContextMonitor {
         local_cost_usd: number;
         total_jobs: number;
       }
-    >;
+    > = {};
     const summarizeWindow = (u: Dict) => {
       const gem = isRecord(u.gemini) ? u.gemini : {};
       const exec = isRecord(u.executors) ? u.executors : {};

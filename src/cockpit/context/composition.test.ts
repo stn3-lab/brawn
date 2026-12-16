@@ -11,7 +11,6 @@ import { ContextMonitorState } from "./state";
 import { JobTelemetryMonitor } from "./jobs_reader";
 import { TranscriptMonitor, TranscriptParser } from "./transcript_reader";
 import { ContextMonitorCache } from "./cache";
-import { TrajectoryMonitor } from "./trajectory";
 import { ResourcesMonitor } from "./resources";
 import { ContextBuilderMonitor } from "./context_builder";
 import { UsageMonitor } from "./usage_windows";
@@ -110,7 +109,6 @@ test("every context class is a direct Object subclass", () => {
     JobTelemetryMonitor,
     TranscriptMonitor,
     ContextMonitorCache,
-    TrajectoryMonitor,
     ResourcesMonitor,
     ContextBuilderMonitor,
     UsageMonitor,
@@ -210,7 +208,6 @@ test("mid collaborators compose peers explicitly without ancestor construction",
     const jobs = new JobTelemetryMonitor(state);
     const transcript = new TranscriptMonitor(state);
     const cache = new ContextMonitorCache(state, transcript);
-    const trajectory = new TrajectoryMonitor(state, jobs, transcript, cache);
     const resources = new ResourcesMonitor(state);
     const builder = new ContextBuilderMonitor(resources);
 
@@ -222,12 +219,6 @@ test("mid collaborators compose peers explicitly without ancestor construction",
     const context = builder.buildContext(conversations[0], DEFAULT_SETTINGS, NOW);
     assert.equal(context.conversation_id, "conv-composed");
     assert.ok(context.total_used_tokens > 0);
-
-    const snapshot = trajectory.trajectorySnapshot({
-      conversationId: "conv-composed",
-    });
-    assert.equal(snapshot.conversation_id, "conv-composed");
-    assert.ok(snapshot.conversations.length >= 1);
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }
@@ -286,7 +277,6 @@ test("ContextMonitor wires one shared state and collaborators own no cache maps"
       wired._jobs,
       wired._transcript,
       wired._cache,
-      wired._trajectory,
       wired._resources,
       wired._usage,
     ];
@@ -305,7 +295,6 @@ test("ContextMonitor wires one shared state and collaborators own no cache maps"
       "_stdoutCache",
       "_transcriptCache",
       "_convCache",
-      "_trajectoryDiskCache",
       "_fileTokenCache",
     ];
     for (const collaborator of [...statefulCollaborators, wired._builder]) {
@@ -384,16 +373,9 @@ test("patching ContextMonitor._clock updates facade and collaborator timestamps"
     (monitor as any)._clock = () => patched;
 
     assert.equal(monitor.state._clock().getTime(), patched.getTime());
-    assert.equal(
-      (monitor as any)._trajectory.state._clock().getTime(),
-      patched.getTime(),
-    );
 
     const payload = monitor.snapshot(null, "5h", null);
     assert.equal(payload.generated_at, iso(patched));
-
-    const trajectoryPayload = monitor.trajectorySnapshot({});
-    assert.equal(trajectoryPayload.generated_at, iso(patched));
   } finally {
     fs.rmSync(base, { recursive: true, force: true });
   }

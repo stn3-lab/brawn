@@ -4,9 +4,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { TrajectoryStats, TrajectoryTurn } from "../../../shared/contracts/trajectory";
 import { analyzeStdout } from "../../telemetry/telemetry";
-import { AgyTimingTable } from "../agy_timing";
 import { Dict, Signature } from "./types";
 import { expandUser, firstNonEmpty, nowLocal } from "./helpers";
 import { resolveAntigravityDataDir } from "../../adapters/agy/platform_discovery";
@@ -32,8 +30,6 @@ export interface ContextMonitorOptions {
   now?: () => Date | number;
   /** Test seam for telemetry backfill caching. */
   analyzeStdout?: typeof analyzeStdout;
-  /** Test seam for native AGY step timing. */
-  agyTiming?: (conversationId: string) => AgyTimingTable;
 }
 
 export interface SnapshotOptions {
@@ -68,13 +64,6 @@ export interface ConversationCacheEntry {
   data: Dict;
 }
 
-/** On-disk trajectory projection mirror keyed by cache file path. */
-export interface TrajectoryDiskCacheEntry {
-  key: string;
-  turns: TrajectoryTurn[];
-  stats: TrajectoryStats;
-}
-
 /** MCP schema and skill catalogue staging state. */
 export interface ResourceCatalogState {
   signature: string | null;
@@ -101,16 +90,11 @@ export class ContextMonitorState {
 
   _clock: () => Date;
   readonly _analyzeStdout: typeof analyzeStdout;
-  readonly _agyTimingReader:
-    | ((conversationId: string) => AgyTimingTable)
-    | null;
-  readonly _trajectoryDiskCacheDir: string;
 
   readonly _jobMetaCache = new Map<string, JobMetaCacheEntry>();
   readonly _stdoutCache = new Map<string, StdoutCacheEntry>();
   readonly _transcriptCache = new Map<string, TranscriptCacheEntry>();
   readonly _convCache = new Map<string, ConversationCacheEntry>();
-  readonly _trajectoryDiskCache = new Map<string, TrajectoryDiskCacheEntry>();
   readonly _fileTokenCache = new Map<string, FileTokenCacheEntry>();
 
   _mcp: ResourceCatalogState = { signature: null, data: [] };
@@ -180,7 +164,5 @@ export class ContextMonitorState {
       return new Date(Number.NaN);
     };
     this._analyzeStdout = options.analyzeStdout ?? analyzeStdout;
-    this._agyTimingReader = options.agyTiming ?? null;
-    this._trajectoryDiskCacheDir = path.join(this.stateDir, "trajectory-cache");
   }
 }

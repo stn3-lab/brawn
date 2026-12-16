@@ -620,27 +620,24 @@ test("window filters and model rollup", () => {
   });
 });
 
-test("since reset uses the internal weekly boundary; retired custom reset is ignored", () => {
+test("legacy since_reset maps cleanly to rolling 7d; retired custom reset is ignored", () => {
   withTemp((base) => {
     const monitor = usageFixture(base);
     const payload = monitor.snapshot(null, "since_reset", null) as Dict;
-    assert.equal(payload.window, "since_reset");
-    assert.ok(payload.window_label.includes("周五 06:00"));
+    const sevenDay = monitor.snapshot(null, "7d", null) as Dict;
+    assert.equal(payload.window, "7d");
+    assert.equal(payload.window_label, "近 7 天");
     const start = new Date(payload.window_start_iso);
-    assert.equal((start.getDay() + 6) % 7, 4);
-    assert.equal(start.getHours(), 6);
-    assert.ok(start.getTime() <= NOW.getTime());
-    assert.ok(start.getTime() > NOW.getTime() - 7 * 86_400_000);
-    assert.equal(payload.usage.gemini.calls, 3);
+    assert.equal(start.getTime(), NOW.getTime() - 7 * 86_400_000);
+    assert.equal(payload.usage.gemini.calls, sevenDay.usage.gemini.calls);
 
-    // Custom reset windows are not supported: the weekly boundary is an internal
-    // default, and a stale patch must not change it.
+    // Retired custom reset patches must not alter the rolling 7-day window.
     const custom = new Date(NOW.getTime() - (9 * 24 + 1) * 3600_000).toISOString();
     monitor.updateSettings({ reset_mode: "custom", custom_reset_iso: custom });
     const customPayload = monitor.snapshot(null, "since_reset", null) as Dict;
-    assert.ok(customPayload.window_label.includes("周五 06:00"));
-    // The two calls that only a 9-day custom window would include stay out.
-    assert.equal(customPayload.usage.gemini.calls, 3);
+    assert.equal(customPayload.window, "7d");
+    assert.equal(customPayload.window_label, "近 7 天");
+    assert.equal(customPayload.usage.gemini.calls, sevenDay.usage.gemini.calls);
   });
 });
 
@@ -1058,7 +1055,7 @@ test("subagent only transcript is labelled", () => {
 
 test("tool metadata and resource contract", () => {
   assert.equal(monitorModule.SURFACE, "context_monitor");
-  assert.deepEqual([...VALID_WINDOWS], ["5h", "since_reset", "today", "7d", "all"]);
+  assert.deepEqual([...VALID_WINDOWS], ["5h", "today", "7d", "all"]);
   assert.equal(DEFAULT_SETTINGS.strict_delegate, true);
   assert.equal(DEFAULT_SETTINGS.poll_guard_enabled, true);
   assert.equal(typeof ContextMonitor.prototype.snapshot, "function");
@@ -1085,7 +1082,7 @@ test("open tool returns full contract", () => {
       null,
     ) as Dict;
     assert.equal(structured.surface, "context_monitor");
-    assert.equal(structured.window, "since_reset");
+    assert.equal(structured.window, "7d");
     assert.ok("window_label" in structured);
     assert.ok("window_start_iso" in structured);
     assert.equal(structured.active_conversation_id, "conv-server");
@@ -1209,7 +1206,7 @@ test("existing windows still work", () => {
     for (const window of VALID_WINDOWS) {
       assert.equal((monitor.snapshot(null, window, null) as Dict).window, window);
     }
-    assert.equal((monitor.snapshot(null, "bogus", null) as Dict).window, "since_reset");
+    assert.equal((monitor.snapshot(null, "bogus", null) as Dict).window, "7d");
   });
 });
 

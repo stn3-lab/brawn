@@ -1,10 +1,54 @@
 // One transcript row -> one projected trajectory step (labels, spans, tool calls).
 
-import * as path from "node:path";
-import type { TrajectoryStep, TrajectoryStepKind, TrajectoryToolCall, TrajectoryUsage } from "../../../shared/contracts/trajectory";
-import { AgyStepTiming } from "../agy_timing";
-import { Dict, TRAJECTORY_MAX_ACTIVITY_GAP_MS, TRAJECTORY_MAX_CALLS, TrajectoryRowSeed, USAGE_TYPES } from "./types";
-import { argValue, asInt, isRecord, iso, parseIsoLocal, rate, snippet, text } from "./helpers";
+import type {
+  TrajectoryExecutor,
+  TrajectoryStep,
+  TrajectoryStepKind,
+  TrajectoryToolCall,
+  TrajectoryUsage,
+} from "../../shared/contracts/trajectory";
+import { Dict, USAGE_TYPES } from "../cockpit/context/types";
+import {
+  argValue,
+  asInt,
+  isRecord,
+  iso,
+  parseIsoLocal,
+  rate,
+  snippet,
+  text,
+  toolLabel,
+  turnLabel,
+  userRequestText,
+} from "../cockpit/context/helpers";
+import type { AgyStepTiming } from "./agy_timing";
+
+export type TrajectoryExecutorRef = TrajectoryExecutor;
+
+export const TRAJECTORY_DEFAULT_LIMIT = 160;
+export const TRAJECTORY_MAX_LIMIT = 800;
+export const TRAJECTORY_MAX_CALLS = 40;
+export const TRAJECTORY_DETAIL_CHARS = 120_000;
+export const TRAJECTORY_DETAIL_FIELD_CHARS = 60_000;
+export const TRAJECTORY_MAX_ACTIVITY_GAP_MS = 10 * 60_000;
+
+/** One projected ledger row before it is grouped into a turn. */
+export interface TrajectoryRowSeed {
+  kind: TrajectoryStepKind;
+  source: Dict;
+  sourceIndex: number;
+  call: Dict | null;
+  callIndex: number | null;
+  result: Dict | null;
+  /** AGY's explicit `Created At` for this call, when present. */
+  activityStart: Date | null;
+  /** AGY's explicit `Completed At` for this call, when present. */
+  activityEnd: Date | null;
+  callId: string | null;
+  parentCallId: string | null;
+  depth: number;
+  parent: TrajectoryRowSeed | null;
+}
 
 export function trajectoryStepKind(step: Dict): TrajectoryStepKind {
   if (step.type === "USER_INPUT") return "user";
@@ -193,27 +237,6 @@ export function trajectoryToolCallValue(
   };
 }
 
-export function trajectoryTools(
-  step: Dict,
-  results: Dict[] = [],
-): TrajectoryToolCall[] {
-  const calls = Array.isArray(step.tool_calls) ? step.tool_calls : [];
-  return calls
-    .slice(0, TRAJECTORY_MAX_CALLS)
-    .map((call: Dict, index: number) =>
-      trajectoryToolCallValue(
-        step,
-        call,
-        index,
-        results[index] ?? null,
-        null,
-        null,
-        null,
-        0,
-      ),
-    );
-}
-
 export function trajectoryStepLabel(step: Dict, kind: TrajectoryStepKind): string {
   if (kind === "user") {
     return trajectoryUserLabel(step);
@@ -244,27 +267,12 @@ export function trajectoryRowLabel(seed: TrajectoryRowSeed): string {
   return parts.label || parts.name || "工具";
 }
 
-export function trajectoryUserText(step: Dict): string {
-  let source = text(step.content)
-    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, " ")
-    .replace(/The current local time is:[^\n]*/gi, " ");
-  const request = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i.exec(source);
-  if (request) {
-    source = request[1];
-  }
-  return source
-    .replace(/<\/?USER_REQUEST>/gi, " ")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
 export function trajectoryUserLabel(step: Dict): string {
-  return snippet(trajectoryUserText(step), 80) || "用户输入";
+  return snippet(userRequestText(step), 80) || "用户输入";
 }
 
 export function trajectoryTurnLabel(step: Dict): string {
-  return snippet(trajectoryUserText(step), 48) || "用户输入";
+  return turnLabel(step);
 }
 
 export function trajectoryPreview(step: Dict, kind: TrajectoryStepKind): string {
@@ -434,40 +442,3 @@ export function trajectorySeedStep(
     call_index: seed.callIndex,
   };
 }
-
-export function toolLabel(step: Dict): string {
-  for (const call of step.tool_calls) {
-    const name = call.name;
-    const args = call.args;
-    if (name === "call_mcp_tool") {
-      const server = argValue(args, "ServerName", "server");
-      const tool = argValue(args, "ToolName", "tool_name");
-      if (server || tool) {
-        return snippet(`MCP: ${[server, tool].filter(Boolean).join(".")}`, 60);
-      }
-    }
-    if (["read_file", "read", "view_file", "open_file"].includes(name)) {
-      const target = argValue(args, "Path", "path", "TargetFile", "file_path");
-      if (target) {
-        return snippet(`读取: ${path.basename(target)}`, 60);
-      }
-    }
-    if (["write_file", "edit_file", "replace_file_content"].includes(name)) {
-      const target = argValue(args, "Path", "path", "TargetFile", "file_path");
-      if (target) {
-        return snippet(`编辑: ${path.basename(target)}`, 60);
-      }
-    }
-    if (["run_command", "bash", "shell"].includes(name)) {
-      const command = argValue(args, "CommandLine", "command", "cmd");
-      if (command) {
-        return snippet(`运行: ${command}`, 60);
-      }
-    }
-    if (name && !["update_focus", "update_steps", "send_message"].includes(name)) {
-      return snippet(name, 60);
-    }
-  }
-  return "";
-}
-

@@ -1,24 +1,12 @@
-// Usage windows (5h / since_reset / today / 7d / all), costs and alerts inputs.
+// Usage windows (5h / today / 7d / all), costs and alerts inputs.
 
 import type { MonitorSettings, UsageWindow } from "../../../shared/contracts/monitor";
 import { formatCommaInt, roundHalfEven } from "../../shared/utils";
-import { DEFAULT_WINDOW, Dict, INTERNAL_RESET_HOUR, INTERNAL_RESET_WEEKDAY, MonitorSettingsV2, VALID_WINDOWS, WEEKDAY_CN } from "./types";
+import { DEFAULT_WINDOW, Dict, MonitorSettingsV2, VALID_WINDOWS } from "./types";
 import { asInt, formatLocalDateKey, formatLocalIsoMinutes, formatMonthDay, isRecord, iso, rate, text } from "./helpers";
 import { ContextMonitorState } from "./state";
 
 // -- usage -------------------------------------------------------------
-
-export function weeklyReset(now: Date, weekday: number, hour: number): Date {
-  const candidate = new Date(now);
-  candidate.setHours(hour, 0, 0, 0);
-  const pythonWeekday = (now.getDay() + 6) % 7;
-  const delta = (pythonWeekday - weekday + 7) % 7;
-  candidate.setDate(candidate.getDate() - delta);
-  if (candidate.getTime() > now.getTime()) {
-    candidate.setDate(candidate.getDate() - 7);
-  }
-  return candidate;
-}
 
 export function inWindow(turn: Dict, start: Date, end: Date): boolean {
   const created: Date | null = turn.dt;
@@ -421,8 +409,11 @@ export class UsageMonitor {
     jobs: Dict[],
     now: Date,
   ): [UsageWindow, Date, string] {
-    const key = VALID_WINDOWS.includes(window as UsageWindow)
-      ? (window as UsageWindow)
+    // Legacy callers may still pass `"since_reset"`; normalize it to the
+    // rolling 7-day window instead of a hardcoded weekday boundary.
+    const normalized = window === "since_reset" ? "7d" : window;
+    const key = VALID_WINDOWS.includes(normalized as UsageWindow)
+      ? (normalized as UsageWindow)
       : DEFAULT_WINDOW;
     if (key === "5h") {
       return [key, new Date(now.getTime() - 5 * 3600_000), "近 5 小时"];
@@ -431,9 +422,6 @@ export class UsageMonitor {
       const start = new Date(now);
       start.setHours(0, 0, 0, 0);
       return [key, start, "今天"];
-    }
-    if (key === "7d") {
-      return [key, new Date(now.getTime() - 7 * 86_400_000), "近 7 天"];
     }
     if (key === "all") {
       let earliest: Date | null = null;
@@ -455,14 +443,7 @@ export class UsageMonitor {
       return [key, earliest ?? now, "全部时间"];
     }
 
-    const weekday = INTERNAL_RESET_WEEKDAY;
-    const hour = INTERNAL_RESET_HOUR;
-    const start = weeklyReset(now, weekday, hour);
-    return [
-      key,
-      start,
-      `自重置起 (${WEEKDAY_CN[weekday]} ${String(hour).padStart(2, "0")}:00)`,
-    ];
+    return ["7d", new Date(now.getTime() - 7 * 86_400_000), "近 7 天"];
   }
 
   buildUsage(
@@ -572,7 +553,7 @@ export class UsageMonitor {
     const totalPrompt = uncached + cached;
     const span = end.getTime() - start.getTime();
     const hourly =
-      ["5h", "today", "since_reset"].includes(windowKey) && span <= 72 * 3600_000;
+      ["5h", "today"].includes(windowKey) && span <= 72 * 3600_000;
     const timeline = buildTimeline(timelineRecords, start, end, hourly);
     const daily = buildDailyCalendar(conversations, jobs, end);
 

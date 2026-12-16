@@ -1044,6 +1044,40 @@ test("cockpit, trajectory, step/executor detail, and stats payloads stay intact"
   });
 });
 
+test("debug trajectory/stats routes fail-isolate unexpected crashes without poisoning cockpit", async () => {
+  const original = (fixture.monitor as unknown as Dict).trajectorySnapshot;
+  (fixture.monitor as unknown as Dict).trajectorySnapshot = () => {
+    throw new Error("corrupt protobuf metadata");
+  };
+  try {
+    const failedTrajectory = await fetch(`${fixture.base}/api/trajectory?conversation_id=c-1`, {
+      headers: auth(),
+    });
+    assert.equal(failedTrajectory.status, 500);
+    const trajBody = await json(failedTrajectory);
+    assert.equal(trajBody.ok, false);
+    assert.match(String(trajBody.error), /corrupt protobuf metadata/);
+
+    const failedStats = await fetch(`${fixture.base}/api/stats?conversation_id=c-1`, {
+      headers: auth(),
+    });
+    assert.equal(failedStats.status, 500);
+    const statsBody = await json(failedStats);
+    assert.equal(statsBody.ok, false);
+    assert.match(String(statsBody.error), /corrupt protobuf metadata/);
+
+    const cockpit = await json(
+      await fetch(`${fixture.base}/api/state/cockpit?conversation_id=c-1`, {
+        headers: auth(),
+      }),
+    );
+    assert.equal(cockpit.ok, true);
+    assert.equal(cockpit.priority_state, "calm");
+  } finally {
+    (fixture.monitor as unknown as Dict).trajectorySnapshot = original;
+  }
+});
+
 test("settings read, write, and publish a settings event", async () => {
   const current = await json(
     await fetch(`${fixture.base}/api/settings`, { headers: auth() }),
