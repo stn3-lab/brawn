@@ -288,20 +288,18 @@ export function claimSidecarPanelPillForTurn(
   if (!eligible) {
     if (userStepIndex !== null) {
       const preflight = readConversationState(id, stateDir);
-      if (
-        preflight.panel_pill_turn_emitted === true &&
-        isNewerUserStep(preflight, userStepIndex)
-      ) {
+      const preflightRecorded = normalizeStepIndex(preflight.panel_pill_user_step_idx);
+      if (preflightRecorded === null || userStepIndex > preflightRecorded) {
         updateConversationState(id, stateDir, (state) => {
-          if (
-            state.panel_pill_turn_emitted !== true ||
-            !isNewerUserStep(state, userStepIndex)
-          ) {
+          const recorded = normalizeStepIndex(state.panel_pill_user_step_idx);
+          if (recorded !== null && userStepIndex <= recorded) {
             return null;
           }
           return {
             conversation_id: id,
-            panel_pill_turn_emitted: false,
+            ...(recorded !== null && userStepIndex > recorded
+              ? { panel_pill_turn_emitted: false }
+              : {}),
             panel_pill_user_step_idx: userStepIndex,
           };
         });

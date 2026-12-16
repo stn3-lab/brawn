@@ -16,6 +16,7 @@ import { resolveStateDir } from "../shared/constants";
 import {
   mergeConversationState,
   readConversationState,
+  updateConversationState,
 } from "../shared/conversation_state";
 import {
   hasAnyHistoricalJobs,
@@ -677,13 +678,21 @@ export function recordStopState(
     return false;
   }
   const fullyIdle = payload.fullyIdle === true || payload.fully_idle === true;
-  return mergeConversationState(conversationId, resolveStateDir(env), {
+  const patchBase = {
     conversation_id: conversationId,
     fully_idle: fullyIdle,
     term: firstNonEmpty(payload.terminationReason, payload.termination_reason) ?? null,
     execution_num: payload.executionNum ?? payload.execution_num ?? null,
     at: Date.now() / 1000,
-    ...(fullyIdle ? { panel_pill_turn_emitted: false } : {}),
+  };
+  return updateConversationState(conversationId, resolveStateDir(env), (state) => {
+    const hasRecordedUserStep =
+      typeof state.panel_pill_user_step_idx === "number" &&
+      Number.isFinite(state.panel_pill_user_step_idx);
+    return {
+      ...patchBase,
+      ...(fullyIdle && !hasRecordedUserStep ? { panel_pill_turn_emitted: false } : {}),
+    };
   });
 }
 

@@ -78,7 +78,7 @@ test("hidden pauses the WebSocket stream and visible resumes it with the active 
   }
 });
 
-test("hidden -> visible resumes the WebSocket even when autoRefresh is off", async () => {
+test("hidden keeps the WebSocket open, suppresses background HTTP fetches, and visible triggers a refresh", async () => {
   const originalWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
   (globalThis as { WebSocket?: unknown }).WebSocket = FakeWebSocket;
   const dom = installHappyDomGlobals({ url: "http://127.0.0.1:7777/" });
@@ -104,6 +104,7 @@ test("hidden -> visible resumes the WebSocket even when autoRefresh is off", asy
     dom.document.body.append(app);
     const session = await import("./session");
     const { state } = await import("./state");
+    const { client } = await import("./shell");
     state.connected = true;
     state.autoRefresh = false;
     state.activeConversationId = "conv-a";
@@ -111,27 +112,56 @@ test("hidden -> visible resumes the WebSocket even when autoRefresh is off", asy
     state.cockpitPollTimer = undefined;
     FakeWebSocket.instances = [];
 
-    session.installCockpitVisibilityRefresh();
-    assert.equal(visibilityAdds, 1, "the visibility listener is installed once");
-    session.syncEventStream();
-    const first = FakeWebSocket.instances[0];
-    assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
-    assert.ok(first);
+    let stateReads = 0;
+    const originalState = client.state;
+    client.state = async () => {
+      stateReads += 1;
+      return {
+        ok: true,
+        session: { conversation_id: "conv-a", title: "Session A" },
+        context: { conversation_id: "conv-a" },
+        nodes: [],
+      };
+    };
 
-    hidden = true;
-    dom.document.dispatchEvent(new dom.window.Event("visibilitychange") as unknown as Event);
-    assert.equal(session.activeEventStreamKey(), null);
-    assert.equal(first.closed, true);
+    try {
+      session.installCockpitVisibilityRefresh();
+      assert.equal(visibilityAdds, 1, "the visibility listener is installed once");
+      session.syncEventStream();
+      const first = FakeWebSocket.instances[0];
+      assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
+      assert.ok(first);
 
-    hidden = false;
-    dom.document.dispatchEvent(new dom.window.Event("visibilitychange") as unknown as Event);
-    assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
-    const resumed = FakeWebSocket.instances.at(-1);
-    assert.ok(resumed);
-    assert.equal(resumed.closed, false);
-    // Polling stays off, but real-time invalidation is restored.
-    assert.equal(state.cockpitPollTimer, undefined);
-    session.pauseEventStream();
+      // Hiding/occluding the window keeps the WS alive so panel_presence stays accurate.
+      hidden = true;
+      dom.document.dispatchEvent(new dom.window.Event("visibilitychange") as unknown as Event);
+      assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
+      assert.equal(first.closed, false);
+
+      // WebSocket invalidations arriving while hidden must not trigger background HTTP fetches.
+      first.onmessage?.({
+        data: JSON.stringify({ id: 1, type: "task", conversation_id: "conv-a", data: {} }),
+      } as MessageEvent);
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      assert.equal(stateReads, 0, "hidden panel suppresses background HTTP fetches on WS events");
+
+      // Returning visible triggers a state refresh while keeping polling off when autoRefresh=false.
+      hidden = false;
+      dom.document.dispatchEvent(new dom.window.Event("visibilitychange") as unknown as Event);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assert.equal(session.activeEventStreamKey(), "conv-a|/work/a");
+      assert.equal(first.closed, false);
+      assert.equal(stateReads, 1, "returning visible triggers a single state refresh");
+      assert.equal(state.cockpitPollTimer, undefined);
+
+      // Actual panel close (pagehide) still closes the WebSocket immediately.
+      dom.window.dispatchEvent(new dom.window.Event("pagehide"));
+      assert.equal(first.closed, true);
+      assert.equal(first.closeReason, "pagehide");
+      session.pauseEventStream();
+    } finally {
+      client.state = originalState;
+    }
   } finally {
     dom.restore();
     (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;

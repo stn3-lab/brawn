@@ -398,13 +398,11 @@ test("pagehide closes the socket immediately and pageshow reconnects", async () 
   }
 });
 
-test("visibilitychange closes the socket when hidden and reconnects when visible", async () => {
+test("visibilitychange keeps the socket open when hidden while pagehide and beforeunload still close it", async () => {
   vi.useFakeTimers();
   FakeWebSocket.instances = [];
   const docListeners = new Map<string, EventListener>();
-  const docRemoved: string[] = [];
   const winListeners = new Map<string, EventListener>();
-  const winRemoved: string[] = [];
   const originalWindow = (globalThis as { window?: unknown }).window;
   const originalDocument = (globalThis as { document?: unknown }).document;
   const fakeDocument = {
@@ -413,7 +411,6 @@ test("visibilitychange closes the socket when hidden and reconnects when visible
       docListeners.set(type, listener);
     },
     removeEventListener(type: string) {
-      docRemoved.push(type);
       docListeners.delete(type);
     },
   };
@@ -423,7 +420,6 @@ test("visibilitychange closes the socket when hidden and reconnects when visible
       winListeners.set(type, listener);
     },
     removeEventListener(type: string) {
-      winRemoved.push(type);
       winListeners.delete(type);
     },
   };
@@ -449,34 +445,34 @@ test("visibilitychange closes the socket when hidden and reconnects when visible
     assert.ok(first);
     first.emitOpen();
     assert.equal(first.closed, false);
+    assert.equal(docListeners.has("visibilitychange"), false);
+    assert.equal(winListeners.has("visibilitychange"), false);
 
     fakeDocument.hidden = true;
     docListeners.get("visibilitychange")?.(new Event("visibilitychange"));
-    assert.equal(first.closed, true);
-    assert.equal(first.closeCode, 1000);
-    assert.equal(first.closeReason, "pagehide");
+    assert.equal(first.closed, false, "hiding/occluding the panel must keep the WS alive");
     await advance(25);
-    assert.equal(
-      FakeWebSocket.instances.length,
-      1,
-      "hidden panel must not schedule a reconnect",
-    );
+    assert.equal(FakeWebSocket.instances.length, 1);
 
     fakeDocument.hidden = false;
     docListeners.get("visibilitychange")?.(new Event("visibilitychange"));
-    assert.equal(
-      FakeWebSocket.instances.length,
-      2,
-      "visible panel must reconnect immediately",
-    );
+    assert.equal(first.closed, false);
+    assert.equal(FakeWebSocket.instances.length, 1);
+
+    winListeners.get("pagehide")?.(new Event("pagehide"));
+    assert.equal(first.closed, true, "pagehide must still close the WS immediately");
+    assert.equal(first.closeReason, "pagehide");
+
+    winListeners.get("pageshow")?.(new Event("pageshow"));
     const second = FakeWebSocket.instances[1];
     assert.ok(second);
-    assert.equal(second.closed, false);
     second.emitOpen();
 
+    winListeners.get("beforeunload")?.(new Event("beforeunload"));
+    assert.equal(second.closed, true, "beforeunload must still close the WS immediately");
+    assert.equal(second.closeReason, "beforeunload");
+
     stream.close();
-    assert.ok(docRemoved.includes("visibilitychange"));
-    assert.ok(winRemoved.includes("visibilitychange"));
     assert.deepEqual(statuses, ["connected", "disconnected", "connected", "disconnected"]);
   } finally {
     (globalThis as { window?: unknown }).window = originalWindow;

@@ -826,3 +826,176 @@ test("missed Stop(fullyIdle: true) recovers on next userStepIndex even when invN
     cleanup(artifactDir);
   }
 });
+
+test("transcript USER_INPUT step_index suppresses repeat pills across Stop(fullyIdle: true) and autonomous [Brawn] wakes until a new human message arrives", async () => {
+  const stateDir = tmp("brawn-pill-autonomous-");
+  const artifactDir = tmp("brawn-pill-autonomous-brain-");
+  try {
+    writeDaemonMode(stateDir, "sidecar");
+    const env = { PLUGIN_DATA: stateDir };
+
+    // Turn 1 starts at step_index: 0 with 0 active jobs on invNum 0 (records step 0),
+    // then dispatches a job mid-turn on invNum 1 -> emits 1 pill and inherits step 0.
+    appendTranscriptUserInput(artifactDir, 0, "kick off autonomous loop");
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "", {
+          invocationNum: 0,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      {},
+    );
+    writeJob(stateDir, "dsh-101010-auto1", "running", CONVERSATION);
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "", {
+          invocationNum: 1,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      expectedPill(),
+    );
+
+    // Turn 1 ends with Stop(fullyIdle: true). Because step_index: 0 is recorded,
+    // autonomous [Brawn] completion wakes sharing step_index: 0 must emit 0 pills.
+    await run(stopEvent(CONVERSATION, true), env);
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "[Brawn] job finished", {
+          invocationNum: 0,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      {},
+    );
+
+    // Autonomous wake dispatches a new job mid-turn (invNum: 1, still step 0) -> 0 pills.
+    writeJob(stateDir, "dsh-101010-auto2", "running", CONVERSATION);
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "", {
+          invocationNum: 1,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      {},
+    );
+
+    // Another Stop(fullyIdle: true) + autonomous wake -> still 0 pills.
+    await run(stopEvent(CONVERSATION, true), env);
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "[Brawn] job 2 finished", {
+          invocationNum: 0,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      {},
+    );
+
+    // New human USER_INPUT at step_index: 15 with an active job on invNum 0 -> emits 1 pill again.
+    appendTranscriptUserInput(artifactDir, 15, "second human message");
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "", {
+          invocationNum: 0,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      expectedPill(),
+    );
+
+    // Subsequent Stop + autonomous wake at step 15 -> 0 pills.
+    await run(stopEvent(CONVERSATION, true), env);
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "[Brawn] wake at step 15", {
+          invocationNum: 0,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      {},
+    );
+  } finally {
+    cleanup(stateDir);
+    cleanup(artifactDir);
+  }
+});
+
+test("new human USER_INPUT step_index after Stop(fullyIdle: true) also emits 1 pill when jobs are dispatched mid-turn on invNum 1", async () => {
+  const stateDir = tmp("brawn-pill-autonomous-midturn-");
+  const artifactDir = tmp("brawn-pill-autonomous-midturn-brain-");
+  try {
+    writeDaemonMode(stateDir, "sidecar");
+    writeJob(stateDir, "dsh-101010-step0", "running", CONVERSATION);
+    const env = { PLUGIN_DATA: stateDir };
+
+    // Turn 1 (step_index: 0) emits 1 pill on invNum 0.
+    appendTranscriptUserInput(artifactDir, 0, "first human prompt");
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "", {
+          invocationNum: 0,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      expectedPill(),
+    );
+
+    // Turn 1 finishes and its job completes.
+    await run(stopEvent(CONVERSATION, true), env);
+    writeJob(stateDir, "dsh-101010-step0", "completed", CONVERSATION);
+
+    // New human USER_INPUT at step_index: 15 starts with 0 active jobs on invNum 0 ->
+    // clears panel_pill_turn_emitted and advances panel_pill_user_step_idx to 15.
+    appendTranscriptUserInput(artifactDir, 15, "new human prompt");
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "", {
+          invocationNum: 0,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      {},
+    );
+
+    // Mid-turn job dispatch on invNum 1 emits 1 pill.
+    writeJob(stateDir, "dsh-101010-step15", "running", CONVERSATION);
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "", {
+          invocationNum: 1,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      expectedPill(),
+    );
+
+    // Stop + autonomous wake still at step 15 emits 0 pills.
+    await run(stopEvent(CONVERSATION, true), env);
+    assert.deepEqual(
+      await run(
+        preInvocation(CONVERSATION, "[Brawn] step 15 wake", {
+          invocationNum: 0,
+          artifactDirectoryPath: artifactDir,
+        }),
+        env,
+      ),
+      {},
+    );
+  } finally {
+    cleanup(stateDir);
+    cleanup(artifactDir);
+  }
+});

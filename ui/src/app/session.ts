@@ -345,12 +345,21 @@ export function scheduleCockpitPolling(): void {
 }
 
 let realtimeTimer: number | undefined;
+let pendingHiddenRefresh = false;
 
 /** Coalesce a burst of WebSocket invalidations into one state read. */
 export function scheduleRealtimeRefresh(): void {
+  if (typeof document !== "undefined" && document.hidden) {
+    pendingHiddenRefresh = true;
+    return;
+  }
   if (realtimeTimer !== undefined) return;
   realtimeTimer = window.setTimeout(() => {
     realtimeTimer = undefined;
+    if (typeof document !== "undefined" && document.hidden) {
+      pendingHiddenRefresh = true;
+      return;
+    }
     void fetchCockpitState({ force: true })
       .then(() => requestRefresh())
       .catch(() => requestRefresh());
@@ -430,15 +439,18 @@ export function installCockpitVisibilityRefresh(): void {
   cockpitVisibilityInstalled = true;
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
-      pauseEventStream();
+      // Keep the lightweight idle WS alive while hidden/occluded so
+      // `panel_presence.json` does not falsely treat an open panel as closed.
       return;
     }
-    // Real-time invalidation is independent of the periodic poll. Even with
-    // autoRefresh off, a hidden -> visible transition must restore live updates.
+    const hadPendingRefresh = pendingHiddenRefresh;
+    pendingHiddenRefresh = false;
+    // Safety reconnect (no-op when the scoped stream is already open).
     resumeEventStream();
-    if (!state.autoRefresh) return;
-    scheduleCockpitPolling();
-    if (state.connected) {
+    if (state.autoRefresh) {
+      scheduleCockpitPolling();
+    }
+    if (state.connected && (state.autoRefresh || hadPendingRefresh)) {
       void refreshTelemetryAndDashboard().catch(() => requestRefresh());
     }
   });
