@@ -63,9 +63,6 @@ function shellMarkup(): string {
     <div class="side-shell" data-side-view="overview" data-top-tab="flow" data-host-mode="standalone">
       <header class="side-topbar" data-side-topbar>
         <div class="side-session" data-session-switcher data-session-title></div>
-        <div class="side-topbar-right">
-          <button class="side-session-mode" type="button" role="switch" aria-checked="false" data-session-mode hidden></button>
-        </div>
       </header>
       <div class="side-body" data-side-body>
         <div class="side-error-slot" data-side-messages hidden></div>
@@ -85,6 +82,27 @@ function shellMarkup(): string {
       </footer>
       <div class="gi-toast" data-side-toast role="status" aria-live="polite" hidden></div>
     </div>`;
+}
+
+const MIGRATION_DISMISS_STORAGE_KEY = "brawn.migrationDismissed";
+
+function readMigrationDismissed(): boolean {
+  try {
+    return typeof window !== "undefined" &&
+      window.sessionStorage?.getItem(MIGRATION_DISMISS_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function writeMigrationDismissed(): void {
+  try {
+    if (typeof window !== "undefined") {
+      window.sessionStorage?.setItem(MIGRATION_DISMISS_STORAGE_KEY, "1");
+    }
+  } catch {
+    // Restricted webview hosts may forbid sessionStorage.
+  }
 }
 
 function enrichRecentSessions(
@@ -123,14 +141,13 @@ export class SidePanel {
   private readonly updatePanel: HTMLElement;
   private readonly updatePill: HTMLButtonElement;
   private readonly cockpitSlot: HTMLElement;
-  private readonly sessionModeBtn: HTMLButtonElement;
   private readonly reconnectBtn: HTMLButtonElement;
   private readonly settingsBtn: HTMLButtonElement;
   private readonly toast: HTMLElement;
-  private sessionModeBusy = false;
   private updatePanelOpen = false;
   private upgradeBusy = false;
   private upgradedVersion = "";
+  private migrationDismissed = readMigrationDismissed();
   private migrationStep: "idle" | "confirm" | "busy" | "ready" = "idle";
   private migrationResult: { deepLink: string; cliCommand: string } | null = null;
   private cockpit: CockpitController | null = null;
@@ -156,7 +173,6 @@ export class SidePanel {
     const updatePanel = root.querySelector<HTMLElement>("[data-update-panel]");
     const updatePill = root.querySelector<HTMLButtonElement>("[data-update-pill]");
     const cockpitSlot = root.querySelector<HTMLElement>("[data-side-cockpit]");
-    const sessionModeBtn = root.querySelector<HTMLButtonElement>("[data-session-mode]");
     const reconnectBtn = root.querySelector<HTMLButtonElement>("[data-side-reconnect]");
     const settingsBtn = root.querySelector<HTMLButtonElement>("[data-side-settings]");
     const toast = root.querySelector<HTMLElement>("[data-side-toast]");
@@ -171,7 +187,6 @@ export class SidePanel {
       !updatePanel ||
       !updatePill ||
       !cockpitSlot ||
-      !sessionModeBtn ||
       !reconnectBtn ||
       !settingsBtn ||
       !toast
@@ -192,11 +207,9 @@ export class SidePanel {
     this.updatePanel = updatePanel;
     this.updatePill = updatePill;
     this.cockpitSlot = cockpitSlot;
-    this.sessionModeBtn = sessionModeBtn;
     this.reconnectBtn = reconnectBtn;
     this.settingsBtn = settingsBtn;
     this.toast = toast;
-    sessionModeBtn.addEventListener("click", () => void this.toggleSessionMode());
     reconnectBtn.addEventListener("click", () => this.onReconnect?.());
     updatePill.addEventListener("click", () => {
       this.updatePanelOpen = !this.updatePanelOpen;
@@ -334,12 +347,14 @@ export class SidePanel {
         !update.dismissed &&
         update.latestVersion,
     );
-    const showMigration = Boolean(
-      (update &&
-        update.installSource === "github" &&
-        (update.marketplaceId || update.marketplaceUrl)) ||
-        this.migrationStep === "ready",
-    );
+    const showMigration =
+      !this.migrationDismissed &&
+      Boolean(
+        (update &&
+          update.installSource === "github" &&
+          (update.marketplaceId || update.marketplaceUrl)) ||
+          this.migrationStep === "ready",
+      );
 
     const bannerParts: string[] = [];
     if (isCritical && update?.latestVersion) {
@@ -393,7 +408,10 @@ export class SidePanel {
       }
       bannerParts.push(
         `<section class="side-migration-card" data-marketplace-migration>
-          <strong class="side-migration-title">${escapeHtml(t("update.migration.title"))}</strong>
+          <div class="side-migration-head">
+            <strong class="side-migration-title">${escapeHtml(t("update.migration.title"))}</strong>
+            <button class="side-update-panel-close" type="button" data-migration-dismiss aria-label="${escapeHtml(t("update.migration.dismiss"))}" title="${escapeHtml(t("update.migration.dismiss"))}">×</button>
+          </div>
           ${migrationBody}
         </section>`,
       );
@@ -507,6 +525,14 @@ export class SidePanel {
       return;
     }
 
+    if (target.closest("[data-migration-dismiss]")) {
+      this.migrationDismissed = true;
+      this.migrationStep = "idle";
+      writeMigrationDismissed();
+      if (this.lastView) this.syncUpdates(this.lastView);
+      return;
+    }
+
     if (target.closest("[data-migration-start]")) {
       this.migrationStep = "confirm";
       if (this.lastView) this.syncUpdates(this.lastView);
@@ -564,8 +590,6 @@ export class SidePanel {
   private syncTopbar(view: SidePanelView): void {
     this.sessionSelectHandler = view.onSelectConversation;
     const state = view.cockpitState;
-    const conversationId = state?.session.conversationId?.trim() || "";
-    const unbound = state?.session.unbound === true || !conversationId;
     this.sessionSwitcher.update({
       title: state?.session.title?.trim() || t("app.session"),
       activeConversationId: view.activeConversationId ?? "",
@@ -574,25 +598,6 @@ export class SidePanel {
         state?.projectRoot ?? view.projectRoot ?? view.activeProject.projectRoot ?? null,
       unbound: state?.session.unbound === true,
     });
-    const canToggle =
-      !unbound &&
-      typeof this.cockpitAdapter?.setSessionOrchestrationMode === "function";
-    this.sessionModeBtn.hidden = !canToggle;
-    if (canToggle) {
-      const enabled = state?.session.orchestrationEnabled === true;
-      this.sessionModeBtn.classList.toggle("is-active", enabled);
-      this.sessionModeBtn.setAttribute("aria-checked", String(enabled));
-      this.sessionModeBtn.disabled = this.sessionModeBusy;
-      const label = enabled ? t("session.mode.active") : t("session.mode.standby");
-      if (this.sessionModeBtn.textContent !== label) {
-        this.sessionModeBtn.textContent = label;
-      }
-      const tip = enabled
-        ? t("session.mode.activeHint")
-        : t("session.mode.standbyHint");
-      this.sessionModeBtn.title = tip;
-      this.sessionModeBtn.setAttribute("aria-label", tip);
-    }
   }
 
   private syncFooterConnection(view: SidePanelView): void {
@@ -612,37 +617,6 @@ export class SidePanel {
     this.reconnectBtn.setAttribute("aria-label", `${tip} · ${t("connection.refreshNow")}`);
     const html = `<span class="side-conn-dot" aria-hidden="true"></span><span>${escapeHtml(t("connection.refreshNow"))}</span>`;
     if (this.reconnectBtn.innerHTML !== html) this.reconnectBtn.innerHTML = html;
-  }
-
-  private async toggleSessionMode(): Promise<void> {
-    const adapter = this.cockpitAdapter;
-    const state = this.lastView?.cockpitState;
-    const conversationId = state?.session.conversationId?.trim() || "";
-    if (
-      this.sessionModeBusy ||
-      !conversationId ||
-      state?.session.unbound === true ||
-      typeof adapter?.setSessionOrchestrationMode !== "function"
-    ) {
-      return;
-    }
-    const nextEnabled = state?.session.orchestrationEnabled !== true;
-    this.sessionModeBusy = true;
-    this.sessionModeBtn.disabled = true;
-    this.sessionModeBtn.classList.toggle("is-active", nextEnabled);
-    this.sessionModeBtn.setAttribute("aria-checked", String(nextEnabled));
-    this.sessionModeBtn.textContent = nextEnabled
-      ? t("session.mode.active")
-      : t("session.mode.standby");
-    try {
-      await adapter.setSessionOrchestrationMode(conversationId, nextEnabled);
-    } catch {
-      // Refresh will restore authoritative state if the call fails.
-    } finally {
-      this.sessionModeBusy = false;
-      this.sessionModeBtn.disabled = false;
-      if (this.lastView) this.syncTopbar(this.lastView);
-    }
   }
 
   private syncMessages(view: SidePanelView): void {

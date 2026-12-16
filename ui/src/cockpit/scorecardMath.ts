@@ -77,7 +77,7 @@ export function formatCompactTokens(value: number): string {
 }
 
 export function formatCacheHit(rate: number | null | undefined): string {
-  if (rate === null || rate === undefined || !Number.isFinite(rate)) return t("scorecard.cacheHitNone");
+  if (rate === null || rate === undefined || !Number.isFinite(rate)) return "";
   return t("scorecard.cacheHit", { pct: Math.round(rate) });
 }
 

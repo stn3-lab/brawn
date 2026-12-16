@@ -10,6 +10,7 @@ import { escapeHtml } from "../format";
 import { formatNativeLaunchTarget, getLanguage, t } from "../i18n";
 import { modelDisplayName } from "../orbFamily";
 import { failureBannerMarkup, resolutionNoteMarkup } from "./failureDiagnostics";
+import { statusLabel } from "./statusLabel";
 import type {
   CockpitAdapter,
   CockpitAttempt,
@@ -87,35 +88,7 @@ export function brainGraphStatus(
   };
 }
 
-function statusLabel(node: CockpitNode): string {
-  if (node.attention.active) return t("status.attention");
-  if (node.attention.resolved) {
-    if (node.attention.resolvedBy === "resumed") return t("status.resumed");
-    if (node.attention.resolvedBy === "retry") return t("status.retry");
-    if (node.attention.resolvedBy === "downstream") return t("status.brainFixed");
-    if (node.attention.resolvedBy === "superseded") return t("status.superseded");
-    if (node.attention.resolvedBy === "dismissed") return t("status.archived");
-    if (node.attention.resolvedBy === "brain") return t("status.brainResolved");
-    if (node.attention.resolvedBy === "batch_progressed") {
-      return t("status.batchProgressed");
-    }
-    return t("status.resolved");
-  }
-  if (node.review?.status === "approved") {
-    return node.review.crossReviewed ? t("status.crossApproved") : t("status.approved");
-  }
-  if (node.review?.status === "rejected") {
-    return node.review.crossReviewed ? t("status.crossRejected") : t("status.changesRequested");
-  }
-  if (node.review?.status === "pending") return t("status.pendingReview");
-  if (node.tone === "run") return t("status.running");
-  if (node.tone === "verify") return t("status.verifying");
-  if (node.tone === "queued") return t("status.queued");
-  if (node.tone === "pass") return t("status.succeeded");
-  if (node.tone === "fail") return t("status.failed");
-  if (node.tone === "warn") return t("status.attention");
-  return node.status || t("common.unknown");
-}
+export const CANCEL_ARM_TIMEOUT_MS = 5000;
 
 function formatDuration(seconds: number): string {
   const total = Math.max(0, Math.floor(seconds));
@@ -540,9 +513,15 @@ export class GitGraphView {
   private readonly onRowsClick = (event: Event): void => {
     void this.onClick(event);
   };
+  private readonly onDocumentKeyDown = (event: KeyboardEvent): void => {
+    if (event.key !== "Escape" || !this.armedCancelJobId) return;
+    event.preventDefault();
+    this.disarmCancel();
+  };
   private readonly onRootKeyDown = (event: KeyboardEvent): void => {
     if (event.key !== "Escape") return;
     if (this.armedCancelJobId) {
+      event.preventDefault();
       this.disarmCancel();
       return;
     }
@@ -571,6 +550,7 @@ export class GitGraphView {
     this.empty = root.querySelector<HTMLElement>("[data-graph-empty]")!;
     this.rowsHost.addEventListener("click", this.onRowsClick);
     this.root.addEventListener("keydown", this.onRootKeyDown);
+    document.addEventListener("keydown", this.onDocumentKeyDown);
     if (typeof ResizeObserver === "function") {
       this.resizeObserver = new ResizeObserver(() => this.scheduleDraw());
       this.resizeObserver.observe(this.rowsHost);
@@ -588,6 +568,7 @@ export class GitGraphView {
     this.resizeObserver = null;
     this.rowsHost.removeEventListener("click", this.onRowsClick);
     this.root.removeEventListener("keydown", this.onRootKeyDown);
+    document.removeEventListener("keydown", this.onDocumentKeyDown);
   }
 
   /** Drop row/attempt selections when the displayed session changes. */
@@ -897,7 +878,7 @@ export class GitGraphView {
         this.armedCancelNodeId = rowId;
         this.armedCancelTimer = setTimeout(() => {
           if (this.armedCancelJobId === jobId) this.disarmCancel();
-        }, 4500);
+        }, CANCEL_ARM_TIMEOUT_MS);
         if (rowId) this.rerenderRow(rowId);
         return;
       }

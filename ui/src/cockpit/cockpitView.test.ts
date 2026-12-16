@@ -752,7 +752,6 @@ test("zh and en dictionaries keep 100% key parity and natural English", () => {
 
   setLanguage("en");
   assert.equal(t("star.settledCount", { n: 27 }), "Settled · 27");
-  assert.equal(t("star.openGraph"), "Toggle graph ›");
   assert.equal(t("graph.title"), "Execution graph");
   assert.equal(t("graph.brainWorking"), "Brain · Working");
   setLanguage("auto");
@@ -1485,22 +1484,24 @@ test("first paint and partial payloads default to the 512k context window", () =
 
 test("failure banners render clear bilingual diagnostics for timeout/failed/loop", () => {
   setLanguage("zh");
-  assert.match(failureReasonText(failureNode("timed_out", 600, false)), /运行满 10 分钟超时（未改动代码）/);
+  assert.equal(failureReasonText(failureNode("timed_out", 300, true)), "超时（5 分钟 · 已改代码）");
+  assert.equal(failureReasonText(failureNode("timed_out", 600, false)), "超时（10 分钟 · 未改代码）");
   const zhTimeout = failureBannerMarkup(failureNode("timed_out", 600, false), "popover");
   assert.match(zhTimeout, /data-failure-code="timed_out"/);
   assert.match(zhTimeout, /可让主脑继续处理/);
-  assert.match(failureReasonText(failureNode("loop_guard", 90, true)), /触发循环保护，已暂停（已改动代码）/);
+  assert.doesNotMatch(zhTimeout, /点击下方展开详情/);
+  assert.equal(failureReasonText(failureNode("loop_guard", 90, true)), "触发循环保护，已暂停（已改代码）");
   assert.match(failureReasonText(failureNode("failed", 120, false, "AssertionError: boom")), /执行失败/);
   assert.match(failureBannerMarkup(failureNode("failed", 120, false, "AssertionError: boom"), "graph"), /AssertionError: boom/);
 
   setLanguage("en");
-  assert.match(
+  assert.equal(
     failureReasonText(failureNode("timed_out", 600, false)),
-    /Timed out after 10m \(no code changed\)/,
+    "Timed out (10m · no code changed)",
   );
-  assert.match(
+  assert.equal(
     failureReasonText(failureNode("idle_timeout", 300, true)),
-    /No output for 5m \(code changed\)/,
+    "Idle timeout (5m · code changed)",
   );
   assert.match(failureReasonText(failureNode("loop_guard")), /Loop guard tripped; paused/);
   const enGraph = failureBannerMarkup(failureNode("failed", 60, false), "graph");

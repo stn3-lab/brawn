@@ -61,12 +61,17 @@ function ScorecardRow({
   geometry,
   meta,
 }: ScorecardRowProps): VNode {
-  const breakdownTitle = `${t("scorecard.tip")} · ${t("scorecard.legend.cached")}: ${formatCompactTokens(geometry.cachedTokens)} · ${t("scorecard.legend.netNew")}: ${formatCompactTokens(geometry.netTokens)}`;
+  const cacheLabel =
+    geometry.cachedTokens > 0 &&
+    cacheRate !== null &&
+    cacheRate !== undefined &&
+    Number.isFinite(cacheRate)
+      ? formatCacheHit(cacheRate)
+      : "";
   return (
     <div
       class={`gi-dual-row is-${kind}`}
       data-score-row={kind}
-      title={breakdownTitle}
     >
       <div class="gi-dual-head">
         <span class="gi-dual-identity">
@@ -75,7 +80,7 @@ function ScorecardRow({
           </span>
           <span class="gi-dual-value mono">{formatCompactTokens(total)}</span>
         </span>
-        <span class="gi-dual-cache mono">{formatCacheHit(cacheRate)}</span>
+        {cacheLabel ? <span class="gi-dual-cache mono">{cacheLabel}</span> : null}
       </div>
       <StackedBar geometry={geometry} />
       {meta ? <div class="gi-dual-meta mono">{meta}</div> : null}

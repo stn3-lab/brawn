@@ -8,7 +8,6 @@ import { contextBucketLabel, t } from "../../i18n";
 import { failureBannerMarkup } from "../failureDiagnostics";
 import type { CockpitContext, CockpitNode } from "../cockpitContract";
 import {
-  cacheText,
   compactTokenText,
   esc,
   formatElapsed,
@@ -53,26 +52,6 @@ function popoverHead(title: string): string {
   return `<div class="gi-pop-head"><strong>${esc(title)}</strong></div>`;
 }
 
-function relationshipHtml(nodes: readonly CockpitNode[], node: CockpitNode): string {
-  const upstream = node.dependsOn
-    .map((id) => nodes.find((candidate) => candidate.id === id))
-    .filter((candidate): candidate is CockpitNode => Boolean(candidate));
-  const downstream = nodes.filter(
-    (candidate) => candidate.id !== node.id && candidate.dependsOn.includes(node.id),
-  );
-  if (upstream.length === 0 && downstream.length === 0) return "";
-  const rows = (items: readonly CockpitNode[], key: string): string =>
-    items.length === 0
-      ? ""
-      : `<div class="gi-pop-rel-group"><span class="gi-pop-section-title">${esc(t(key))}</span>${items
-          .map(
-            (item) =>
-              `<span class="gi-pop-rel"><span>${esc(item.title)}</span><em>${esc(statusLabel(item))}</em></span>`,
-          )
-          .join("")}</div>`;
-  return `<div class="gi-pop-relations">${rows(upstream, "popover.dependsOn")}${rows(downstream, "popover.blocks")}</div>`;
-}
-
 export function contextPopoverHtml(context: CockpitContext): string {
   const used = context.totalUsedTokens || context.tokens;
   const pct = Math.max(0, Math.min(100, Math.round(context.usedPct)));
@@ -90,22 +69,11 @@ export function contextPopoverHtml(context: CockpitContext): string {
     pct >= context.warnPct
       ? `<div class="gi-pop-recommend is-${tone}">${esc(pct >= context.criticalPct ? t("context.compactCritical") : t("context.compact"))}</div>`
       : "";
-  // TTL is a subtle row/pill only: it must never tint the Brain Orb yellow.
-  const ttlValue =
-    context.ttlRemainingSec <= 0
-      ? esc(t("context.ttlExpired"))
-      : context.ttlRemainingSec < 60
-        ? `${Math.max(1, Math.round(context.ttlRemainingSec))}s`
-        : `${Math.floor(context.ttlRemainingSec / 60)}m${String(Math.floor(context.ttlRemainingSec % 60)).padStart(2, "0")}s`;
-  const ttl = context.ttlWarningEnabled
-    ? `<div class="gi-pop-kv gi-pop-ttl${context.ttlRisk ? " is-alert" : ""}"><span>${esc(t("context.ttlRemaining"))}</span><strong class="mono">${ttlValue}</strong></div>`
-    : "";
   return `${popoverHead(`${t("scorecard.brain")} · ${t("context.used")} ${pct}%`)}
       <div class="gi-pop-kv-grid">
         <div class="gi-pop-kv"><span>${esc(t("context.used"))}</span><strong class="mono">${compactTokenText(used)} / ${compactTokenText(context.windowLimit)}</strong></div>
         <div class="gi-pop-kv"><span>${esc(t("context.warnThreshold"))}</span><strong class="mono">${Math.round(context.warnPct)}%</strong></div>
         <div class="gi-pop-kv"><span>${esc(t("context.criticalThreshold"))}</span><strong class="mono">${Math.round(context.criticalPct)}%</strong></div>
-        ${ttl}
       </div>
       <div class="gi-pop-section-title">${esc(t("context.buckets"))}</div>
       <div class="gi-pop-buckets">${buckets}</div>
@@ -115,43 +83,20 @@ export function contextPopoverHtml(context: CockpitContext): string {
 export function nodePopoverHtml(
   base: CockpitNode,
   node: CockpitNode,
-  nodes: readonly CockpitNode[],
   pending: boolean,
 ): string {
   const status = statusLabel(node);
-  const review = node.review
-    ? `<span class="gi-pop-review is-${node.review.status}">${esc(status)}</span>`
-    : "";
-  const attempts =
-    base.attempts.length > 1
-      ? `<div class="gi-pop-attempts" title="${esc(t("graph.runsTitle", { n: base.attempts.length }))}"><em class="mono">${esc(t("graph.runs", { n: base.attempts.length }))}</em></div>`
-      : "";
-  const files = node.files;
-  const add = files.reduce((total, file) => total + file.additions, 0);
-  const del = files.reduce((total, file) => total + file.deletions, 0);
-  const filesSummary = files.length
-    ? t("popover.filesSummary", { add, del, n: files.length })
-    : t("popover.noFiles");
+  const executor = node.subtitle || modelDisplayName(node.provider);
   return `${popoverHead(base.title)}
       ${failureBannerMarkup(node, "popover")}
       <div class="gi-pop-tags">
         <span class="gi-pill is-${toneFor(node.tone)}">${esc(status)}</span>
-        <span class="gi-pop-executor">${esc(node.subtitle || modelDisplayName(node.provider))}</span>
-        ${review}
+        ${executor ? `<span class="gi-pop-executor">${esc(executor)}</span>` : ""}
+        <span class="gi-pop-elapsed mono">${formatElapsed(node.elapsedSec)}</span>
         ${base.attemptCount > 1 ? `<span class="gi-pop-attempt-count mono" title="${esc(t("graph.runsTitle", { n: base.attemptCount }))}">${esc(t("graph.runs", { n: base.attemptCount }))}</span>` : ""}
       </div>
       ${pending ? `<div class="gi-pop-pending"><span class="gi-pop-pending-dot" aria-hidden="true"></span>${esc(t("pending.awaitingShort"))}</div>` : ""}
-      <div class="gi-pop-kv-grid">
-        <div class="gi-pop-kv"><span>${esc(t("popover.elapsed"))}</span><strong class="mono">${formatElapsed(node.elapsedSec)}</strong></div>
-        <div class="gi-pop-kv"><span>${esc(t("popover.tokens"))}</span><strong class="mono">${compactTokenText(node.tokens)}</strong></div>
-        <div class="gi-pop-kv"><span>${esc(t("popover.cache"))}</span><strong class="mono">${cacheText(node.cacheHit)}</strong></div>
-        <div class="gi-pop-kv"><span>${esc(t("popover.model"))}</span><strong class="mono">${esc(node.model || modelDisplayName(node.provider) || "—")}</strong></div>
-      </div>
-      ${attempts}
-      ${relationshipHtml(nodes, base)}
-      <div class="gi-pop-section-title">${esc(t("popover.summary"))}</div>
-      <div class="gi-pop-summary">${esc(node.summary || node.activity || t("popover.noSummary"))}</div>
-      <div class="gi-pop-files-summary"><span>${esc(t("popover.files"))}</span><span class="mono">${esc(filesSummary)}</span></div>`;
+      <div class="gi-pop-summary">${esc(node.summary || node.activity || t("popover.noSummary"))}</div>`;
 }
 
 export function positionPopoverElement(
@@ -165,7 +110,7 @@ export function positionPopoverElement(
   const anchorRect = anchor.getBoundingClientRect();
   const popRect = popover.getBoundingClientRect();
   const width = popRect.width || 240;
-  const height = popRect.height || 200;
+  const height = popRect.height || 140;
   const margin = 8;
   // Clamp against the panel viewport, not just the canvas box: the popover may
   // safely overlay the inbox below the map, but never leave the visible panel.

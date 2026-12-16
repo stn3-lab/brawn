@@ -1,9 +1,10 @@
 /**
  * Interactive Star Map controller (`MiniTopology`).
  *
- * Manages live DOM orb refs, layout/ResizeObserver synchronization, Brain Orb
- * orchestration toggle and two-step pause confirmation, hover-intent popovers,
- * pending-capsule actions, onboarding actions, timers, and keyboard controls.
+ * Manages live DOM orb refs, layout/ResizeObserver synchronization, the 1-click
+ * session orchestration toggle pill, pure Brain Orb status/context display,
+ * hover-intent popovers, pending-capsule actions, onboarding actions, timers,
+ * and keyboard controls.
  */
 
 import { copyText } from "../httpClient";
@@ -43,9 +44,6 @@ import {
   statusLabel,
   syntheticBrain,
   toneFor,
-  TTL_HEAVY_CONTEXT_TOKENS,
-  TTL_WARNING_MAX_SEC,
-  TTL_WARNING_RATIO,
   type MiniTopoOptions,
 } from "./markup";
 import {
@@ -92,28 +90,22 @@ export class MiniTopology {
     | undefined;
 
   private readonly canvasEl: HTMLElement;
+  private readonly modeToggleBtn: HTMLButtonElement;
   private readonly svg: SVGSVGElement;
   private readonly primaryEl: HTMLElement;
   private readonly settledEl: HTMLElement;
   private readonly gemsEl: HTMLElement;
   private readonly settledLabel: HTMLElement;
-  private readonly settledHint: HTMLElement;
   private readonly onboardingEl: HTMLElement;
   private readonly pendingEl: HTMLElement;
   private readonly brainButton: HTMLButtonElement;
   private readonly brainCanvas: HTMLCanvasElement;
   private readonly brainArc: SVGCircleElement;
   private readonly brainBadge: HTMLElement;
-  private readonly brainTtl: HTMLElement;
-  private readonly brainArmRing: SVGCircleElement;
   private readonly popover: HTMLElement;
 
   private state: CockpitState | null = null;
   private layout: StarMapLayout | null = null;
-  private brainPauseArmed = false;
-  private brainPauseArmedAt = 0;
-  private brainPauseArmTimer: ReturnType<typeof setTimeout> | undefined;
-  private brainPauseRewindTimer: ReturnType<typeof setTimeout> | undefined;
   private orchestrationBusy = false;
   private readonly nodeRefs = new Map<string, NodeRefs>();
   private readonly gemRefs = new Map<string, HTMLButtonElement>();
@@ -150,11 +142,6 @@ export class MiniTopology {
   };
 
   private readonly onKey = (event: KeyboardEvent): void => {
-    if (event.key === "Escape" && this.brainPauseArmed) {
-      event.preventDefault();
-      this.disarmBrainPause({ rewind: true });
-      return;
-    }
     if (event.key === "Escape" && this.pendingOpen) {
       event.preventDefault();
       this.pendingOpen = false;
@@ -166,10 +153,10 @@ export class MiniTopology {
       this.closePopover();
     }
   };
-  private readonly onDocumentClick = (event: Event): void => {
-    if (!this.brainPauseArmed) return;
-    if (event.target instanceof Node && this.brainButton.contains(event.target)) return;
-    this.disarmBrainPause({ rewind: true });
+  private readonly onModeToggleClick = (event: Event): void => {
+    event.preventDefault();
+    event.stopPropagation();
+    void this.handleModeToggleClick();
   };
   private readonly onStarClick = (event: Event): void => this.onCanvasClick(event);
   private readonly onPendingClick = (event: Event): void => {
@@ -203,12 +190,12 @@ export class MiniTopology {
     root.innerHTML = starMapShellMarkup();
 
     this.canvasEl = root.querySelector<HTMLElement>("[data-star-canvas]")!;
+    this.modeToggleBtn = root.querySelector<HTMLButtonElement>("[data-star-mode-toggle]")!;
     this.svg = root.querySelector<SVGSVGElement>(".gi-star-svg")!;
     this.primaryEl = root.querySelector<HTMLElement>("[data-star-primary]")!;
     this.settledEl = root.querySelector<HTMLElement>("[data-star-settled]")!;
     this.gemsEl = root.querySelector<HTMLElement>("[data-star-gems]")!;
     this.settledLabel = root.querySelector<HTMLElement>("[data-star-settled-label]")!;
-    this.settledHint = root.querySelector<HTMLElement>("[data-star-settled-hint]")!;
     this.onboardingEl = root.querySelector<HTMLElement>("[data-star-onboarding]")!;
     this.pendingEl = root.querySelector<HTMLElement>("[data-star-pending]")!;
     this.popover = root.querySelector<HTMLElement>("[data-star-popover]")!;
@@ -227,10 +214,9 @@ export class MiniTopology {
     this.brainButton = brain;
     this.brainCanvas = brain.querySelector<HTMLCanvasElement>("[data-brain-orb]")!;
     this.brainArc = brain.querySelector<SVGCircleElement>("[data-brain-arc]")!;
-    this.brainArmRing = brain.querySelector<SVGCircleElement>("[data-brain-arm-ring]")!;
     this.brainBadge = brain.querySelector<HTMLElement>("[data-context-badge]")!;
-    this.brainTtl = brain.querySelector<HTMLElement>("[data-context-ttl]")!;
 
+    this.modeToggleBtn.addEventListener("click", this.onModeToggleClick);
     this.primaryEl.addEventListener("click", this.onStarClick);
     this.settledEl.addEventListener("click", this.onStarClick);
     this.primaryEl.addEventListener("mouseover", this.onStarHoverIn);
@@ -247,7 +233,6 @@ export class MiniTopology {
     this.canvasEl.addEventListener("keydown", this.onCanvasKeyDown);
     this.root.addEventListener("keydown", this.onKey);
     document.addEventListener("keydown", this.onKey);
-    document.addEventListener("click", this.onDocumentClick);
     this.onboardingEl.addEventListener("click", this.onOnboardingClick);
     this.root.addEventListener("click", this.onPendingClick);
 
@@ -279,7 +264,6 @@ export class MiniTopology {
       this.timerInterval = undefined;
     }
     this.stopPendingCountdown();
-    this.disarmBrainPause();
     for (const timer of this.haloTimers.values()) window.clearTimeout(timer);
     this.haloTimers.clear();
     if (this.frame !== 0) {
@@ -294,7 +278,7 @@ export class MiniTopology {
     window.removeEventListener("resize", this.onWindowResize);
     this.root.removeEventListener("keydown", this.onKey);
     document.removeEventListener("keydown", this.onKey);
-    document.removeEventListener("click", this.onDocumentClick);
+    this.modeToggleBtn.removeEventListener("click", this.onModeToggleClick);
     this.primaryEl.removeEventListener("click", this.onStarClick);
     this.settledEl.removeEventListener("click", this.onStarClick);
     this.primaryEl.removeEventListener("mouseover", this.onStarHoverIn);
@@ -344,6 +328,7 @@ export class MiniTopology {
     this.stageTiers.clear();
     for (const id of bridgeIds) this.stageTiers.set(id, "bridge");
     this.syncBrain(brain, state.context, state.brain.state);
+    this.syncModeToggle(this.state);
     // Mark tier transitions before painting so a chain that just settled gets
     // its completion halo on the very first tray frame.
     this.markTransitions([...active, ...alerts, ...bridged, ...settled]);
@@ -365,7 +350,6 @@ export class MiniTopology {
     this.settledLabel.textContent = settled.length > 0
       ? t("star.settledCount", { n: settled.length })
       : t("star.settled");
-    this.settledHint.textContent = t("star.openGraph");
     this.syncTimers(active);
     if (this.hoverId) this.renderPopover(this.hoverId);
     this.timerAnchor = Date.now();
@@ -432,56 +416,45 @@ export class MiniTopology {
     const tone =
       pct >= context.criticalPct ? "critical" : pct >= context.warnPct ? "warn" : "calm";
     this.brainButton.dataset.contextTone = tone;
-    const modeHint = orchestrationActive
-      ? t("session.mode.activeHint")
-      : t("session.mode.standbyHint");
-    const brainHint = this.brainPauseArmed
-      ? t("session.mode.pauseArmedHint")
-      : modeHint;
-    this.brainButton.title = `${t("context.arc")} · ${Math.round(pct)}% · ${brainHint}`;
-    this.brainButton.setAttribute("aria-label", `${t("context.arc")} · ${brainHint}`);
+    const label = `${t("context.arc")} · ${Math.round(pct)}%`;
+    this.brainButton.title = label;
+    this.brainButton.setAttribute("aria-label", label);
     this.brainButton.dataset.starNode = "brain";
-    if (!orchestrationActive) {
-      this.disarmBrainPause();
-      this.brainBadge.classList.add("is-standby");
-    } else {
-      this.brainBadge.classList.remove("is-standby");
-    }
   }
 
-  private updateContextBadge(
-    context: CockpitContext,
+  private syncModeToggle(
+    state: CockpitState,
     orchestrationOverride?: boolean,
   ): void {
-    // Keep the armed pause prompt pinned while polling ticks roll in.
-    if (this.brainPauseArmed) return;
-    const orchestrationActive =
-      orchestrationOverride ?? this.state?.session.orchestrationEnabled !== false;
-    if (!orchestrationActive) {
-      this.brainBadge.textContent = t("session.mode.standbyBadge");
-      this.brainBadge.classList.add("is-standby");
-      this.brainTtl.hidden = true;
-      return;
+    const conversationId = state.session.conversationId?.trim() || "";
+    const unbound = state.session.unbound === true || !conversationId;
+    const canToggle =
+      !unbound &&
+      typeof this.adapter?.setSessionOrchestrationMode === "function";
+    this.modeToggleBtn.hidden = !canToggle;
+    if (!canToggle) return;
+    const enabled =
+      orchestrationOverride ?? state.session.orchestrationEnabled === true;
+    this.modeToggleBtn.classList.toggle("is-active", enabled);
+    this.modeToggleBtn.setAttribute("aria-checked", String(enabled));
+    this.modeToggleBtn.disabled = this.orchestrationBusy;
+    const label = enabled ? t("session.mode.active") : t("session.mode.standby");
+    if (this.modeToggleBtn.textContent !== label) {
+      this.modeToggleBtn.textContent = label;
     }
-    this.brainBadge.classList.remove("is-standby");
+    const tip = enabled
+      ? t("session.mode.activeHint")
+      : t("session.mode.standbyHint");
+    this.modeToggleBtn.title = tip;
+    this.modeToggleBtn.setAttribute("aria-label", tip);
+  }
+
+  private updateContextBadge(context: CockpitContext): void {
     const pct = Math.max(0, Math.min(100, Math.round(context.usedPct)));
     this.brainBadge.textContent = t("context.badge", {
       pct,
       tokens: compactTokenText(context.totalUsedTokens || context.tokens),
     });
-    const heavy = (context.totalUsedTokens || context.tokens) >= TTL_HEAVY_CONTEXT_TOKENS;
-    const warningWindow = Math.min(
-      TTL_WARNING_MAX_SEC,
-      context.ttlWindowSec * TTL_WARNING_RATIO,
-    );
-    const ttlRisk =
-      context.ttlRisk ||
-      (context.ttlWarningEnabled && heavy && context.ttlRemainingSec <= warningWindow);
-    this.brainTtl.hidden = !(context.ttlWarningEnabled && ttlRisk);
-    if (!this.brainTtl.hidden) {
-      const minutes = Math.max(0, Math.round(context.ttlRemainingSec / 60));
-      this.brainTtl.textContent = t("context.ttlPill", { n: minutes });
-    }
   }
 
   /* ----------------------------- nodes ---------------------------- */
@@ -1062,7 +1035,6 @@ export class MiniTopology {
   private onHoverIn(event: Event): void {
     const target = this.canvasTarget(event.target);
     if (!target) return;
-    if (target.id === "brain" && this.brainPauseArmed) return;
     this.setHoverHighlight(target.id);
     this.cancelClose();
     if (this.hoverTimer !== undefined) window.clearTimeout(this.hoverTimer);
@@ -1098,29 +1070,16 @@ export class MiniTopology {
 
   private onCanvasClick(event: Event): void {
     const target = this.canvasTarget(event.target);
-    if (!target) {
-      if (
-        event.target instanceof HTMLElement &&
-        event.target.closest("[data-star-settled-open]")
-      ) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.closePopover();
-        // No node id: toggle the inline graph accordion.
-        this.onOpenFull?.();
-      }
-      return;
-    }
+    if (!target) return;
     event.preventDefault();
     event.stopPropagation();
     this.closePopover();
     if (target.id === "brain") {
-      void this.handleBrainClick();
+      // Pure status + context progress display; toggling lives on the 1-click pill.
       return;
     }
-    this.disarmBrainPause({ rewind: true });
     // Subagent orbs and settled micro-gems open the inline graph and reveal
-    // that exact task row; Brain Orb owns the session orchestration switch.
+    // that exact task row.
     this.onOpenFull?.(target.id);
   }
 
@@ -1138,7 +1097,7 @@ export class MiniTopology {
     );
   }
 
-  private async handleBrainClick(): Promise<void> {
+  private async handleModeToggleClick(): Promise<void> {
     const state = this.state;
     const conversationId = state?.session.conversationId?.trim() || "";
     if (
@@ -1150,115 +1109,12 @@ export class MiniTopology {
     ) {
       return;
     }
-    const active = state.session.orchestrationEnabled !== false;
-    if (!active) {
-      this.disarmBrainPause();
-      if (!this.hasEnabledAvailableAgent(state)) {
-        this.onNotify?.(t("session.mode.noEnabledAgentsToast"));
-        return;
-      }
-      await this.applyOrchestrationMode(conversationId, true);
+    const nextEnabled = state.session.orchestrationEnabled !== true;
+    if (nextEnabled && !this.hasEnabledAvailableAgent(state)) {
+      this.onNotify?.(t("session.mode.noEnabledAgentsToast"));
       return;
     }
-    if (this.brainPauseArmed) {
-      this.disarmBrainPause();
-      await this.applyOrchestrationMode(conversationId, false);
-      return;
-    }
-    this.armBrainPause();
-  }
-
-  private armBrainPause(): void {
-    if (this.brainPauseArmTimer !== undefined) clearTimeout(this.brainPauseArmTimer);
-    this.clearBrainPauseRewind();
-    this.brainPauseArmed = true;
-    this.brainPauseArmedAt = Date.now();
-    this.brainButton.dataset.pauseArmed = "true";
-    // Kill any open (or 150ms-delayed) hover popover before it can occlude us.
-    this.closePopover();
-    const runningCount = this.activeNodes(this.state?.nodes ?? []).filter(
-      (node) => node.id !== "brain" && isLiveNode(node),
-    ).length;
-    this.brainBadge.textContent =
-      runningCount > 0
-        ? t("session.mode.pauseArmedBadgeRunning", { n: runningCount })
-        : t("session.mode.pauseArmedBadge");
-    this.brainBadge.classList.remove("is-standby");
-    this.brainBadge.classList.add("is-pause-armed");
-    this.brainButton.title = `${t("context.arc")} · ${t("session.mode.pauseArmedHint")}`;
-    this.brainButton.setAttribute("aria-label", `${t("context.arc")} · ${t("session.mode.pauseArmedHint")}`);
-    // Restart the drain animation cleanly even if the attribute was just set.
-    this.brainArmRing.style.animation = "none";
-    this.brainArmRing.getBoundingClientRect?.();
-    this.brainArmRing.style.animation = "";
-    this.brainPauseArmTimer = setTimeout(
-      () => this.disarmBrainPause({ rewind: true, fromEmpty: true }),
-      3500,
-    );
-  }
-
-  private disarmBrainPause(options: { rewind?: boolean; fromEmpty?: boolean } = {}): void {
-    if (this.brainPauseArmTimer !== undefined) {
-      clearTimeout(this.brainPauseArmTimer);
-      this.brainPauseArmTimer = undefined;
-    }
-    // A confirmed shutdown/reset must never replay a "still active" rewind.
-    if (!options.rewind) this.clearBrainPauseRewind();
-    if (!this.brainPauseArmed) return;
-    // Sample the drain position while the armed attribute still drives it.
-    const fromOffset = options.rewind
-      ? options.fromEmpty
-        ? 194.78
-        : this.sampleBrainArmOffset()
-      : 0;
-    this.brainPauseArmed = false;
-    delete this.brainButton.dataset.pauseArmed;
-    this.brainArmRing.style.animation = "";
-    this.restoreBrainBadgeAndLabel();
-    if (options.rewind) this.startBrainPauseRewind(fromOffset);
-  }
-
-  /** Rewind ring position: computed style when available, else elapsed time. */
-  private sampleBrainArmOffset(): number {
-    const raw =
-      typeof getComputedStyle === "function"
-        ? getComputedStyle(this.brainArmRing).strokeDashoffset
-        : "";
-    const parsed = Number.parseFloat(raw);
-    if (Number.isFinite(parsed)) {
-      return Math.min(194.78, Math.max(0, parsed));
-    }
-    const elapsed = Math.max(0, Date.now() - this.brainPauseArmedAt);
-    return Math.min(194.78, (elapsed / 3500) * 194.78);
-  }
-
-  private startBrainPauseRewind(fromOffset: number): void {
-    this.brainArmRing.style.setProperty("--arm-rewind-from", fromOffset.toFixed(2));
-    this.brainButton.dataset.pauseRewinding = "true";
-    this.brainArmRing.style.animation = "none";
-    this.brainArmRing.getBoundingClientRect?.();
-    this.brainArmRing.style.animation = "";
-    this.brainPauseRewindTimer = setTimeout(() => this.clearBrainPauseRewind(), 380);
-  }
-
-  private clearBrainPauseRewind(): void {
-    if (this.brainPauseRewindTimer !== undefined) {
-      clearTimeout(this.brainPauseRewindTimer);
-      this.brainPauseRewindTimer = undefined;
-    }
-    delete this.brainButton.dataset.pauseRewinding;
-    this.brainArmRing.style.removeProperty("--arm-rewind-from");
-  }
-
-  private restoreBrainBadgeAndLabel(): void {
-    this.brainBadge.classList.remove("is-pause-armed");
-    if (!this.state) return;
-    this.updateContextBadge(this.state.context);
-    const pct = Math.max(0, Math.min(100, Math.round(this.state.context.usedPct)));
-    const active = this.state.session.orchestrationEnabled !== false;
-    const modeHint = active ? t("session.mode.activeHint") : t("session.mode.standbyHint");
-    this.brainButton.title = `${t("context.arc")} · ${pct}% · ${modeHint}`;
-    this.brainButton.setAttribute("aria-label", `${t("context.arc")} · ${modeHint}`);
+    await this.applyOrchestrationMode(conversationId, nextEnabled);
   }
 
   private async applyOrchestrationMode(
@@ -1275,7 +1131,7 @@ export class MiniTopology {
     this.brainButton.dataset.orchestration = nextEnabled ? "active" : "standby";
     this.canvasEl.dataset.brainOrchestration = nextEnabled ? "active" : "standby";
     updateOrb(this.brainCanvas, { orchestrationActive: nextEnabled });
-    if (this.state) this.updateContextBadge(this.state.context, nextEnabled);
+    if (this.state) this.syncModeToggle(this.state, nextEnabled);
     try {
       await this.adapter.setSessionOrchestrationMode(conversationId, nextEnabled);
       if (this.state) {
@@ -1283,14 +1139,13 @@ export class MiniTopology {
           ...this.state,
           session: { ...this.state.session, orchestrationEnabled: nextEnabled },
         };
-        this.restoreBrainBadgeAndLabel();
       }
     } catch (error) {
       const rollback = !nextEnabled;
       this.brainButton.dataset.orchestration = rollback ? "active" : "standby";
       this.canvasEl.dataset.brainOrchestration = rollback ? "active" : "standby";
       updateOrb(this.brainCanvas, { orchestrationActive: rollback });
-      if (this.state) this.updateContextBadge(this.state.context, rollback);
+      if (this.state) this.syncModeToggle(this.state, rollback);
       const errObj = error as { notified?: boolean; code?: string; message?: string } | null;
       if (
         nextEnabled &&
@@ -1302,14 +1157,15 @@ export class MiniTopology {
       }
     } finally {
       this.orchestrationBusy = false;
+      if (this.state) this.syncModeToggle(this.state);
     }
   }
 
   private onBlankClick(event: Event): void {
     if (this.canvasTarget(event.target)) return;
     if (event.target instanceof HTMLElement && event.target.closest("[data-star-popover]")) return;
+    if (event.target instanceof HTMLElement && event.target.closest("[data-star-mode-toggle]")) return;
     this.closePopover();
-    this.disarmBrainPause({ rewind: true });
   }
 
   private closePopover(): void {
@@ -1341,7 +1197,6 @@ export class MiniTopology {
       this.hoverTimer = undefined;
     }
     this.closePopover();
-    this.disarmBrainPause();
     this.justSettled.clear();
   }
 
@@ -1401,7 +1256,6 @@ export class MiniTopology {
       this.popover.innerHTML = nodePopoverHtml(
         base,
         view.node,
-        this.activeNodes(state.nodes),
         pending,
       );
     }
@@ -1446,10 +1300,6 @@ export class MiniTopology {
 
   handleKey(event: KeyboardEvent): boolean {
     if (event.key === "Escape") {
-      if (this.brainPauseArmed) {
-        this.disarmBrainPause({ rewind: true });
-        return true;
-      }
       if (this.pendingOpen) {
         this.pendingOpen = false;
         this.syncPendingHud();
@@ -1466,14 +1316,10 @@ export class MiniTopology {
       document.activeElement instanceof HTMLElement
         ? document.activeElement.closest<HTMLElement>("[data-star-node]")
         : null;
-    const id = focused?.dataset.starNode ?? this.hoverId ?? ["brain", ...this.nodeRefs.keys()][0];
-    if (!id) return false;
+    const id = focused?.dataset.starNode ?? this.hoverId ?? [...this.nodeRefs.keys()][0];
+    if (!id || id === "brain") return false;
     event.preventDefault();
     this.closePopover();
-    if (id === "brain") {
-      void this.handleBrainClick();
-      return true;
-    }
     this.onOpenFull?.(id);
     return true;
   }

@@ -136,7 +136,6 @@ export function unboundMarkup(
     <div class="gi-unbound-pulse" aria-hidden="true"><span></span></div>
     <h2 class="gi-unbound-title">${escapeHtml(t("unbound.title"))}</h2>
     <p class="gi-unbound-body">${escapeHtml(t("unbound.body"))}</p>
-    <p class="gi-unbound-listening mono">${escapeHtml(t("unbound.listening"))}</p>
     ${rows ? `<div class="gi-unbound-pick">${escapeHtml(t("unbound.pick"))}</div><div class="gi-unbound-list">${rows}</div>` : ""}
   </section>`;
 }
@@ -304,13 +303,16 @@ export class SessionSwitcher {
     const filterButton = hasMultipleProjects
       ? `<button class="gi-session-filter${this.onlyCurrentProject ? " is-active" : ""}" type="button" data-session-project-filter aria-pressed="${this.onlyCurrentProject}">${escapeHtml(this.onlyCurrentProject ? t("session.filterCurrentProject") : t("session.filterAllProjects"))}</button>`
       : "";
+    const autoOption = this.unbound
+      ? ""
+      : `<button class="gi-session-option${auto ? " is-active" : ""}" type="button"
+          role="menuitemradio" aria-checked="${auto}" data-session-auto>
+          <span class="gi-session-option-title">${escapeHtml(t("session.auto"))}</span>
+          <span class="gi-session-check" aria-hidden="true">${auto ? "✓" : ""}</span>
+        </button>
+        <div class="gi-session-divider" role="separator"></div>`;
     const html = `
-      <button class="gi-session-option${auto ? " is-active" : ""}" type="button"
-        role="menuitemradio" aria-checked="${auto}" data-session-auto>
-        <span class="gi-session-option-title">${escapeHtml(t("session.auto"))}</span>
-        <span class="gi-session-check" aria-hidden="true">${auto ? "✓" : ""}</span>
-      </button>
-      <div class="gi-session-divider" role="separator"></div>
+      ${autoOption}
       <div class="gi-session-heading-row"><span class="gi-session-heading">${escapeHtml(t("session.recent"))}</span>${filterButton}</div>
       ${rows || `<div class="gi-session-empty">${escapeHtml(t("session.none"))}</div>`}`;
     // Re-rendering an open popover on every 2.5s poll would steal focus.

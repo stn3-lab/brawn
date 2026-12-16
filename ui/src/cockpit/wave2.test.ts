@@ -362,7 +362,7 @@ test("Star Map layout shrinks to idle height when only Brain exists and expands 
   assert.equal(settledLayout.nodes.some((n) => n.tier === "settled"), true);
 });
 
-test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm in Active, and never opens Git Graph", async () => {
+test("1-click orchestration toggle works immediately while Brain Orb stays pure status + context display", async () => {
   vi.useFakeTimers();
   const dom = installRichDom();
   setLanguage("zh");
@@ -381,7 +381,6 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
       onOpenFull: (nodeId) => openedGraph.push(nodeId),
     });
 
-    // Standby state: idle height, data-orb-orchestration="standby", no emptyEl.
     const worker = makeNode({
       id: "run-1",
       status: "running",
@@ -394,46 +393,61 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
       tokens: 84_000,
       totalUsedTokens: 84_000,
       windowLimit: 200_000,
+      ttlWarningEnabled: true,
+      ttlRisk: true,
+      ttlRemainingSec: 45,
     };
     topo.update(makeBaseState({ context: standbyContext }));
     const canvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
     const brainCanvas = root.querySelector<HTMLElement>("[data-brain-orb]")!;
     const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
+    const modeToggle = root.querySelector<HTMLButtonElement>("[data-star-mode-toggle]")!;
     const contextBadge = root.querySelector<HTMLElement>("[data-context-badge]")!;
+
     assert.equal(canvas.classList.contains("is-idle"), true);
     assert.equal(root.querySelector<HTMLElement>("[data-star-empty]"), null);
     assert.equal(brainCanvas.dataset.orbOrchestration, "standby");
-    assert.equal(root.querySelector<HTMLElement>(".gi-star-brain-standby-badge"), null);
-    const standbyOverlay = root.querySelector<HTMLElement>("[data-brain-standby-overlay]");
-    assert.ok(standbyOverlay, "standby Brain Orb renders the centered power-socket overlay");
-    assert.match(standbyOverlay.innerHTML, /<svg[^>]*viewBox="0 0 24 24"/i);
-    assert.match(standbyOverlay.innerHTML, /M12 3v9M6\.34 6\.64a8 8 0 1 0 11\.32 0/);
-    const armOverlay = root.querySelector<HTMLElement>(".gi-star-brain-arm-overlay")!;
-    assert.match(armOverlay.innerHTML, /<svg[^>]*viewBox="0 0 24 24"/i);
-    assert.ok(root.querySelector<HTMLElement>(".gi-brain-preheat-ring"), "pre-heat SVG ring exists inside the orb arc");
-    assert.equal(contextBadge.textContent, "点击开启");
-    assert.equal(contextBadge.classList.contains("is-standby"), true);
-    // Repeated Standby polling ticks must never overwrite the Standby prompt back to XX% · XXk.
-    topo.update(makeBaseState({ context: { ...standbyContext, usedPct: 43, totalUsedTokens: 86_000 } }));
-    assert.equal(contextBadge.textContent, "点击开启");
-    assert.equal(contextBadge.classList.contains("is-standby"), true);
+    assert.equal(root.querySelector<HTMLElement>("[data-brain-standby-overlay]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-brain-arm-ring]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-context-ttl]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-star-settled-open]"), null);
+    assert.equal(root.querySelector<HTMLElement>("[data-star-settled-hint]"), null);
 
-    // Standby hover popover still preserves context telemetry breakdown.
+    // Pure Brain Orb always displays context % · tokens even in Standby.
+    assert.equal(contextBadge.textContent, "42% · 84.0k");
+    assert.equal(modeToggle.hidden, false);
+    assert.equal(modeToggle.textContent, "待机");
+    assert.equal(modeToggle.getAttribute("aria-checked"), "false");
+
+    // Repeated Standby polling ticks keep updating real context telemetry.
+    topo.update(makeBaseState({ context: { ...standbyContext, usedPct: 43, totalUsedTokens: 86_000 } }));
+    assert.equal(contextBadge.textContent, "43% · 86.0k");
+
+    // Standby hover popover preserves context telemetry breakdown without TTL jargon.
     brainBtn.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true }) as unknown as Event);
     await vi.advanceTimersByTimeAsync(HOVER_INTENT_MS + 40);
     const standbyPop = root.querySelector<HTMLElement>("[data-star-popover]")!;
     assert.equal(standbyPop.hidden, false);
     assert.match(standbyPop.innerHTML, /43%/);
     assert.match(standbyPop.innerHTML, /86\.0k/);
+    assert.doesNotMatch(standbyPop.innerHTML, /TTL/);
 
-    // Clicking Brain Orb in Standby immediately enables orchestration.
+    // Clicking Brain Orb does not toggle orchestration or open Git Graph.
     brainBtn.click();
     await vi.advanceTimersByTimeAsync(0);
-    assert.deepEqual(modeCalls, [["conv-wave2", true]]);
+    assert.deepEqual(modeCalls, []);
     assert.deepEqual(openedGraph, []);
 
-    // Switch to Active state with a running worker: brain canvas updates in place
-    // and the live context badge is restored.
+    // 1-click toggle pill enables orchestration immediately with zero confirmation.
+    modeToggle.click();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(modeCalls, [["conv-wave2", true]]);
+    assert.equal(modeToggle.textContent, "⚡ 编排中");
+    assert.equal(modeToggle.getAttribute("aria-checked"), "true");
+    assert.equal(brainCanvas.dataset.orbOrchestration, "active");
+    assert.deepEqual(openedGraph, []);
+
+    // Switch to Active state with a running worker: context badge stays intact.
     const activeState = makeBaseState({
       session: {
         ...makeBaseState().session,
@@ -447,77 +461,32 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
     assert.equal(root.querySelector<HTMLElement>("[data-brain-orb]"), brainCanvas);
     assert.equal(brainCanvas.dataset.orbOrchestration, "active");
     assert.equal(brainBtn.getAttribute("data-orchestration"), "active");
-    assert.equal(contextBadge.classList.contains("is-standby"), false);
     assert.equal(contextBadge.textContent, "42% · 84.0k");
 
-    // 1st click in Active arms on-orb pause confirmation (no adapter call yet).
-    brainBtn.click();
-    assert.equal(brainBtn.getAttribute("data-pause-armed"), "true");
-    const armRing = root.querySelector<HTMLElement>("[data-brain-arm-ring]")!;
-    const armRingStyle = (armRing as unknown as {
-      style: { getPropertyValue(name: string): string };
-    }).style;
-    assert.equal(contextBadge.textContent, "再点暂停 · 1 运行中");
-    assert.equal(root.querySelector<HTMLElement>("[data-brain-pause-confirm]"), null);
-    assert.deepEqual(modeCalls, [["conv-wave2", true]]);
-    assert.deepEqual(openedGraph, []);
-    // Armed state suppresses the hover tooltip even after the intent delay.
-    brainBtn.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true }) as unknown as Event);
-    await vi.advanceTimersByTimeAsync(HOVER_INTENT_MS + 40);
-    assert.equal(root.querySelector<HTMLElement>("[data-star-popover]")!.hidden, true);
-
-    // Escape aborts without pausing and restores the live context badge.
-    dom.document.dispatchEvent(
-      new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as Event,
-    );
-    assert.equal(brainBtn.getAttribute("data-pause-armed"), null);
-    assert.notEqual(contextBadge.textContent, "再点暂停");
-    // Cancellation rewinds the ring to signal "still active" and then clears.
-    assert.equal(brainBtn.getAttribute("data-pause-rewinding"), "true");
-    assert.notEqual(armRingStyle.getPropertyValue("--arm-rewind-from"), "");
-    assert.deepEqual(modeCalls, [["conv-wave2", true]]);
-    await vi.advanceTimersByTimeAsync(420);
-    assert.equal(brainBtn.getAttribute("data-pause-rewinding"), null);
-    assert.equal(armRingStyle.getPropertyValue("--arm-rewind-from"), "");
-
-    // Outside click also aborts with a rewind and without pausing.
-    brainBtn.click();
-    assert.equal(brainBtn.getAttribute("data-pause-armed"), "true");
-    root.dispatchEvent(new dom.window.MouseEvent("click", { bubbles: true }) as unknown as Event);
-    assert.equal(brainBtn.getAttribute("data-pause-armed"), null);
-    assert.equal(brainBtn.getAttribute("data-pause-rewinding"), "true");
-    assert.deepEqual(modeCalls, [["conv-wave2", true]]);
-    await vi.advanceTimersByTimeAsync(420);
-    assert.equal(brainBtn.getAttribute("data-pause-rewinding"), null);
-
-    // Timeout rewinds the full ring from empty without pausing.
-    brainBtn.click();
-    assert.equal(brainBtn.getAttribute("data-pause-armed"), "true");
-    await vi.advanceTimersByTimeAsync(3560);
-    assert.equal(brainBtn.getAttribute("data-pause-armed"), null);
-    assert.equal(brainBtn.getAttribute("data-pause-rewinding"), "true");
-    assert.equal(armRingStyle.getPropertyValue("--arm-rewind-from"), "194.78");
-    assert.deepEqual(modeCalls, [["conv-wave2", true]]);
-    await vi.advanceTimersByTimeAsync(420);
-    assert.equal(brainBtn.getAttribute("data-pause-rewinding"), null);
-
-    // 2nd click while armed disarms and pauses orchestration (no "still active" rewind).
-    brainBtn.click();
-    assert.equal(brainBtn.getAttribute("data-pause-armed"), "true");
-    brainBtn.click();
+    // 1-click toggle pill in Active pauses immediately with zero confirmation.
+    modeToggle.click();
     await vi.advanceTimersByTimeAsync(0);
     assert.equal(brainBtn.getAttribute("data-pause-armed"), null);
-    assert.equal(brainBtn.getAttribute("data-pause-rewinding"), null);
-    assert.equal(contextBadge.classList.contains("is-standby"), true);
-    assert.equal(contextBadge.textContent, "点击开启");
+    assert.equal(modeToggle.textContent, "待机");
+    assert.equal(modeToggle.getAttribute("aria-checked"), "false");
+    assert.equal(contextBadge.textContent, "42% · 84.0k");
     assert.deepEqual(modeCalls, [
       ["conv-wave2", true],
       ["conv-wave2", false],
     ]);
     assert.deepEqual(openedGraph, []);
 
-    // Clicking a subagent node still opens Git Graph for that node.
+    // Hovering a subagent orb renders a slim lightweight preview.
     const workerBtn = root.querySelector<HTMLElement>('[data-star-node="run-1"]')!;
+    workerBtn.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true }) as unknown as Event);
+    await vi.advanceTimersByTimeAsync(HOVER_INTENT_MS + 40);
+    const workerPop = root.querySelector<HTMLElement>("[data-star-popover]")!;
+    assert.equal(workerPop.hidden, false);
+    assert.match(workerPop.innerHTML, /Implement ledger fix/);
+    assert.match(workerPop.innerHTML, /00:42/);
+    assert.doesNotMatch(workerPop.innerHTML, /点击下方展开详情|gi-pop-kv-grid|gi-pop-files-summary/);
+
+    // Clicking a subagent node still opens Git Graph for that node.
     workerBtn.click();
     assert.deepEqual(openedGraph, ["run-1"]);
 
@@ -528,7 +497,7 @@ test("Brain Orb click enables immediately in Standby, opens 2-step pause confirm
   }
 });
 
-test("Standby Brain Orb click stays in Standby and warns when all local agents are disabled", async () => {
+test("1-click mode toggle stays in Standby and warns when all local agents are disabled", async () => {
   const dom = installRichDom();
   setLanguage("zh");
   try {
@@ -562,7 +531,8 @@ test("Standby Brain Orb click stays in Standby and warns when all local agents a
       }),
     );
     const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
-    brainBtn.click();
+    const modeToggle = root.querySelector<HTMLButtonElement>("[data-star-mode-toggle]")!;
+    modeToggle.click();
     await flush();
     assert.deepEqual(modeCalls, [], "must not call setSessionOrchestrationMode when 0 available agents are enabled");
     assert.equal(brainBtn.getAttribute("data-orchestration"), "standby");
@@ -581,7 +551,7 @@ test("Standby Brain Orb click stays in Standby and warns when all local agents a
         ],
       }),
     );
-    brainBtn.click();
+    modeToggle.click();
     await flush();
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
     assert.equal(brainBtn.getAttribute("data-orchestration"), "standby");
@@ -656,13 +626,13 @@ test("Pending Capsule shows Report All on collapsed manual multi-item bar and st
  * 4. Scorecard Light Strip + Hover Legend
  * ------------------------------------------------------------------ */
 
-test("Scorecard renders hover legend tooltip with net-new/cached swatches", () => {
+test("Scorecard renders hover legend tooltip without native row title and hides missing cache hit", () => {
   setLanguage("zh");
   const state = makeBaseState();
   state.scorecard.comparison.main.hasData = true;
   state.scorecard.comparison.main.totalTokens = 100_000;
-  state.scorecard.comparison.main.cachedTokens = 60_000;
-  state.scorecard.comparison.main.cacheHitRate = 60;
+  state.scorecard.comparison.main.cachedTokens = 0;
+  state.scorecard.comparison.main.cacheHitRate = null;
   state.scorecard.comparison.subagents.hasData = true;
   state.scorecard.comparison.subagents.totalTokens = 300_000;
   state.scorecard.comparison.subagents.cachedTokens = 210_000;
@@ -673,7 +643,11 @@ test("Scorecard renders hover legend tooltip with net-new/cached swatches", () =
   assert.match(html, /gi-dual-legend-tip/);
   assert.match(html, /gi-dual-swatch is-net/);
   assert.match(html, /gi-dual-swatch is-cached/);
+  assert.match(html, /复用缓存/);
+  assert.match(html, /新增消耗/);
   assert.match(html, /70%/);
+  assert.doesNotMatch(html, /缓存命中 --/);
+  assert.doesNotMatch(html, /data-score-row="[^"]+"[^>]*title=/);
 });
 
 /* ------------------------------------------------------------------ *
@@ -766,13 +740,28 @@ test("GitGraphView emits data-graph-row-head, 2-step cancel, split native open/c
     // Every row head carries data-graph-row-head for real height measurement.
     assert.equal(root.querySelectorAll("[data-graph-row-head]").length, 5);
 
-    // Running node: 2-step cancel, no native open buttons while running.
+    // Running node: 2-step cancel (Escape disarms), no native open buttons while running.
     const runRow = root.querySelector<HTMLElement>('[data-graph-row="run-1"]')!;
     assert.equal(runRow.querySelector<HTMLElement>("[data-graph-open-native]"), null);
     const cancelBtn1 = runRow.querySelector<HTMLElement>("[data-graph-cancel]")!;
     assert.match(cancelBtn1.textContent, /中止任务/);
     cancelBtn1.click();
     assert.equal(cancelled.length, 0);
+    assert.match(
+      root.querySelector<HTMLElement>('[data-graph-row="run-1"] [data-graph-cancel]')!.textContent,
+      /确认中止/,
+    );
+    // Escape cancels the armed confirmation cleanly.
+    dom.document.dispatchEvent(
+      new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as Event,
+    );
+    assert.match(
+      root.querySelector<HTMLElement>('[data-graph-row="run-1"] [data-graph-cancel]')!.textContent,
+      /中止任务/,
+    );
+    assert.equal(cancelled.length, 0);
+    // Re-arm and confirm.
+    root.querySelector<HTMLElement>('[data-graph-row="run-1"] [data-graph-cancel]')!.click();
     const cancelBtn2 = root
       .querySelector<HTMLElement>('[data-graph-row="run-1"]')!
       .querySelector<HTMLElement>("[data-graph-cancel]")!;
@@ -873,7 +862,7 @@ test("topologyFor and normalizeCockpitState forward session_id onto CockpitNode"
  * 6. Armed Pause Badge & Manual Paused Capsule
  * ------------------------------------------------------------------ */
 
-test("armed pause badge shows the live subagent count and standby dataset state", async () => {
+test("Star Map tracks standby vs active orchestration on canvas while Brain Orb keeps context display", async () => {
   const dom = installRichDom();
   setLanguage("zh");
   try {
@@ -896,7 +885,7 @@ test("armed pause badge shows the live subagent count and standby dataset state"
     );
     assert.equal(canvas.dataset.brainOrchestration, "standby");
 
-    // Active orchestration: arming pause reports both live subagents.
+    // Active orchestration: toggle switches cleanly with zero arm state.
     topo.update(
       makeBaseState({
         session: { ...base.session, orchestrationEnabled: true },
@@ -904,10 +893,12 @@ test("armed pause badge shows the live subagent count and standby dataset state"
       }),
     );
     assert.equal(canvas.dataset.brainOrchestration, "active");
-    const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
-    brainBtn.click();
-    const contextBadge = root.querySelector<HTMLElement>("[data-context-badge]")!;
-    assert.equal(contextBadge.textContent, "再点暂停 · 2 运行中");
+    const modeToggle = root.querySelector<HTMLButtonElement>("[data-star-mode-toggle]")!;
+    assert.equal(modeToggle.textContent, "⚡ 编排中");
+    modeToggle.click();
+    await flush();
+    assert.equal(canvas.dataset.brainOrchestration, "standby");
+    assert.equal(modeToggle.textContent, "待机");
   } finally {
     dom.restore();
   }
@@ -1236,9 +1227,10 @@ test("SidePanel renders quiet footer update pill + inline panel for normal updat
     assert.equal(upgradeCalls, 1);
     assert.ok(root.querySelector<HTMLElement>("[data-update-reload]"));
 
-    // 3) Marketplace migration card renders ONLY for github + marketplaceId, with 2-step safe switch.
+    // 3) Marketplace migration card renders ONLY for github + marketplaceId, with 2-step safe switch + dismiss.
     const migrationCard = root.querySelector<HTMLElement>("[data-marketplace-migration]")!;
     assert.ok(migrationCard);
+    assert.ok(migrationCard.querySelector<HTMLElement>("[data-migration-dismiss]"));
     migrationCard.querySelector<HTMLElement>("[data-migration-start]")!.click();
     const confirmBtn = root.querySelector<HTMLElement>("[data-migration-confirm]")!;
     assert.ok(confirmBtn);
@@ -1254,6 +1246,8 @@ test("SidePanel renders quiet footer update pill + inline panel for normal updat
       root.querySelector<HTMLElement>("[data-migration-cli]")?.textContent ?? "",
       /agy plugin install brawn@antigravity-plugins-partners/,
     );
+    root.querySelector<HTMLElement>("[data-migration-dismiss]")!.click();
+    assert.equal(root.querySelector<HTMLElement>("[data-marketplace-migration]"), null);
 
     panel.dispose();
   } finally {

@@ -52,37 +52,39 @@ function buildInfo(overrides: Partial<CockpitBuildInfo> = {}): CockpitBuildInfo 
   };
 }
 
-test("counting-down capsule renders a live countdown with Report and Hold", () => {
+test("auto-pending capsule renders a live countdown with Report now and Defer", () => {
   setLanguage("en");
   const now = 1_700_000_000_000;
   const markup = pendingCapsuleMarkup(
     [pending({ autoReturnAt: now + 12_000 })],
     { now },
   );
-  assert.match(markup, /1 done · auto-reporting in 12s/);
+  assert.match(markup, /1 done · reporting in 12s/);
   assert.match(markup, /data-pending-countdown/);
   assert.match(markup, /data-pending-count="1"/);
-  assert.match(markup, /is-counting_down/);
+  assert.match(markup, /is-auto/);
+  assert.match(markup, /data-pending-auto-status="auto"/);
   assert.match(markup, /data-pending-act="report"/);
   assert.match(markup, /data-pending-act="hold"/);
   assert.doesNotMatch(markup, /data-pending-act="dismiss"/);
   assert.match(markup, /Report now/);
-  assert.match(markup, /Hold/);
+  assert.match(markup, /Defer/);
 
   setLanguage("zh");
   const zh = pendingCapsuleMarkup([pending({ autoReturnAt: now + 12_000 })], { now });
-  assert.match(zh, /1 个任务已完成 · 12s 后自动汇报/);
+  assert.match(zh, /1 项已完成 · 12s 后汇报/);
   assert.match(zh, /立即汇报/);
-  assert.match(zh, /暂不汇报/);
+  assert.match(zh, /暂缓/);
 });
 
-test("waiting-idle capsule reports after the brain is idle, with the same actions", () => {
+test("waiting-idle capsule uses the same auto state and actions without countdown", () => {
   setLanguage("en");
   const markup = pendingCapsuleMarkup([
     pending({ autoReturnStatus: "waiting_idle", autoReturnAt: null }),
   ]);
-  assert.match(markup, /1 done · auto-report when idle/);
-  assert.match(markup, /is-waiting_idle/);
+  assert.match(markup, /1 done · report when idle/);
+  assert.match(markup, /is-auto/);
+  assert.match(markup, /data-pending-auto-status="auto"/);
   assert.match(markup, /data-pending-act="report"/);
   assert.match(markup, /data-pending-act="hold"/);
   assert.doesNotMatch(markup, /data-pending-countdown/);
@@ -94,8 +96,8 @@ test("waiting-idle capsule reports after the brain is idle, with the same action
     ],
     { expanded: true },
   );
-  assert.match(many, /2 done · auto-report when idle/);
-  assert.match(many, /Hold all/);
+  assert.match(many, /2 done · report when idle/);
+  assert.match(many, /Defer all/);
   assert.match(many, /data-pending-act="hold"/);
 });
 
@@ -109,7 +111,8 @@ test("manual states render Report/Dismiss with clear held or topic-switch copy",
       holdReason: "user_held",
     }),
   ]);
-  assert.match(held, /Report to Brain/);
+  assert.match(held, /data-pending-auto-status="manual"/);
+  assert.match(held, />Report</);
   assert.match(held, /data-pending-act="dismiss"/);
   assert.match(held, /Auto-return paused/);
 
@@ -185,7 +188,7 @@ test("settings view omits legacy Interjected Auto-Return controls", () => {
   assert.doesNotMatch(zh, /data-grace-preset=/);
 });
 
-test("mixed countdown ticks keep the manual suffix and clean up timers", () => {
+test("auto countdown ticks cleanly without composite manual suffix and cleans up timers", () => {
   const dom = installHappyDomGlobals();
   const base = 1_700_000_000_000;
   vi.useFakeTimers({ now: base });
@@ -204,17 +207,17 @@ test("mixed countdown ticks keep the manual suffix and clean up timers", () => {
   const root = wrapper.firstElementChild as HTMLElement;
   const node = root.querySelector<HTMLElement>("[data-pending-countdown]");
   assert.ok(node);
-  assert.equal(node.dataset.pendingManualCount, "1");
+  assert.equal(node.dataset.pendingCount, "2");
   const ticker = new PendingCountdownTicker(
     () => root,
     () => items,
   );
   try {
     ticker.sync(true);
-    assert.match(node.textContent ?? "", /12s \(1 manual\)/);
+    assert.match(node.textContent ?? "", /2 done · reporting in 12s/);
     vi.advanceTimersByTime(1000);
-    assert.match(node.textContent ?? "", /11s \(1 manual\)/);
-    assert.match(node.textContent ?? "", /auto-reporting/);
+    assert.match(node.textContent ?? "", /2 done · reporting in 11s/);
+    assert.doesNotMatch(node.textContent ?? "", /manual/);
 
     ticker.sync(false);
     const stopped = node.textContent;
@@ -296,7 +299,7 @@ test("settings build footer uses the requested mismatch copy in zh and en", () =
   assert.equal(t("settings.buildMismatch").length > 0, true);
 });
 
-test("mixed manual + auto groups keep the countdown and Hold reachable", () => {
+test("batches with auto + manual items collapse to auto mode while preserving per-item actions", () => {
   setLanguage("en");
   const now = 1_700_000_000_000;
   const markup = pendingCapsuleMarkup(
@@ -312,8 +315,9 @@ test("mixed manual + auto groups keep the countdown and Hold reachable", () => {
     ],
     { expanded: true, now },
   );
-  assert.match(markup, /class="gi-star-pending is-multi is-mixed"/);
-  assert.match(markup, /1 done · auto-reporting in 12s \(1 manual\)/);
+  assert.match(markup, /class="gi-star-pending is-multi is-auto"/);
+  assert.match(markup, /2 done · reporting in 12s/);
+  assert.doesNotMatch(markup, /\(1 manual\)/);
   assert.match(markup, /data-pending-countdown/);
   assert.match(markup, /data-pending-act="hold"[^>]*data-pending-all="1"[^>]*data-pending-auto-only="1"/);
   assert.match(markup, /data-pending-act="hold" data-pending-id="auto"/);

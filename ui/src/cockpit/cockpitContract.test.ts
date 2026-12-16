@@ -577,7 +577,7 @@ test("Star Map pending capsule is prominent, localized, and multi-item actionabl
     const single = pendingCapsuleMarkup([pendingItem("a", "Fix the ledger")]);
     assert.match(single, /1 completed · awaiting action/);
     assert.match(single, /Fix the ledger/);
-    assert.match(single, /Report to Brain/);
+    assert.match(single, />Report</);
     assert.match(single, /data-pending-act="dismiss"/);
     assert.match(single, /data-star-pending-card/);
 

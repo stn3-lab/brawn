@@ -21,15 +21,10 @@ import type {
   CockpitNode,
   CockpitPendingCompletion,
 } from "../cockpitContract";
+export { statusLabel } from "../statusLabel";
 
 export const HOVER_INTENT_MS = 150;
 export const COMPLETION_HALO_MS = 2000;
-/** Same proportional warning band as `context_monitor` / `cockpit_bridge`. */
-export const TTL_WARNING_RATIO = 0.35;
-export const TTL_WARNING_MAX_SEC = 90;
-export const TTL_HEAVY_CONTEXT_TOKENS = 100_000;
-export const BRAIN_POWER_ICON_SVG =
-  '<svg viewBox="0 0 24 24" focusable="false"><path d="M12 3v9M6.34 6.64a8 8 0 1 0 11.32 0"/></svg>';
 
 export interface MiniTopoOptions {
   adapter?: CockpitAdapter;
@@ -88,41 +83,6 @@ export function compactTokenText(tokens: number): string {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens >= 10_000_000 ? 0 : 1)}M`;
   if (tokens >= 1_000) return `${(tokens / 1_000).toFixed(tokens >= 100_000 ? 0 : 1)}k`;
   return String(Math.round(tokens));
-}
-
-export function cacheText(hit: number | null): string {
-  return hit === null ? "--" : `${Math.round(hit)}%`;
-}
-
-export function statusLabel(node: CockpitNode): string {
-  const attention = node.attention;
-  if (attention.active) return attention.code === "stalled" ? t("status.attention") : t("status.attention");
-  if (attention.resolved) {
-    if (attention.resolvedBy === "resumed") return t("status.resumed");
-    if (attention.resolvedBy === "superseded") return t("status.superseded");
-    if (attention.resolvedBy === "dismissed") return t("status.archived");
-    if (attention.resolvedBy === "retry") return t("status.retry");
-    if (attention.resolvedBy === "downstream") return t("status.downstream");
-    return t("status.resolved");
-  }
-  if (node.review?.status === "approved") {
-    return node.review.crossReviewed ? t("status.crossApproved") : t("status.approved");
-  }
-  if (node.review?.status === "rejected") {
-    return node.review.crossReviewed ? t("status.crossRejected") : t("status.changesRequested");
-  }
-  if (node.review?.status === "pending") return t("status.pendingReview");
-  if (node.tone === "run") return t("status.running");
-  if (node.tone === "verify") return t("status.verifying");
-  if (node.tone === "queued") return t("status.queued");
-  if (node.tone === "pass") return t("status.succeeded");
-  if (node.tone === "fail") return t("status.failed");
-  if (node.tone === "warn") return t("status.attention");
-  const raw = node.status.toLowerCase();
-  if (/cancel/.test(raw)) return t("status.cancelled");
-  if (/fail|error/.test(raw)) return t("status.failed");
-  if (/done|complete|success/.test(raw)) return t("status.succeeded");
-  return node.status || t("common.unknown");
 }
 
 export function gemColor(provider: string): string {
@@ -236,13 +196,13 @@ export function starMapShellMarkup(): string {
   return `
       <div class="gi-star" data-star>
         <div class="gi-star-canvas" data-star-canvas tabindex="0" role="group" aria-label="${esc(t("view.starMapShort"))}">
+          <button class="gi-star-mode-toggle" type="button" role="switch" aria-checked="false" data-star-mode-toggle data-session-mode hidden></button>
           <svg class="gi-star-svg" aria-hidden="true"></svg>
           <div class="gi-star-primary" data-star-primary></div>
           <div class="gi-star-settled" data-star-settled hidden>
-            <button class="gi-star-settled-bar" type="button" data-star-settled-open aria-label="${esc(t("star.openGraph"))}">
+            <div class="gi-star-settled-bar" aria-hidden="true">
               <span class="gi-star-settled-label" data-star-settled-label>${esc(t("star.settled"))}</span>
-              <span class="gi-star-settled-hint" data-star-settled-hint>${esc(t("star.openGraph"))}</span>
-            </button>
+            </div>
             <div class="gi-star-gems" data-star-gems></div>
           </div>
         </div>
@@ -258,15 +218,10 @@ export function brainButtonMarkup(): string {
         <svg viewBox="0 0 68 68" class="gi-context-arc-svg">
           <circle class="gi-context-arc-track" cx="34" cy="34" r="31"></circle>
           <circle class="gi-context-arc" data-brain-arc cx="34" cy="34" r="31"></circle>
-          <circle class="gi-brain-preheat-ring" cx="34" cy="34" r="31"></circle>
-          <circle class="gi-brain-arm-ring" data-brain-arm-ring cx="34" cy="34" r="31"></circle>
         </svg>
-        <span class="gi-star-brain-standby-overlay" data-brain-standby-overlay aria-hidden="true">${BRAIN_POWER_ICON_SVG}</span>
-        <span class="gi-star-brain-arm-overlay" aria-hidden="true">${BRAIN_POWER_ICON_SVG}</span>
         <canvas class="gi-star-brain-canvas" width="58" height="58" data-orb data-brain-orb data-orb-state="queued" data-orb-vendor="agy" data-orb-brain-state="idle" data-orb-size="58"></canvas>
       </span>
-      <span class="gi-context-badge mono" data-context-badge>0% · 0</span>
-      <span class="gi-context-ttl" data-context-ttl hidden></span>`;
+      <span class="gi-context-badge mono" data-context-badge>0% · 0</span>`;
 }
 
 /** Inner markup for a primary-stage node; bridges swap in the micro-orb skin. */

@@ -41,12 +41,14 @@ export function failureReasonText(node: CockpitFailureDiagnostics): string {
   if (!code) return "";
   const key = FAILURE_KEYS[code];
   if (!key) return "";
-  const duration = failureDurationText(node.failure_duration_sec);
-  const reason = t(key, { duration });
+  const showDuration = code === "timed_out" || code === "idle_timeout";
+  const duration = showDuration ? failureDurationText(node.failure_duration_sec) : "";
+  const reason = t(key);
   const touched = t(
     node.failure_touched_files ? "failure.touchedFiles" : "failure.noTouchedFiles",
   );
-  return t("failure.headline", { reason, touched });
+  const detail = duration ? `${duration} · ${touched}` : touched;
+  return t("failure.headline", { reason, touched: detail });
 }
 
 /** Calm summary for a failure that was resumed/superseded/dismissed. */

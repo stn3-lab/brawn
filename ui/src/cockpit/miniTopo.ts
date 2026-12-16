@@ -16,8 +16,6 @@ export {
   shortNodeTitle,
   starModelBadge,
   statusLabel,
-  TTL_WARNING_MAX_SEC,
-  TTL_WARNING_RATIO,
   type MiniTopoOptions,
   type StarModelBadge,
 } from "./starmap/markup";
