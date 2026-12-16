@@ -1,15 +1,38 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
+import { Window } from "happy-dom";
 
-import { installMiniDom, flush } from "../../../tests/helpers/miniDom";
 import { EN, ZH, setLanguage } from "../i18n";
-import { normalizeCockpitState } from "./cockpitContract";
+import { normalizeCockpitState, normalizeSettingsPatch } from "./cockpitContract";
 import {
   renderSettingsMarkup,
   SETTINGS_GROUP_KEYS,
+  SETTINGS_PATCH_TO_FIELD,
   SettingsView,
   themeLabel,
 } from "./settingsView";
+
+async function flush(turns = 6): Promise<void> {
+  for (let index = 0; index < turns; index += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+function createHappyDomHost(): {
+  win: Window;
+  host: HTMLElement;
+  cleanup: () => Promise<void>;
+} {
+  const win = new Window();
+  const el = win.document.createElement("div");
+  win.document.body.appendChild(el);
+  const host = el as unknown as HTMLElement;
+  return {
+    win,
+    host,
+    cleanup: () => win.happyDOM.close(),
+  };
+}
 
 function baseState() {
   return normalizeCockpitState({
@@ -98,9 +121,13 @@ test("SettingsView renders 4 compact groups without legacy controls or verbose h
 test("SettingsView omits DSH effort UI, renders English trade-off hint, and keeps doctor collapsed", () => {
   setLanguage("en");
   try {
-    const html = renderSettingsMarkup(baseState());
+    const effortState = baseState();
+    effortState.settings.dshReasoningEffort = "low";
+    effortState.settings.dshExplorerReasoningEffort = "max";
+    const html = renderSettingsMarkup(effortState);
     assert.doesNotMatch(html, /DSH Reasoning Effort/);
     assert.doesNotMatch(html, /data-effort="dsh"/);
+    assert.doesNotMatch(html, /data-effort="explorer"/);
     assert.match(
       html,
       /data-guard-hint="strict-delegate">Saves main session context by delegating edits, at the cost of slightly slower task completion\.<\/p>/,
@@ -135,14 +162,27 @@ test("SettingsView omits DSH effort UI, renders English trade-off hint, and keep
   }
 });
 
+test("settings patch normalization keeps backwards-compatible mapping for effort keys", () => {
+  assert.equal(SETTINGS_PATCH_TO_FIELD.dsh_reasoning_effort, "dshReasoningEffort");
+  assert.equal(
+    SETTINGS_PATCH_TO_FIELD.dsh_explorer_reasoning_effort,
+    "dshExplorerReasoningEffort",
+  );
+  const patch = normalizeSettingsPatch({
+    dsh_reasoning_effort: "low",
+    dsh_explorer_reasoning_effort: "max",
+  });
+  assert.equal(patch.dshReasoningEffort, "low");
+  assert.equal(patch.dshExplorerReasoningEffort, "max");
+  assert.deepEqual(normalizeSettingsPatch({ dsh_reasoning_effort: "off" }), {});
+});
+
 test("SettingsView handles 3-way sidebar titles, per-agent disable switches, and preserves Advanced Settings open state", async () => {
-  const dom = installMiniDom();
-  const host = dom.document.createElement("div");
-  dom.document.body.append(host);
+  const { win, host, cleanup } = createHappyDomHost();
   const patches: Record<string, unknown>[] = [];
   setLanguage("zh");
   try {
-    const view = new SettingsView(host as unknown as HTMLElement, {
+    const view = new SettingsView(host, {
       updateSettings: async (patch) => {
         patches.push(patch);
         return { settings: patch };
@@ -151,19 +191,25 @@ test("SettingsView handles 3-way sidebar titles, per-agent disable switches, and
     });
     view.show(baseState());
 
+    const click = (selector: string) => {
+      const el = host.querySelector<HTMLElement>(selector);
+      assert.ok(el, `missing element ${selector}`);
+      el.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    };
+
     // 3-way sidebar titles: Off / Symbols / Emoji.
-    host.querySelector('button[data-sidebar-mode="off"]')?.click();
+    click('button[data-sidebar-mode="off"]');
     await flush();
     assert.deepEqual(patches.at(-1), { sidebar_title_status: false });
 
-    host.querySelector('button[data-sidebar-mode="symbols"]')?.click();
+    click('button[data-sidebar-mode="symbols"]');
     await flush();
     assert.deepEqual(patches.at(-1), {
       sidebar_title_status: true,
       sidebar_title_style: "symbols",
     });
 
-    host.querySelector('button[data-sidebar-mode="emoji"]')?.click();
+    click('button[data-sidebar-mode="emoji"]');
     await flush();
     assert.deepEqual(patches.at(-1), {
       sidebar_title_status: true,
@@ -172,45 +218,58 @@ test("SettingsView handles 3-way sidebar titles, per-agent disable switches, and
 
     // Per-agent enable/disable toggle dims row, shows Disabled badge, disables Set Default,
     // and displays inline warning when 0 available agents remain enabled.
-    host.querySelector('button[data-executor-toggle="claude"]')?.click();
+    click('button[data-executor-toggle="claude"]');
     await flush();
     assert.deepEqual(patches.at(-1), { disabled_executors: ["claude"] });
     const claudeRow = host.querySelector('[data-executor-row="claude"]');
     assert.ok(claudeRow?.classList.contains("is-disabled"));
     assert.match(claudeRow?.innerHTML ?? "", /已禁用/);
-    assert.equal(host.querySelector('button[data-executor="claude"]')?.disabled, true);
+    assert.equal(
+      host.querySelector<HTMLButtonElement>('button[data-executor="claude"]')?.disabled,
+      true,
+    );
     assert.equal(host.querySelector("[data-all-agents-disabled]"), null);
 
     // Disabling the last remaining available agent triggers the warning banner.
-    host.querySelector('button[data-executor-toggle="dsh"]')?.click();
+    click('button[data-executor-toggle="dsh"]');
     await flush();
     assert.deepEqual(patches.at(-1), { disabled_executors: ["dsh", "claude"] });
     assert.ok(host.querySelector("[data-all-agents-disabled]"));
 
     // Open Advanced Settings and verify re-renders (TTL, Language, Developer Tools) keep it open!
-    const details = host.querySelector("[data-settings-advanced]");
+    const details = host.querySelector<HTMLDetailsElement>("[data-settings-advanced]");
     assert.ok(details);
-    assert.equal(details.hasAttribute("open"), false);
-    details.setAttribute("open", "");
-    details.emit("toggle");
-
-    host.querySelector('button[data-setting="ttl"]')?.click();
+    assert.equal(details.open, false);
+    click(".gi-settings-advanced-summary");
     await flush();
-    assert.equal(host.querySelector("[data-ttl-minutes-row]")?.hidden, true);
-    assert.equal(host.querySelector("[data-settings-advanced]")?.hasAttribute("open"), true);
+    assert.equal(details.open, true);
 
-    host.querySelector('button[data-language="en"]')?.click();
+    click('button[data-setting="ttl"]');
     await flush();
-    assert.equal(host.querySelector("[data-settings-advanced]")?.hasAttribute("open"), true);
+    assert.equal(host.querySelector<HTMLElement>("[data-ttl-minutes-row]")?.hidden, true);
+    assert.equal(
+      host.querySelector<HTMLDetailsElement>("[data-settings-advanced]")?.open,
+      true,
+    );
+
+    click('button[data-language="en"]');
+    await flush();
+    assert.equal(
+      host.querySelector<HTMLDetailsElement>("[data-settings-advanced]")?.open,
+      true,
+    );
     assert.match(host.innerHTML, /Disabled/);
 
-    host.querySelector('button[data-setting="developer-tools"]')?.click();
+    click('button[data-setting="developer-tools"]');
     await flush();
-    assert.equal(host.querySelector("[data-settings-advanced]")?.hasAttribute("open"), true);
+    assert.equal(
+      host.querySelector<HTMLDetailsElement>("[data-settings-advanced]")?.open,
+      true,
+    );
 
-    host.querySelector('button[data-setting="interjected-auto"]')?.click();
+    click('button[data-setting="interjected-auto"]');
     await flush();
-    assert.equal(host.querySelector("[data-grace-group]")?.hidden, true);
+    assert.equal(host.querySelector<HTMLElement>("[data-grace-group]")?.hidden, true);
     assert.deepEqual(patches.at(-1), { interjected_wake_mode: "manual" });
     assert.equal(
       host.querySelectorAll("button[data-grace-preset]").length,
@@ -219,38 +278,46 @@ test("SettingsView handles 3-way sidebar titles, per-agent disable switches, and
     view.dispose();
   } finally {
     setLanguage("auto");
-    dom.restore();
+    await cleanup();
   }
 });
 
-test("themeLabel falls back to prefers-color-scheme: light when dataset.theme is unset", () => {
-  const dom = installMiniDom();
+test("themeLabel falls back to prefers-color-scheme: light when dataset.theme is unset", async () => {
+  const win = new Window();
+  const globals = globalThis as unknown as Record<string, unknown>;
+  const prevWindow = globals.window;
+  const prevDocument = globals.document;
+  globals.window = win;
+  globals.document = win.document;
   setLanguage("en");
   try {
-    const win = globalThis.window as unknown as Record<string, unknown>;
-    win.matchMedia = (query: string) => ({
+    (win as unknown as Record<string, unknown>).matchMedia = (query: string) => ({
       matches: query.includes("prefers-color-scheme: light"),
     });
     assert.equal(themeLabel(), "Light");
 
-    win.matchMedia = () => ({ matches: false });
+    (win as unknown as Record<string, unknown>).matchMedia = () => ({
+      matches: false,
+    });
     assert.equal(themeLabel(), "Dark");
 
-    dom.document.documentElement.dataset.theme = "light";
+    win.document.documentElement.dataset.theme = "light";
     assert.equal(themeLabel(), "Light");
   } finally {
     setLanguage("auto");
-    dom.restore();
+    if (prevWindow === undefined) delete globals.window;
+    else globals.window = prevWindow;
+    if (prevDocument === undefined) delete globals.document;
+    else globals.document = prevDocument;
+    await win.happyDOM.close();
   }
 });
 
 test("SettingsView live-clamps warn and critical sliders in real time on input", async () => {
-  const dom = installMiniDom();
-  const host = dom.document.createElement("div");
-  dom.document.body.append(host);
+  const { win, host, cleanup } = createHappyDomHost();
   const patches: Record<string, unknown>[] = [];
   try {
-    const view = new SettingsView(host as unknown as HTMLElement, {
+    const view = new SettingsView(host, {
       updateSettings: async (patch) => {
         patches.push(patch);
         return { settings: patch };
@@ -259,15 +326,15 @@ test("SettingsView live-clamps warn and critical sliders in real time on input",
     });
     view.show(baseState());
 
-    const warn = host.querySelector('[data-range="warn"]');
-    const critical = host.querySelector('[data-range="critical"]');
-    const warnOut = host.querySelector('[data-output="warn"]');
-    const criticalOut = host.querySelector('[data-output="critical"]');
+    const warn = host.querySelector<HTMLInputElement>('[data-range="warn"]');
+    const critical = host.querySelector<HTMLInputElement>('[data-range="critical"]');
+    const warnOut = host.querySelector<HTMLElement>('[data-output="warn"]');
+    const criticalOut = host.querySelector<HTMLElement>('[data-output="critical"]');
     assert.ok(warn && critical && warnOut && criticalOut);
 
     // Drag warn upward above critical - 5: critical smoothly pushes up.
     warn.value = "84";
-    warn.emit("input");
+    warn.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
     assert.equal(warn.value, "84");
     assert.equal(critical.value, "89");
     assert.equal(warnOut.textContent, "84%");
@@ -275,14 +342,14 @@ test("SettingsView live-clamps warn and critical sliders in real time on input",
 
     // Drag critical downward below warn + 5: warn smoothly pushes down.
     critical.value = "52";
-    critical.emit("input");
+    critical.dispatchEvent(new win.Event("input", { bubbles: true }) as unknown as Event);
     assert.equal(critical.value, "52");
     assert.equal(warn.value, "47");
     assert.equal(warnOut.textContent, "47%");
     assert.equal(criticalOut.textContent, "52%");
 
     // Commit persists the live-clamped pair without snapping.
-    critical.emit("change");
+    critical.dispatchEvent(new win.Event("change", { bubbles: true }) as unknown as Event);
     await flush();
     assert.deepEqual(patches.at(-1), {
       context_warn_pct: 47,
@@ -291,7 +358,7 @@ test("SettingsView live-clamps warn and critical sliders in real time on input",
 
     view.dispose();
   } finally {
-    dom.restore();
+    await cleanup();
   }
 });
 

@@ -1,34 +1,14 @@
 /**
  * Full-panel slide-over Settings view barrel.
  *
- * Re-exports all section renderers, optimistic snapshot guard, and the
- * `SettingsView` controller from `./settings/*`.
+ * Re-exports the `SettingsView` controller, optimistic snapshot guard, and
+ * shared settings metadata/markup helpers.
  */
 
 export {
-  renderAgentsSection,
-  renderDshEffortSection,
-  renderGuardsSection,
-  renderSessionActivationSection,
-} from "./settings/sections_orchestration";
-export {
   INTERJECTED_GRACE_PRESETS,
-  renderAutoOpenPanelSection,
-  renderInterjectedSection,
-  renderSidebarTitleSection,
-} from "./settings/sections_automation";
-export {
-  renderContextSection,
-  renderTtlSection,
-} from "./settings/sections_context";
-export {
-  renderDeveloperSection,
-  renderEnvironmentSection,
-  renderLanguageSection,
-  renderResetSection,
-  renderUpdateSection,
   type EnvironmentCardState,
-} from "./settings/sections_interface";
+} from "../components/settings/shared";
 export {
   guardSettingsSnapshot,
   renderSettingsMarkup,

@@ -160,6 +160,26 @@ export function renderVNodeToHtml(node: ComponentChildren): string {
 }
 
 /**
+ * Return true when `container` belongs to a live DOM implementation (browser
+ * or `happy-dom`) that Preact's `render()` can reconcile directly, as opposed
+ * to a string-only test shim such as `miniDom`.
+ */
+export function canMountDom(container: unknown): boolean {
+  if (!container || typeof container !== "object") return false;
+  const el = container as {
+    appendChild?: unknown;
+    ownerDocument?: { createTextNode?: unknown; createElement?: unknown } | null;
+  };
+  if (typeof el.appendChild !== "function") return false;
+  const doc =
+    el.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+  return (
+    typeof doc?.createTextNode === "function" &&
+    typeof doc?.createElement === "function"
+  );
+}
+
+/**
  * Mount a Preact VNode into a live DOM container and return an unmount hook.
  */
 export function mountComponent(

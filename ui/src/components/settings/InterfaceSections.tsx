@@ -9,20 +9,6 @@ import { t, type UiLanguage } from "../../i18n";
 import type { CockpitState, CockpitUiSettings } from "../../cockpit/contract/types";
 import { formatBytes, SettingsSection, type EnvironmentCardState } from "./shared";
 
-export function ResetSection(): VNode {
-  return (
-    <div class="gi-settings-reset" data-settings-reset={true}>
-      <button
-        class="gi-btn gi-settings-danger"
-        type="button"
-        data-reset-defaults={true}
-      >
-        {t("settings.reset.button")}
-      </button>
-    </div>
-  );
-}
-
 export function UpdateSection({
   state,
   card = {},

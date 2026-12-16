@@ -25,9 +25,12 @@ import {
   type CockpitSession,
   type CockpitState,
 } from "./cockpitContract";
-import { DualBarScorecard } from "../components/DualBarScorecard";
-import { h, mountComponent } from "../components/vnodeHtml";
-import { emptyScorecard, renderDualBarScorecard } from "./scorecard";
+import { canMountDom } from "../components/vnodeHtml";
+import {
+  emptyScorecard,
+  mountDualBarScorecard,
+  renderDualBarScorecard,
+} from "./scorecard";
 import { MiniTopology, pendingCapsuleMarkup } from "./miniTopo";
 import { GitGraphView } from "./gitGraphView";
 import { SettingsView } from "./settingsView";
@@ -839,14 +842,10 @@ export class CockpitController {
   }
 
   private renderScorecard(state: CockpitState): void {
-    if (
-      typeof this.scorecardEl.appendChild === "function" &&
-      typeof document !== "undefined" &&
-      typeof document.createTextNode === "function"
-    ) {
-      this.unmountScorecard = mountComponent(
-        h(DualBarScorecard, { comparison: state.scorecard.comparison }),
+    if (canMountDom(this.scorecardEl)) {
+      this.unmountScorecard = mountDualBarScorecard(
         this.scorecardEl,
+        state.scorecard.comparison,
       );
       return;
     }

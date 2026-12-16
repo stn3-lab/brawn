@@ -19,7 +19,13 @@ import {
 } from "../cockpitContract";
 import { getUiBuildInfo } from "../buildInfo";
 import { SettingsPanel } from "../../components/settings/SettingsPanel";
-import { h, mountComponent, renderVNodeToHtml } from "../../components/vnodeHtml";
+import { formatBytes } from "../../components/settings/shared";
+import {
+  canMountDom,
+  h,
+  mountComponent,
+  renderVNodeToHtml,
+} from "../../components/vnodeHtml";
 import {
   guardSettingsSnapshot,
   SETTINGS_OPTIMISTIC_HOLD_MS,
@@ -28,10 +34,42 @@ import {
   themeLabel,
   type SettingsViewOptions,
 } from "./markup";
-import { formatBytes } from "./sections_interface";
 
 function normalizeUiLanguage(value: unknown): UiLanguage | null {
   return value === "auto" || value === "zh" || value === "en" ? value : null;
+}
+
+function isElementNode(
+  target: EventTarget | null,
+  host: Element,
+): target is Element {
+  if (!target || typeof target !== "object") return false;
+  const ctor =
+    host.ownerDocument?.defaultView?.Element ??
+    (typeof Element !== "undefined" ? Element : undefined);
+  return typeof ctor === "function" && target instanceof ctor;
+}
+
+function isHtmlElement(
+  target: EventTarget | null,
+  host: Element,
+): target is HTMLElement {
+  if (!target || typeof target !== "object") return false;
+  const ctor =
+    host.ownerDocument?.defaultView?.HTMLElement ??
+    (typeof HTMLElement !== "undefined" ? HTMLElement : undefined);
+  return typeof ctor === "function" && target instanceof ctor;
+}
+
+function isInputElement(
+  target: EventTarget | null,
+  host: Element,
+): target is HTMLInputElement {
+  if (!target || typeof target !== "object") return false;
+  const ctor =
+    host.ownerDocument?.defaultView?.HTMLInputElement ??
+    (typeof HTMLInputElement !== "undefined" ? HTMLInputElement : undefined);
+  return typeof ctor === "function" && target instanceof ctor;
 }
 
 /**
@@ -48,7 +86,7 @@ function ownControl<T extends HTMLElement = HTMLElement>(
   target: EventTarget | null,
   selector: string,
 ): T | null {
-  if (!(target instanceof Element)) return null;
+  if (!isElementNode(target, root)) return null;
   const match = target.closest<T>(selector);
   if (!match || match === root) return null;
   return root.contains(match) ? match : null;
@@ -201,11 +239,7 @@ export class SettingsView {
         this.advancedOpen = open;
       },
     });
-    if (
-      typeof this.host.appendChild === "function" &&
-      typeof document !== "undefined" &&
-      typeof document.createTextNode === "function"
-    ) {
+    if (canMountDom(this.host)) {
       this.unmountPanel = mountComponent(vnode, this.host);
       return;
     }
@@ -253,7 +287,7 @@ export class SettingsView {
 
   private onInput(event: Event): void {
     const target = event.target;
-    if (!(target instanceof HTMLInputElement)) return;
+    if (!isInputElement(target, this.host)) return;
     const range = target.dataset.range;
     if (!range) return;
     if (range === "warn" || range === "critical") {
@@ -592,7 +626,7 @@ export class SettingsView {
 
   private async onChange(event: Event): Promise<void> {
     const target = event.target;
-    if (!(target instanceof HTMLInputElement)) return;
+    if (!isInputElement(target, this.host)) return;
     const range = target.dataset.range;
     if (range === "warn" || range === "critical") {
       const values = this.values();
@@ -641,7 +675,7 @@ export class SettingsView {
 
   private async onClick(event: Event): Promise<void> {
     const target = event.target;
-    if (!(target instanceof HTMLElement)) return;
+    if (!isHtmlElement(target, this.host)) return;
     // Pressing any other control cancels an armed reset confirmation.
     if (!ownControl(this.host, target, "button[data-reset-defaults]")) {
       const armed = this.host.querySelector<HTMLElement>(

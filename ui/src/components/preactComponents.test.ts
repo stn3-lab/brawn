@@ -1,0 +1,453 @@
+import { afterEach, test } from "vitest";
+import assert from "node:assert/strict";
+import { Window } from "happy-dom";
+
+import { setLanguage } from "../i18n";
+import { normalizeCockpitState } from "../cockpit/cockpitContract";
+import { mountDualBarScorecard } from "../cockpit/scorecard";
+import type { CockpitSessionComparison } from "../cockpit/scorecardMath";
+import { SETTINGS_GROUP_KEYS, SettingsView } from "../cockpit/settingsView";
+import { DualBarScorecard } from "./DualBarScorecard";
+import { SettingsPanel } from "./settings/SettingsPanel";
+import { canMountDom, h, mountComponent } from "./vnodeHtml";
+
+function createHappyDom(): {
+  window: Window;
+  host: HTMLElement;
+  cleanup: () => Promise<void>;
+} {
+  const window = new Window();
+  const el = window.document.createElement("div");
+  window.document.body.appendChild(el);
+  const host = el as unknown as HTMLElement;
+  return {
+    window,
+    host,
+    cleanup: () => window.happyDOM.close(),
+  };
+}
+
+async function flush(turns = 6): Promise<void> {
+  for (let i = 0; i < turns; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
+
+function makeSettingsState(overrides: Record<string, unknown> = {}) {
+  return normalizeCockpitState({
+    priority_state: "idle",
+    settings: {
+      delegation_granularity: "balanced",
+      default_executor: "dsh",
+      strict_delegate: true,
+      poll_guard_enabled: true,
+      context_warn_pct: 60,
+      context_critical_pct: 80,
+      ttl_warning_enabled: true,
+      ttl_warning_minutes: 5,
+      language: "en",
+      developer_tools_enabled: false,
+      sidebar_title_status: true,
+      sidebar_title_style: "emoji",
+      auto_open_panel: true,
+      session_activation_mode: "opt_in",
+    },
+    executors: [
+      { name: "dsh", available: true, version: "1.0.0", is_default: true },
+      { name: "claude", available: true, version: "1.0.0", is_default: false },
+    ],
+    ...overrides,
+  });
+}
+
+function makeComparison(
+  overrides: Partial<CockpitSessionComparison> = {},
+): CockpitSessionComparison {
+  return {
+    main: {
+      totalTokens: 0,
+      uncachedInputTokens: 0,
+      cachedTokens: 0,
+      outputTokens: 0,
+      cacheHitRate: null,
+      calls: 0,
+      hasData: false,
+    },
+    subagents: {
+      totalTokens: 0,
+      uncachedInputTokens: 0,
+      cachedTokens: 0,
+      outputTokens: 0,
+      cacheHitRate: null,
+      jobCount: 0,
+      toolCalls: 0,
+      hasData: false,
+    },
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  setLanguage("auto");
+});
+
+test("SettingsPanel mounts live via preact.render, gates hostCapabilities, and reconciles in place", async () => {
+  const { host, cleanup } = createHappyDom();
+  setLanguage("en");
+  try {
+    assert.equal(canMountDom(host), true);
+
+    const antigravityState = makeSettingsState({
+      build_info: {
+        version: "0.2.3",
+        git_sha: "backend1",
+        built_at: "2026-12-10T03:26:00.000Z",
+        build_id: "b-1",
+      },
+    });
+    const uiBuildInfo = {
+      version: "0.2.3",
+      gitSha: "frontend2",
+      builtAt: "2026-12-10T03:26:00.000Z",
+      buildId: "f-2",
+    };
+
+    const unmount = mountComponent(
+      h(SettingsPanel, {
+        state: antigravityState,
+        uiBuildInfo,
+        environment: { upgradedVersion: "0.2.4" },
+      }),
+      host,
+    );
+
+    const panelEl = host.querySelector<HTMLElement>("[data-settings-view]");
+    assert.ok(panelEl);
+    assert.equal(panelEl.getAttribute("role"), "dialog");
+
+    const groups = [...host.querySelectorAll<HTMLElement>("[data-settings-group]")].map(
+      (el) => el.dataset.settingsGroup,
+    );
+    assert.deepEqual(groups, [...SETTINGS_GROUP_KEYS]);
+    assert.equal(host.querySelectorAll("button[data-sidebar-mode]").length, 3);
+    assert.equal(host.querySelector('[data-sidecar-hint="standalone"]'), null);
+    assert.match(
+      host.querySelector("[data-build-mismatch]")?.textContent ?? "",
+      /reopen the side panel/,
+    );
+
+    // Re-render into the same host with browser/standalone capabilities:
+    // Preact updates the existing root DOM node without clobbering it.
+    const standaloneState = makeSettingsState({
+      host_capabilities: {
+        supportsSidecar: false,
+        supportsNativeWake: false,
+        supportsContextTelemetry: false,
+        supportsSidebarTitle: false,
+        supportsHookInjection: false,
+      },
+      build_info: {
+        version: "0.2.3",
+        git_sha: "backend1",
+        built_at: "2026-12-10T03:26:00.000Z",
+        build_id: "b-1",
+      },
+    });
+
+    mountComponent(
+      h(SettingsPanel, {
+        state: standaloneState,
+        uiBuildInfo,
+        environment: { upgradedVersion: "0.2.4" },
+      }),
+      host,
+    );
+
+    assert.equal(host.querySelector("[data-settings-view]"), panelEl);
+    assert.equal(host.querySelectorAll("button[data-sidebar-mode]").length, 0);
+    assert.ok(host.querySelector('[data-sidecar-hint="standalone"]'));
+    assert.match(
+      host.querySelector("[data-build-mismatch]")?.textContent ?? "",
+      /refresh the browser tab to sync/,
+    );
+    assert.match(
+      host.querySelector("[data-settings-update-reload]")?.textContent ?? "",
+      /Restart the daemon and refresh to apply/,
+    );
+
+    unmount();
+    assert.equal(host.childNodes.length, 0);
+    assert.equal(host.innerHTML, "");
+  } finally {
+    await cleanup();
+  }
+});
+
+test("SettingsPanel toggles Advanced Settings and Health Details accordions on real click events", async () => {
+  const { window, host, cleanup } = createHappyDom();
+  setLanguage("en");
+  try {
+    const state = makeSettingsState();
+    state.doctor = {
+      platform: "darwin",
+      arch: "arm64",
+      node_version: "v22",
+      git_available: true,
+      git_version: "git version 2",
+      sqlite_mode: "node:sqlite",
+      data_dir_writable: true,
+      wake_status: "ready",
+      wake_detail: "",
+      default_executor: "dsh",
+      storage: { total_bytes: 2048, jobs_count: 3, orphan_worktrees_count: 1 },
+      executors: [
+        { name: "dsh", available: true, version: "1.0.0", path_redacted: null },
+      ],
+      checked_at: new Date(0).toISOString(),
+    };
+
+    const toggleEvents: boolean[] = [];
+    const unmount = mountComponent(
+      h(SettingsPanel, {
+        state,
+        advancedOpen: false,
+        onAdvancedToggle: (open) => toggleEvents.push(open),
+      }),
+      host,
+    );
+
+    const advanced = host.querySelector<HTMLDetailsElement>("[data-settings-advanced]");
+    const advancedSummary = host.querySelector<HTMLElement>(
+      ".gi-settings-advanced-summary",
+    );
+    const health = host.querySelector<HTMLDetailsElement>(".gi-health-details");
+    const healthSummary = host.querySelector<HTMLElement>(
+      ".gi-health-details > summary",
+    );
+    assert.ok(advanced && advancedSummary && health && healthSummary);
+    assert.equal(advanced.open, false);
+    assert.equal(health.open, false);
+
+    advancedSummary.dispatchEvent(
+      new window.MouseEvent("click", { bubbles: true }) as unknown as Event,
+    );
+    await flush(2);
+    assert.equal(advanced.open, true);
+    assert.deepEqual(toggleEvents, [true]);
+
+    healthSummary.dispatchEvent(
+      new window.MouseEvent("click", { bubbles: true }) as unknown as Event,
+    );
+    await flush(2);
+    assert.equal(health.open, true);
+    assert.equal(host.querySelectorAll("[data-health-row]").length, 7);
+
+    // Re-rendering with advancedOpen: true preserves the open accordion.
+    mountComponent(
+      h(SettingsPanel, {
+        state,
+        advancedOpen: true,
+        onAdvancedToggle: (open) => toggleEvents.push(open),
+      }),
+      host,
+    );
+    assert.equal(advanced.open, true);
+
+    advancedSummary.dispatchEvent(
+      new window.MouseEvent("click", { bubbles: true }) as unknown as Event,
+    );
+    await flush(2);
+    assert.equal(advanced.open, false);
+    assert.deepEqual(toggleEvents, [true, false]);
+
+    unmount();
+    assert.equal(host.childNodes.length, 0);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("SettingsView mounts SettingsPanel live in happy-dom and handles real click, input, and change events", async () => {
+  const { window, host, cleanup } = createHappyDom();
+  setLanguage("en");
+  const patches: Record<string, unknown>[] = [];
+  let backCalls = 0;
+  try {
+    const view = new SettingsView(host, {
+      updateSettings: async (patch) => {
+        patches.push(patch);
+        return { settings: patch };
+      },
+      onBack: () => {
+        backCalls += 1;
+      },
+      notify: () => undefined,
+    });
+    view.show(makeSettingsState());
+
+    const panelRoot = host.querySelector<HTMLElement>("[data-settings-view]");
+    assert.ok(panelRoot);
+
+    const strictSwitch = host.querySelector<HTMLButtonElement>(
+      'button[data-setting="strict-delegate"]',
+    );
+    assert.ok(strictSwitch);
+    assert.equal(strictSwitch.getAttribute("aria-checked"), "true");
+    strictSwitch.dispatchEvent(
+      new window.Event("click", { bubbles: true }) as unknown as Event,
+    );
+    await flush();
+    assert.deepEqual(patches.at(-1), { strict_delegate: false });
+    assert.equal(host.querySelector("[data-settings-view]"), panelRoot);
+    assert.equal(
+      host
+        .querySelector('button[data-setting="strict-delegate"]')
+        ?.getAttribute("aria-checked"),
+      "false",
+    );
+
+    const warnInput = host.querySelector<HTMLInputElement>('[data-range="warn"]');
+    const criticalOutput = host.querySelector<HTMLElement>('[data-output="critical"]');
+    assert.ok(warnInput && criticalOutput);
+    warnInput.value = "83";
+    warnInput.dispatchEvent(
+      new window.Event("input", { bubbles: true }) as unknown as Event,
+    );
+    assert.equal(criticalOutput.textContent, "88%");
+
+    warnInput.dispatchEvent(
+      new window.Event("change", { bubbles: true }) as unknown as Event,
+    );
+    await flush();
+    assert.deepEqual(patches.at(-1), {
+      context_warn_pct: 83,
+      context_critical_pct: 88,
+    });
+
+    const backBtn = host.querySelector<HTMLButtonElement>("button[data-settings-back]");
+    assert.ok(backBtn);
+    backBtn.dispatchEvent(
+      new window.Event("click", { bubbles: true }) as unknown as Event,
+    );
+    assert.equal(backCalls, 1);
+    assert.equal(view.isOpen, false);
+
+    view.dispose();
+    assert.equal(host.childNodes.length, 0);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("DualBarScorecard mounts live into happy-dom, reconciles prop updates without clobbering container, and unmounts cleanly", async () => {
+  const { host, cleanup } = createHappyDom();
+  setLanguage("en");
+  try {
+    const unmount = mountComponent(
+      h(DualBarScorecard, { comparison: makeComparison() }),
+      host,
+    );
+
+    const sectionEl = host.querySelector<HTMLElement>("section.gi-dual-scorecard");
+    assert.ok(sectionEl);
+    assert.equal(sectionEl.classList.contains("is-empty"), true);
+    assert.match(sectionEl.textContent ?? "", /Waiting for first task/);
+
+    // Re-render with populated token data via mountDualBarScorecard:
+    // container and root <section> are reconciled in place.
+    const unmountUpdated = mountDualBarScorecard(
+      host,
+      makeComparison({
+        main: {
+          totalTokens: 100_000,
+          uncachedInputTokens: 30_000,
+          cachedTokens: 60_000,
+          outputTokens: 10_000,
+          cacheHitRate: 60,
+          calls: 3,
+          hasData: true,
+        },
+        subagents: {
+          totalTokens: 200_000,
+          uncachedInputTokens: 40_000,
+          cachedTokens: 150_000,
+          outputTokens: 10_000,
+          cacheHitRate: 75,
+          jobCount: 2,
+          toolCalls: 9,
+          hasData: true,
+        },
+      }),
+    );
+
+    assert.equal(host.querySelector("section.gi-dual-scorecard"), sectionEl);
+    assert.equal(sectionEl.classList.contains("is-empty"), false);
+    assert.equal(sectionEl.getAttribute("data-scale-max"), "200000");
+
+    const brainRow = host.querySelector<HTMLElement>('[data-score-row="brain"]');
+    const subRow = host.querySelector<HTMLElement>('[data-score-row="subagents"]');
+    assert.ok(brainRow && subRow);
+    assert.match(brainRow.textContent ?? "", /100k/);
+    assert.match(brainRow.textContent ?? "", /60%/);
+    assert.match(subRow.textContent ?? "", /200k/);
+    assert.match(subRow.textContent ?? "", /75%/);
+    assert.equal(
+      brainRow.querySelector<HTMLElement>(".gi-dual-bar")?.style.width,
+      "50.000%",
+    );
+    assert.equal(
+      subRow.querySelector<HTMLElement>(".gi-dual-bar")?.style.width,
+      "100.000%",
+    );
+    assert.ok(host.querySelector("[data-scorecard-legend]"));
+
+    // Second prop update preserves both <section> and row elements in place.
+    mountDualBarScorecard(
+      host,
+      makeComparison({
+        main: {
+          totalTokens: 400_000,
+          uncachedInputTokens: 80_000,
+          cachedTokens: 300_000,
+          outputTokens: 20_000,
+          cacheHitRate: 75,
+          calls: 6,
+          hasData: true,
+        },
+        subagents: {
+          totalTokens: 200_000,
+          uncachedInputTokens: 40_000,
+          cachedTokens: 150_000,
+          outputTokens: 10_000,
+          cacheHitRate: 75,
+          jobCount: 4,
+          toolCalls: 14,
+          hasData: true,
+        },
+      }),
+    );
+
+    assert.equal(host.querySelector("section.gi-dual-scorecard"), sectionEl);
+    assert.equal(host.querySelector('[data-score-row="brain"]'), brainRow);
+    assert.equal(host.querySelector('[data-score-row="subagents"]'), subRow);
+    assert.equal(sectionEl.getAttribute("data-scale-max"), "400000");
+    assert.match(brainRow.textContent ?? "", /400k/);
+    assert.equal(
+      brainRow.querySelector<HTMLElement>(".gi-dual-bar")?.style.width,
+      "100.000%",
+    );
+    assert.equal(
+      subRow.querySelector<HTMLElement>(".gi-dual-bar")?.style.width,
+      "50.000%",
+    );
+
+    unmountUpdated();
+    assert.equal(host.childNodes.length, 0);
+    assert.equal(host.innerHTML, "");
+    // Calling the original unmount hook on an already-unmounted host is a safe no-op.
+    unmount();
+    assert.equal(host.childNodes.length, 0);
+  } finally {
+    await cleanup();
+  }
+});
