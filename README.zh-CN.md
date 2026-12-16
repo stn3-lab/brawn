@@ -1,27 +1,80 @@
-# Brawn
+<p align="center">
+  <img src="assets/logo.svg" alt="Brawn" width="88">
+</p>
 
-[English](README.md) · [简体中文](README.zh-CN.md)
+<h1 align="center">Brawn</h1>
 
 <p align="center">
-  <img src="assets/logo.svg" alt="Brawn" width="112">
+  <strong>留住你最顺手的主脑，接上高性价比本地执行器。</strong>
 </p>
 
 <p align="center">
-  <strong>留住你最顺手的主脑，接上便宜的钢铁肌肉。</strong>
+  <a href="https://github.com/stn3-lab/brawn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/stn3-lab/brawn/ci.yml?branch=master&label=CI" alt="CI"></a>
+  <a href="https://github.com/stn3-lab/brawn/releases"><img src="https://img.shields.io/github/v/release/stn3-lab/brawn?include_prereleases&label=Release" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/stn3-lab/brawn?label=License" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Node-20.19%2B%20%7C%2022.12%2B-339933" alt="Node 20.19+ | 22.12+">
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-0078D4" alt="Platform: macOS | Linux | Windows">
 </p>
 
-Brawn 让你不必离开自己熟悉的编码工具，就能把繁重的读代码、改代码和跑测试卸载给本机的高性价比编码
-Agent —— `dsh`（DeepSeek Harness）、`claude`（Claude Code）、`codex`（Codex CLI）或 `agy`（Antigravity CLI）。首发支持
-Antigravity 并面向多宿主工具演进，让最强模型专注产品与架构决策，打破单一厂商的算力锁定，推动开发算力平权。
+<p align="center">
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <a href="#安装">安装</a> ·
+  <a href="#工作原理">工作原理</a> ·
+  <a href="#支持的本地-agent">支持的本地 Agent</a> ·
+  <a href="#安全与隐私">安全与隐私</a> ·
+  <a href="CONTRIBUTING.md">参与贡献</a>
+</p>
+
+<p align="center"><img src=".github/assets/cockpit-hero.png" alt="Brawn 驾驶舱 —— 实时星图、执行拓扑与内联 Diff" width="100%"></p>
+
+Brawn 让你不必离开熟悉的编码环境，就能将繁重的读代码、改代码与测试验证卸载给本机的高性价比编码 Agent —— `dsh`（DeepSeek Harness）、`claude`（Claude Code）、`codex`（Codex CLI）或 `agy`（Antigravity CLI）。首发支持 Antigravity 并基于宿主无关的本地守护进程演进，让顶配主脑专注产品设计与代码审查，不再把昂贵上下文消耗在机械改动上。
 
 ## 为什么选择 Brawn
 
-- **不换工具，随开随用。** 无需迁移到独立的第三方编排器；任意对话中输入 `/brawn` 或直接点击星图中的
-  **主脑球（Brain Orb）**即可启用，随时输入 `/brawn off` 或双击主脑球（两步确认 + 软排空）暂停。
-- **大幅节省昂贵 token。** 主脑只看任务结果与 diff，不再把顶配额度浪费在反复读文件和琐碎改动上。
-- **自由组合本地执行器。** 自动按 `dsh`（DeepSeek Harness）→ `claude` → `codex` → `agy`（Antigravity CLI）探测本机 CLI，
-  可在设置中按需单独启用/停用或切换默认 Agent，也支持让一个引擎实现、另一个引擎独立审查。
-- **无边框侧边栏实时驾驶舱。** 在无边框 **Brawn** Sidecar 侧边栏随时查看并行任务、diff 与 **Context & Usage**，任务运行期间主对话依然随时可聊、可插话。
+| 对比维度 | 原生单 Agent | 独立外部编排器 | **Brawn** |
+| --- | --- | --- | --- |
+| **使用体验** | 留在现有对话框 | 需要切换到独立应用 | **留在现有对话框与无边框侧边栏中** |
+| **上下文与心流** | 阻塞式回合；读文件持续撑大主上下文 | 与主对话割裂，状态难以同步 | **非阻塞并行执行，主对话上下文保持干净** |
+| **模型与成本** | 单一厂商算力锁定 | 需重新配置提示词与鉴权 | **厂商中立的 SOTA 主脑 + 低成本本地执行器 + 跨引擎审查** |
+| **运行方式与体积** | 依赖宿主云端/运行时 | 依赖重型外部组件或云端中转 | **100% 本地运行，零运行时 `node_modules`，单文件产物** |
+
+## 工作原理
+
+```mermaid
+flowchart LR
+    Brain["对话框 / 主脑"] --> Bridge["Brawn MCP + Hook 守卫"]
+    Bridge --> Workers["隔离 Git Worktree 中的并行本地执行器 (dsh / claude / codex / agy)"]
+    Workers --> Cockpit["实时 Sidecar 驾驶舱 + PR-Diff 门禁与自动唤醒"]
+    Cockpit --> Brain
+```
+
+1. **派发即空闲：** 启用 Brawn 后，主脑通过 MCP（`dispatch_task` / `resume_task`）派发明确范围的任务并立即结束当前回合，不轮询、不空等。
+2. **隔离本地执行：** 本地守护进程在独立的 Git worktree 中拉起 `dsh`、`claude`、`codex` 或 `agy`，将实时进度与遥测流式推送到 Sidecar 驾驶舱。
+3. **PR-Diff 门禁与自动唤醒：** 批次全部收敛（或遇到失败）后，零 token 唤醒器仅唤醒一次主对话；主脑直接审查受控的内联 diff 与命令退出码，随后通过 `merge_task` 干净合并。
+
+## 支持的本地 Agent
+
+Brawn 按固定优先级自动探测本机已安装的 CLI（`dsh` -> `claude` -> `codex` -> `agy`）。鉴权完全由你自己的本地 CLI 负责，Brawn 不采集也不保存任何 API Key。
+
+| 执行器 | CLI 命令 | 自动探测优先级 | 适用场景 | 鉴权方式 |
+| --- | --- | --- | --- | --- |
+| **DeepSeek Harness** | `dsh` | 1（默认） | 高速度、低成本的代码实现与迭代 | 复用本机 `dsh` headless 配置 |
+| **Claude Code** | `claude` | 2 | 复杂重构、深度推理与独立代码审查 | 复用本机 `claude` 登录态 |
+| **Codex CLI** | `codex` | 3 | 快速单轮交付与跨引擎审查 | 复用本机 `codex` 登录态 |
+| **Antigravity CLI** | `agy` | 4 | 后台调用 Antigravity 旗舰模型，同时保持主对话空闲 | 复用本机 `agy` 登录态 |
+
+你可以在驾驶舱的 **设置** 抽屉中随时单独启用/停用某个本地 Agent，或切换默认执行器。
+
+### 宿主路线图
+
+| 宿主形态 | 当前状态 | 说明 |
+| --- | --- | --- |
+| **Antigravity** | 已支持 | 原生 stdio MCP、`PreToolUse`/`PostToolUse`/`Stop` 钩子、无边框 Sidecar 驾驶舱 |
+| **Codex** | 下一阶段计划 | 已就绪 `HostAdapterRegistry` 与声明式 `HostCapabilities` 适配层 |
+| **独立浏览器界面** | 已支持 | 由宿主无关的本地守护进程直接提供服务，采用 HttpOnly Cookie 鉴权 |
 
 ## 安装
 
@@ -47,7 +100,7 @@ Antigravity 并面向多宿主工具演进，让最强模型专注产品与架�
 ```
 
 <details>
-<summary>手动安装、升级与卸载命令</summary>
+<summary>手动安装、升级、源码构建与卸载命令</summary>
 
 **安装或升级（macOS / Linux）**
 
@@ -76,7 +129,7 @@ Remove-Item -Recurse -Force $Target -ErrorAction SilentlyContinue
 Expand-Archive -Path $Archive -DestinationPath $Target -Force
 ```
 
-**从源码安装**
+**从源码构建安装**
 
 ```bash
 git clone https://github.com/stn3-lab/brawn.git && cd brawn
@@ -95,28 +148,32 @@ rm -rf ~/.gemini/config/plugins/brawn ~/.gemini/antigravity/plugin_data/brawn
 
 ## 日常使用
 
-新会话默认处于静默待机，完全不打扰原有习惯：
+每个新会话默认处于静默 **待机（Standby）** 状态，不干扰原有原生使用习惯：
 
-- **开启并交付任务：** `/brawn 把计费模块重构到新定价 API，并确保测试通过。` 或直接点击无边框 **Brawn** 侧边栏中休眠的**主脑球**开启编排。
-- **跨引擎独立审查：** “让 Claude 或 agy 帮我审查刚才 dsh 改的代码。”
-- **实时查看进度：** 打开无边框 **Brawn** Sidecar 侧边栏，一览任务进度、代码改动与 **Context & Usage**，并可在设置中逐个启用/停用本地 Agent（`dsh`、`claude`、`codex`、`agy`）。
-- **随时暂停：** 输入 `/brawn off` 或在星图上两步点击**主脑球**确认暂停，触发软排空——正在运行的子代理会平稳收尾且不再自动插话，主对话立即切回原生 Antigravity 模式。
+- **一键启用编排：** 输入 `/brawn 把计费模块重构到新定价 API，并确保测试通过。`，或点击驾驶舱底栏左侧的 **一键启用/待机开关**。
+- **随时暂停：** 输入 `/brawn off` 或将底栏开关切回待机，触发软排空——正在运行的本地执行器会平稳收尾且不再自动插话，主对话立即切回原生模式。当你批准原生 `/swarm` 或 `run_workflow` 调用时，Brawn 也会自动暂停让路。
+- **在线感知入口胶囊：** 当当前会话有活跃任务且侧边栏未打开时，对话中会自动出现一次 `[Brawn](sidecar://brawn/cockpit/)` 入口胶囊，方便直接打开实时星图、执行拓扑与内联 diff，不会重复刷屏。
+- **跨引擎独立审查：** 对高风险改动，可直接让主脑指派另一套本地引擎审查——例如：“让 Claude 或 Codex 审查刚才 dsh 改的代码。”
 - **免重复确认：** 在 Antigravity 的 Auto 或 Request Review 预设下，将 `mcp(brawn_brawn_bridge/*)` 加入 Antigravity 的 Allow 列表即可跳过重复 MCP 确认，无需切换到 Turbo。
 
-> **本地运行说明：** Brawn 通过本机 stdio MCP 与本地 Sidecar 守护进程运行，仅适用于本地 Antigravity 工作区，不支持云端 Remote Agents。
+> **本地运行说明：** Brawn 通过本机 stdio MCP 与回环 Sidecar 守护进程运行，仅适用于本地工作区，不支持云端 Remote Agents。
 
-## 隐私与安全
+## 安全与隐私
 
-- **100% 本地运行。** 无外部服务器，不收集任何遥测或使用分析。
-- **凭据不离开本机。** 直接复用你已安装的本地 CLI，Brawn 不触碰、不上传 API Key。
-- **一键清空。** 所有本地记录与设置仅保存在 `~/.gemini/antigravity/plugin_data/brawn/`，删掉即清空。
+- **100% 本地运行：** 守护进程仅绑定 `127.0.0.1` 回环地址，使用单进程随机 Bearer Token（独立浏览器模式使用 HttpOnly Cookie）鉴权；无外部服务器、无遥测、无使用分析。
+- **零 API Key 托管：** 直接调用你本机已登录的 CLI（`dsh`、`claude`、`codex`、`agy`），Brawn 从不收集、保存或上传任何凭据。
+- **本地状态一键清空：** 所有任务记录、worktree 与设置集中存放在 `~/.gemini/antigravity/plugin_data/brawn/`，一条命令即可彻底清理。
 
-## 了解更多
+完整的威胁模型、支持版本与私密漏洞披露流程见 [SECURITY.md](SECURITY.md)。
 
-架构设计、配置项、环境变量与开发指南见 [DEVELOPMENT.md](DEVELOPMENT.md)；版本记录见
-[CHANGELOG.md](CHANGELOG.md)。
+## 文档与社区
 
-Brawn 以 [MIT License](LICENSE) 开源；随包分发的第三方许可证文本见 `THIRD_PARTY_LICENSES.txt`。
+- [DEVELOPMENT.md](DEVELOPMENT.md) — 架构设计、Hook 守卫、遥测契约、环境变量与构建发布流水线
+- [CONTRIBUTING.md](CONTRIBUTING.md) — 本地开发准备、PR 验证门禁与贡献规范
+- [CHANGELOG.md](CHANGELOG.md) — 版本变更记录与未发布更新
+- [SECURITY.md](SECURITY.md) — 本地安全模型与漏洞报告流程
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — 社区行为准则（Contributor Covenant v2.1）
+- [LICENSE](LICENSE) — MIT 开源许可证（随包分发的第三方许可证文本见 `THIRD_PARTY_LICENSES.txt`）
 
 ## 商标声明
 

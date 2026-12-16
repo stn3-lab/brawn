@@ -1,0 +1,31 @@
+name: Feature Request
+description: Propose a new capability or improvement for Brawn.
+labels:
+  - enhancement
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Cockpit UI
+        - Orchestration & Hooks
+        - Local Executors
+        - Host Adapters
+        - Packaging
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: Describe the workflow gap, limitation, or friction you are running into.
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, UX, or architecture change you would like to see.
+    validations:
+      required: true

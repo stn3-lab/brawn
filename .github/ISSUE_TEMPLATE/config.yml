@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: GitHub Discussions
+    url: https://github.com/stn3-lab/brawn/discussions
+    about: Ask questions, share workflows, or discuss ideas with the community.
+  - name: Security Advisories
+    url: https://github.com/stn3-lab/brawn/security/advisories/new
+    about: Report a security vulnerability privately to the maintainers.

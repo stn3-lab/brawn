@@ -6,6 +6,40 @@ All notable changes to Brawn are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `HostAdapterRegistry` seam and declarative `HostCapabilities` contract to decouple host-specific
+  integrations from the core Daemon and Cockpit.
+- Typed ACP bridge (`acp_bridge`) and executor foundation for cross-host agent orchestration.
+- Presence-aware `[Brawn](sidecar://brawn/cockpit/)` pill that surfaces only when the current
+  conversation's side panel is closed and work is active, deduplicated per human turn.
+- `PostToolUse` auto-pause when the user approves native `/swarm` or `run_workflow` calls, plus
+  explicit `PreToolUse` native research guard enforcement while Brawn is active.
+- Async non-blocking Git worktree operations and generalized worktree environment warmup.
+
+### Changed
+
+- Replaced external archive and hand-rolled TOML parsing with pure-JS `fflate` archive handling
+  (including PAX/GNU tar support) and `smol-toml` configuration parsing.
+- Migrated SidePanel, StarMap overlays, GitGraph, CockpitChrome, and Settings to live Preact and
+  retired legacy inline views and prototype HTML, reducing the UI bundle size by ~38%.
+- Replaced the two-step Brain Orb toggle with a 1-click Active/Standby switch in the Cockpit
+  footer, removed all UI emojis, and slimmed the Settings drawer to 4 focused items.
+- Extracted the Trajectory and Stats debug inspector out of the core runtime into the standalone
+  `brawn-devtools` repository.
+- Unified `src/jobs/` into a single async pipeline, replaced the `__unbound__` sentinel with a
+  typed `PanelConversationScope`, and removed all legacy pre-rename compatibility code.
+
+### Fixed
+
+- Enforced explicit sidebar red-light closure (`supersedes` / `cancel_task` guidance on failure wakes
+  plus Cockpit dismissal support) while persisting and respecting manual removal of `🔴` from a
+  conversation title across Daemon restarts.
+- Preserved open-panel WebSocket presence when the panel tab is hidden (`visibilitychange` sync)
+  and emitted the sidecar cockpit pill reliably on `/brawn <prompt>` and mid-turn job dispatch.
+- Hardened `agy` local execution with single-flight login pre-flight checks, spawn staggering, and
+  auth-timeout diagnostics.
+
 ## [0.2.3-beta] - 2026-12-15
 
 ### Changed

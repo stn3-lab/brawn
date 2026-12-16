@@ -1,0 +1,73 @@
+name: Bug Report
+description: Report a reproducible bug in Brawn.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check existing issues before opening a new one, and redact any private paths, tokens, or repository secrets from logs and screenshots.
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - macOS
+        - Linux
+        - Linux (WSL)
+        - Windows
+    validations:
+      required: true
+  - type: input
+    id: node_version
+    attributes:
+      label: Node.js Version
+      description: Output of `node -v`
+      placeholder: "v22.12.0"
+    validations:
+      required: true
+  - type: input
+    id: brawn_version
+    attributes:
+      label: Brawn Version
+      description: Installed release tag or commit SHA
+      placeholder: "v0.2.3-beta"
+    validations:
+      required: true
+  - type: dropdown
+    id: executor
+    attributes:
+      label: Local Executor
+      options:
+        - dsh (DeepSeek Harness)
+        - claude (Claude Code)
+        - codex (Codex CLI)
+        - agy (Antigravity CLI)
+        - Multiple / Not applicable
+    validations:
+      required: true
+  - type: textarea
+    id: what_happened
+    attributes:
+      label: What happened?
+      description: Describe the observed behavior and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps needed to reproduce the issue.
+      placeholder: |
+        1. Activate Brawn with `/brawn`
+        2. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized logs or screenshots
+      description: Paste relevant sanitized error messages, console output, or attach screenshots.
+      render: text
+    validations:
+      required: false

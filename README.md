@@ -1,39 +1,84 @@
-# Brawn
-
-[English](README.md) · [简体中文](README.zh-CN.md)
-
 <p align="center">
-  <img src="assets/logo.svg" alt="Brawn" width="112">
+  <img src="assets/logo.svg" alt="Brawn" width="88">
 </p>
+
+<h1 align="center">Brawn</h1>
 
 <p align="center">
   <strong>Keep your favorite Brain. Plug in cheap Brawn.</strong>
 </p>
 
-Brawn lets you keep using the coding environment you already love while offloading heavy file reading,
-editing, and testing to affordable local coding agents — `dsh` (DeepSeek Harness), `claude` (Claude
-Code), `codex` (Codex CLI), or `agy` (Antigravity CLI). Starting with Antigravity and designed to grow across host agents,
-Brawn keeps your best model focused on product and architecture while breaking single-vendor compute
-lock-in.
+<p align="center">
+  <a href="https://github.com/stn3-lab/brawn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/stn3-lab/brawn/ci.yml?branch=master&label=CI" alt="CI"></a>
+  <a href="https://github.com/stn3-lab/brawn/releases"><img src="https://img.shields.io/github/v/release/stn3-lab/brawn?include_prereleases&label=Release" alt="Release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/stn3-lab/brawn?label=License" alt="License: MIT"></a>
+  <img src="https://img.shields.io/badge/Node-20.19%2B%20%7C%2022.12%2B-339933" alt="Node 20.19+ | 22.12+">
+  <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-0078D4" alt="Platform: macOS | Linux | Windows">
+</p>
+
+<p align="center">
+  <a href="README.md">English</a> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#how-it-works">How It Works</a> ·
+  <a href="#supported-agents">Supported Agents</a> ·
+  <a href="#security--privacy">Security &amp; Privacy</a> ·
+  <a href="CONTRIBUTING.md">Contributing</a>
+</p>
+
+<p align="center"><img src=".github/assets/cockpit-hero.png" alt="Brawn Cockpit — Live Star Map, Execution Graph, and Inline Diffs" width="100%"></p>
+
+Brawn lets you stay inside the coding environment you already use while delegating heavy file reading, editing, and test runs to affordable local coding agents — `dsh` (DeepSeek Harness), `claude` (Claude Code), `codex` (Codex CLI), or `agy` (Antigravity CLI). Starting with Antigravity and designed around a host-agnostic local Daemon, Brawn keeps your top-tier model focused on product decisions and code review instead of burning frontier context on mechanical edits.
 
 ## Why Brawn
 
-- **Stay where you already work.** No switching to a separate orchestrator app. Turn Brawn on for any
-  conversation with `/brawn` or by clicking the **Brain Orb**, and pause anytime with `/brawn off` or a
-  two-step click on the orb (with soft drain for in-flight workers).
-- **Spend far fewer expensive tokens.** Your planning brain reviews concise outcomes and diffs
-  instead of burning top-tier context on repetitive file reads and edits.
-- **Mix and match local agents.** Auto-detects `dsh` (DeepSeek Harness) first, then `claude`,
-  `codex`, and `agy` (Antigravity CLI), with per-agent enable/disable and default selection in
-  Settings. Let a fast, low-cost worker build, and optionally ask a different engine to review.
-- **Frameless live cockpit in your side panel.** Open the frameless **Brawn** Sidecar panel to track
-  parallel tasks, inspect diffs, and check **Context & Usage** — while staying free to keep chatting
-  as tasks run.
+| Capability | Native single-agent | External standalone orchestrator | **Brawn** |
+| --- | --- | --- | --- |
+| **Workflow fit** | Stays in your existing chatbox | Forces switching to a separate app | **Stays inside your existing chatbox and side panel** |
+| **Context & flow** | Blocking turns; file reads bloat main context | Detached from your primary conversation | **Non-blocking parallel execution; main context stays clean** |
+| **Model economics** | Single-vendor lock-in for planning and edits | Requires re-wiring prompts and auth | **Vendor-neutral SOTA Brain + cheap local workers & cross-engine review** |
+| **Runtime & footprint** | Tied to host cloud/runtime | Heavy external dependencies or cloud relays | **100% local, zero runtime `node_modules`, single-file bundles** |
+
+## How It Works
+
+```mermaid
+flowchart LR
+    Brain["Chatbox / Main Brain"] --> Bridge["Brawn MCP + Hook Guard"]
+    Bridge --> Workers["Parallel Local Workers in Isolated Git Worktrees (dsh / claude / codex / agy)"]
+    Workers --> Cockpit["Live Sidecar Cockpit + PR-Diff Gate & Auto-Wake"]
+    Cockpit --> Brain
+```
+
+1. **Dispatch and go idle:** When Brawn is active, your main Brain delegates scoped tasks through MCP (`dispatch_task` / `resume_task`) and ends its turn immediately — no polling loops or manual waiting.
+2. **Isolated local execution:** The local Daemon spawns `dsh`, `claude`, `codex`, or `agy` in isolated Git worktrees, streaming live progress and telemetry to the Sidecar cockpit.
+3. **PR-Diff Gate and auto-wake:** Once a batch settles (or hits a failure), the zero-token notifier wakes your conversation once with a concise summary. Your Brain inspects bounded inline diffs and command exit codes, then merges cleanly with `merge_task`.
+
+## Supported Agents
+
+Brawn auto-detects installed local CLIs in priority order (`dsh` -> `claude` -> `codex` -> `agy`). Authentication is handled entirely by your own CLI — Brawn never asks for or stores API keys.
+
+| Executor | CLI | Auto-detect Priority | Strengths | Auth |
+| --- | --- | --- | --- | --- |
+| **DeepSeek Harness** | `dsh` | 1 (default) | High-speed, low-cost implementation and iteration | Your local `dsh` headless profile |
+| **Claude Code** | `claude` | 2 | Deep reasoning, complex refactors, and independent code review | Your local `claude` login |
+| **Codex CLI** | `codex` | 3 | Fast single-pass delivery and cross-engine review | Your local `codex` login |
+| **Antigravity CLI** | `agy` | 4 | Antigravity flagship models in background while your main chat stays idle | Your local `agy` login |
+
+You can enable or disable individual local agents and change the default executor anytime in the Cockpit **Settings** drawer.
+
+### Host Roadmap
+
+| Host Surface | Status | Notes |
+| --- | --- | --- |
+| **Antigravity** | Available now | Native stdio MCP, `PreToolUse`/`PostToolUse`/`Stop` hooks, frameless Sidecar cockpit |
+| **Codex** | Planned next | Host adapter seam (`HostAdapterRegistry` & declarative `HostCapabilities`) in place |
+| **Standalone Browser UI** | Supported | Served directly by the host-agnostic local Daemon with HttpOnly cookie auth |
 
 ## Install
 
-**What you need:** Antigravity, Git, Node.js (`20.19+` or `22.12+`), and at least one local coding
-CLI (`dsh`, `claude`, `codex`, or `agy`) on macOS, Linux (including WSL), or Windows.
+**Prerequisites:** Antigravity, Git, Node.js (`20.19+` or `22.12+`), and at least one local coding CLI (`dsh`, `claude`, `codex`, or `agy`) on macOS, Linux (including WSL), or Windows.
 
 ### One-Prompt Install
 
@@ -59,7 +104,7 @@ Install the Brawn Antigravity plugin on this machine.
 ```
 
 <details>
-<summary>Manual install, upgrade, and uninstall commands</summary>
+<summary>Manual install, upgrade, source build, and uninstall</summary>
 
 **Install or upgrade (macOS / Linux)**
 
@@ -105,44 +150,35 @@ rm -rf ~/.gemini/config/plugins/brawn ~/.gemini/antigravity/plugin_data/brawn
 
 </details>
 
-## Everyday use
+## Everyday Use
 
-Brawn stays on standby in new conversations until you activate it:
+Brawn starts in silent **Standby** in every new conversation so it never gets in the way of native workflows:
 
-- **Turn on & ship:** `/brawn Refactor billing to the new pricing API and make the tests pass.` Or
-  click the sleeping **Brain Orb** in the frameless **Brawn** side panel to activate orchestration.
-- **Cross-engine review:** *"Have Claude or agy review what dsh just changed."*
-- **Watch progress live:** Open the frameless **Brawn** side panel (Sidecar) to follow tasks, view
-  diffs, monitor **Context & Usage**, and enable/disable individual local agents (`dsh`, `claude`,
-  `codex`, `agy`) in Settings.
-- **Pause anytime:** Type `/brawn off` or click the **Brain Orb** twice (two-step on-orb
-  confirmation) to pause orchestration with a soft drain — running subagents finish cleanly without
-  auto-interjecting while you return to native Antigravity mode.
-- **Skip repeated MCP prompts:** Under Antigravity's Auto or Request Review preset, add
-  `mcp(brawn_brawn_bridge/*)` to Antigravity's Allow list to avoid repeated confirmations without
-  switching to Turbo.
+- **Activate orchestration:** Type `/brawn Refactor billing to the new pricing API and make the tests pass.` or click the **1-click Active/Standby switch** in the Cockpit footer.
+- **Pause anytime:** Type `/brawn off` or toggle the footer switch back to Standby to trigger a soft drain — running workers finish cleanly without auto-interjecting while your chat returns to native mode. Brawn also pauses automatically if you approve a native `/swarm` or `run_workflow` call.
+- **Presence-aware Cockpit pill:** When work is active and the current conversation's side panel is closed, Brawn surfaces a single `[Brawn](sidecar://brawn/cockpit/)` pill in the chat so you can jump straight into the live Star Map, execution graph, and inline diffs without duplicate clutter.
+- **Cross-engine review:** Ask your main Brain to dispatch a different local engine to review high-risk changes — for example, *"Have Claude or Codex review what dsh just changed."*
+- **Skip repeated MCP prompts:** Under Antigravity's Auto or Request Review preset, add `mcp(brawn_brawn_bridge/*)` to Antigravity's Allow list to avoid repeated confirmations without switching to Turbo.
 
-> **Local-only runtime:** Brawn runs locally via stdio MCP and a local Sidecar daemon, so it works in
-> local Antigravity workspaces and is not supported on cloud Remote Agents.
+> **Local-only runtime:** Brawn runs locally via stdio MCP and a loopback Sidecar daemon, so it works in local workspaces and is not supported on cloud Remote Agents.
 
-## Privacy
+## Security & Privacy
 
-- **100% local.** Brawn runs entirely on your machine with no external servers and no analytics.
-- **Keys stay yours.** Brawn uses your existing local CLIs and never collects or transmits API keys.
-- **Easy to wipe.** All local history and settings live in one folder (`~/.gemini/antigravity/plugin_data/brawn/`).
+- **100% local execution:** The Daemon binds strictly to `127.0.0.1` with a per-process bearer token (and HttpOnly session cookie for standalone browser access). No external servers, no telemetry, and no analytics.
+- **Zero API-key custody:** Brawn delegates to your existing local CLIs (`dsh`, `claude`, `codex`, `agy`) and never collects, stores, or transmits credentials.
+- **Clean local state:** All job history, worktrees, and settings live under `~/.gemini/antigravity/plugin_data/brawn/` and can be removed in one command.
 
-## Going deeper
+See [SECURITY.md](SECURITY.md) for the full threat model, supported versions, and private vulnerability reporting instructions.
 
-Technical architecture, configuration, environment variables, and contributor docs live in
-[DEVELOPMENT.md](DEVELOPMENT.md). Release notes live in [CHANGELOG.md](CHANGELOG.md).
+## Documentation & Community
 
-Brawn is released under the [MIT License](LICENSE). Bundled third-party license texts ship in
-`THIRD_PARTY_LICENSES.txt`.
+- [DEVELOPMENT.md](DEVELOPMENT.md) — Architecture, hook guard, telemetry contract, environment variables, and build/release pipeline
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Local setup, verification gate, and pull request guidelines
+- [CHANGELOG.md](CHANGELOG.md) — Release history and unreleased changes
+- [SECURITY.md](SECURITY.md) — Local-only security model and vulnerability reporting
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — Community standards (Contributor Covenant v2.1)
+- [LICENSE](LICENSE) — MIT License (bundled third-party license notices ship in `THIRD_PARTY_LICENSES.txt`)
 
 ## Trademarks
 
-All third-party product names, logos, and trademarks displayed in the cockpit (including Google /
-Gemini / Antigravity, Anthropic / Claude, OpenAI / Codex, and DeepSeek) are the property of their
-respective owners and are used strictly for nominative identification of active local models and
-host integrations. Brawn is an independent open-source project and is not affiliated with, endorsed
-by, or sponsored by any of those companies.
+All third-party product names, logos, and trademarks displayed in the cockpit (including Google / Gemini / Antigravity, Anthropic / Claude, OpenAI / Codex, and DeepSeek) are the property of their respective owners and are used strictly for nominative identification of active local models and host integrations. Brawn is an independent open-source project and is not affiliated with, endorsed by, or sponsored by any of those companies.
