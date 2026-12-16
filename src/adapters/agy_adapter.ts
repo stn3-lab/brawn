@@ -4,10 +4,9 @@
 // cross-process locks: the Daemon is the single writer for its state root.
 
 import { execFile } from "node:child_process";
-import * as fs from "node:fs";
 import * as os from "node:os";
-import * as path from "node:path";
 
+import { resolveAgentapiInvocation } from "../wake/agentapi";
 import {
   extractManagedPrefix,
   sidebarPrefixes,
@@ -64,6 +63,8 @@ export interface ExecFileImplOptions {
   timeout?: number;
   maxBuffer?: number;
   encoding?: "utf8";
+  windowsHide?: boolean;
+  windowsVerbatimArguments?: boolean;
 }
 
 export type ExecFileImpl = (
@@ -93,6 +94,7 @@ export type FetchLike = (
 export interface AgentApiCommand {
   file: string;
   args: string[];
+  windowsVerbatimArguments?: boolean;
 }
 
 export type LsConnectionResolver = (
@@ -219,13 +221,14 @@ export function resolveAgentApiCommand(
   if (injected) {
     return { file: injected, args: ["agentapi", ...args] };
   }
-  const bundled = path.join(homeDir, ".gemini", "antigravity", "bin", "agentapi");
-  try {
-    fs.accessSync(bundled, fs.constants.X_OK);
-    return { file: bundled, args };
-  } catch {
-    return { file: "agentapi", args };
-  }
+  const invocation = resolveAgentapiInvocation(args, { env, homeDir });
+  return {
+    file: invocation.command,
+    args: invocation.args,
+    ...(invocation.windowsVerbatimArguments !== undefined
+      ? { windowsVerbatimArguments: invocation.windowsVerbatimArguments }
+      : {}),
+  };
 }
 
 function createDefaultExecutor(
@@ -245,6 +248,10 @@ function createDefaultExecutor(
           timeout: options.timeoutMs ?? AGENTAPI_DEFAULT_TIMEOUT_MS,
           maxBuffer: 10 * 1024 * 1024,
           encoding: "utf8",
+          ...(process.platform === "win32" ? { windowsHide: true } : {}),
+          ...(command.windowsVerbatimArguments !== undefined
+            ? { windowsVerbatimArguments: command.windowsVerbatimArguments }
+            : {}),
         },
         (error, stdout, stderr) => {
           if (error) {

@@ -185,9 +185,13 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     const exhausted = attempts >= MAX_WAKE_ATTEMPTS;
     return recordWakeDelivery(dir, {
       at: now,
-      target_hub_pid: resolution.hub?.pid ?? null,
-      target_http_port: resolution.hub?.httpPort ?? null,
-      target_ls_version: resolution.hub?.lsVersion ?? null,
+      target_hub: resolution.hub
+        ? {
+            pid: resolution.hub.pid ?? null,
+            http_port: resolution.hub.httpPort ?? null,
+            ls_version: resolution.hub.lsVersion ?? null,
+          }
+        : null,
       resolution_reason: resolution.reason,
       verified: false,
       verification: cleanError,
@@ -376,9 +380,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
         const attempts = (entry.job.wake_delivery?.attempts ?? 0) + 1;
         recordWakeDelivery(entry.dir, {
           at: nowSec,
-          target_hub_pid: entry.job.wake_delivery?.target_hub_pid ?? null,
-          target_http_port: entry.job.wake_delivery?.target_http_port ?? null,
-          target_ls_version: entry.job.wake_delivery?.target_ls_version ?? null,
+          target_hub: entry.job.wake_delivery?.target_hub ?? null,
           resolution_reason: entry.job.wake_delivery?.resolution_reason ?? null,
           verified: true,
           verification: "late_marker_confirmed",
@@ -424,9 +426,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       if (entry.job.wake_delivery?.exhausted !== true) {
         recordWakeDelivery(entry.dir, {
           at: nowSec,
-          target_hub_pid: entry.job.wake_delivery?.target_hub_pid ?? null,
-          target_http_port: entry.job.wake_delivery?.target_http_port ?? null,
-          target_ls_version: entry.job.wake_delivery?.target_ls_version ?? null,
+          target_hub: entry.job.wake_delivery?.target_hub ?? null,
           resolution_reason: entry.job.wake_delivery?.resolution_reason ?? null,
           verified: false,
           verification: entry.job.wake_delivery?.verification ?? "max_wake_attempts",
@@ -641,9 +641,13 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       const attempts = (current?.wake_delivery?.attempts ?? 0) + 1;
       recordWakeDelivery(item.dir, {
         at: nowSec,
-        target_hub_pid: hub?.pid ?? null,
-        target_http_port: hub?.httpPort ?? null,
-        target_ls_version: hub?.lsVersion ?? null,
+        target_hub: hub
+          ? {
+              pid: hub.pid ?? null,
+              http_port: hub.httpPort ?? null,
+              ls_version: hub.lsVersion ?? null,
+            }
+          : null,
         resolution_reason: resolution.reason,
         verified: true,
         verification: verification.reason,

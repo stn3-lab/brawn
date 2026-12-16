@@ -235,7 +235,7 @@ test("terminal jobs trigger HostAdapter wake delivery from the Daemon notifier",
   const daemon = started.daemon;
   try {
     const now = Math.floor(Date.now() / 1000);
-    daemon.manager._save_meta({
+    daemon.manager.saveMeta({
       job_id: "wake-job-1",
       executor: "codex",
       role: "implementer",
@@ -289,7 +289,7 @@ test("disabling sidebar titles clears applied prefixes and flushes on shutdown",
   const daemon = started.daemon;
   try {
     const now = Math.floor(Date.now() / 1000);
-    daemon.manager._save_meta({
+    daemon.manager.saveMeta({
       job_id: "sidebar-job",
       executor: "codex",
       role: "implementer",
@@ -362,7 +362,7 @@ test("BRAWN_NOTIFIER_DISABLE suppresses the terminal-job notifier", async () => 
   const daemon = started.daemon;
   try {
     const now = Math.floor(Date.now() / 1000);
-    daemon.manager._save_meta({
+    daemon.manager.saveMeta({
       job_id: "notifier-disabled-job",
       executor: "codex",
       role: "implementer",
@@ -395,7 +395,7 @@ test("startup reconciliation clears stale red lights and updates resolved conver
   assert.deepEqual(adapter.listDecoratedConversations?.(), ["decorated-old"]);
   const manager = new JobManager(dir, { env: {} });
   const now = Math.floor(Date.now() / 1000);
-  manager._save_meta({
+  manager.saveMeta({
     job_id: "old-resolved-failure",
     status: "failed",
     executor: "codex",
@@ -406,7 +406,7 @@ test("startup reconciliation clears stale red lights and updates resolved conver
     finished_at: now - 50,
     resolution: { kind: "resumed", at: new Date(now * 1000).toISOString(), by_task_id: "child" },
   });
-  manager._save_meta({
+  manager.saveMeta({
     job_id: "live-failure",
     status: "failed",
     executor: "codex",
@@ -479,7 +479,7 @@ test("startup clears stale prefixes when sidebar titles are already disabled", a
   adapter.listDecoratedConversations = () => ["decorated-stale"];
   const manager = new JobManager(dir, { env: {} });
   manager.updateSettings({ sidebar_title_status: false });
-  manager._save_meta({
+  manager.saveMeta({
     job_id: "stale-prefix-job",
     status: "failed",
     executor: "codex",

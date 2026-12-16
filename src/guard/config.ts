@@ -337,10 +337,7 @@ export function strictDelegationEnabled(env: HookEnv): boolean {
 }
 
 export function pollGuardEnabled(env: HookEnv): boolean {
-  if (
-    env.BRAWN_DIRECT_EDIT_EMERGENCY === "1" ||
-    env.AGY_DIRECT_EDIT_EMERGENCY === "1"
-  ) {
+  if (env.BRAWN_DIRECT_EDIT_EMERGENCY === "1") {
     return false;
   }
   return readHookGuardConfig(env).poll_guard_enabled;

@@ -11,8 +11,6 @@ import {
   isFile,
   isRecord,
   normPath,
-  pyJsonDumps,
-  pyStripChars,
   sameSignature,
   sortedEntries,
   statSignature,
@@ -62,10 +60,11 @@ export function frontmatter(content: string): Record<string, string> {
     if (/^[A-Za-z0-9_-]+\s*:/.test(line)) {
       const [name, ...rest] = line.split(":");
       key = name.trim();
-      meta[key] = pyStripChars(
-        pyStripChars(rest.join(":").trim(), '"'),
-        "'",
-      );
+      meta[key] = rest
+        .join(":")
+        .trim()
+        .replace(/^"+|"+$/g, "")
+        .replace(/^'+|'+$/g, "");
     } else if (key && (line.startsWith(" ") || line.startsWith("\t"))) {
       const continuation = line.trim();
       if (continuation) {
@@ -111,7 +110,7 @@ export class ResourcesMonitor {
             continue;
           }
           const name = text(data.name) || path.basename(schemaName, path.extname(schemaName));
-          const tokens = Math.max(25, estimateTokens(pyJsonDumps(data))) + 12;
+          const tokens = Math.max(25, estimateTokens(JSON.stringify(data))) + 12;
           tools.push({ name, tokens, path: schemaPath });
         }
         if (tools.length > 0) {

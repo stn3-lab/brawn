@@ -87,3 +87,34 @@ export function itemStatus(eventType: string, item: Dict): string {
   }
   return "in_progress";
 }
+
+const BRACKET_EXIT_CODE_RE = /\[exit code:\s*(\d+)\]/i;
+const BRACKET_EXIT_CODE_GLOBAL_RE = /\[exit code:\s*(\d+)\]/gi;
+const BRACKET_EXIT_CODE_LINE_RE = /^\[exit code:\s*\d+\]$/i;
+const PLAIN_EXIT_CODE_RE = /\bexit(?:\s+code|\s+status)[:=\s]+(\d+)\b/i;
+
+/** True when a trimmed output line is solely a `[exit code: N]` marker. */
+export function isBracketExitCodeLine(line: string): boolean {
+  return BRACKET_EXIT_CODE_LINE_RE.test(line);
+}
+
+/** True when `raw` contains any bracketed `[exit code: N]` marker with `N !== 0`. */
+export function hasNonZeroBracketExitCode(raw: unknown): boolean {
+  const text = typeof raw === "string" ? raw : pyString(raw);
+  for (const match of text.matchAll(BRACKET_EXIT_CODE_GLOBAL_RE)) {
+    if (Number.parseInt(match[1], 10) !== 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Extract an exit code from a `[exit code: N]` or `exit code/status: N` marker. */
+export function parseExitCodeFromText(raw: unknown): number | null {
+  const text = typeof raw === "string" ? raw : pyString(raw);
+  const bracket = BRACKET_EXIT_CODE_RE.exec(text);
+  if (bracket) return Number.parseInt(bracket[1], 10);
+  const plain = PLAIN_EXIT_CODE_RE.exec(text);
+  if (plain) return Number.parseInt(plain[1], 10);
+  return null;
+}

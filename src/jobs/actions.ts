@@ -602,7 +602,7 @@ function recordMergedWorktreeStatus(
     const latest = host.loadMeta(jobId);
     latest.worktree_status =
       cleanup && result.cleanup && result.cleanup.cleaned ? "cleaned" : "merged";
-    host._save_meta(latest);
+    host.saveMeta(latest);
   }
   return result;
 }
@@ -632,7 +632,7 @@ function recordCleanedWorktreeStatus(host: JobManagerHost, jobId: string, result
   if (result.cleaned) {
     const latest = host.loadMeta(jobId);
     latest.worktree_status = "cleaned";
-    host._save_meta(latest);
+    host.saveMeta(latest);
   }
   return result;
 }
@@ -713,7 +713,7 @@ export function manageJob(
     if (ACTIVE_TASK_STATUSES.has(status)) {
       latest.status = "canceled";
       latest.cancel_reason = reason;
-      host._save_meta(latest);
+      host.saveMeta(latest);
       canceled = true;
       justCanceled = true;
     } else {
@@ -747,7 +747,7 @@ export function manageJob(
         nowSec: host.clock(),
         reason,
       });
-      host._save_meta(latest);
+      host.saveMeta(latest);
       return {
         job_id: jobId,
         status: latest.status,
@@ -801,7 +801,7 @@ export function manageJob(
     // Keep the legacy flag for older readers; `resolution` is canonical.
     latest.resolved_by_brain = true;
     latest.resolved_by = "brain";
-    host._save_meta(latest);
+    host.saveMeta(latest);
     return {
       job_id: jobId,
       status: latest.status,

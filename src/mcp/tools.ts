@@ -262,10 +262,7 @@ export function registerTools(
   register("list_tasks", TOOL_SPECS[3], async (args) => {
     try {
       const payload = await client.get("/api/tasks", { ...args, conversation_id: conversationFor(args) });
-      // Drop the redundant HTTP `jobs` alias from the model-facing MCP payload.
-      const { jobs: _omittedJobs, ...compactPayload } = payload;
-      void _omittedJobs;
-      return textResult(compactPayload, true);
+      return textResult(payload, true);
     } catch (error) {
       return errorResult(error);
     }

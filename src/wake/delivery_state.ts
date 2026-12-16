@@ -11,11 +11,7 @@ type Dict = Record<string, any>;
 
 export interface WakeDeliveryAudit {
   at: number;
-  target_hub_pid: number | null;
-  target_http_port: number | null;
-  target_ls_version: string | null;
-  /** Nested alias for readers that prefer a hub object. */
-  target_hub?: { pid: number | null; http_port: number | null; ls_version: string | null } | null;
+  target_hub: { pid: number | null; http_port: number | null; ls_version: string | null } | null;
   resolution_reason: string | null;
   verified: boolean;
   verification: string;
@@ -60,7 +56,7 @@ function isDict(value: unknown): value is Dict {
 
 /** Short, unique wake correlation token embedded in the injected message. */
 export function createWakeToken(): string {
-  return `gmw-${randomBytes(4).toString("hex")}`;
+  return `brw-${randomBytes(4).toString("hex")}`;
 }
 
 /** Persist the concise delivery audit; never marks the job notified. */
@@ -84,18 +80,7 @@ export function recordWakeDelivery(
   );
   const next: WakeDeliveryAudit = {
     at: audit.at ?? Date.now() / 1000,
-    target_hub_pid: audit.target_hub_pid ?? null,
-    target_http_port: audit.target_http_port ?? null,
-    target_ls_version: audit.target_ls_version ?? null,
-    target_hub: audit.target_hub ?? (
-      audit.target_http_port !== null && audit.target_http_port !== undefined
-        ? {
-            pid: audit.target_hub_pid ?? null,
-            http_port: audit.target_http_port ?? null,
-            ls_version: audit.target_ls_version ?? null,
-          }
-        : null
-    ),
+    target_hub: audit.target_hub ?? null,
     resolution_reason: audit.resolution_reason ?? null,
     verified: audit.verified === true,
     verification: audit.verification ?? "unknown",

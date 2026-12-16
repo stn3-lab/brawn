@@ -58,44 +58,6 @@ export function text(value: unknown): string {
   }
 }
 
-/** Serialize a value as JSON with non-ASCII preserved and default separators. */
-export function pyJsonDumps(value: unknown): string {
-  if (value === null || value === undefined) {
-    return "null";
-  }
-  if (typeof value === "string") {
-    return JSON.stringify(value);
-  }
-  if (typeof value === "boolean") {
-    return value ? "true" : "false";
-  }
-  if (typeof value === "number" || typeof value === "bigint") {
-    return String(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((entry) => pyJsonDumps(entry)).join(", ")}]`;
-  }
-  if (typeof value === "object") {
-    const body = Object.entries(value as Dict)
-      .map(([key, entry]) => `${JSON.stringify(key)}: ${pyJsonDumps(entry)}`)
-      .join(", ");
-    return `{${body}}`;
-  }
-  return String(value);
-}
-
-export function pyStripChars(value: string, chars: string): string {
-  let start = 0;
-  let end = value.length;
-  while (start < end && chars.includes(value[start])) {
-    start += 1;
-  }
-  while (end > start && chars.includes(value[end - 1])) {
-    end -= 1;
-  }
-  return value.slice(start, end);
-}
-
 export function formatMonthDay(date: Date): string {
   const pad = (value: number): string => String(value).padStart(2, "0");
   return `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;

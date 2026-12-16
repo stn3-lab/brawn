@@ -2,28 +2,20 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { spawnSync } from "node:child_process";
 
 import { ORPHAN_LOG_SETTLE_SEC } from "../jobs/jobs";
 import { ACTIVE_TASK_STATUSES } from "../jobs/status";
+import {
+  isPidAlive,
+  terminateProcessGroupSync,
+  type ProcessGroupTerminationHooks,
+} from "../shared/utils";
 import { inferOutcomeFromLog, logQuietSec } from "../telemetry/outcome";
 
 type Dict = Record<string, any>;
 
 function isDict(value: unknown): value is Dict {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function pidAlive(pid: number | null | undefined): boolean {
-  if (!Number.isInteger(pid) || (pid ?? 0) <= 0) {
-    return false;
-  }
-  try {
-    process.kill(pid as number, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
 }
 
 /**
@@ -54,7 +46,7 @@ export function reconcileOrphanedJob(jobDir: string, nowSec: number): boolean {
   if (!(startedAt > 0) || nowSec - startedAt < 30) {
     return false;
   }
-  if (pidAlive(Number.isInteger(meta.pid) ? Number(meta.pid) : null)) {
+  if (isPidAlive(Number.isInteger(meta.pid) ? Number(meta.pid) : -1)) {
     return false;
   }
   // The worker is gone but the server that owned it may have been restarted
@@ -98,84 +90,14 @@ function metaMtimeSec(filePath: string): number | null {
   }
 }
 
-export interface TerminationHooks {
-  platform?: NodeJS.Platform;
-  isAlive?: (pid: number) => boolean;
-  kill?: (target: number, signal: NodeJS.Signals) => void;
-  taskkill?: (pid: number) => boolean;
-}
-
-function runTaskkill(pid: number): boolean {
-  try {
-    const result = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
-      encoding: "utf8",
-      stdio: "ignore",
-      timeout: 5000,
-      windowsHide: true,
-    });
-    return !result.error && result.status === 0;
-  } catch {
-    return false;
-  }
-}
+export type TerminationHooks = ProcessGroupTerminationHooks;
 
 /** Stop a detached job, verifying liveness before reporting success. */
 export function terminateJobProcess(
   pid: number,
   hooks: TerminationHooks = {},
 ): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  const platform = hooks.platform ?? process.platform;
-  const isAlive = hooks.isAlive ?? pidAlive;
-  const kill =
-    hooks.kill ??
-    ((target: number, signal: NodeJS.Signals): void => {
-      process.kill(target, signal);
-    });
-
-  if (platform === "win32") {
-    const taskkillOk = hooks.taskkill ? hooks.taskkill(pid) : runTaskkill(pid);
-    if (taskkillOk && !isAlive(pid)) return true;
-    try {
-      kill(pid, "SIGKILL");
-    } catch {
-      // Process already gone or fallback kill failed.
-    }
-    return !isAlive(pid);
-  }
-
-  let signaled = false;
-  try {
-    kill(-pid, "SIGTERM");
-    signaled = true;
-  } catch {
-    // Fall back to the single pid below.
-  }
-  if (!signaled) {
-    try {
-      kill(pid, "SIGTERM");
-      signaled = true;
-    } catch {
-      // Process already gone or signal denied.
-    }
-  }
-  if (!signaled) return !isAlive(pid);
-  if (!isAlive(pid)) return true;
-  let killed = false;
-  try {
-    kill(-pid, "SIGKILL");
-    killed = true;
-  } catch {
-    try {
-      kill(pid, "SIGKILL");
-      killed = true;
-    } catch {
-      // Process already gone or signal denied.
-    }
-  }
-  // SIGKILL cannot be caught; delivery is success even if a zombie remains
-  // visible until its parent reaps it.
-  return killed || !isAlive(pid);
+  return terminateProcessGroupSync(pid, hooks);
 }
 
 /**
@@ -200,7 +122,7 @@ export function superviseRunningJob(jobDir: string, nowSec: number): "ok" | "tim
     return "skipped";
   }
   const pid = Number(meta.pid);
-  if (!pidAlive(Number.isInteger(pid) ? pid : null)) {
+  if (!isPidAlive(Number.isInteger(pid) ? pid : -1)) {
     return "skipped";
   }
   const createdAt = Number(meta.created_at ?? 0);

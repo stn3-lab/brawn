@@ -174,7 +174,7 @@ export function dashboardJob(
       const latest = host.loadMeta(String(meta.job_id));
       if (!latest.resolved_model) {
         latest.resolved_model = resolvedModel;
-        host._save_meta(latest);
+        host.saveMeta(latest);
       }
     } catch {
       // Best-effort persistence so later reads skip re-scanning.

@@ -253,7 +253,7 @@ test("auto-returns after continuous idle reaches the grace window", async () => 
 
     const { result, sends } = await run({ stateDir, appDataDir, graceSec: 15 });
     assert.equal(sends.length, 1);
-    assert.match(sends[0].message, /\[wake:gmw-/);
+    assert.match(sends[0].message, /\[wake:brw-/);
     assert.deepEqual(result.reported[0].ids, ["auto-job"]);
     assert.equal(listPendingCompletions(stateDir, CONV_B).length, 0);
   } finally {

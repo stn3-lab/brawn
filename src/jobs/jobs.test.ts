@@ -147,7 +147,7 @@ function writeJob(mgr: jobs.JobManager, meta: Dict, stdout = "", summary = ""): 
   meta.stdout_path ??= stdoutPath;
   meta.stderr_path ??= path.join(jobDir, "stderr.log");
   meta.last_msg_path ??= lastMsgPath;
-  mgr._save_meta(meta);
+  mgr.saveMeta(meta);
 }
 
 async function waitFor(predicate: () => boolean, timeoutMs = 5000): Promise<void> {
@@ -256,7 +256,7 @@ test("dashboard activity idle and last activity", () => {
         },
       ),
     );
-    manager._save_meta({
+    manager.saveMeta({
       job_id: jobId,
       executor: "claude",
       role: "explorer",
@@ -271,7 +271,7 @@ test("dashboard activity idle and last activity", () => {
       stderr_path: path.join(jobDir, "stderr.log"),
       last_msg_path: path.join(jobDir, "last_message.md"),
     });
-    const dashboardJob = manager._dashboard_job(manager.load_meta(jobId));
+    const dashboardJob = manager._dashboardJob(manager.loadMeta(jobId));
     assert.equal(dashboardJob.stage, "thinking");
     assert.equal(dashboardJob.activity_label, "梳理方案与代码…");
     assert.equal(dashboardJob.last_activity_at, now - 8);
@@ -284,7 +284,7 @@ test("dashboard activity idle and last activity", () => {
     const fileStdout = path.join(fileJobDir, "stdout.log");
     writeFile(fileStdout, "plain log without stream events");
     fs.utimesSync(fileStdout, now - 5, now - 5);
-    manager._save_meta({
+    manager.saveMeta({
       job_id: fileJobId,
       executor: "codex",
       role: "implementer",
@@ -299,13 +299,13 @@ test("dashboard activity idle and last activity", () => {
       stderr_path: path.join(fileJobDir, "stderr.log"),
       last_msg_path: path.join(fileJobDir, "last_message.md"),
     });
-    const fileJob = manager._dashboard_job(manager.load_meta(fileJobId));
+    const fileJob = manager._dashboardJob(manager.loadMeta(fileJobId));
     assert.ok(Math.abs(fileJob.last_activity_at - (now - 5)) < 0.1);
     assert.ok(Math.abs(fileJob.idle_sec - 5) <= 0.5);
     assert.equal(fileJob.idle_state, "active");
     assert.equal(fileJob.stage, "preparing");
 
-    const doneJob = manager._dashboard_job({ ...manager.load_meta(jobId), status: "completed" });
+    const doneJob = manager._dashboardJob({ ...manager.loadMeta(jobId), status: "completed" });
     assert.equal(doneJob.idle_sec, 0.0);
     assert.equal(doneJob.idle_state, null);
     assert.equal(doneJob.stage, "done");
@@ -327,7 +327,7 @@ test("dashboard idle state warn and stalled from heartbeat", () => {
       const jobDir = path.join(manager.jobsDir, jobId);
       fs.mkdirSync(jobDir, { recursive: true });
       const heartbeat = new Date((now - idleSec) * 1000).toISOString();
-      manager._save_meta({
+      manager.saveMeta({
         job_id: jobId,
         executor: "codex",
         role: "implementer",
@@ -344,7 +344,7 @@ test("dashboard idle state warn and stalled from heartbeat", () => {
         stderr_path: path.join(jobDir, "stderr.log"),
         last_msg_path: path.join(jobDir, "last_message.md"),
       });
-      const dashboardJob = manager._dashboard_job(manager.load_meta(jobId));
+      const dashboardJob = manager._dashboardJob(manager.loadMeta(jobId));
       assert.ok(Math.abs(dashboardJob.idle_sec - idleSec) < 0.5);
       assert.equal(dashboardJob.idle_state, expected);
     }
@@ -370,12 +370,12 @@ test("resume chain aggregates root and attempts", async () => {
     await manager.waitOrPoll([first.job_id], 5, 25);
     const firstMeta = manager.loadMeta(first.job_id);
     firstMeta.session_id = "thread-chain";
-    manager._save_meta(firstMeta);
+    manager.saveMeta(firstMeta);
     const second = manager.resumeTask(first.job_id, "continue");
     await manager.waitOrPoll([second.job_id], 5, 25);
     const secondMeta = manager.loadMeta(second.job_id);
     secondMeta.session_id = "thread-chain";
-    manager._save_meta(secondMeta);
+    manager.saveMeta(secondMeta);
     const third = manager.resumeTask(second.job_id, "continue again");
     await manager.waitOrPoll([third.job_id], 5, 25);
 
@@ -406,7 +406,7 @@ test("orphaned running job is reconciled as interrupted", async () => {
     const jobId = "codex-orphan";
     const jobDir = path.join(manager.jobsDir, jobId);
     fs.mkdirSync(jobDir, { recursive: true });
-    manager._save_meta({
+    manager.saveMeta({
       job_id: jobId,
       executor: "codex",
       role: "implementer",
@@ -466,7 +466,7 @@ test("liveness reads a finished turn from the log instead of guessing interrupte
     );
     const settled = Date.now() / 1000 - 60;
     fs.utimesSync(path.join(jobDir, "stdout.log"), settled, settled);
-    manager._save_meta({
+    manager.saveMeta({
       job_id: jobId,
       executor: "codex",
       role: "implementer",
@@ -529,7 +529,7 @@ test("liveness ignores jobs without pid and live pids", async () => {
       if (pid !== null) {
         meta.pid = pid;
       }
-      manager._save_meta(meta);
+      manager.saveMeta(meta);
       const state = manager.getDashboardState({ batchId: "__all__" });
       const job = state.jobs.find((item: Dict) => item.job_id === jobId);
       assert.equal(job.status, "running");
@@ -607,7 +607,7 @@ test("idle timeout marks reason idle", async () => {
     assert.equal(meta.idle_timeout_sec, 60);
     assert.equal(meta.status, "timed_out");
     assert.equal(meta.timeout_reason, "idle");
-    const dashboardJob = manager._dashboard_job(meta);
+    const dashboardJob = manager._dashboardJob(meta);
     assert.equal(dashboardJob.timeout_reason, "idle");
     assert.equal(dashboardJob.stage, "blocked");
     assert.equal(dashboardJob.activity_label, "执行超时");
@@ -630,7 +630,7 @@ test("cancel while spawn waits for lock is not lost", async () => {
     fs.mkdirSync(jobDir, { recursive: true });
     const stdoutPath = path.join(jobDir, "stdout.log");
     const stderrPath = path.join(jobDir, "stderr.log");
-    manager._save_meta({
+    manager.saveMeta({
       job_id: jobId,
       executor: "codex",
       role: "implementer",
@@ -687,7 +687,7 @@ test("cancel after a server restart kills the detached worker pid", async () => 
     const jobId = "codex-detached";
     const jobDir = path.join(manager.jobsDir, jobId);
     fs.mkdirSync(jobDir, { recursive: true });
-    manager._save_meta({
+    manager.saveMeta({
       job_id: jobId,
       executor: "codex",
       role: "implementer",
@@ -800,7 +800,7 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
     const meta = manager.loadMeta(job.job_id);
     meta.session_id = "sess-codex-1";
     meta.status = "completed";
-    manager._save_meta(meta);
+    manager.saveMeta(meta);
     manager.updateSettings({ disabled_executors: ["dsh", "claude", "codex"] });
     assert.throws(
       () => manager.resumeTask({ jobId: job.job_id, prompt: "continue" }),
@@ -893,7 +893,7 @@ test("saveMeta writes atomically without meta.json.tmp and loadMeta deep-clones 
   try {
     const manager = new jobs.JobManager(stateDir);
     const jobId = "codex-cache-safety";
-    manager._save_meta({
+    manager.saveMeta({
       job_id: jobId,
       executor: "codex",
       role: "implementer",

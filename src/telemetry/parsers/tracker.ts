@@ -6,6 +6,7 @@ import {
   type Dict,
   clip,
   firstTruthy,
+  hasNonZeroBracketExitCode,
   isDict,
   itemStatus,
   oneLine,
@@ -418,7 +419,7 @@ export class StreamTracker {
         Boolean(event.isError) ||
         Boolean(event.is_error) ||
         Boolean(event.error) ||
-        /\[exit code:\s*[1-9]\d*\]/i.test(pyString(resultText));
+        hasNonZeroBracketExitCode(resultText);
       this.lastEvent = "tool_result";
       const status = failed ? "failed" : "completed";
       const step = toolId ? this.toolSteps.get(toolId) : undefined;

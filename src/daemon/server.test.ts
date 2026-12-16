@@ -717,7 +717,7 @@ test("lists and filters tasks and exposes details", async () => {
   assert.equal(all.ok, true);
   assert.equal(all.total, 2);
   assert.equal((all.tasks as Dict[]).length, 2);
-  assert.deepEqual(all.jobs, all.tasks);
+  assert.equal(all.jobs, undefined);
 
   const byConversation = await json(
     await fetch(`${fixture.base}/api/tasks?conversation_id=c-1`, { headers: auth() }),
@@ -2269,7 +2269,7 @@ test("POST /api/tasks broadcasts resolved superseded tasks over WebSocket", asyn
     buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
   });
   // Seed a failed task that the new dispatch will supersede.
-  realManager._save_meta({
+  realManager.saveMeta({
     job_id: "failed-old-1",
     executor: "codex",
     role: "implementer",

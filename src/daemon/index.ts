@@ -16,7 +16,12 @@ import {
 import { buildCockpitState } from "../cockpit/cockpit_bridge";
 import { ContextMonitor } from "../cockpit/context_monitor";
 import { ensureStateDir, JobManager } from "../jobs/jobs";
-import { resolveStateDir, SERVER_VERSION } from "../shared/constants";
+import { ACTIVE_TASK_STATUSES } from "../jobs/status";
+import {
+  pendingCompletionsPath,
+  resolveStateDir,
+  SERVER_VERSION,
+} from "../shared/constants";
 import { migrateLegacyGeminironPreferencesIfNeeded } from "../shared/onboarding";
 import { normalizeBooleanSetting } from "../shared/settings";
 import {
@@ -116,30 +121,84 @@ function startEventBridge(
   intervalMs = 1_000,
 ): () => void {
   const statuses = new Map<string, string>();
+  const activeJobIds = new Set<string>();
   const brainPath = brainStatePath(manager.stateDir);
+  const configPath = path.join(manager.stateDir, "config.json");
+  const pendingPath = pendingCompletionsPath(manager.stateDir);
   let lastBrainStatKey = "";
   const brainEntries = new Map<string, { status: string; updated_at: number }>();
   let seeded = false;
   let syncInFlight = false;
+  let titleSyncPending = false;
   let disabledClearDone = false;
-  const titlesEnabled = (): boolean => {
+  let lastFingerprint = "";
+  let lastTitleSnapshotKey = "";
+  let lastFullScanAt = 0;
+  let lastSeenEventId = server.eventBus.events.at(-1)?.id ?? 0;
+  const effectiveIntervalMs = Math.max(10, intervalMs);
+  const safetyPollMs = Math.max(effectiveIntervalMs * 10, 250);
+
+  const statKey = (target: string): string => {
     try {
-      return manager.getSettings().sidebar_title_status !== false;
+      const stat = fs.statSync(target, { bigint: true });
+      return `${stat.mtimeNs}:${stat.size}`;
     } catch {
-      return true;
+      return "";
     }
   };
-  const scanBrainState = (): void => {
-    let stat: fs.BigIntStats;
+
+  const computeFingerprint = (): string => {
+    const jobsDirKey = statKey(manager.jobsDir);
+    const configKey = statKey(configPath);
+    const pendingKey = statKey(pendingPath);
+    if (activeJobIds.size === 0) {
+      return `${jobsDirKey}|${configKey}|${pendingKey}`;
+    }
+    const activeKeys = [...activeJobIds]
+      .sort()
+      .map((id) => `${id}=${statKey(manager.metaPath(id))}`)
+      .join(",");
+    return `${jobsDirKey}|${configKey}|${pendingKey}|${activeKeys}`;
+  };
+
+  const consumeExternalEventBusDirty = (): boolean => {
+    const events = server.eventBus.events;
+    if (events.length === 0) return false;
+    const latestId = events[events.length - 1]!.id;
+    if (latestId <= lastSeenEventId) return false;
+    let dirty = false;
+    for (let i = events.length - 1; i >= 0; i -= 1) {
+      const event = events[i]!;
+      if (event.id <= lastSeenEventId) break;
+      if (event.type === "task" || event.type === "settings") {
+        dirty = true;
+        break;
+      }
+    }
+    lastSeenEventId = latestId;
+    return dirty;
+  };
+
+  const titleSettings = (): { enabled: boolean; style: "emoji" | "symbols" } => {
     try {
-      stat = fs.statSync(brainPath, { bigint: true });
+      const settings = manager.getSettings();
+      return {
+        enabled: settings.sidebar_title_status !== false,
+        style: settings.sidebar_title_style === "symbols" ? "symbols" : "emoji",
+      };
     } catch {
+      return { enabled: true, style: "emoji" };
+    }
+  };
+
+  const scanBrainState = (): void => {
+    const statKeyValue = statKey(brainPath);
+    if (!statKeyValue) {
       lastBrainStatKey = "";
       return;
     }
-    const statKey = `${stat.mtimeNs}:${stat.size}`;
-    if (statKey === lastBrainStatKey) return;
-    lastBrainStatKey = statKey;
+    if (statKeyValue === lastBrainStatKey) return;
+    lastBrainStatKey = statKeyValue;
     const current = readAllBrainHookStates(manager.stateDir);
     for (const [conversationId, entry] of current) {
       const previous = brainEntries.get(conversationId);
@@ -174,31 +233,55 @@ function startEventBridge(
   };
   const scan = (): void => {
     scanBrainState();
+    const nowMs = Date.now();
+    const eventBusDirty = consumeExternalEventBusDirty();
+    const fingerprint = computeFingerprint();
+    const safetyDue = nowMs - lastFullScanAt >= safetyPollMs;
+    if (
+      seeded &&
+      !eventBusDirty &&
+      !titleSyncPending &&
+      fingerprint === lastFingerprint &&
+      !safetyDue
+    ) {
+      return;
+    }
+
     let metas;
     try {
       metas = manager.loadAllMetas();
     } catch {
       return;
     }
+    lastFullScanAt = nowMs;
+    activeJobIds.clear();
     const states = conversationTitleStates(metas, { stateDir: manager.stateDir });
     for (const meta of metas) {
       const jobId = String(meta.job_id ?? "");
       if (!jobId) continue;
       const status = String(meta.status ?? "").trim().toLowerCase();
+      if (ACTIVE_TASK_STATUSES.has(status)) {
+        activeJobIds.add(jobId);
+      }
       const conversationId = String(meta.origin_conversation_id ?? "").trim();
       if (seeded && statuses.get(jobId) !== status) {
-        server.eventBus.publish({
+        const published = server.eventBus.publish({
           type: "task",
           conversation_id: conversationId || undefined,
           project_root:
             typeof meta.project_root === "string" ? meta.project_root : undefined,
           data: { job_id: jobId, status, meta },
         });
+        lastSeenEventId = Math.max(lastSeenEventId, published.id);
       }
       statuses.set(jobId, status);
     }
-    const enabled = titlesEnabled();
+    lastFingerprint = computeFingerprint();
+
+    const { enabled, style } = titleSettings();
     if (!enabled) {
+      lastTitleSnapshotKey = "";
+      titleSyncPending = false;
       // Titles may start disabled. Clear once across known history plus any
       // adapter-known decorated conversation so a prior process's ⚡/🔴/🔔
       // prefix cannot survive forever.
@@ -212,23 +295,34 @@ function startEventBridge(
       }
     } else {
       disabledClearDone = false;
-      // Reconcile on every scan (including the very first one after startup) so
-      // stale red lights from historical resolved/failed sessions clear without
-      // waiting for a new task event. Sequential + gapped inside the helper.
-      if (!syncInFlight) {
-        syncInFlight = true;
-        void syncConversationTitles(manager, adapter, { gapMs: 20 })
-          .catch(() => undefined)
-          .finally(() => {
-            syncInFlight = false;
-          });
+      const titleSnapshotKey = `${style}|${[...states.entries()]
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([id, b]) => `${id}:${b.running}:${b.failed}:${b.pending}`)
+        .join(";")}`;
+      // Reconcile on startup and whenever title-relevant state changes so
+      // stale red lights clear without re-scanning on every idle tick.
+      if (!seeded || titleSnapshotKey !== lastTitleSnapshotKey) {
+        if (!syncInFlight) {
+          syncInFlight = true;
+          titleSyncPending = false;
+          lastTitleSnapshotKey = titleSnapshotKey;
+          void syncConversationTitles(manager, adapter, { gapMs: 20 })
+            .catch(() => undefined)
+            .finally(() => {
+              syncInFlight = false;
+            });
+        } else {
+          titleSyncPending = true;
+        }
+      } else {
+        titleSyncPending = false;
       }
     }
     seeded = true;
   };
 
   scan();
-  const scanTimer = setInterval(scan, Math.max(10, intervalMs));
+  const scanTimer = setInterval(scan, effectiveIntervalMs);
   scanTimer.unref?.();
   const heartbeatTimer = setInterval(() => {
     server.eventBus.publish({

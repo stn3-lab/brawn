@@ -199,28 +199,12 @@ export class ContextMonitor {
 
   // -- settings ----------------------------------------------------------
 
-  get antigravity_dir(): string {
-    return this.antigravityDir;
-  }
-
-  get plugins_dir(): string {
-    return this.pluginsDir;
-  }
-
-  get state_dir(): string {
-    return this.stateDir;
-  }
-
   /**
    * Settings path exposed for callers that read `settingsPath`. It resolves to
    * the unified `<stateDir>/config.json`.
    */
   get settingsPath(): string {
     return path.join(this.stateDir, "config.json");
-  }
-
-  get settings_path(): string {
-    return this.settingsPath;
   }
 
   /** Effective settings from `config.json` (env overrides applied). */
@@ -241,10 +225,6 @@ export class ContextMonitor {
     return { ...settings };
   }
 
-  load_settings(options: SettingsReadOptions = {}): MonitorSettingsV2 {
-    return this.loadSettings(options);
-  }
-
   /**
    * Persist a validated partial patch to `<stateDir>/config.json` and return
    * the effective settings. Unknown keys are ignored and never written;
@@ -262,10 +242,6 @@ export class ContextMonitor {
     return this.loadSettings();
   }
 
-  update_settings(changes?: Dict | null): MonitorSettingsV2 {
-    return this.updateSettings(changes);
-  }
-
   /** Restore every non-env-locked unified setting to its built-in default. */
   resetSettings(options: SettingsReadOptions = {}): MonitorSettingsV2 {
     resetUnifiedSettings(this.stateDir, {
@@ -273,10 +249,6 @@ export class ContextMonitor {
       pluginRoot: options.pluginRoot,
     });
     return this.loadSettings(options);
-  }
-
-  reset_settings(options: SettingsReadOptions = {}): MonitorSettingsV2 {
-    return this.resetSettings(options);
   }
 
   /** Exact session-cumulative main-session usage for one conversation. */
@@ -301,10 +273,6 @@ export class ContextMonitor {
     const conversations = this._scanConversations(this._jobRoots(jobs), jobs);
     const active = this._selectActive(conversations, null, null, now);
     return sessionUsageFromSteps(active ? active.steps : []);
-  }
-
-  session_usage(conversationId?: string | null): SessionTokenUsage {
-    return this.sessionUsage(conversationId);
   }
 
   protected _conversationSummaries(

@@ -1,6 +1,14 @@
 import * as fs from "node:fs";
 import { pyString } from "../../shared/utils";
-import { firstTruthy, isDict, itemStatus, oneLine, toStr } from "./helpers";
+import {
+  firstTruthy,
+  isBracketExitCodeLine,
+  isDict,
+  itemStatus,
+  oneLine,
+  parseExitCodeFromText,
+  toStr,
+} from "./helpers";
 
 const SHELL_WRAPPER_RE = /^(?:\/usr)?\/bin\/(?:zsh|bash|sh)\s+-l?c\s+([\s\S]*)$/;
 const VERIFY_COMMAND_RE =
@@ -73,20 +81,11 @@ function commandOutputTail(raw: unknown, limit = 160): string | undefined {
   const lines = text
     .split(/\r?\n/)
     .map((line) => line.trim())
-    .filter((line) => line.length > 0 && !/^\[exit code:\s*\d+\]$/i.test(line));
+    .filter((line) => line.length > 0 && !isBracketExitCodeLine(line));
   if (lines.length === 0) return undefined;
   const tail = lines.slice(-2).join(" | ");
   const clipped = oneLine(tail, limit);
   return clipped || undefined;
-}
-
-function parseExitCodeFromText(raw: unknown): number | null {
-  const text = typeof raw === "string" ? raw : pyString(raw);
-  const bracket = /\[exit code:\s*(\d+)\]/i.exec(text);
-  if (bracket) return Number.parseInt(bracket[1], 10);
-  const plain = /\bexit(?:\s+code|\s+status)[:=\s]+(\d+)\b/i.exec(text);
-  if (plain) return Number.parseInt(plain[1], 10);
-  return null;
 }
 
 /**

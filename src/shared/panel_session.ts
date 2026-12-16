@@ -7,7 +7,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { withFileLock } from "./utils";
+import { renameWithRetry, withFileLock } from "./utils";
 
 type Dict = Record<string, any>;
 
@@ -99,7 +99,7 @@ function writeWakeActivityEntries(
       `${JSON.stringify({ version: 1, entries })}\n`,
       { mode: 0o600 },
     );
-    fs.renameSync(tmp, target);
+    renameWithRetry(tmp, target);
   } finally {
     try {
       fs.rmSync(tmp, { force: true });
@@ -226,15 +226,8 @@ function readWakeInflightEntries(stateDir: string): WakeInflightToken[] {
     const conversationId =
       typeof value.conversation_id === "string" ? value.conversation_id.trim() : "";
     if (!conversationId) continue;
-    // `ts`/`expires_at` are the current shape; `recorded_at` is the fallback
-    // single-slot field and is upgraded on the next write.
-    const recordedAt = Number(value.recorded_at);
     const tsRaw = Number(value.ts);
-    const ts = Number.isFinite(tsRaw)
-      ? tsRaw
-      : Number.isFinite(recordedAt)
-        ? recordedAt
-        : 0;
+    const ts = Number.isFinite(tsRaw) ? tsRaw : 0;
     const expiresRaw = Number(value.expires_at);
     const expiresAt = Number.isFinite(expiresRaw) ? expiresRaw : ts + WAKE_INFLIGHT_TTL_SEC;
     entries.push({
@@ -256,20 +249,28 @@ function writeWakeInflightEntries(
   const tmp = `${target}.${process.pid}.${Date.now()}.${Math.random()
     .toString(16)
     .slice(2)}.tmp`;
-  fs.writeFileSync(
-    tmp,
-    `${JSON.stringify({
-      version: 2,
-      entries: entries.map((entry) => ({
-        conversation_id: entry.conversation_id,
-        token: entry.token,
-        ts: entry.ts,
-        expires_at: entry.expires_at,
-      })),
-    })}\n`,
-    { mode: 0o600 },
-  );
-  fs.renameSync(tmp, target);
+  try {
+    fs.writeFileSync(
+      tmp,
+      `${JSON.stringify({
+        version: 2,
+        entries: entries.map((entry) => ({
+          conversation_id: entry.conversation_id,
+          token: entry.token,
+          ts: entry.ts,
+          expires_at: entry.expires_at,
+        })),
+      })}\n`,
+      { mode: 0o600 },
+    );
+    renameWithRetry(tmp, target);
+  } finally {
+    try {
+      fs.rmSync(tmp, { force: true });
+    } catch {
+      // best effort
+    }
+  }
 }
 
 /** Drop expired tokens, preserving FIFO order within each conversation. */

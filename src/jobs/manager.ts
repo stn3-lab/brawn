@@ -69,7 +69,6 @@ import {
 } from "./helpers";
 import {
   ensureProjectIdentity,
-  jobChainInfo,
   loadActiveContext,
   loadAllMetas,
   loadMeta,
@@ -600,21 +599,17 @@ export class JobManager implements JobManagerHost {
     return metaSources(this);
   }
 
-  _save_meta(meta: Dict): void {
+  saveMeta(meta: Dict): void {
     saveMeta(this, meta);
   }
 
-  /** camelCase alias for the atomic meta writer. */
-  saveMeta(meta: Dict): void {
-    this._save_meta(meta);
+  /** Retained for sibling-owned test suites (`src/wake/`, `src/shared/`, `ui/`). */
+  _save_meta(meta: Dict): void {
+    this.saveMeta(meta);
   }
 
   loadMeta(jobId: string): Dict {
     return loadMeta(this, jobId);
-  }
-
-  load_meta(jobId: string): Dict {
-    return this.loadMeta(jobId);
   }
 
   ensureProjectIdentity(meta: Dict): Dict {
@@ -625,24 +620,12 @@ export class JobManager implements JobManagerHost {
     return loadActiveContext(this);
   }
 
-  load_active_context(): Dict | null {
-    return this.loadActiveContext();
-  }
-
   saveActiveContext(
     projectRoot: string | null | undefined,
     projectName?: string | null,
     batchId?: string | null,
   ): Dict | null {
     return saveActiveContext(this, projectRoot, projectName, batchId);
-  }
-
-  save_active_context(
-    projectRoot: string | null | undefined,
-    projectName?: string | null,
-    batchId?: string | null,
-  ): Dict | null {
-    return this.saveActiveContext(projectRoot, projectName, batchId);
   }
 
   /** Public environment used for read overrides and child processes. */
@@ -656,10 +639,6 @@ export class JobManager implements JobManagerHost {
       pluginRoot: this.pluginRoot,
       env: this.env,
     });
-  }
-
-  get_settings(): UnifiedSettings {
-    return this.getSettings();
   }
 
   /**
@@ -682,10 +661,6 @@ export class JobManager implements JobManagerHost {
       availableExecutors,
     });
     return updated;
-  }
-
-  update_settings(patch: Dict): UnifiedSettings {
-    return this.updateSettings(patch);
   }
 
   /**
@@ -711,10 +686,6 @@ export class JobManager implements JobManagerHost {
     );
   }
 
-  set_delegation_granularity(granularity: string): string {
-    return this.setDelegationGranularity(granularity);
-  }
-
   /** Dedicated writer for the unified default executor. */
   setDefaultExecutor(executor: string): (typeof VALID_EXECUTORS)[number] {
     const normalized = normalizeExecutorSetting(executor);
@@ -734,17 +705,9 @@ export class JobManager implements JobManagerHost {
     );
   }
 
-  set_default_executor(executor: string): (typeof VALID_EXECUTORS)[number] {
-    return this.setDefaultExecutor(executor);
-  }
-
   /** Read-only default executor; a malformed env typo never breaks a snapshot. */
   getDefaultExecutor(): (typeof VALID_EXECUTORS)[number] {
     return resolveDefaultExecutorSafe(this.pluginRoot, this.stateDir, this.env);
-  }
-
-  get_default_executor(): (typeof VALID_EXECUTORS)[number] {
-    return this.getDefaultExecutor();
   }
 
   /** Register the cockpit payload builder to avoid a jobs -> bridge import cycle. */
@@ -761,10 +724,6 @@ export class JobManager implements JobManagerHost {
 
   reconcileLiveness(meta: Dict): Dict {
     return reconcileLiveness(this, meta);
-  }
-
-  _reconcile_liveness(meta: Dict): Dict {
-    return this.reconcileLiveness(meta);
   }
 
   createDoneEvent(jobId: string): DoneEvent {
@@ -852,15 +811,6 @@ export class JobManager implements JobManagerHost {
     return dispatchTaskAsyncWithArgs(this, arg, promptArg, cwdArg, optionsArg);
   }
 
-  dispatch_task(
-    executor: string,
-    prompt: string,
-    cwd: string,
-    options?: Partial<Omit<DispatchTaskOptions, "executor" | "prompt" | "cwd">>,
-  ): Dict {
-    return this.dispatchTask(executor, prompt, cwd, options);
-  }
-
   // -- polling -------------------------------------------------------------
 
   waitOrPoll(
@@ -869,14 +819,6 @@ export class JobManager implements JobManagerHost {
     pollIntervalMs = 500,
   ): Promise<Dict[]> {
     return waitOrPoll(this, jobIds, waitSeconds, pollIntervalMs);
-  }
-
-  wait_or_poll(
-    jobIds: string[],
-    waitSeconds = 20,
-    pollIntervalMs = 500,
-  ): Promise<Dict[]> {
-    return this.waitOrPoll(jobIds, waitSeconds, pollIntervalMs);
   }
 
   // -- resume --------------------------------------------------------------
@@ -909,26 +851,10 @@ export class JobManager implements JobManagerHost {
     return resumeTaskAsyncWithArgs(this, arg, promptArg, optionsArg);
   }
 
-  resume_task(
-    jobId: string,
-    prompt: string,
-    options?: Partial<Omit<ResumeTaskOptions, "jobId" | "prompt">>,
-  ): Dict {
-    return this.resumeTask(jobId, prompt, options);
-  }
-
   // -- meta loading / chain info ------------------------------------------
 
   loadAllMetas(): Dict[] {
     return loadAllMetas(this);
-  }
-
-  _load_all_metas(): Dict[] {
-    return this.loadAllMetas();
-  }
-
-  _job_chain_info(metas: Dict[]): Record<string, Dict> {
-    return jobChainInfo(metas);
   }
 
   // -- dashboard job projection -------------------------------------------
@@ -945,16 +871,6 @@ export class JobManager implements JobManagerHost {
     return dashboardJob(this, metaInput, options);
   }
 
-  _dashboard_job(
-    metaInput: Dict,
-    rootJobId?: string | null,
-    attemptIndex?: number | null,
-    attemptCount?: number | null,
-    peers?: Dict[] | null,
-  ): Dict {
-    return this._dashboardJob(metaInput, { rootJobId, attemptIndex, attemptCount, peers });
-  }
-
   // -- dashboard -----------------------------------------------------------
 
   getDashboardState(
@@ -966,38 +882,13 @@ export class JobManager implements JobManagerHost {
     return buildDashboardState(this, options, selectedJobIdArg, batchIdArg, projectRootArg);
   }
 
-  get_dashboard_state(
-    options?: DashboardOptions | number,
-    selectedJobIdArg?: string | null,
-    batchIdArg?: string | null,
-    projectRootArg?: string | null,
-  ): Dict {
-    return this.getDashboardState(options, selectedJobIdArg, batchIdArg, projectRootArg);
-  }
-
   appJobAction(options: AppJobActionOptions): Dict {
     return runAppJobAction(this, options);
   }
 
-  app_job_action(
-    action: string,
-    jobId?: string | null,
-    options?: Omit<AppJobActionOptions, "action" | "jobId">,
-  ): Dict {
-    return this.appJobAction({ ...(options ?? {}), action, jobId: jobId ?? null });
-  }
-
   // -- details / merge / manage -------------------------------------------
 
-  getTaskDetails(jobId: string, options: TaskDetailsOptions = {}): Dict {
-    return readTaskDetails(this, jobId, options);
-  }
-
-  getTaskDetailsAsync(jobId: string, options: TaskDetailsOptions = {}): Promise<Dict> {
-    return readTaskDetailsAsync(this, jobId, options);
-  }
-
-  get_task_details(jobId: string, options: TaskDetailsOptions = {}): Dict {
+  private acknowledgePendingJob(jobId: string): void {
     // Reading task details is an acknowledgement: drop any deferred completion
     // entry for this job so it can never become a zombie pending item.
     try {
@@ -1005,6 +896,20 @@ export class JobManager implements JobManagerHost {
     } catch {
       // Best-effort inbox hygiene.
     }
+  }
+
+  getTaskDetails(jobId: string, options: TaskDetailsOptions = {}): Dict {
+    this.acknowledgePendingJob(jobId);
+    return readTaskDetails(this, jobId, options);
+  }
+
+  getTaskDetailsAsync(jobId: string, options: TaskDetailsOptions = {}): Promise<Dict> {
+    this.acknowledgePendingJob(jobId);
+    return readTaskDetailsAsync(this, jobId, options);
+  }
+
+  /** Retained for sibling-owned test (`src/wake/pending_completions.test.ts`). */
+  get_task_details(jobId: string, options: TaskDetailsOptions = {}): Dict {
     return this.getTaskDetails(jobId, options);
   }
 
@@ -1014,10 +919,6 @@ export class JobManager implements JobManagerHost {
 
   mergeWorktreeAsync(jobId: string, cleanup = false): Promise<Dict> {
     return applyWorktreeMergeAsync(this, jobId, cleanup);
-  }
-
-  merge_worktree(jobId: string, cleanup = false): Dict {
-    return this.mergeWorktree(jobId, cleanup);
   }
 
   manageJob(
@@ -1036,15 +937,6 @@ export class JobManager implements JobManagerHost {
     options: { reason?: string | null } = {},
   ): Promise<Dict> {
     return runManageJobAsync(this, action, jobId, limit, options);
-  }
-
-  manage_job(
-    action: string,
-    jobId?: string | null,
-    limit = 20,
-    options: { reason?: string | null } = {},
-  ): Dict {
-    return this.manageJob(action, jobId, limit, options);
   }
 
   // -- retention -----------------------------------------------------------
@@ -1188,10 +1080,6 @@ export class JobManager implements JobManagerHost {
   /** Lightweight job rows for the context monitor, deduplicated by job_id. */
   listJobsForMonitor(): Dict[] {
     return listMonitorJobs(this);
-  }
-
-  list_jobs_for_monitor(): Dict[] {
-    return this.listJobsForMonitor();
   }
 
   /** Empirical Quality × Cost × Latency Pareto summary across persisted jobs. */

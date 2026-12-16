@@ -164,7 +164,7 @@ export function loadAllMetas(host: JobManagerHost): Dict[] {
     const meta = ensureProjectIdentity(raw);
     if (!hadIdentity && !host.readOnly) {
       try {
-        host._save_meta(meta);
+        host.saveMeta(meta);
       } catch {
         // ignore
       }

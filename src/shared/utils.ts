@@ -7,7 +7,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { execFile } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 
 /** Owner-only directory mode for plugin state (ignored by Node on Windows). */
 export const PRIVATE_DIR_MODE = 0o700;
@@ -92,6 +92,11 @@ export function parseIsoTimestamp(value: string): number | null {
   return millis / 1000;
 }
 
+/** Strip the Windows extended-length path prefix (`\\?\C:\...` -> `C:\...`). */
+export function stripWindowsExtendedPrefix(p: string): string {
+  return p.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
+}
+
 /**
  * Resolve symlinks like `realpath`, including when the leaf does not exist:
  * resolve the nearest existing ancestor and re-append the missing tail.
@@ -102,7 +107,7 @@ export function safeRealpath(targetPath: string): string {
   const remainder: string[] = [];
   for (;;) {
     try {
-      const real = fs.realpathSync.native(current).replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
+      const real = stripWindowsExtendedPrefix(fs.realpathSync.native(current));
       if (remainder.length === 0) {
         return real;
       }
@@ -694,16 +699,86 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function signalGroup(pid: number, signal: NodeJS.Signals): void {
+export interface ProcessGroupTerminationHooks {
+  platform?: NodeJS.Platform;
+  isAlive?: (pid: number) => boolean;
+  kill?: (target: number, signal: NodeJS.Signals) => void;
+  taskkill?: (pid: number) => boolean;
+}
+
+function signalGroup(
+  pid: number,
+  signal: NodeJS.Signals,
+  kill: (target: number, signal: NodeJS.Signals) => void = process.kill,
+): boolean {
   try {
-    process.kill(-pid, signal);
+    kill(-pid, signal);
+    return true;
   } catch {
     try {
-      process.kill(pid, signal);
+      kill(pid, signal);
+      return true;
     } catch {
-      // process already gone
+      // process already gone or signal denied
+      return false;
     }
   }
+}
+
+function runTaskkillSync(pid: number): boolean {
+  try {
+    const result = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+      encoding: "utf8",
+      stdio: "ignore",
+      timeout: 5000,
+      windowsHide: true,
+    });
+    return !result.error && result.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Synchronously terminate a process group/tree, verifying liveness before returning true. */
+export function terminateProcessGroupSync(
+  pid: number,
+  hooks: ProcessGroupTerminationHooks = {},
+): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  const platform = hooks.platform ?? process.platform;
+  const isAlive = hooks.isAlive ?? isPidAlive;
+  const kill =
+    hooks.kill ??
+    ((target: number, signal: NodeJS.Signals): void => {
+      process.kill(target, signal);
+    });
+
+  if (platform === "win32") {
+    const taskkillOk = hooks.taskkill ? hooks.taskkill(pid) : runTaskkillSync(pid);
+    if (taskkillOk && !isAlive(pid)) {
+      return true;
+    }
+    try {
+      kill(pid, "SIGKILL");
+    } catch {
+      // Process already gone or fallback kill failed.
+    }
+    return !isAlive(pid);
+  }
+
+  const signaled = signalGroup(pid, "SIGTERM", kill);
+  if (!signaled) {
+    return !isAlive(pid);
+  }
+  if (!isAlive(pid)) {
+    return true;
+  }
+  const killed = signalGroup(pid, "SIGKILL", kill);
+  // SIGKILL cannot be caught; delivery is success even if a zombie remains
+  // visible until its parent reaps it.
+  return killed || !isAlive(pid);
 }
 
 /** Terminate a POSIX process group with a grace period before SIGKILL. */

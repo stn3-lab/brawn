@@ -7,6 +7,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import { BENIGN_SUCCESS_STDERR } from "../../shared/benign_stderr";
 import { readTailBytes } from "../shared/utils";
 import { ROLE_TITLES, type Dict } from "./types";
 import { cpLength, cpSlice } from "./helpers";
@@ -91,12 +92,6 @@ export function readBoundedTail(filePath: string, lines: number, totalByteCap: n
   }
   return { text, truncated };
 }
-
-const BENIGN_SUCCESS_STDERR: readonly RegExp[] = [
-  /codex_core::tools::router:\s*error=unsupported call:?\s*update_plan/i,
-  /codex_core::tools::router:\s*error=failed to parse function arguments/i,
-  /\[claude-code:unrecognized_model\]/i,
-];
 
 /** True when a line is known self-healed CLI noise (safe to fold on success). */
 export function isBenignStderrLine(line: string): boolean {

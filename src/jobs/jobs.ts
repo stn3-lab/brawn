@@ -105,30 +105,3 @@ export {
   type TokenPricingRates,
 } from "./delegation_benchmark";
 export { JobManager } from "./manager";
-
-import * as dsh from "./dsh";
-import {
-  getDelegationGranularity,
-  modelProvider,
-  normalizeIdleTimeout,
-  normalizeTimeout,
-  parseTimestamp,
-  resolveProjectIdentity,
-  validateCwd,
-  vendor,
-} from "./helpers";
-import { extractClaudeResult } from "./executors/claude";
-import { scanCodexJsonl } from "./executors/codex";
-
-// Snake_case aliases exposed as part of the public API.
-export const _extract_claude_result = extractClaudeResult;
-export const _extract_dsh_result = dsh.extractDshResult;
-export const _scan_codex_jsonl = scanCodexJsonl;
-export const _normalize_timeout = normalizeTimeout;
-export const _normalize_idle_timeout = normalizeIdleTimeout;
-export const _parse_timestamp = parseTimestamp;
-export const _validate_cwd = validateCwd;
-export const _resolve_project_identity = resolveProjectIdentity;
-export const _vendor = vendor;
-export const _model_provider = modelProvider;
-export const _get_delegation_granularity = getDelegationGranularity;

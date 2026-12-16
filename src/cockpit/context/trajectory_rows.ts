@@ -4,7 +4,7 @@ import * as path from "node:path";
 import type { TrajectoryStep, TrajectoryStepKind, TrajectoryToolCall, TrajectoryUsage } from "../../../shared/contracts/trajectory";
 import { AgyStepTiming } from "../agy_timing";
 import { Dict, TRAJECTORY_MAX_ACTIVITY_GAP_MS, TRAJECTORY_MAX_CALLS, TrajectoryRowSeed, USAGE_TYPES } from "./types";
-import { argValue, asInt, isRecord, iso, parseIsoLocal, pyJsonDumps, rate, snippet, text } from "./helpers";
+import { argValue, asInt, isRecord, iso, parseIsoLocal, rate, snippet, text } from "./helpers";
 
 export function trajectoryStepKind(step: Dict): TrajectoryStepKind {
   if (step.type === "USER_INPUT") return "user";
@@ -57,7 +57,7 @@ export function trajectoryArgsPreview(call: Dict, limit = 160): string {
           "Prompt",
           "prompt",
         );
-  const source = primary || (Object.keys(args).length ? pyJsonDumps(args) : "");
+  const source = primary || (Object.keys(args).length ? JSON.stringify(args) : "");
   return snippet(source, limit);
 }
 

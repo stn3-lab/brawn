@@ -207,10 +207,16 @@ export async function captureWorkspaceTreeAsync(cwd: string): Promise<string | n
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-idx-"));
   const tmpIndex = path.join(tmpDir, "index");
   try {
-    const env: NodeJS.ProcessEnv = { ...process.env, GIT_INDEX_FILE: tmpIndex };
+    const env: NodeJS.ProcessEnv = {
+      ...process.env,
+      GIT_INDEX_FILE: tmpIndex,
+      // Read-only snapshot: never take optional locks the user could observe.
+      GIT_OPTIONAL_LOCKS: "0",
+    };
     const head = await runGitAsync(repoRoot, ["rev-parse", "--verify", "HEAD"], 15_000, env);
     if (head.returncode === 0) {
-      await runGitAsync(repoRoot, ["read-tree", "HEAD"], 15_000, env);
+      const readTree = await runGitAsync(repoRoot, ["read-tree", "HEAD"], 15_000, env);
+      if (readTree.returncode !== 0) return null;
     }
     const addRes = await runGitAsync(repoRoot, ["add", "-A"], 30_000, env);
     if (addRes.returncode !== 0) return null;
@@ -404,19 +410,25 @@ export async function removeWorktreeAsync(
     if (res.returncode === 0) {
       messages.push(`Removed worktree ${worktreeRoot}`);
     } else {
+      const detail = res.stderr.trim() || res.stdout.trim() || "unknown error";
       failed = true;
-      messages.push(`Worktree remove failed: ${res.stderr.trim() || res.stdout.trim() || "unknown error"}`);
+      messages.push(`Worktree remove failed: ${detail}`);
       try {
         await rmWithRetryAsync(worktreeRoot);
-        if (!fs.existsSync(worktreeRoot)) {
+        if (fs.existsSync(worktreeRoot)) {
+          failed = true;
+          messages.push(`Worktree directory still exists after removal: ${worktreeRoot}`);
+        } else {
           const prune = await runGitAsync(repoRoot, ["worktree", "prune"]);
           if (prune.returncode === 0) {
             messages.push("Removed worktree directory directly and pruned metadata.");
           } else {
+            failed = true;
             messages.push(`Worktree prune failed: ${prune.stderr.trim() || "unknown error"}`);
           }
         }
       } catch (error) {
+        failed = true;
         messages.push(`Worktree directory removal failed: ${(error as Error)?.message ?? String(error)}`);
       }
     }

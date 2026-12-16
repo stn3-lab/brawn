@@ -10,10 +10,10 @@
 // notifier ticks every couple of seconds and transcripts can be large.
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import { parseIsoTimestamp } from "../../shared/utils";
+import { resolveAntigravityDataDir } from "./platform_discovery";
 
 export interface WakeAnchor {
   user_turns: number;
@@ -45,13 +45,13 @@ export function clearWakeAnchorCache(): void {
 
 /** Default Antigravity data root (`~/.gemini/antigravity`). */
 export function antigravityDataDir(): string {
-  return path.join(os.homedir(), ".gemini", "antigravity");
+  return resolveAntigravityDataDir();
 }
 
 /** Transcript path for one Antigravity conversation. */
 export function wakeTranscriptPath(
   conversationId: string,
-  appDataDir: string = antigravityDataDir(),
+  appDataDir: string = resolveAntigravityDataDir(),
 ): string {
   return path.join(
     appDataDir,
@@ -144,7 +144,8 @@ export function readWakeAnchor(
   }
   const nowSec = options.nowSec ?? Date.now() / 1000;
   const target =
-    options.transcriptPath ?? wakeTranscriptPath(id, options.appDataDir ?? antigravityDataDir());
+    options.transcriptPath ??
+    wakeTranscriptPath(id, options.appDataDir ?? resolveAntigravityDataDir());
   let size = 0;
   let mtimeMs = 0;
   try {

@@ -60,7 +60,7 @@ function writeJobWithMeta(manager: jobs.JobManager, meta: Dict, stdout = "", sum
   meta.stdout_path ??= stdoutPath;
   meta.stderr_path ??= path.join(jobDir, "stderr.log");
   meta.last_msg_path ??= lastMsgPath;
-  manager._save_meta(meta);
+  manager.saveMeta(meta);
 }
 
 async function waitForTerminal(manager: jobs.JobManager, jobId: string, timeoutMs = 20000): Promise<Dict> {
@@ -638,7 +638,7 @@ test("circuit breaker terminates job", async () => {
     assert.equal(meta.timeout_reason, "loop_guard");
     assert.equal(meta.loop_health, "tripped");
     assert.ok(String(meta.loop_warning_reason).includes("循环熔断"));
-    const dashboardJob = manager._dashboard_job(meta);
+    const dashboardJob = manager._dashboardJob(meta);
     assert.equal(dashboardJob.loop_health, "tripped");
     assert.equal(dashboardJob.orb_state, "failed");
     assert.equal(dashboardJob.orb_status_text, "循环熔断");
@@ -706,7 +706,7 @@ test("dispatch persists limits and resume inherits", async () => {
     assert.equal(meta.max_turns, 30);
     assert.deepEqual(meta.allowed_paths, ["server"]);
     meta.session_id = "sess";
-    manager._save_meta(meta);
+    manager.saveMeta(meta);
     const second = manager.resumeTask({ jobId: first.job_id, prompt: "continue" });
     const resumed = manager.loadMeta(second.job_id);
     assert.equal(resumed.max_consecutive_errors, 7);

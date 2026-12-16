@@ -5,7 +5,7 @@ import * as path from "node:path";
 import type { TrajectoryConversationRef, TrajectoryExecutorDetail, TrajectoryPayload, TrajectoryStep, TrajectoryStepDetail, TrajectoryToolCallDetail, TrajectoryTurn } from "../../../shared/contracts/trajectory";
 import * as stream_parser from "../../telemetry/stream_parser";
 import { Dict, MAX_CONVERSATIONS, TRAJECTORY_DEFAULT_LIMIT, TRAJECTORY_DETAIL_CHARS, TRAJECTORY_DETAIL_FIELD_CHARS, TRAJECTORY_MAX_LIMIT, TrajectoryExecutorRef } from "./types";
-import { asInt, epoch, isDir, isFile, isRecord, iso, projectMatches, pyJsonDumps, rate, snippet, sortedEntries, text } from "./helpers";
+import { asInt, epoch, isDir, isFile, isRecord, iso, projectMatches, rate, snippet, sortedEntries, text } from "./helpers";
 import { trajectoryCallId, trajectoryCallParts, trajectoryResultText } from "./trajectory_rows";
 import { emptyUsage, trajectoryStats } from "./trajectory_stats";
 import { ContextMonitorCache } from "./cache";
@@ -433,7 +433,7 @@ export class TrajectoryMonitor {
         if (call === null) continue;
         const parts = trajectoryCallParts(call);
         const args = isRecord(call.args) ? call.args : {};
-        const argsText = Object.keys(args).length ? pyJsonDumps(args) : "";
+        const argsText = Object.keys(args).length ? JSON.stringify(args) : "";
         const clippedArgs = clipTrajectoryDetail(argsText, fieldLimit);
         const resultText =
           resultRow !== null

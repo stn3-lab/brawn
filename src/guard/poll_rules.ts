@@ -1,7 +1,6 @@
 // Schedule-polling and repeated `inspect_task` throttling rules.
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import { resolveStateDir } from "../shared/constants";
@@ -120,12 +119,12 @@ export function isInspectTask(args: Dict): boolean {
   return candidates.some((value) => normalizeTool(value) === "inspect_task");
 }
 
-function pollStatePath(env: HookEnv): string {
+function pollStatePath(env: HookEnv, stateDir: string): string {
   const override = env.BRAWN_POLL_GUARD_STATE;
   if (override && override.trim()) {
     return override;
   }
-  return path.join(os.tmpdir(), "brawn-agy-guard", "polls.json");
+  return path.join(stateDir, "guard", "polls.json");
 }
 
 function loadPollLog(target: string, nowSec: number): Dict {
@@ -209,7 +208,7 @@ export function checkInspectTask(args: Dict, env: HookEnv): Dict | null {
     return null;
   }
   const nowSec = Math.floor(Date.now() / 1000);
-  const target = pollStatePath(env);
+  const target = pollStatePath(env, stateDir);
   const seen = loadPollLog(target, nowSec);
   const key = `details:${jobId}`;
   const record = isDict(seen[key]) ? seen[key] : {};

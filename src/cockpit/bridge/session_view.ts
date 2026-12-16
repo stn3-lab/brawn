@@ -142,7 +142,7 @@ export function recentSessionsFor(
 
   const jobManager = options.jobManager;
   if (jobManager) {
-    for (const job of jobManager._load_all_metas()) {
+    for (const job of jobManager.loadAllMetas()) {
       const conversationId = normalizeConversationId(job.origin_conversation_id);
       if (!conversationId) continue;
       const root =
@@ -199,7 +199,7 @@ export function recentSessionsFor(
 
 export function conversationJobCounts(jobManager: JobManager): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const job of jobManager._load_all_metas()) {
+  for (const job of jobManager.loadAllMetas()) {
     const conversationId = normalizeConversationId(job.origin_conversation_id);
     if (!conversationId) continue;
     counts.set(conversationId, (counts.get(conversationId) ?? 0) + 1);
@@ -216,7 +216,7 @@ export function projectRootForConversation(
     name: null,
     updatedAt: 0,
   };
-  for (const job of jobManager._load_all_metas()) {
+  for (const job of jobManager.loadAllMetas()) {
     if (normalizeConversationId(job.origin_conversation_id) !== conversationId) continue;
     const updated = timestampSeconds(
       job.finished_at ?? job.updated_at ?? job.created_at ?? 0,

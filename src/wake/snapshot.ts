@@ -2,7 +2,6 @@
 // and wake notification formatting.
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import {
@@ -13,6 +12,8 @@ import {
 import type { OriginLs } from "../adapters/agy/ls_hub";
 import type { WakeAnchor } from "../adapters/agy/wake_anchor";
 import type { WakeDeliveryAudit } from "./delivery_state";
+
+export { resolveStateDir } from "../shared/constants";
 
 type Dict = Record<string, any>;
 
@@ -36,26 +37,6 @@ export const DEFAULT_MAX_MESSAGE_CHARS = 1600;
 
 function isDict(value: unknown): value is Dict {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function expandUser(value: string): string {
-  if (value === "~") {
-    return os.homedir();
-  }
-  if (value.startsWith("~/")) {
-    return path.join(os.homedir(), value.slice(2));
-  }
-  return value;
-}
-
-export function resolveStateDir(env: Record<string, string | undefined> = process.env): string {
-  for (const key of ["PLUGIN_DATA", "BRAWN_STATE_DIR"]) {
-    const value = env[key];
-    if (value && !value.includes("${")) {
-      return path.resolve(expandUser(value));
-    }
-  }
-  return path.join(os.homedir(), ".gemini", "antigravity", "plugin_data", "brawn");
 }
 
 export function clip(text: string, max: number): string {
@@ -210,60 +191,68 @@ export function readJobSnapshot(jobDir: string): JobSnapshot | null {
         }
       : null,
     wake_delivery: isDict(meta.wake_delivery)
-      ? {
-          at: Number(meta.wake_delivery.at) || 0,
-          target_hub_pid: Number.isInteger(meta.wake_delivery.target_hub_pid)
-            ? Number(meta.wake_delivery.target_hub_pid)
-            : null,
-          target_http_port: Number.isInteger(meta.wake_delivery.target_http_port)
-            ? Number(meta.wake_delivery.target_http_port)
-            : null,
-          target_ls_version:
-            typeof meta.wake_delivery.target_ls_version === "string"
-              ? meta.wake_delivery.target_ls_version
-              : null,
-          ...(isDict(meta.wake_delivery.target_hub)
+      ? (() => {
+          const wd = meta.wake_delivery;
+          const legacyPid = Number.isInteger(wd.target_hub_pid)
+            ? Number(wd.target_hub_pid)
+            : null;
+          const legacyPort = Number.isInteger(wd.target_http_port)
+            ? Number(wd.target_http_port)
+            : null;
+          const legacyVersion =
+            typeof wd.target_ls_version === "string"
+              ? wd.target_ls_version
+              : null;
+          const targetHub = isDict(wd.target_hub)
             ? {
-                target_hub: {
-                  pid: Number.isInteger(meta.wake_delivery.target_hub.pid)
-                    ? Number(meta.wake_delivery.target_hub.pid)
+                pid: Number.isInteger(wd.target_hub.pid)
+                  ? Number(wd.target_hub.pid)
+                  : null,
+                http_port: Number.isInteger(wd.target_hub.http_port)
+                  ? Number(wd.target_hub.http_port)
+                  : null,
+                ls_version:
+                  typeof wd.target_hub.ls_version === "string"
+                    ? wd.target_hub.ls_version
                     : null,
-                  http_port: Number.isInteger(meta.wake_delivery.target_hub.http_port)
-                    ? Number(meta.wake_delivery.target_hub.http_port)
-                    : null,
-                  ls_version:
-                    typeof meta.wake_delivery.target_hub.ls_version === "string"
-                      ? meta.wake_delivery.target_hub.ls_version
-                      : null,
-                },
               }
-            : {}),
-          resolution_reason:
-            typeof meta.wake_delivery.resolution_reason === "string"
-              ? meta.wake_delivery.resolution_reason
-              : null,
-          verified: meta.wake_delivery.verified === true,
-          verification:
-            typeof meta.wake_delivery.verification === "string"
-              ? meta.wake_delivery.verification
-              : "unknown",
-          attempts: Number(meta.wake_delivery.attempts) || 0,
-          last_error:
-            typeof meta.wake_delivery.last_error === "string"
-              ? meta.wake_delivery.last_error
-              : null,
-          next_retry_at:
-            typeof meta.wake_delivery.next_retry_at === "number"
-              ? meta.wake_delivery.next_retry_at
-              : null,
-          ...(typeof meta.wake_delivery.wake_token === "string"
-            ? { wake_token: meta.wake_delivery.wake_token }
-            : {}),
-          ...(typeof meta.wake_delivery.last_wake_nonce === "string"
-            ? { last_wake_nonce: meta.wake_delivery.last_wake_nonce }
-            : {}),
-          ...(meta.wake_delivery.exhausted === true ? { exhausted: true } : {}),
-        }
+            : legacyPid !== null || legacyPort !== null || legacyVersion !== null
+              ? {
+                  pid: legacyPid,
+                  http_port: legacyPort,
+                  ls_version: legacyVersion,
+                }
+              : null;
+          return {
+            at: Number(wd.at) || 0,
+            target_hub: targetHub,
+            resolution_reason:
+              typeof wd.resolution_reason === "string"
+                ? wd.resolution_reason
+                : null,
+            verified: wd.verified === true,
+            verification:
+              typeof wd.verification === "string"
+                ? wd.verification
+                : "unknown",
+            attempts: Number(wd.attempts) || 0,
+            last_error:
+              typeof wd.last_error === "string"
+                ? wd.last_error
+                : null,
+            next_retry_at:
+              typeof wd.next_retry_at === "number"
+                ? wd.next_retry_at
+                : null,
+            ...(typeof wd.wake_token === "string"
+              ? { wake_token: wd.wake_token }
+              : {}),
+            ...(typeof wd.last_wake_nonce === "string"
+              ? { last_wake_nonce: wd.last_wake_nonce }
+              : {}),
+            ...(wd.exhausted === true ? { exhausted: true } : {}),
+          };
+        })()
       : null,
   };
 }

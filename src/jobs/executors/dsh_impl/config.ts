@@ -221,7 +221,7 @@ export function parseDshAgentDefaultModelConfig(
   };
 }
 
-function readBoundedDshProfileFile(filePath: string): string | null {
+export function readBoundedDshProfileFile(filePath: string): string | null {
   let fd: number | undefined;
   try {
     fd = fs.openSync(filePath, "r");

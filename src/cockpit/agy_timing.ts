@@ -20,7 +20,8 @@
 // failure degrades to "no native timing" rather than throwing.
 
 import * as fs from "node:fs";
-import { createRequire } from "node:module";
+
+import { loadNodeSqlite, type NodeSqliteModule } from "../shared/sqlite_loader";
 
 export interface AgyStepUsage {
   input_tokens: number;
@@ -49,40 +50,24 @@ export interface AgyTimingTable {
   signature: string | null;
 }
 
-const require = createRequire(import.meta.url);
-
 function emptyTable(): AgyTimingTable {
   return { steps: new Map(), signature: null };
 }
 
-type NodeSqlite = typeof import("node:sqlite");
-
-let sqliteModule: NodeSqlite | null | undefined;
 let sqliteWarningShown = false;
 const timingCache = new Map<string, AgyTimingTable>();
 const TIMING_CACHE_LIMIT = 32;
 
-function loadSqlite(): NodeSqlite | null {
-  if (sqliteModule !== undefined) {
-    return sqliteModule;
+function loadSqliteWithWarning(): NodeSqliteModule | null {
+  const sqlite = loadNodeSqlite();
+  if (sqlite === null && !sqliteWarningShown) {
+    sqliteWarningShown = true;
+    // One line, once per process: native timing is optional telemetry.
+    process.emitWarning(
+      "node:sqlite unavailable; AGY step timing will fall back to transcript timestamps",
+    );
   }
-  try {
-    // `node:sqlite` is bundled with Node >= 22.5 but is still flagged
-    // experimental on some majors, so import it lazily and never at module
-    // load: an unsupported runtime must not break the whole monitor.
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
-    sqliteModule = require("node:sqlite") as NodeSqlite;
-  } catch {
-    sqliteModule = null;
-    if (!sqliteWarningShown) {
-      sqliteWarningShown = true;
-      // One line, once per process: native timing is optional telemetry.
-      process.emitWarning(
-        "node:sqlite unavailable; AGY step timing will fall back to transcript timestamps",
-      );
-    }
-  }
-  return sqliteModule;
+  return sqlite;
 }
 
 function readVarint(buffer: Buffer, offset: number): [number, number] | null {
@@ -242,9 +227,9 @@ export function readAgyTiming(dbPath: string): AgyTimingTable {
   if (cached !== undefined && cached.signature === signature) {
     return cached;
   }
-  const sqlite = loadSqlite();
+  const sqlite = loadSqliteWithWarning();
   if (sqlite === null) return emptyTable();
-  let db: InstanceType<NodeSqlite["DatabaseSync"]> | null = null;
+  let db: InstanceType<NodeSqliteModule["DatabaseSync"]> | null = null;
   try {
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
     const rows = db

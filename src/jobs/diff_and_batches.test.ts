@@ -218,7 +218,7 @@ test("resume inherits the chain root's workspace baseline", async () => {
 
     // Resume needs a recorded session id; the fake CLI emits none.
     firstMeta.session_id = "session-root";
-    manager._save_meta(firstMeta);
+    manager.saveMeta(firstMeta);
 
     const resumed = manager.resumeTask(first.job_id, "continue");
     const resumedMeta = manager.loadMeta(resumed.job_id);
@@ -247,7 +247,7 @@ test("resume inherits the parent's deduplicated depends_on", async () => {
     const firstMeta = manager.loadMeta(first.job_id);
     assert.deepEqual(firstMeta.depends_on, ["worker-a", "worker-a", "worker-b"]);
     firstMeta.session_id = "session-review";
-    manager._save_meta(firstMeta);
+    manager.saveMeta(firstMeta);
 
     const resumed = manager.resumeTask(first.job_id, "re-review");
     const resumedMeta = manager.loadMeta(resumed.job_id);
@@ -353,7 +353,7 @@ function seedJob(fixture: Fixture, meta: Dict): Dict {
   fs.writeFileSync(full.stdout_path, "", "utf8");
   fs.writeFileSync(full.stderr_path, "", "utf8");
   fs.writeFileSync(full.last_msg_path, "", "utf8");
-  fixture.manager._save_meta(full);
+  fixture.manager.saveMeta(full);
   return full;
 }
 
@@ -390,7 +390,7 @@ function laterImplementer(fixture: Fixture, overrides: Dict = {}): Dict {
 }
 
 function attention(fixture: Fixture): Map<string, Dict> {
-  const metas = fixture.manager._load_all_metas();
+  const metas = fixture.manager.loadAllMetas();
   const allJobs = metas.map((meta) => fixture.manager._dashboardJob(meta));
   return attentionForJobs(allJobs, {
     stateDir: fixture.state,
@@ -739,7 +739,7 @@ function seedMeta(manager: jobs.JobManager, meta: Dict): void {
   fs.writeFileSync(stdoutPath, "", "utf8");
   fs.writeFileSync(stderrPath, "", "utf8");
   fs.writeFileSync(lastMsgPath, "", "utf8");
-  manager._save_meta({
+  manager.saveMeta({
     executor: "codex",
     role: "implementer",
     mode: "workspace_write",

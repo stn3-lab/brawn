@@ -156,11 +156,11 @@ test.skipIf(!DatabaseSyncCtor)("verified step advancement marks notified and rec
     });
     assert.equal(result.sent.length, 1);
     assert.equal(result.sent[0].verification, "step_head_advanced");
-    assert.ok(deliveredToken.startsWith("gmw-"));
+    assert.ok(deliveredToken.startsWith("brw-"));
     const meta = readMeta(metaPath);
     assert.ok(typeof meta.notified_at === "number");
     assert.equal(meta.wake_delivery.verified, true);
-    assert.equal(meta.wake_delivery.target_http_port, HUB.httpPort);
+    assert.equal(meta.wake_delivery.target_hub?.http_port, HUB.httpPort);
     assert.equal(meta.wake_delivery.resolution_reason, "origin_ls");
     assert.equal(meta.wake_delivery.attempts, 1);
     assert.ok(!fs.readFileSync(metaPath, "utf8").includes("runtime-csrf"));

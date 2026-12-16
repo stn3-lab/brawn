@@ -2,6 +2,7 @@
 
 import * as fs from "node:fs";
 import { pyString, roundHalfEven } from "../shared/utils";
+import { hasNonZeroBracketExitCode } from "./parsers/helpers";
 
 type Dict = Record<string, any>;
 
@@ -337,7 +338,7 @@ function dshToolResultFailed(event: Dict): boolean {
   return (
     (status !== "" && !["completed", "success", "ok"].includes(status)) ||
     Boolean(firstTruthy(event.isError, event.is_error, event.error)) ||
-    /\[exit code:\s*[1-9]\d*\]/i.test(resultText)
+    hasNonZeroBracketExitCode(resultText)
   );
 }
 

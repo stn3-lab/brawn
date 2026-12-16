@@ -416,7 +416,7 @@ export function buildCockpitState(
         rpcResult: options.rpcBrainActive ?? null,
         stateDir: jobManager.stateDir,
         conversationId: scopedConversationId,
-        antigravityDir: contextMonitor.antigravity_dir,
+        antigravityDir: contextMonitor.antigravityDir,
         env: jobManager.environment(),
         now: asNumber(dashboard.generated_at, jobManager.now()),
       })

@@ -367,7 +367,6 @@ export interface JobManagerHost {
   metaPath(jobId: string): string;
   readMetaFile(source: string): Dict | null;
   metaSources(): string[];
-  _save_meta(meta: Dict): void;
   saveMeta(meta: Dict): void;
   loadMeta(jobId: string): Dict;
   loadAllMetas(): Dict[];

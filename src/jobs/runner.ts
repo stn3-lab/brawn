@@ -61,7 +61,7 @@ export function persistOutputHeartbeat(host: JobManagerHost, jobId: string): voi
   latest.last_output_at = stamp;
   latest.heartbeat_at = stamp;
   try {
-    host._save_meta(latest);
+    host.saveMeta(latest);
   } catch {
     // best effort
   }
@@ -124,7 +124,7 @@ export function reconcileLiveness(host: JobManagerHost, meta: Dict): Dict {
   }
   if (!host.readOnly) {
     try {
-      host._save_meta(latest);
+      host.saveMeta(latest);
     } catch {
       // best effort
     }
@@ -186,7 +186,7 @@ export async function spawnWorker(
       meta.status = "failed";
       meta.exit_code = 1;
       meta.finished_at = host.clock();
-      host._save_meta(meta);
+      host.saveMeta(meta);
         } catch {
       // ignore
     }
@@ -296,7 +296,7 @@ export async function spawnWorker(
       try {
         const latest = host.loadMeta(jobId);
         latest.pid = pid;
-        host._save_meta(latest);
+        host.saveMeta(latest);
         shouldCancel = latest.status === "canceled";
       } catch {
         // ignore
@@ -604,7 +604,7 @@ export async function spawnWorker(
   }
 
   try {
-    host._save_meta(meta);
+    host.saveMeta(meta);
   } catch {
     // best effort
   }

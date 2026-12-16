@@ -2,11 +2,16 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { classifyModelProvider } from "../../../shared/model_provider";
+import { resolveDshHomeDirs } from "../../jobs/executors/dsh_impl/bin";
+import {
+  parseDshAgentDefaultModelConfig,
+  readBoundedDshProfileFile,
+} from "../../jobs/executors/dsh_impl/config";
+import { lookupWindowsEnv } from "../../shared/executable";
 import { expandHomePath } from "../../shared/utils";
 import { type Dict, firstTruthy, isDict, toStr } from "./helpers";
 
 export const MODEL_SCAN_BYTES = 64 * 1024;
-const DSH_CONFIG_MAX_BYTES = 128 * 1024;
 const MODEL_PREFIXES = ["auto/", "group/"];
 const MODEL_SUFFIX_RE = /\[[0-9]+[mM]\]$/;
 
@@ -215,72 +220,6 @@ export function extractModel(stdoutPath: string, executor?: string | null): stri
   return null;
 }
 
-function dshEnvValue(
-  env: Record<string, string | undefined>,
-  ...keys: string[]
-): string {
-  for (const key of keys) {
-    const val = env[key];
-    if (typeof val === "string" && val.trim()) {
-      return val.trim();
-    }
-  }
-  const wanted = new Set(keys.map((key) => key.toLowerCase()));
-  for (const [key, val] of Object.entries(env)) {
-    if (wanted.has(key.toLowerCase()) && typeof val === "string" && val.trim()) {
-      return val.trim();
-    }
-  }
-  return "";
-}
-
-function unquoteYamlScalar(raw: string): string {
-  const text = raw.trim();
-  if (!text || text.startsWith("#")) return "";
-  if (text.startsWith('"')) {
-    let escaped = false;
-    for (let i = 1; i < text.length; i += 1) {
-      const ch = text[i];
-      if (escaped) {
-        escaped = false;
-        continue;
-      }
-      if (ch === "\\") {
-        escaped = true;
-        continue;
-      }
-      if (ch === '"') {
-        const quoted = text.slice(0, i + 1);
-        try {
-          const parsed = JSON.parse(quoted);
-          return typeof parsed === "string" ? parsed.trim() : "";
-        } catch {
-          return text.slice(1, i).trim();
-        }
-      }
-    }
-    return text.slice(1).trim();
-  }
-  if (text.startsWith("'")) {
-    let out = "";
-    for (let i = 1; i < text.length; i += 1) {
-      if (text[i] === "'") {
-        if (text[i + 1] === "'") {
-          out += "'";
-          i += 1;
-          continue;
-        }
-        return out.trim();
-      }
-      out += text[i];
-    }
-    return out.trim();
-  }
-  const commentIdx = text.search(/\s+#/);
-  const bare = commentIdx >= 0 ? text.slice(0, commentIdx) : text;
-  return bare.trim();
-}
-
 function combineDshProviderModel(provider: string | null, model: string | null): string | null {
   const normalizedModel = normalizeModelName(model);
   if (!normalizedModel) return null;
@@ -292,137 +231,6 @@ function combineDshProviderModel(provider: string | null, model: string | null):
     return `${cleanProvider.toLowerCase()}/${normalizedModel}`;
   }
   return normalizedModel;
-}
-
-/**
- * Extract only the `agent-default-model` (`provider` + `model`) entry from a
- * `dsh` Cordis YAML config or patch file. Ignores all other entries and fields
- * so secrets/API keys are never read, stored, or returned.
- */
-function parseDshAgentDefaultModel(yamlText: string): string | null {
-  let resolved: string | null = null;
-  let curItemIndent = -1;
-  let curIsAgentDefault = false;
-  let curConfigIndent: number | null = null;
-  let curConfigChildIndent: number | null = null;
-  let curProvider: string | null = null;
-  let curModel: string | null = null;
-
-  const flush = (): void => {
-    if (curIsAgentDefault && curModel) {
-      const candidate = combineDshProviderModel(curProvider, curModel);
-      if (candidate) {
-        resolved = candidate;
-      }
-    }
-    curItemIndent = -1;
-    curIsAgentDefault = false;
-    curConfigIndent = null;
-    curConfigChildIndent = null;
-    curProvider = null;
-    curModel = null;
-  };
-
-  const applyItemKey = (key: string, rest: string, keyIndent: number): void => {
-    if (key === "id") {
-      if (unquoteYamlScalar(rest) === "agent-default-model") {
-        curIsAgentDefault = true;
-      }
-      return;
-    }
-    if (key === "config") {
-      const scalar = unquoteYamlScalar(rest);
-      if (!scalar) {
-        curConfigIndent = keyIndent;
-        curConfigChildIndent = null;
-      }
-    }
-  };
-
-  for (const rawLine of yamlText.split(/\r?\n/)) {
-    const trimmed = rawLine.trimStart();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const indent = rawLine.length - trimmed.length;
-
-    const itemMatch = /^-\s*(.*)$/.exec(trimmed);
-    if (itemMatch) {
-      flush();
-      curItemIndent = indent;
-      const afterDash = itemMatch[1] ?? "";
-      const inlineKey = /^([A-Za-z0-9_-]+)\s*:(.*)$/.exec(afterDash);
-      if (inlineKey) {
-        const keyIndent = indent + (trimmed.length - afterDash.length);
-        applyItemKey(inlineKey[1], inlineKey[2] ?? "", keyIndent);
-      }
-      continue;
-    }
-
-    if (curItemIndent < 0) continue;
-    if (indent <= curItemIndent) {
-      flush();
-      continue;
-    }
-
-    if (curConfigIndent !== null && indent <= curConfigIndent) {
-      curConfigIndent = null;
-      curConfigChildIndent = null;
-    }
-
-    const kv = /^([A-Za-z0-9_-]+)\s*:(.*)$/.exec(trimmed);
-    if (!kv) continue;
-    const key = kv[1];
-    const rest = kv[2] ?? "";
-
-    if (curConfigIndent === null) {
-      applyItemKey(key, rest, indent);
-      continue;
-    }
-
-    if (curConfigChildIndent === null) {
-      curConfigChildIndent = indent;
-    }
-    if (indent !== curConfigChildIndent) {
-      continue;
-    }
-    if (key === "model") {
-      const value = unquoteYamlScalar(rest);
-      if (value) curModel = value;
-    } else if (key === "provider") {
-      const value = unquoteYamlScalar(rest);
-      if (value) curProvider = value;
-    }
-  }
-  flush();
-  return resolved;
-}
-
-function readBoundedDshConfig(filePath: string): string | null {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(filePath, "r");
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size === 0 || stat.size > DSH_CONFIG_MAX_BYTES) {
-      return null;
-    }
-    const buffer = Buffer.alloc(stat.size);
-    let offset = 0;
-    while (offset < stat.size) {
-      const read = fs.readSync(fd, buffer, offset, stat.size - offset, offset);
-      if (read <= 0) break;
-      offset += read;
-    }
-    return buffer.subarray(0, offset).toString("utf8");
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
-  }
 }
 
 /**
@@ -440,7 +248,7 @@ export function extractDshProfileModel(options: DshModelLookupOptions = {}): str
   const homeDir =
     (options.homeDir && options.homeDir.trim()) ||
     (env.HOME && env.HOME.trim()) ||
-    dshEnvValue(env, "USERPROFILE") ||
+    lookupWindowsEnv(env, "USERPROFILE").trim() ||
     os.homedir();
 
   const candidates: string[] = [];
@@ -465,37 +273,7 @@ export function extractDshProfileModel(options: DshModelLookupOptions = {}): str
     (env.BRAWN_DSH_PROFILE && env.BRAWN_DSH_PROFILE.trim()) ||
     "headless";
   if (rawProfile && !rawProfile.includes("/") && !rawProfile.includes("\\") && !rawProfile.includes("..")) {
-    const envDshHome = (env.DSH_HOME ?? "").trim();
-    const dshHomes: string[] = [];
-    if (envDshHome) {
-      dshHomes.push(expandHomePath(envDshHome, homeDir));
-    } else {
-      if (homeDir) {
-        dshHomes.push(path.join(homeDir, ".dsh"));
-      }
-      const userProfile = dshEnvValue(env, "USERPROFILE");
-      if (userProfile) {
-        dshHomes.push(path.join(userProfile, ".dsh"));
-      }
-      const windowsHome =
-        (options.homeDir && options.homeDir.trim()) || userProfile || homeDir;
-      const appData =
-        dshEnvValue(env, "APPDATA") ||
-        (platform === "win32" && windowsHome
-          ? path.join(windowsHome, "AppData", "Roaming")
-          : "");
-      const localAppData =
-        dshEnvValue(env, "LOCALAPPDATA") ||
-        (platform === "win32" && windowsHome
-          ? path.join(windowsHome, "AppData", "Local")
-          : "");
-      if (appData) {
-        dshHomes.push(path.join(appData, "DeepSeek Harness"));
-      }
-      if (localAppData) {
-        dshHomes.push(path.join(localAppData, "DeepSeek Harness"));
-      }
-    }
+    const dshHomes = resolveDshHomeDirs({ env, homeDir: options.homeDir ?? homeDir, platform });
     for (const dshHome of dshHomes) {
       const profileDir = path.join(dshHome, "profiles", rawProfile);
       pushUnique(path.join(profileDir, "cordis.patch.yml"));
@@ -506,9 +284,10 @@ export function extractDshProfileModel(options: DshModelLookupOptions = {}): str
   }
 
   for (const candidate of candidates) {
-    const content = readBoundedDshConfig(candidate);
+    const content = readBoundedDshProfileFile(candidate);
     if (!content) continue;
-    const model = parseDshAgentDefaultModel(content);
+    const parsed = parseDshAgentDefaultModelConfig(content);
+    const model = parsed?.model ? combineDshProviderModel(parsed.provider, parsed.model) : null;
     if (model) {
       return model;
     }

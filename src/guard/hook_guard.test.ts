@@ -221,12 +221,10 @@ test("allows ordinary source read", () => {
 });
 
 test("edit emergency env bypasses strict edit guard", () => {
-  for (const key of ["BRAWN_DIRECT_EDIT_EMERGENCY", "AGY_DIRECT_EDIT_EMERGENCY"]) {
-    assertAllowed(
-      payload("edit_file", { Path: path.join(PROJECT_ROOT, "server", "jobs.py") }),
-      { [key]: "1" },
-    );
-  }
+  assertAllowed(
+    payload("edit_file", { Path: path.join(PROJECT_ROOT, "server", "jobs.py") }),
+    { ...ACTIVE_MODE, BRAWN_DIRECT_EDIT_EMERGENCY: "1" },
+  );
 });
 
 test("fails open on malformed json", () => {

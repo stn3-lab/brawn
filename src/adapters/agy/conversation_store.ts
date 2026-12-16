@@ -10,11 +10,11 @@
 // through `createRequire` so the plugin still starts (with transcript-only
 // fallbacks) on older hosts and in restricted sandboxes.
 
-import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import { loadNodeSqlite, type NodeSqliteModule } from "../../shared/sqlite_loader";
 import { resolveAntigravityDataDir } from "./platform_discovery";
 
 export type ConversationDbState = "absent" | "unreadable" | "available";
@@ -69,28 +69,13 @@ export interface WakeMarkerOptions extends ConversationHeadOptions {
   transcriptTailBytes?: number;
 }
 
-const require = createRequire(import.meta.url);
-
-type SqliteModule = typeof import("node:sqlite");
-let sqliteModule: SqliteModule | null | undefined;
-
-function loadSqlite(): SqliteModule | null {
-  if (sqliteModule !== undefined) return sqliteModule;
-  try {
-    sqliteModule = require("node:sqlite") as SqliteModule;
-  } catch {
-    sqliteModule = null;
-  }
-  return sqliteModule;
-}
-
 function defaultAgyDataDir(): string {
   return resolveAntigravityDataDir();
 }
 
 /** True when this runtime exposes the built-in `node:sqlite` module. */
 export function isNodeSqliteAvailable(): boolean {
-  return loadSqlite() !== null;
+  return loadNodeSqlite() !== null;
 }
 
 export type ConversationStoreMode = "node:sqlite" | "sqlite3" | "disabled";
@@ -244,7 +229,7 @@ export function readConversationDbHead(
       error: "sqlite3 fallback unavailable",
     };
   }
-  const sqlite = disableNodeSqlite ? null : loadSqlite();
+  const sqlite = disableNodeSqlite ? null : loadNodeSqlite();
   if (!sqlite) {
     const cli = readDbHeadViaCli(dbPath);
     if (cli) return cli;
@@ -256,7 +241,7 @@ export function readConversationDbHead(
       error: "node:sqlite and sqlite3 fallback unavailable",
     };
   }
-  let db: InstanceType<SqliteModule["DatabaseSync"]> | null = null;
+  let db: InstanceType<NodeSqliteModule["DatabaseSync"]> | null = null;
   try {
     db = new sqlite.DatabaseSync(dbPath, { readOnly: true });
     const row = db
@@ -381,9 +366,9 @@ export function findWakeMarker(
   const dbPath =
     (typeof options.dbPath === "string" && options.dbPath.trim()) ||
     conversationDbPath(conversationId, dataDir);
-  const sqlite = loadSqlite();
+  const sqlite = loadNodeSqlite();
   if (sqlite && options.readDb !== false) {
-    let db: InstanceType<SqliteModule["DatabaseSync"]> | null = null;
+    let db: InstanceType<NodeSqliteModule["DatabaseSync"]> | null = null;
     try {
       if (fs.existsSync(dbPath)) {
         db = new sqlite.DatabaseSync(dbPath, { readOnly: true });

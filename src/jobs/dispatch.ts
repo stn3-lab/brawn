@@ -165,7 +165,7 @@ function supersedeFailedTasks(
       byTaskId: newJobId,
       reason: `superseded by ${newJobId}`,
     });
-    host._save_meta(latest);
+    host.saveMeta(latest);
     report.resolved.push({ task_id: id, resolution });
   }
   return report;
@@ -681,7 +681,7 @@ function commitAndSpawnDispatch(
     command: cmd.slice(0, 4),
   };
 
-  host._save_meta(meta);
+  host.saveMeta(meta);
   let supersedeReport: SupersedeReport | null = null;
   if (supersedes.length > 0) {
     try {
@@ -995,7 +995,7 @@ function finalizeResumeParent(host: JobManagerHost, jobId: string, result: Dict)
         nowSec: host.clock(),
         byTaskId: String(result.job_id ?? ""),
       });
-      host._save_meta(latest);
+      host.saveMeta(latest);
       result.parent_resolution = { task_id: jobId, resolution };
     }
   } catch {

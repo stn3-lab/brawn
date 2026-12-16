@@ -15,7 +15,6 @@ import {
   average,
   estimateTokens,
   iso,
-  pyJsonDumps,
   reconcileContextBuckets,
   sessionUsageFromSteps,
   windowLimitFor,
@@ -33,7 +32,7 @@ export function measureMessages(activeSteps: Dict[], latestCheckpoint: Dict | nu
       total += estimateTokens(step.content);
       total += estimateTokens(step.thinking);
       if (step.tool_calls.length > 0) {
-        total += estimateTokens(pyJsonDumps(step.tool_calls));
+        total += estimateTokens(JSON.stringify(step.tool_calls));
       }
     } else if (step.type === "GENERIC" || step.type === "SYSTEM_MESSAGE") {
       total += estimateTokens(step.content);

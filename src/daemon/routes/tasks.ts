@@ -323,7 +323,6 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
       sendJson(res, 200, {
         ok: true,
         tasks,
-        jobs: tasks,
         total: tasks.length,
       });
       return;

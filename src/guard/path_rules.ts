@@ -7,7 +7,7 @@ import * as path from "node:path";
 
 import { resolveStateDir } from "../shared/constants";
 import { isSessionOrchestrationActive } from "../shared/session_orchestration";
-import { expandHomePath } from "../shared/utils";
+import { expandHomePath, stripWindowsExtendedPrefix } from "../shared/utils";
 import {
   CODE_EXTENSIONS,
   type Dict,
@@ -75,7 +75,7 @@ function canonicalPath(value: string): string {
   const suffix: string[] = [];
   for (;;) {
     try {
-      const real = fs.realpathSync.native(current).replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
+      const real = stripWindowsExtendedPrefix(fs.realpathSync.native(current));
       return suffix.length > 0 ? path.join(real, ...suffix.reverse()) : real;
     } catch {
       const parent = path.dirname(current);
@@ -206,8 +206,7 @@ function editReason(filePath: string): string {
     "review the final diff; or pause Brawn for this session in the side panel. " +
     "Artifact/scratch writes under ~/.gemini/antigravity/brain/ are always " +
     "allowed. Explicit opt-out: BRAWN_STRICT_DELEGATE=0 (also false/off/no). " +
-    "Emergency bypass: BRAWN_DIRECT_EDIT_EMERGENCY=1 (alias " +
-    "AGY_DIRECT_EDIT_EMERGENCY=1)."
+    "Emergency bypass: BRAWN_DIRECT_EDIT_EMERGENCY=1."
   );
 }
 
@@ -284,7 +283,7 @@ export function checkEdit(
   if (!strictDelegationEnabled(env)) {
     return null;
   }
-  if (env.BRAWN_DIRECT_EDIT_EMERGENCY === "1" || env.AGY_DIRECT_EDIT_EMERGENCY === "1") {
+  if (env.BRAWN_DIRECT_EDIT_EMERGENCY === "1") {
     return null;
   }
   const conversationId = hookConversationId(payload);
