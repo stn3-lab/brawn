@@ -13,6 +13,11 @@ import {
   statusText,
 } from "../jobs/status";
 import type { JobManager } from "../jobs/jobs";
+import {
+  findAttentionDismissal,
+  readAttentionDismissed,
+  type AttentionDismissedStore,
+} from "../wake/attention";
 import { readPendingCompletions } from "../wake/pending_completions";
 
 type Dict = Record<string, any>;
@@ -28,6 +33,23 @@ const FAILED_STATUSES = ABNORMAL_FAILURE_STATUSES;
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value.trim() : "";
+}
+
+function toEpochSec(value: unknown): number | null {
+  if (typeof value === "number") {
+    return Number.isFinite(value) && value > 0 ? value : null;
+  }
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return null;
+    const numeric = Number(trimmed);
+    if (Number.isFinite(numeric)) {
+      return numeric > 0 ? numeric : null;
+    }
+    const parsedMs = Date.parse(trimmed);
+    return Number.isFinite(parsedMs) && parsedMs > 0 ? parsedMs / 1000 : null;
+  }
+  return null;
 }
 
 function emptyCounts(): ConversationTitleCounts {
@@ -48,6 +70,30 @@ export function conversationTitleStates(
 ): Map<string, ConversationTitleCounts> {
   const allTasks = [...metas];
   const resumedParents = resumedParentIdsOf(allTasks);
+  const maxCompletedCreatedAtByConv = new Map<string, number>();
+  for (const meta of allTasks) {
+    if (statusText(meta.status) !== "completed") continue;
+    const conversationId = asString(
+      meta.origin_conversation_id ?? meta.conversation_id,
+    );
+    if (!conversationId) continue;
+    const createdAt = toEpochSec(meta.created_at);
+    if (createdAt === null) continue;
+    const prev = maxCompletedCreatedAtByConv.get(conversationId);
+    if (prev === undefined || createdAt > prev) {
+      maxCompletedCreatedAtByConv.set(conversationId, createdAt);
+    }
+  }
+
+  let dismissedStore: AttentionDismissedStore | null = null;
+  if (options.stateDir) {
+    try {
+      dismissedStore = readAttentionDismissed(options.stateDir);
+    } catch {
+      dismissedStore = null;
+    }
+  }
+
   const counts = new Map<string, ConversationTitleCounts>();
   for (const meta of allTasks) {
     const conversationId = asString(
@@ -62,7 +108,24 @@ export function conversationTitleStates(
       FAILED_STATUSES.has(status) &&
       !isTaskResolved(meta, allTasks, resumedParents)
     ) {
-      bucket.failed += 1;
+      const failedAt = toEpochSec(meta.finished_at) ?? toEpochSec(meta.created_at);
+      const maxCompletedCreatedAt =
+        maxCompletedCreatedAtByConv.get(conversationId) ?? null;
+      const supersededByLaterCompletion =
+        failedAt !== null &&
+        maxCompletedCreatedAt !== null &&
+        maxCompletedCreatedAt > failedAt;
+      const jobId = asString(meta.job_id);
+      const dismissedInAttention =
+        Boolean(options.stateDir && dismissedStore && jobId) &&
+        findAttentionDismissal(
+          options.stateDir!,
+          { conversationId, jobIds: [jobId] },
+          dismissedStore!,
+        ) !== null;
+      if (!supersededByLaterCompletion && !dismissedInAttention) {
+        bucket.failed += 1;
+      }
     }
     counts.set(conversationId, bucket);
   }
