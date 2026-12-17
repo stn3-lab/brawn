@@ -5,7 +5,7 @@
 <h1 align="center">Brawn</h1>
 
 <p align="center">
-  <strong>留住你最顺手的主脑，接上高性价比本地执行器。</strong>
+  <strong>留住你最顺手的主脑，自由挂载平价或顶配执行器。</strong>
 </p>
 
 <p align="center">
@@ -30,15 +30,19 @@
 
 <p align="center"><img src=".github/assets/cockpit-hero.png" alt="Brawn 驾驶舱 —— 实时星图、执行拓扑与内联 Diff" width="100%"></p>
 
-Brawn 让你不必离开熟悉的编码环境，就能将繁重的读代码、改代码与测试验证卸载给本机的高性价比编码 Agent —— `dsh`（DeepSeek Harness）、`claude`（Claude Code）、`codex`（Codex CLI）或 `agy`（Antigravity CLI）。首发支持 Antigravity 并基于宿主无关的本地守护进程演进，让顶配主脑专注产品设计与代码审查，不再把昂贵上下文消耗在机械改动上。
+Brawn 让你不必离开熟悉的编码环境，就能将繁重的读代码、改代码与测试验证卸载给本地编码 Agent —— `dsh`（DeepSeek Harness）、`claude`（Claude Code）、`codex`（Codex CLI）或 `agy`（Antigravity CLI）。即便主脑与执行器同样使用旗舰模型（例如 Antigravity 派发给 `agy`），将重执行移出主线程依然能让主对话保持精简、随时可聊；多个独立子任务还可在隔离的 Git worktree 中并发推进；同时你也能自由平衡成本与能力——常规实现交给平价执行器（`dsh`），复杂重构与跨引擎审查交给旗舰或专长引擎（`claude`、`codex`、`agy`）。
+
+> [!NOTE]
+> **活跃公测中（Public Beta）：** Brawn 正快速向 `v1.0` 迭代。欢迎在日常开发中直接试用；在用于关键生产流程前，建议配合常规 Git 提交与分支保护习惯。现阶段我们优先深耕 **Antigravity** 集成，先把稳定性与交互体验打磨扎实，随后再扩展至 **Codex** 与 **Claude Code**。如果你认同这个方向，欢迎 **Star 本仓库**，第一时间跟进版本发布与多宿主支持进展。
 
 ## 为什么选择 Brawn
 
 | 对比维度 | 原生单 Agent | 独立外部编排器 | **Brawn** |
 | --- | --- | --- | --- |
 | **使用体验** | 留在现有对话框 | 需要切换到独立应用 | **留在现有对话框与无边框侧边栏中** |
-| **上下文与心流** | 阻塞式回合；读文件持续撑大主上下文 | 与主对话割裂，状态难以同步 | **非阻塞并行执行，主对话上下文保持干净** |
-| **模型与成本** | 单一厂商算力锁定 | 需重新配置提示词与鉴权 | **厂商中立的 SOTA 主脑 + 低成本本地执行器 + 跨引擎审查** |
+| **上下文与心流** | 阻塞式回合；读文件持续撑大主上下文 | 与主对话割裂，状态难以同步 | **重执行移出主线程，主脑保持精简且不被阻塞（即便主脑到 `agy` 双旗舰同样受益）** |
+| **并行吞吐** | 串行逐项等待执行 | 需手动切分支或维护多个独立会话 | **独立子任务在隔离 Git worktree 中并发执行** |
+| **成本与能力平衡** | 单一厂商算力锁定 | 需重新配置提示词与鉴权 | **自由混搭平价执行器（`dsh`）与旗舰/专长引擎（`claude`、`codex`、`agy`）及跨引擎审查** |
 | **运行方式与体积** | 依赖宿主云端/运行时 | 依赖重型外部组件或云端中转 | **100% 本地运行，零运行时 `node_modules`，单文件产物** |
 
 ## 工作原理
@@ -72,8 +76,9 @@ Brawn 按固定优先级自动探测本机已安装的 CLI（`dsh` -> `claude` -
 
 | 宿主形态 | 当前状态 | 说明 |
 | --- | --- | --- |
-| **Antigravity** | 已支持 | 原生 stdio MCP、`PreToolUse`/`PostToolUse`/`Stop` 钩子、无边框 Sidecar 驾驶舱 |
-| **Codex** | 下一阶段计划 | 已就绪 `HostAdapterRegistry` 与声明式 `HostCapabilities` 适配层 |
+| **Antigravity** | 已支持 | 当前核心深耕宿主：原生 stdio MCP、`PreToolUse`/`PostToolUse`/`Stop` 钩子、无边框 Sidecar 驾驶舱 |
+| **Codex** | 下一阶段计划 | 待 Antigravity 公测趋于稳定后推进；`HostAdapterRegistry` 与声明式 `HostCapabilities` 适配层已就绪 |
+| **Claude Code** | 下一阶段计划 | 扩展宿主无关的本地守护进程集成 |
 | **独立浏览器界面** | 已支持 | 由宿主无关的本地守护进程直接提供服务，采用 HttpOnly Cookie 鉴权 |
 
 ## 安装

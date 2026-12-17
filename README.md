@@ -5,7 +5,7 @@
 <h1 align="center">Brawn</h1>
 
 <p align="center">
-  <strong>Keep your favorite Brain. Plug in cheap Brawn.</strong>
+  <strong>Keep your favorite Brain. Plug in cheap/strong Brawn.</strong>
 </p>
 
 <p align="center">
@@ -30,15 +30,19 @@
 
 <p align="center"><img src=".github/assets/cockpit-hero.png" alt="Brawn Cockpit — Live Star Map, Execution Graph, and Inline Diffs" width="100%"></p>
 
-Brawn lets you stay inside the coding environment you already use while delegating heavy file reading, editing, and test runs to affordable local coding agents — `dsh` (DeepSeek Harness), `claude` (Claude Code), `codex` (Codex CLI), or `agy` (Antigravity CLI). Starting with Antigravity and designed around a host-agnostic local Daemon, Brawn keeps your top-tier model focused on product decisions and code review instead of burning frontier context on mechanical edits.
+Brawn lets you stay inside the coding environment you already use while offloading heavy file reading, editing, and test runs to local coding agents — `dsh` (DeepSeek Harness), `claude` (Claude Code), `codex` (Codex CLI), or `agy` (Antigravity CLI). Even when both your main Brain and workers run flagship models (such as Antigravity delegating to `agy`), moving execution off-thread keeps your main conversation lean and unblocked, lets independent sub-tasks run in parallel across isolated Git worktrees, and lets you balance cost and capability by pairing affordable workers (`dsh`) for routine implementation with flagship or specialized engines (`claude`, `codex`, `agy`) for complex refactors and cross-engine review.
+
+> [!NOTE]
+> **Active Public Beta:** Brawn is iterating rapidly toward `v1.0`. It is ready to try in everyday development — just use standard Git precautions before relying on it for mission-critical production workflows. Right now we are focused on integrating deeply with **Antigravity** first to nail stability and ergonomics, before expanding host support to **Codex** and **Claude Code**. If you find this direction useful, consider **starring this repository** to follow new releases and multi-host updates.
 
 ## Why Brawn
 
 | Capability | Native single-agent | External standalone orchestrator | **Brawn** |
 | --- | --- | --- | --- |
 | **Workflow fit** | Stays in your existing chatbox | Forces switching to a separate app | **Stays inside your existing chatbox and side panel** |
-| **Context & flow** | Blocking turns; file reads bloat main context | Detached from your primary conversation | **Non-blocking parallel execution; main context stays clean** |
-| **Model economics** | Single-vendor lock-in for planning and edits | Requires re-wiring prompts and auth | **Vendor-neutral SOTA Brain + cheap local workers & cross-engine review** |
+| **Context & flow** | Blocking turns; file reads bloat main context | Detached from your primary conversation | **Off-thread execution keeps your main Brain lean and unblocked — even on flagship-to-flagship (`agy`) runs** |
+| **Parallel speed** | Serial one-task-at-a-time execution | Manual branch juggling or separate sessions | **Independent sub-tasks run concurrently in isolated Git worktrees** |
+| **Cost & capability** | Single-vendor lock-in for planning and edits | Requires re-wiring prompts and auth | **Mix affordable workers (`dsh`) with flagship/specialized engines (`claude`, `codex`, `agy`) and cross-engine review** |
 | **Runtime & footprint** | Tied to host cloud/runtime | Heavy external dependencies or cloud relays | **100% local, zero runtime `node_modules`, single-file bundles** |
 
 ## How It Works
@@ -72,8 +76,9 @@ You can enable or disable individual local agents and change the default executo
 
 | Host Surface | Status | Notes |
 | --- | --- | --- |
-| **Antigravity** | Available now | Native stdio MCP, `PreToolUse`/`PostToolUse`/`Stop` hooks, frameless Sidecar cockpit |
-| **Codex** | Planned next | Host adapter seam (`HostAdapterRegistry` & declarative `HostCapabilities`) in place |
+| **Antigravity** | Available now | Current primary integration focus: native stdio MCP, `PreToolUse`/`PostToolUse`/`Stop` hooks, frameless Sidecar cockpit |
+| **Codex** | Planned next | After Antigravity beta stabilizes; host adapter seam (`HostAdapterRegistry` & declarative `HostCapabilities`) already in place |
+| **Claude Code** | Planned next | Expanding host-agnostic local Daemon integration |
 | **Standalone Browser UI** | Supported | Served directly by the host-agnostic local Daemon with HttpOnly cookie auth |
 
 ## Install
