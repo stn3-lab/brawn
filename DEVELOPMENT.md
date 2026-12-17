@@ -565,6 +565,12 @@ verifies across all three operating systems, builds both archives through
 `SHA256SUMS.txt`. A tag containing `-` is marked as a prerelease; only the final publishing job has
 `contents: write`.
 
+**Release soak cadence (`beta` → `stable`):** ship rapid iterations as prerelease tags
+(`vX.Y.Z-beta.N`) first and soak them in real daily use (with 3-OS CI, blank-machine archive smoke,
+and clean local daemon diagnostics) before promoting to an un-suffixed `vX.Y.Z` stable/Marketplace
+release. Bypass the soak window only for urgent security, data-loss, or host-breaking hotfixes
+(marked with `urgency: critical` in the release manifest/notes).
+
 `dist/` and `release/` are build outputs and stay untracked by Git; run `npm run build:all` (or
 `npm run publish:local`) to regenerate them.
 

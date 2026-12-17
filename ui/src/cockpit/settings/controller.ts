@@ -99,6 +99,7 @@ export class SettingsView {
   private readonly uiBuildInfo: CockpitBuildInfo | null;
   private copyState: "idle" | "copied" | "failed" = "idle";
   private copyTimer: ReturnType<typeof setTimeout> | undefined;
+  private openLogsBusy = false;
   private cleanupBusy = false;
   private cleanupMessage = "";
   private updateCheckBusy = false;
@@ -190,6 +191,7 @@ export class SettingsView {
       theme: themeLabel(),
       error: this.errorMessage,
       copyState: this.copyState,
+      openLogsBusy: this.openLogsBusy,
       cleanupBusy: this.cleanupBusy,
       cleanupMessage: this.cleanupMessage,
       updateCheckBusy: this.updateCheckBusy,
@@ -204,6 +206,7 @@ export class SettingsView {
       uiBuildInfo: this.uiBuildInfo,
       environment: {
         copyState: this.copyState,
+        openLogsBusy: this.openLogsBusy,
         cleanupBusy: this.cleanupBusy,
         cleanupMessage: this.cleanupMessage,
         updateCheckBusy: this.updateCheckBusy,
@@ -439,17 +442,30 @@ export class SettingsView {
 
   private async copyDiagnostics(): Promise<void> {
     const buildInfo = this.state?.buildInfo ?? this.uiBuildInfo;
-    const report = formatSanitizedDiagnostics(
-      this.state?.doctor ?? null,
-      buildInfo
-        ? {
-            version: buildInfo.version,
-            git_sha: buildInfo.gitSha,
-            built_at: buildInfo.builtAt,
-            build_id: buildInfo.buildId,
-          }
-        : null,
-    );
+    let report = "";
+    if (this.options.fetchDiagnostics) {
+      try {
+        const fetched = await this.options.fetchDiagnostics();
+        if (typeof fetched === "string" && fetched.trim().length > 0) {
+          report = fetched;
+        }
+      } catch {
+        // Fall back to the local sanitized environment snapshot.
+      }
+    }
+    if (!report) {
+      report = formatSanitizedDiagnostics(
+        this.state?.doctor ?? null,
+        buildInfo
+          ? {
+              version: buildInfo.version,
+              git_sha: buildInfo.gitSha,
+              built_at: buildInfo.builtAt,
+              build_id: buildInfo.buildId,
+            }
+          : null,
+      );
+    }
     const copied = await copyText(report);
     this.copyState = copied ? "copied" : "failed";
     this.options.notify?.(
@@ -466,6 +482,32 @@ export class SettingsView {
       this.signature = "";
       this.render();
     }, 2000);
+  }
+
+  private async openLogs(): Promise<void> {
+    if (this.openLogsBusy) return;
+    const opener = this.options.openLogs;
+    if (!opener) {
+      this.options.notify?.(t("settings.environment.openLogsFailed"));
+      return;
+    }
+    this.openLogsBusy = true;
+    this.signature = "";
+    this.render();
+    try {
+      const result = await opener();
+      if (result && (result.ok === false || result.opened === false)) {
+        this.options.notify?.(t("settings.environment.openLogsFailed"));
+      } else {
+        this.options.notify?.(t("settings.environment.openLogsOpened"));
+      }
+    } catch {
+      this.options.notify?.(t("settings.environment.openLogsFailed"));
+    } finally {
+      this.openLogsBusy = false;
+      this.signature = "";
+      this.render();
+    }
   }
 
   private async runCleanup(): Promise<void> {
@@ -567,6 +609,15 @@ export class SettingsView {
     const copy = ownControl(hostRoot, target, "button[data-copy-diagnostics]");
     if (copy) {
       await this.copyDiagnostics();
+      return;
+    }
+    const openLogsBtn = ownControl<HTMLButtonElement>(
+      hostRoot,
+      target,
+      "button[data-open-logs]",
+    );
+    if (openLogsBtn) {
+      if (!openLogsBtn.disabled) await this.openLogs();
       return;
     }
     const cleanup = ownControl<HTMLButtonElement>(hostRoot, target, "button[data-cleanup]");

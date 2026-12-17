@@ -27,6 +27,10 @@ export interface SettingsViewHost {
   probeExecutors?(): Promise<CockpitState["executors"]>;
   /** Remove aged terminal jobs and orphan worktrees, then return the report. */
   cleanupStorage?(): Promise<CockpitStorageCleanupResult | void>;
+  /** Fetch scrubbed daemon diagnostics bundle from `GET /api/diagnostics`. */
+  fetchDiagnostics?(): Promise<string | null>;
+  /** Open the local `<stateDir>/logs` folder via `POST /api/actions/open-logs`. */
+  openLogs?(): Promise<{ ok: boolean; opened?: boolean; logDir?: string } | void>;
   /** Trigger an explicit GitHub update check. */
   checkUpdate?(force?: boolean): Promise<CockpitUpdate | null>;
   /** Trigger SHA-256 verified self-upgrade for manual GitHub installs. */

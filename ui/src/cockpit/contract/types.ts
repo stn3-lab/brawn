@@ -355,6 +355,8 @@ export interface CockpitAdapter {
   getJobDetails(jobId: string): Promise<CockpitJobDetails | null>;
   updateMonitorSettings(patch: Record<string, unknown>): Promise<void>;
   cleanupStorage?(): Promise<CockpitStorageCleanupResult>;
+  fetchDiagnostics?(): Promise<string | null>;
+  openLogs?(): Promise<{ ok: boolean; opened?: boolean; logDir?: string }>;
   reportPending?(ids: readonly string[]): Promise<void>;
   dismissPending?(ids: readonly string[]): Promise<void>;
   holdPending?(ids: readonly string[]): Promise<void>;

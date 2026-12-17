@@ -730,6 +730,14 @@ export class HttpDaemonClient {
     });
   }
 
+  diagnostics(): Promise<Json> {
+    return this.json<Json>("/api/diagnostics");
+  }
+
+  openLogs(): Promise<Json> {
+    return this.post<Json>("/api/actions/open-logs", {});
+  }
+
   settings(patch: Json): Promise<Json> {
     return this.post<Json>("/api/settings", { settings: patch });
   }

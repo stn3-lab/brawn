@@ -15,7 +15,7 @@ import {
   sessionCookie,
 } from "../auth";
 import { handleActions, handleHookEvent, handleShutdown } from "./actions";
-import { handleBenchmark, handleCockpitState } from "./cockpit";
+import { handleBenchmark, handleCockpitState, handleDiagnostics } from "./cockpit";
 import { proxyToHandoff } from "./handoff";
 import { handleSettings } from "./settings";
 import {
@@ -156,6 +156,7 @@ const ROUTES: readonly RouteEntry[] = [
     handler: (ctx, p) => handleTasks(ctx, { jobId: p.id, action: p.action }),
   },
   { methods: ["GET"], pattern: "/api/benchmark", handler: (ctx) => handleBenchmark(ctx) },
+  { methods: ["GET"], pattern: "/api/diagnostics", handler: (ctx) => handleDiagnostics(ctx) },
   {
     methods: ["GET", "POST", "PATCH"],
     pattern: "/api/settings",

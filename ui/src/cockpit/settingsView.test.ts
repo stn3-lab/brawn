@@ -128,6 +128,8 @@ test("SettingsView renders ultra-lean 4-control main screen with single Maintena
     assert.match(html, /维护与诊断/);
     assert.match(html, /data-cleanup/);
     assert.match(html, /data-copy-diagnostics/);
+    assert.match(html, /data-open-logs/);
+    assert.match(html, /打开日志/);
     assert.match(html, /data-settings-check-update/);
 
     // Drawer footer carries clean `Brawn vX.Y.Z` (no sha/timestamp) + Reset button.
@@ -349,6 +351,9 @@ test("new i18n keys exist in ZH and EN, stay CJK-free in EN, and omit copy /comp
     "settings.group.orchestration",
     "settings.group.interface",
     "settings.maintenance.title",
+    "settings.environment.openLogs",
+    "settings.environment.openLogsOpened",
+    "settings.environment.openLogsFailed",
     "session.mode.pauseConfirm",
     "session.mode.pauseCancel",
     "native.open",
@@ -410,5 +415,94 @@ test("SettingsPanel hides sidebar controls and adjusts sidecar hints based on ho
     assert.match(html, /Restart the daemon and refresh to apply/);
   } finally {
     setLanguage("auto");
+  }
+});
+
+test("SettingsView Copy diagnostics uses backend bundle with client fallback and Open logs invokes openLogs", async () => {
+  const { win, host, cleanup } = createHappyDomHost();
+  const copiedTexts: string[] = [];
+  const notifications: string[] = [];
+  const prevNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      clipboard: {
+        writeText: async (text: string) => {
+          copiedTexts.push(text);
+        },
+      },
+    },
+  });
+  setLanguage("en");
+  try {
+    let shouldFailDiagnostics = false;
+    let openLogsCalls = 0;
+    let openLogsResult: { ok: boolean; opened: boolean; logDir: string } = {
+      ok: true,
+      opened: true,
+      logDir: "~/.gemini/antigravity/plugin_data/brawn/logs",
+    };
+
+    const view = new SettingsView(host, {
+      fetchDiagnostics: async () => {
+        if (shouldFailDiagnostics) throw new Error("daemon offline");
+        return "## Brawn Environment Diagnostics\n\n### Recent Daemon Logs\n```text\n[daemon] start\n```\n";
+      },
+      openLogs: async () => {
+        openLogsCalls += 1;
+        return openLogsResult;
+      },
+      notify: (message) => notifications.push(message),
+    });
+    view.show(baseState());
+
+    const copyBtn = host.querySelector<HTMLButtonElement>("button[data-copy-diagnostics]");
+    const openLogsBtn = host.querySelector<HTMLButtonElement>("button[data-open-logs]");
+    assert.ok(copyBtn);
+    assert.ok(openLogsBtn);
+    assert.equal(openLogsBtn.textContent?.trim(), "Open logs");
+
+    // Primary path: copies server diagnostics bundle from GET /api/diagnostics.
+    copyBtn.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await flush();
+    assert.equal(copiedTexts.length, 1);
+    assert.match(copiedTexts[0]!, /### Recent Daemon Logs/);
+    assert.equal(notifications.at(-1), "Copied");
+
+    // Fallback path: falls back to local formatSanitizedDiagnostics when backend fails.
+    shouldFailDiagnostics = true;
+    const copyBtnAfter = host.querySelector<HTMLButtonElement>("button[data-copy-diagnostics]");
+    assert.ok(copyBtnAfter);
+    copyBtnAfter.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await flush();
+    assert.equal(copiedTexts.length, 2);
+    assert.match(copiedTexts[1]!, /## Brawn Environment Diagnostics/);
+    assert.doesNotMatch(copiedTexts[1]!, /### Recent Daemon Logs/);
+
+    // Open logs button calls openLogs() and notifies on success and failure.
+    const openBtn1 = host.querySelector<HTMLButtonElement>("button[data-open-logs]");
+    assert.ok(openBtn1);
+    openBtn1.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await flush();
+    assert.equal(openLogsCalls, 1);
+    assert.equal(notifications.at(-1), "Opened logs folder");
+
+    openLogsResult = { ok: true, opened: false, logDir: "" };
+    const openBtn2 = host.querySelector<HTMLButtonElement>("button[data-open-logs]");
+    assert.ok(openBtn2);
+    openBtn2.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await flush();
+    assert.equal(openLogsCalls, 2);
+    assert.equal(notifications.at(-1), "Could not open logs folder");
+
+    view.dispose();
+  } finally {
+    setLanguage("auto");
+    if (prevNavigator) {
+      Object.defineProperty(globalThis, "navigator", prevNavigator);
+    } else {
+      delete (globalThis as Record<string, unknown>).navigator;
+    }
+    await cleanup();
   }
 });

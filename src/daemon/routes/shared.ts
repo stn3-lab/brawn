@@ -11,6 +11,7 @@ import type { FetchLike } from "../../shared/updater";
 import { getHostCapabilities, type HostAdapter } from "../../adapters/types";
 import type { HostAdapterRegistry } from "../../adapters/registry";
 import type { NativeLauncher } from "../native_open";
+import type { DiagnosticsLogger, LogsDirOpener } from "../diagnostics_log";
 import { syncConversationTitles } from "../sidebar_titles";
 import {
   cookieMutationViolation,
@@ -65,6 +66,10 @@ export interface DaemonServerDeps {
   nativeOpenLauncher?: NativeLauncher;
   /** Test/embedding seam for update-check, self-upgrade, and Marketplace migration. */
   updater?: DaemonUpdaterHooks;
+  /** Local-only black-box diagnostics logger for the running daemon. */
+  diagnosticsLog?: DiagnosticsLogger;
+  /** Test seam for `POST /api/actions/open-logs`; replaces OS file manager launch. */
+  openLogsDir?: LogsDirOpener;
 }
 
 export function daemonOrigin(req: IncomingMessage): string {

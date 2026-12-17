@@ -520,6 +520,12 @@ export class CockpitController {
       cleanupStorage: this.adapter.cleanupStorage
         ? () => this.adapter.cleanupStorage!()
         : undefined,
+      fetchDiagnostics: this.adapter.fetchDiagnostics
+        ? () => this.adapter.fetchDiagnostics!()
+        : undefined,
+      openLogs: this.adapter.openLogs
+        ? () => this.adapter.openLogs!()
+        : undefined,
       checkUpdate: this.adapter.checkUpdate
         ? (force) => this.adapter.checkUpdate!(force)
         : undefined,

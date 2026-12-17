@@ -48,4 +48,6 @@ export interface CapabilityProbeOptions {
   pluginRoot?: string;
   /** Explicit default executor (wins over env/config resolution). */
   defaultExecutor?: string | null;
+  /** Optional diagnostic callback invoked when an actual probe completes. */
+  onProbe?: (summary: string) => void;
 }

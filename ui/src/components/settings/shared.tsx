@@ -22,6 +22,7 @@ export const SETTINGS_SECTION_KEYS = [
 
 export interface EnvironmentCardState {
   copyState?: "idle" | "copied" | "failed";
+  openLogsBusy?: boolean;
   cleanupBusy?: boolean;
   cleanupMessage?: string;
   updateCheckBusy?: boolean;

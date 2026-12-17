@@ -31,6 +31,8 @@ import {
   pendingCompletionSummary,
 } from "../../wake/pending_completions";
 import type { HostHookEvent } from "../../adapters/types";
+import { browserOpenSuppressed } from "../browser";
+import { ensureLogsDir, openDirectoryInFileManager } from "../diagnostics_log";
 import { usableExecutorsForManager } from "./settings";
 import {
   HttpError,
@@ -63,17 +65,50 @@ export async function handleActions(ctx: RouteContext, action: string): Promise<
   const { manager } = deps;
 
   if (action === "probe-executors") {
+    let logged = false;
     const capabilities = await probeEnvironmentCapabilities({
       forceRefresh: body.force_refresh !== false,
       env: manager.environment(),
       stateDir: manager.stateDir,
       pluginRoot: manager.pluginRoot,
       defaultExecutor: manager.getDefaultExecutor(),
+      onProbe: deps.diagnosticsLog
+        ? (summary) => {
+            logged = true;
+            deps.diagnosticsLog?.log("capabilities", summary);
+          }
+        : undefined,
     });
+    if (!logged && deps.diagnosticsLog) {
+      const summary = (capabilities.executors ?? [])
+        .map((item) => `${item.name}=${item.available ? "ok" : "unavailable"}`)
+        .join(" ");
+      deps.diagnosticsLog.log("capabilities", `probe_cached ${summary}`.trim());
+    }
     sendJson(res, 200, {
       ok: true,
       executors: capabilities.executors,
       capabilities,
+    });
+    return;
+  }
+
+  if (action === "open-logs") {
+    const stateDir = manager.stateDir || deps.dataDir || "";
+    const logDir = ensureLogsDir(stateDir);
+    const opener =
+      deps.openLogsDir ??
+      (browserOpenSuppressed() ? () => false : openDirectoryInFileManager);
+    let opened = false;
+    try {
+      opened = opener(logDir) !== false;
+    } catch {
+      opened = false;
+    }
+    sendJson(res, 200, {
+      ok: true,
+      opened,
+      log_dir: logDir,
     });
     return;
   }

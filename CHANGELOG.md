@@ -8,6 +8,10 @@ All notable changes to Brawn are documented here. The format follows
 
 ### Added
 
+- Local-only Daemon black-box diagnostics (`<stateDir>/logs/daemon.log` with 2 MiB rotation and
+  automatic secret/path/URL scrubbing, per-PID abnormal-exit detection, crash capture, wake and
+  capability-probe tracing), `GET /api/diagnostics`, `POST /api/actions/open-logs`, and one-click
+  full diagnostic bundle copy + Open logs button in Settings Maintenance.
 - `HostAdapterRegistry` seam and declarative `HostCapabilities` contract to decouple host-specific
   integrations from the core Daemon and Cockpit.
 - Typed ACP bridge (`acp_bridge`) and executor foundation for cross-host agent orchestration.

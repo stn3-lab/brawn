@@ -310,6 +310,30 @@ export class HttpCockpitAdapter implements CockpitAdapter {
     };
   }
 
+  async fetchDiagnostics(): Promise<string | null> {
+    const client = this.host.client;
+    const payload =
+      typeof client.diagnostics === "function"
+        ? await client.diagnostics()
+        : await client.json<Json>("/api/diagnostics");
+    return typeof payload.text === "string" && payload.text.trim().length > 0
+      ? payload.text
+      : null;
+  }
+
+  async openLogs(): Promise<{ ok: boolean; opened: boolean; logDir: string }> {
+    const client = this.host.client;
+    const payload =
+      typeof client.openLogs === "function"
+        ? await client.openLogs()
+        : await client.taskActionList("open-logs", {});
+    return {
+      ok: payload.ok !== false,
+      opened: payload.opened === true,
+      logDir: typeof payload.log_dir === "string" ? payload.log_dir : "",
+    };
+  }
+
   async dismissAttention(jobId: string): Promise<void> {
     // Dismissing a failed task resolves it on the Daemon so its red badge,
     // counters, and sidebar prefix clear everywhere, not just in this view.

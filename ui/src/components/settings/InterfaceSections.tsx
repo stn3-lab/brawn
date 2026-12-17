@@ -186,6 +186,14 @@ export function MaintenanceSection({
           >
             {copyLabel}
           </button>
+          <button
+            class="gi-btn gi-settings-secondary"
+            type="button"
+            data-open-logs={true}
+            disabled={Boolean(card.openLogsBusy)}
+          >
+            {t("settings.environment.openLogs")}
+          </button>
         </div>
         {card.cleanupMessage ? (
           <p class="gi-settings-hint" data-cleanup-result={true}>

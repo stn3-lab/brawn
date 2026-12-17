@@ -40,6 +40,12 @@ import {
   releaseDaemonLock,
   writeDaemonMetadata,
 } from "./lifecycle";
+import {
+  openDiagnosticsLog,
+  type DiagnosticsLogOptions,
+  type DiagnosticsLogger,
+  type LogsDirOpener,
+} from "./diagnostics_log";
 import { createDaemonServer, type DaemonServer } from "./server";
 import { conversationTitleStates, syncConversationTitles } from "./sidebar_titles";
 import type { DaemonMetadata, DaemonMode } from "./types";
@@ -69,6 +75,10 @@ export interface StartDaemonOptions {
   startedAt?: number;
   /** Deterministic test seam; replaces the platform browser opener. */
   openBrowser?: (url: string) => void;
+  /** Deterministic test seam for `POST /api/actions/open-logs`. */
+  openLogsDir?: LogsDirOpener;
+  /** Test/embedding seam for local black-box diagnostics logging. */
+  diagnosticsLog?: Partial<Omit<DiagnosticsLogOptions, "stateDir">>;
   /** Test/embedding seam for the terminal-job wake watcher. */
   notifier?: NotifierOptions & { intervalMs?: number };
   /** Test/embedding seam for the background event-bridge polling interval. */
@@ -82,6 +92,7 @@ export interface RunningDaemon {
   monitor: ContextMonitor;
   adapter: HostAdapter;
   server: DaemonServer;
+  diagnosticsLog: DiagnosticsLogger;
   mode: DaemonMode;
   meta: DaemonMetadata | null;
   close: () => Promise<void>;
@@ -379,6 +390,13 @@ export async function startDaemon(
   }
   const manager =
     options.manager ?? new JobManager(ensuredStateDir, { env });
+  const diagnosticsLog = openDiagnosticsLog({
+    stateDir: manager.stateDir,
+    pid: process.pid,
+    version: SERVER_VERSION,
+    mode,
+    ...options.diagnosticsLog,
+  });
   const monitor =
     options.monitor ??
     new ContextMonitor({
@@ -404,6 +422,8 @@ export async function startDaemon(
     handoff: deferred ? existingMeta : null,
     startedAt: options.startedAt,
     openBrowser: options.openBrowser,
+    openLogsDir: options.openLogsDir,
+    diagnosticsLog,
     updater: options.updater,
   });
 
@@ -452,14 +472,20 @@ export async function startDaemon(
       removeDaemonMetadata(dataDir, process.pid);
       releaseDaemonLock(dataDir, process.pid);
     }
+    diagnosticsLog.close("shutdown");
   };
 
   try {
     const bound = await server.start(port);
+    diagnosticsLog.log(
+      "daemon",
+      `start pid=${process.pid} mode=${mode} port=${bound.port} version=${SERVER_VERSION} adapter=${adapter.name}`,
+    );
     stopBridge = startEventBridge(manager, adapter, server, options.eventBridge?.intervalMs);
     const notifierDisabled =
       normalizeBooleanSetting(env.BRAWN_NOTIFIER_DISABLE) === true;
     if (!deferred && !notifierDisabled) {
+      const userNotifierLog = options.notifier?.log;
       notifier = startNotifier({
         adapter,
         stateDir: dataDir,
@@ -468,8 +494,15 @@ export async function startDaemon(
         presenceDir: path.join(manager.appDataDir, "presence"),
         env,
         pluginRoot: manager.pluginRoot,
-        log: (line) => process.stderr.write(`${line}\n`),
         ...options.notifier,
+        log: (line) => {
+          diagnosticsLog.log("wake", line);
+          if (userNotifierLog) {
+            userNotifierLog(line);
+          } else {
+            process.stderr.write(`${line}\n`);
+          }
+        },
       });
     }
     const shouldRunBackgroundUpdater =
@@ -539,13 +572,17 @@ export async function startDaemon(
       },
     });
   } catch (error) {
+    diagnosticsLog.log(
+      "daemon",
+      `start_failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
     await close();
     throw error;
   }
 
   return {
     status: deferred ? "handoff-deferred" : "started",
-    daemon: { manager, monitor, adapter, server, mode, meta, close },
+    daemon: { manager, monitor, adapter, server, diagnosticsLog, mode, meta, close },
   };
 }
 
@@ -564,9 +601,25 @@ export async function main(): Promise<void> {
   }
   const daemon = result.daemon;
   let shuttingDown = false;
+  const onUncaughtException = (error: Error): void => {
+    const detail = error?.stack ?? error?.message ?? String(error);
+    daemon.diagnosticsLog.log("fatal", `uncaughtException: ${detail}`);
+    process.stderr.write(`[brawn] daemon uncaughtException: ${detail}\n`);
+    process.exit(1);
+  };
+  const onUnhandledRejection = (reason: unknown): void => {
+    const detail =
+      reason instanceof Error ? reason.stack ?? reason.message : String(reason);
+    daemon.diagnosticsLog.log("fatal", `unhandledRejection: ${detail}`);
+    process.stderr.write(`[brawn] daemon unhandledRejection: ${detail}\n`);
+  };
+  process.on("uncaughtException", onUncaughtException);
+  process.on("unhandledRejection", onUnhandledRejection);
   const shutdown = async (): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
+    process.removeListener("uncaughtException", onUncaughtException);
+    process.removeListener("unhandledRejection", onUnhandledRejection);
     await daemon.close();
   };
   process.once("SIGINT", () => {

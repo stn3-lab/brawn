@@ -35,6 +35,7 @@ import {
   type DaemonUpdaterHooks,
 } from "./routes";
 import type { NativeLauncher } from "./native_open";
+import type { DiagnosticsLogger, LogsDirOpener } from "./diagnostics_log";
 import {
   browserOpenSuppressed,
   daemonPanelUrl,
@@ -73,6 +74,10 @@ export interface CreateDaemonServerDeps {
   nativeOpenLauncher?: NativeLauncher;
   /** Deterministic test seam for update checks, self-upgrade, and migration. */
   updater?: DaemonUpdaterHooks;
+  /** Local-only black-box diagnostics logger for the running daemon. */
+  diagnosticsLog?: DiagnosticsLogger;
+  /** Deterministic test seam for `POST /api/actions/open-logs`. */
+  openLogsDir?: LogsDirOpener;
 }
 
 export interface DaemonAddress {
@@ -95,6 +100,10 @@ export interface PanelOpenerOptions {
   nativeOpenLauncher?: NativeLauncher;
   /** Deterministic test seam for update checks, self-upgrade, and migration. */
   updater?: DaemonUpdaterHooks;
+  /** Local-only black-box diagnostics logger for the running daemon. */
+  diagnosticsLog?: DiagnosticsLogger;
+  /** Deterministic test seam for `POST /api/actions/open-logs`. */
+  openLogsDir?: LogsDirOpener;
 }
 
 /**
@@ -433,6 +442,8 @@ export function createDaemonServer(
     openPanelOnce,
     nativeOpenLauncher: deps.nativeOpenLauncher,
     updater: deps.updater,
+    diagnosticsLog: deps.diagnosticsLog,
+    openLogsDir: deps.openLogsDir,
     onShutdown: () => {
       void stop().finally(() => deps.onShutdown?.());
     },

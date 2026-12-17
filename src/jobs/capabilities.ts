@@ -434,6 +434,27 @@ export async function probeEnvironmentCapabilities(
       ? TRANSIENT_NEGATIVE_CACHE_TTL_MS
       : undefined;
   storeValue(cache, key, value, options, ttlOverrideMs);
+  if (options.onProbe) {
+    try {
+      const summary = statuses
+        .map((item) => {
+          const state = item.available
+            ? item.version
+              ? `ok(${item.version})`
+              : "ok"
+            : item.path
+              ? "broken"
+              : "missing";
+          return `${item.name}=${state}`;
+        })
+        .join(" ");
+      options.onProbe(
+        `probe default=${defaultExecutor} agentapi=${value.agentapi ? "yes" : "no"} ${summary}`,
+      );
+    } catch {
+      // Diagnostic callback failures must never break capability detection.
+    }
+  }
   return cloneCapabilities(value);
 }
 

@@ -1,9 +1,16 @@
 // Cockpit state and delegation benchmark read endpoints.
 
 import { buildCockpitState } from "../../cockpit/cockpit_bridge";
+import { getDoctorSnapshotAsync } from "../../cockpit/doctor";
 import { probeEnvironmentCapabilities } from "../../jobs/capabilities";
 import { ALL_PROJECTS_ROOT } from "../../jobs/types";
+import { getBackendBuildInfo } from "../../shared/build_info";
 import type { PanelConversationScope } from "../../shared/panel_session";
+import {
+  formatDiagnosticsBundle,
+  logsDirPath,
+  readDiagnosticsLogTail,
+} from "../diagnostics_log";
 import {
   asString,
   conversationIdFrom,
@@ -53,6 +60,9 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
               stateDir: deps.manager.stateDir,
               pluginRoot: deps.manager.pluginRoot,
               defaultExecutor: deps.manager.getDefaultExecutor?.() ?? "dsh",
+              onProbe: deps.diagnosticsLog
+                ? (summary) => deps.diagnosticsLog?.log("capabilities", summary)
+                : undefined,
             });
     } catch {
       // Best-effort: buildCockpitState falls back to cached/default capabilities.
@@ -131,4 +141,42 @@ export function handleBenchmark(ctx: RouteContext): void {
     sinceDays,
   });
   sendJson(res, 200, { ok: true, ...report });
+}
+
+export async function handleDiagnostics(ctx: RouteContext): Promise<void> {
+  const { deps, res } = ctx;
+  requireMethod(ctx, "GET");
+  const manager = deps.manager;
+  const stateDir = manager.stateDir || deps.dataDir || "";
+  const env = manager.environment?.() ?? process.env;
+  const defaultExecutor = manager.getDefaultExecutor?.() ?? null;
+  const doctor = await getDoctorSnapshotAsync({
+    stateDir,
+    jobsDir: manager.jobsDir,
+    worktreesDir: manager.worktreesDir,
+    appDataDir: manager.appDataDir,
+    pluginRoot: manager.pluginRoot,
+    env,
+    defaultExecutor,
+  });
+  const buildInfo = getBackendBuildInfo();
+  const logDir = deps.diagnosticsLog?.logDir ?? logsDirPath(stateDir);
+  const abnormalExits = deps.diagnosticsLog
+    ? [...deps.diagnosticsLog.abnormalExits]
+    : [];
+  const tailLines = deps.diagnosticsLog
+    ? deps.diagnosticsLog.readTail()
+    : readDiagnosticsLogTail(stateDir);
+  const text = formatDiagnosticsBundle({
+    doctor,
+    buildInfo,
+    abnormalExits,
+    tailLines,
+  });
+  sendJson(res, 200, {
+    ok: true,
+    text,
+    log_dir: logDir,
+    abnormal_exits: abnormalExits,
+  });
 }
