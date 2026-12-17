@@ -31,7 +31,7 @@ body:
     attributes:
       label: Brawn Version
       description: Installed release tag or commit SHA
-      placeholder: "v0.2.3-beta"
+      placeholder: "v0.2.4-beta"
     validations:
       required: true
   - type: dropdown

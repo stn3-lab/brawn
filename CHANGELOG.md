@@ -6,6 +6,8 @@ All notable changes to Brawn are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.4-beta] - 2026-12-17
+
 ### Added
 
 - Local-only Daemon black-box diagnostics (`<stateDir>/logs/daemon.log` with 2 MiB rotation and
@@ -23,6 +25,10 @@ All notable changes to Brawn are documented here. The format follows
 
 ### Changed
 
+- Collapsed Star Map settled overflow into a full-row trailing `+N` orb, top-anchored the settled
+  strip below the stage for zero-jump expand/collapse, retained compact Execution Graph history,
+  and removed cross-card selection sync.
+- Retired the redundant `delegate-and-review` skill.
 - Replaced external archive and hand-rolled TOML parsing with pure-JS `fflate` archive handling
   (including PAX/GNU tar support) and `smol-toml` configuration parsing.
 - Migrated SidePanel, StarMap overlays, GitGraph, CockpitChrome, and Settings to live Preact and
@@ -36,6 +42,12 @@ All notable changes to Brawn are documented here. The format follows
 
 ### Fixed
 
+- Hardened CLI capability probing with a 5 s `--version` timeout, single retry after clean
+  process-group termination, last-known-good retention across transient timeouts, unpoisoned
+  negative caching, and accurate error diagnostics.
+- Slimmed Cockpit HTTP/WebSocket payloads and resolved browser/macOS sleep/wake 6-socket
+  connection-pool deadlocks.
+- Enabled fast MCP server shutdown on stdio disconnect and termination signals.
 - Enforced explicit sidebar red-light closure (`supersedes` / `cancel_task` guidance on failure wakes
   plus Cockpit dismissal support) while persisting and respecting manual removal of `🔴` from a
   conversation title across Daemon restarts.
@@ -141,7 +153,8 @@ First public beta of the cross-platform Brawn plugin.
   preventing accidental deletion when `BRAWN_PLUGIN_DIR` points at an unrelated folder.
 - Node 20 test runs skip `node:sqlite`-dependent cases instead of crashing during module import.
 
-[Unreleased]: https://github.com/stn3-lab/brawn/compare/v0.2.3-beta...HEAD
+[Unreleased]: https://github.com/stn3-lab/brawn/compare/v0.2.4-beta...HEAD
+[0.2.4-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.3-beta...v0.2.4-beta
 [0.2.3-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.2-beta...v0.2.3-beta
 [0.2.2-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.1-beta...v0.2.2-beta
 [0.2.1-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.0-beta...v0.2.1-beta

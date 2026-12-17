@@ -52,6 +52,7 @@ export type {
 const DEFAULT_CACHE_TTL_MS = 30_000;
 const TRANSIENT_NEGATIVE_CACHE_TTL_MS = 2_000;
 export const VERSION_PROBE_TIMEOUT_MS = 5_000;
+const VERSION_PROBE_KILL_GRACE_MS = 200;
 let versionProbeTimeoutMs = VERSION_PROBE_TIMEOUT_MS;
 const defaultCache = new Map<string, { at: number; value: EnvironmentCapabilities }>();
 const entryTtlMs = new WeakMap<EnvironmentCapabilities, number>();
@@ -138,6 +139,7 @@ function probeVersion(
       settled = true;
       if (timer !== null) {
         clearTimeout(timer);
+        timer = null;
       }
       resolve({ ok, version: firstVersionLine(stdout, stderr), timedOut });
     };
@@ -157,9 +159,20 @@ function probeVersion(
       return;
     }
     timer = setTimeout(() => {
-      finish(false, true);
+      if (settled) {
+        return;
+      }
+      settled = true;
+      timer = null;
+      const done = (): void => {
+        child.stdout?.destroy();
+        child.stderr?.destroy();
+        resolve({ ok: false, version: firstVersionLine(stdout, stderr), timedOut: true });
+      };
       if (child.pid) {
-        void terminateProcessGroup(child.pid);
+        void terminateProcessGroup(child.pid, VERSION_PROBE_KILL_GRACE_MS).then(done, done);
+      } else {
+        done();
       }
     }, versionProbeTimeoutMs);
     child.stdout?.on("data", (chunk) => {

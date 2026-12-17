@@ -766,33 +766,60 @@ test("capability probe uses a 5s timeout, retries once on timeout, retains last-
   const agyPath = IS_WIN ? path.join(bin, "agy.cmd") : path.join(bin, "agy");
   const counterFile = path.join(base, "calls.txt");
   const modeFile = path.join(base, "mode.txt");
-  const scriptPath = path.join(base, "agy-probe.cjs");
+  const readCount = (): number =>
+    fs.existsSync(counterFile)
+      ? fs
+          .readFileSync(counterFile, "utf8")
+          .trim()
+          .split(/\r?\n/)
+          .filter(Boolean).length
+      : 0;
   fs.mkdirSync(home, { recursive: true });
   fs.mkdirSync(bin, { recursive: true });
-  fs.writeFileSync(
-    scriptPath,
-    [
-      'const fs = require("node:fs");',
-      `const counterFile = ${JSON.stringify(counterFile)};`,
-      `const modeFile = ${JSON.stringify(modeFile)};`,
-      'const count = fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, "utf8")) + 1 : 1;',
-      'fs.writeFileSync(counterFile, String(count), "utf8");',
-      'const mode = fs.existsSync(modeFile) ? fs.readFileSync(modeFile, "utf8").trim() : "ok";',
-      'if (mode === "hang" || (mode === "hang-once" && count === 1)) {',
-      "  setTimeout(() => process.exit(0), 5000);",
-      "} else {",
-      '  console.log("agy 1.4.2");',
-      "  process.exit(0);",
-      "}",
-    ].join("\n"),
-    "utf8",
-  );
+  // Record each invocation directly in the lightweight native wrapper (before any
+  // sleep/hang) so slow CI runners never race Node.js cold-start against the probe timeout.
   if (IS_WIN) {
-    fs.writeFileSync(agyPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, "utf8");
+    fs.writeFileSync(
+      agyPath,
+      [
+        "@echo off",
+        "setlocal",
+        `>>"${counterFile}" echo 1`,
+        'set "mode=ok"',
+        `if exist "${modeFile}" set /p mode=<"${modeFile}"`,
+        "set count=0",
+        `for /f "usebackq delims=" %%A in ("${counterFile}") do set /a count+=1`,
+        'if "%mode%"=="hang" goto hang',
+        'if "%mode%"=="hang-once" if %count%==1 goto hang',
+        "echo agy 1.4.2",
+        "exit /b 0",
+        ":hang",
+        `"${process.execPath}" -e "setTimeout(() => process.exit(0), 10000)"`,
+        "exit /b 0",
+        "",
+      ].join("\r\n"),
+      "utf8",
+    );
   } else {
-    fs.writeFileSync(agyPath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, {
-      mode: 0o755,
-    });
+    const shQuote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
+    fs.writeFileSync(
+      agyPath,
+      [
+        "#!/bin/sh",
+        `printf '1\\n' >> ${shQuote(counterFile)}`,
+        'mode="ok"',
+        `if [ -f ${shQuote(modeFile)} ]; then IFS= read -r mode < ${shQuote(modeFile)} || true; fi`,
+        "count=0",
+        `while IFS= read -r _; do count=$((count + 1)); done < ${shQuote(counterFile)}`,
+        'if [ "$mode" = "hang" ] || { [ "$mode" = "hang-once" ] && [ "$count" -eq 1 ]; }; then',
+        `  exec ${shQuote(process.execPath)} -e "setTimeout(() => process.exit(0), 10000)"`,
+        "fi",
+        "printf 'agy 1.4.2\\n'",
+        "exit 0",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
     fs.chmodSync(agyPath, 0o755);
   }
 
@@ -804,7 +831,7 @@ test("capability probe uses a 5s timeout, retries once on timeout, retains last-
   });
   const cache = new Map();
   let now = 1_000;
-  setVersionProbeTimeoutMsForTests(450);
+  setVersionProbeTimeoutMsForTests(600);
   try {
     // 1. Cold timeout on both attempts returns available: false without poisoning the 30s cache.
     fs.writeFileSync(modeFile, "hang", "utf8");
@@ -817,10 +844,10 @@ test("capability probe uses a 5s timeout, retries once on timeout, retains last-
       ttlMs: 30_000,
     });
     assert.equal(coldTimeout.agy, false);
-    assert.equal(Number(fs.readFileSync(counterFile, "utf8")), 2);
+    assert.equal(readCount(), 2);
 
     // Immediately after recovery (same timestamp, no forceRefresh), probe must NOT serve poisoned false.
-    fs.writeFileSync(counterFile, "0", "utf8");
+    fs.rmSync(counterFile, { force: true });
     fs.writeFileSync(modeFile, "hang-once", "utf8");
     // 2. First attempt times out, single retry succeeds -> available: true.
     const retried = await probeEnvironmentCapabilities({
@@ -832,12 +859,13 @@ test("capability probe uses a 5s timeout, retries once on timeout, retains last-
       ttlMs: 30_000,
     });
     assert.equal(retried.agy, true);
-    assert.equal(Number(fs.readFileSync(counterFile, "utf8")), 2);
+    assert.equal(readCount(), 2);
     const agyEntry = retried.executors?.find((item) => item.name === "agy");
     assert.equal(agyEntry?.version, "agy 1.4.2");
 
     // 3. Previously known-good binary still on disk retains available: true across transient timeout.
     now += 31_000;
+    fs.rmSync(counterFile, { force: true });
     fs.writeFileSync(modeFile, "hang", "utf8");
     const retained = await probeEnvironmentCapabilities({
       env,
@@ -848,6 +876,7 @@ test("capability probe uses a 5s timeout, retries once on timeout, retains last-
       ttlMs: 30_000,
     });
     assert.equal(retained.agy, true);
+    assert.equal(readCount(), 2);
     assert.equal(retained.executors?.find((item) => item.name === "agy")?.version, "agy 1.4.2");
 
     // 4. Deleting the binary from disk still transitions available to false on refresh.
