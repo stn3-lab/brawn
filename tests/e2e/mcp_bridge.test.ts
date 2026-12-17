@@ -289,26 +289,28 @@ test("tools/list exposes exactly the six flat tools", async () => {
 
 test("all six tools forward end-to-end to an ephemeral Daemon", async () => {
   await withBridge(async ({ client }) => {
-    const dispatched = parsed(
-      await client.callTool({
-        name: "dispatch_task",
-        arguments: {
-          prompt: "implement the feature",
-          cwd: "/tmp/project",
-          executor: "codex",
-          role: "implementer",
-          mode: "workspace_write",
-          task_title: "Feature",
-          batch_id: "batch-1",
-          phase: "execute",
-          use_worktree: true,
-          timeout_sec: 600,
-        },
-      }),
-    );
-    const taskId = String(dispatched.task.job_id);
+    const dispatchRaw = await client.callTool({
+      name: "dispatch_task",
+      arguments: {
+        prompt: "implement the feature",
+        cwd: "/tmp/project",
+        executor: "codex",
+        role: "implementer",
+        mode: "workspace_write",
+        task_title: "Feature",
+        batch_id: "batch-1",
+        phase: "execute",
+        use_worktree: true,
+        timeout_sec: 600,
+      },
+    });
+    const dispatchText = (dispatchRaw.content as Array<{ text: string }>)[0]?.text ?? "";
+    assert.equal(dispatchText.includes("\n  "), false, "dispatch_task text must stay compact");
+    const dispatched = parsed(dispatchRaw);
+    const taskId = String(dispatched.job_id);
     assert.ok(taskId);
-    assert.equal(dispatched.task.conversation_id, "mcp-fallback-session");
+    assert.equal("task" in dispatched, false, "dispatch_task MCP payload must omit duplicated task");
+    assert.equal(dispatched.origin_conversation_id, "mcp-fallback-session");
 
     const listedRaw = await client.callTool({ name: "list_tasks", arguments: {} });
     const listedText = (listedRaw.content as Array<{ text: string }>)[0]?.text ?? "";
@@ -335,13 +337,15 @@ test("all six tools forward end-to-end to an ephemeral Daemon", async () => {
     assert.equal(inspected.details.diff, "diff --git a/x b/x");
     assert.equal("task" in inspected, false);
 
-    const resumed = parsed(
-      await client.callTool({
-        name: "resume_task",
-        arguments: { task_id: taskId, prompt: "continue" },
-      }),
-    );
-    assert.equal(resumed.task.job_id, taskId);
+    const resumeRaw = await client.callTool({
+      name: "resume_task",
+      arguments: { task_id: taskId, prompt: "continue" },
+    });
+    const resumeText = (resumeRaw.content as Array<{ text: string }>)[0]?.text ?? "";
+    assert.equal(resumeText.includes("\n  "), false, "resume_task text must stay compact");
+    const resumed = parsed(resumeRaw);
+    assert.equal(resumed.job_id, taskId);
+    assert.equal("task" in resumed, false, "resume_task MCP payload must omit duplicated task");
 
     const merged = parsed(
       await client.callTool({
@@ -628,7 +632,7 @@ test("MCP dispatch falls through invalid ids to a safe session or fallback", asy
         },
       }),
     );
-    assert.equal(withSession.task.conversation_id, "safe-session");
+    assert.equal(withSession.origin_conversation_id, "safe-session");
 
     const withFallback = parsed(
       await client.callTool({
@@ -636,7 +640,7 @@ test("MCP dispatch falls through invalid ids to a safe session or fallback", asy
         arguments: { prompt: "work", cwd: "/tmp/project", conversation_id: "auto" },
       }),
     );
-    assert.equal(withFallback.task.conversation_id, "mcp-fallback-session");
+    assert.equal(withFallback.origin_conversation_id, "mcp-fallback-session");
 
     const invalidSession = parsed(
       await client.callTool({
@@ -644,7 +648,7 @@ test("MCP dispatch falls through invalid ids to a safe session or fallback", asy
         arguments: { prompt: "work", cwd: "/tmp/project", session_id: "a/b" },
       }),
     );
-    assert.equal(invalidSession.task.conversation_id, "mcp-fallback-session");
+    assert.equal(invalidSession.origin_conversation_id, "mcp-fallback-session");
   });
 });
 
@@ -738,4 +742,92 @@ test("MCP rejects a relative cwd before forwarding", async () => {
     assert.equal(rejected, true);
     assert.equal(manager.calls.length, before);
   });
+});
+
+test("MCP dispatch_task strips duplicated task and only includes panel_pill when should_inject is true", async () => {
+  let callIndex = 0;
+  const fetchImpl: FetchLike = async () => {
+    callIndex += 1;
+    const task = {
+      job_id: `dsh-00000${callIndex}-abcdef`,
+      status: "running",
+      executor: "dsh",
+      executor_requested: callIndex === 2 ? "codex" : "dsh",
+      executor_fallback: callIndex === 2,
+      role: "implementer",
+      effective_cwd: "/tmp/project",
+      worktree_branch: "brawn/wt",
+      worktree_status: "ready",
+      end_your_turn: true,
+      log_dir: "/tmp/logs/job",
+      next_step: "End this turn now.",
+      warning: callIndex === 2 ? "uncommitted changes" : undefined,
+    };
+    const body = {
+      ok: true,
+      ...task,
+      task,
+      auto_open_panel: true,
+      panel_pill: {
+        mode: "sidecar",
+        panel_open: callIndex === 1,
+        active_jobs: true,
+        should_inject: callIndex === 2,
+      },
+    };
+    return {
+      ok: true,
+      status: 201,
+      text: async () => JSON.stringify(body),
+      json: async () => body,
+    };
+  };
+  const client = new DaemonClient({
+    dataDir: "/tmp/brawn-bridge-lean",
+    env: {},
+    fetchImpl,
+    ensureDaemon: async () => metadata(4455),
+  });
+  const mcp = createBrawnServer(client, { sessionId: "mcp-lean", env: {} });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await mcp.connect(serverTransport);
+  const sdkClient = new Client({ name: "lean-test", version: "1.0.0" });
+  await sdkClient.connect(clientTransport);
+  try {
+    const first = parsed(
+      await sdkClient.callTool({
+        name: "dispatch_task",
+        arguments: { prompt: "first", cwd: "/tmp/project" },
+      }),
+    );
+    assert.equal("task" in first, false);
+    assert.equal("panel_pill" in first, false);
+    assert.equal("auto_open_panel" in first, false);
+    assert.equal("log_dir" in first, false);
+    assert.equal("next_step" in first, false);
+    assert.equal("executor_fallback" in first, false);
+    assert.equal("executor_requested" in first, false);
+    assert.equal(first.job_id, "dsh-000001-abcdef");
+    assert.equal(first.end_your_turn, true);
+
+    const second = parsed(
+      await sdkClient.callTool({
+        name: "dispatch_task",
+        arguments: { prompt: "second", cwd: "/tmp/project" },
+      }),
+    );
+    assert.equal("task" in second, false);
+    assert.deepEqual(second.panel_pill, {
+      mode: "sidecar",
+      panel_open: false,
+      active_jobs: true,
+      should_inject: true,
+    });
+    assert.equal(second.warning, "uncommitted changes");
+    assert.equal(second.executor_fallback, true);
+    assert.equal(second.executor_requested, "codex");
+  } finally {
+    await sdkClient.close();
+    await mcp.close();
+  }
 });

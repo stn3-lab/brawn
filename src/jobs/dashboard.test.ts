@@ -174,3 +174,76 @@ test("getDashboardState returns compacted job rows without steps or raw diff blo
     cleanup(base);
   }
 });
+
+test("session-scoped getDashboardState merges pruned retention rollups into summary and health totals", async () => {
+  const base = tmp();
+  const stateDir = path.join(base, "state");
+  const projectDir = path.join(base, "project");
+  fs.mkdirSync(path.join(stateDir, "jobs"), { recursive: true });
+  fs.mkdirSync(projectDir, { recursive: true });
+  const now = 1_700_000_000;
+  const conversationId = "33333333-4444-4555-8666-777777778888";
+  try {
+    const manager = new JobManager(stateDir, {
+      pluginRoot: base,
+      now: () => now,
+      env: {
+        BRAWN_RETENTION_MAX_JOBS: "2",
+        BRAWN_RETENTION_MAX_DAYS: "14",
+      },
+    });
+    for (let i = 0; i < 4; i += 1) {
+      const jobId = `sess-job-${i}`;
+      const jobDir = path.join(manager.jobsDir, jobId);
+      fs.mkdirSync(jobDir, { recursive: true });
+      fs.writeFileSync(path.join(jobDir, "stdout.log"), "", "utf8");
+      manager.saveMeta({
+        job_id: jobId,
+        task_title: `Task ${i}`,
+        origin_conversation_id: conversationId,
+        executor: "dsh",
+        role: "implementer",
+        mode: "workspace_write",
+        status: "completed",
+        created_at: now - 1000 + i * 100,
+        finished_at: now - 980 + i * 100,
+        exit_code: 0,
+        project_root: projectDir,
+        project_name: "project",
+        effective_cwd: projectDir,
+        stdout_path: path.join(jobDir, "stdout.log"),
+        stderr_path: path.join(jobDir, "stderr.log"),
+        last_msg_path: path.join(jobDir, "last_message.md"),
+        telemetry: {
+          input_tokens: 1_000,
+          cached_input_tokens: 600,
+          net_new_input_tokens: 400,
+          output_tokens: 200,
+          total_tokens: 1_200,
+          tool_calls: 5,
+        },
+      });
+    }
+
+    const report = await manager.runRetentionSweep();
+    assert.equal(report.removedJobs, 2);
+
+    const state = manager.getDashboardState({
+      scope: "session",
+      conversationId,
+      projectRoot: projectDir,
+    });
+    // Only the 2 retained jobs appear in `jobs`, while summary + health keep all 4.
+    assert.equal(state.jobs.length, 2);
+    assert.equal(state.summary.total, 4);
+    assert.equal(state.summary.completed, 4);
+    assert.equal(state.summary.dsh_count, 4);
+    assert.equal(state.health_summary.total_jobs, 4);
+    assert.equal(state.health_summary.input_tokens, 4_000);
+    assert.equal(state.health_summary.cached_input_tokens, 2_400);
+    assert.equal(state.health_summary.output_tokens, 800);
+    assert.equal(state.health_summary.total_tokens, 4_800);
+  } finally {
+    cleanup(base);
+  }
+});

@@ -134,21 +134,34 @@ test("full-stack MCP stdio -> Daemon -> JobManager -> FakeCLI worktree dispatch,
   try {
     await client.connect(transport);
 
-    const dispatched = parsedToolResult(
-      await client.callTool({
-        name: "dispatch_task",
-        arguments: {
-          executor: "codex",
-          prompt: "update app.txt in an isolated worktree",
-          cwd: repo,
-          use_worktree: true,
-          task_title: "Full-stack smoke",
-        },
-      }),
+    const dispatchRaw = await client.callTool({
+      name: "dispatch_task",
+      arguments: {
+        executor: "codex",
+        prompt: "update app.txt in an isolated worktree",
+        cwd: repo,
+        use_worktree: true,
+        task_title: "Full-stack smoke",
+      },
+    });
+    const dispatchText = (dispatchRaw.content as Array<{ text: string }>)[0]?.text ?? "";
+    assert.equal(dispatchText.includes("\n  "), false, "dispatch_task text must stay compact");
+    assert.ok(
+      Buffer.byteLength(dispatchText, "utf8") < 800,
+      `dispatch_task payload should stay lean (<800 bytes), got ${Buffer.byteLength(dispatchText, "utf8")}`,
     );
-    const taskId = String(dispatched.task.job_id);
-    const worktreeRoot = String(dispatched.task.worktree_root);
+    const dispatched = parsedToolResult(dispatchRaw);
+    assert.equal("task" in dispatched, false, "dispatch_task must not duplicate payload under task");
+    assert.equal("log_dir" in dispatched, false);
+    assert.equal("next_step" in dispatched, false);
+    assert.equal("auto_open_panel" in dispatched, false);
+    assert.equal("panel_pill" in dispatched, false);
+    assert.equal(dispatched.end_your_turn, true);
+    const taskId = String(dispatched.job_id);
+    const worktreeRoot = String(dispatched.worktree_root);
     assert.ok(taskId, "dispatch_task must return a job_id");
+    assert.ok(dispatched.worktree_branch, "dispatch_task must return worktree_branch");
+    assert.ok(dispatched.worktree_status, "dispatch_task must return worktree_status");
     assert.ok(fs.existsSync(worktreeRoot), "dispatch_task must create the worktree");
 
     await manager.waitOrPoll([taskId], 10);
@@ -165,13 +178,21 @@ test("full-stack MCP stdio -> Daemon -> JobManager -> FakeCLI worktree dispatch,
     assert.match(String(inspected.details.last_message ?? ""), /Updated in worktree/);
     assert.match(String(inspected.details.git?.diff ?? ""), /\+v2-worktree/);
 
-    const resumed = parsedToolResult(
-      await client.callTool({
-        name: "resume_task",
-        arguments: { task_id: taskId, prompt: "append v3-resumed" },
-      }),
+    const resumeRaw = await client.callTool({
+      name: "resume_task",
+      arguments: { task_id: taskId, prompt: "append v3-resumed" },
+    });
+    const resumeText = (resumeRaw.content as Array<{ text: string }>)[0]?.text ?? "";
+    assert.equal(resumeText.includes("\n  "), false, "resume_task text must stay compact");
+    assert.ok(
+      Buffer.byteLength(resumeText, "utf8") < 800,
+      `resume_task payload should stay lean (<800 bytes), got ${Buffer.byteLength(resumeText, "utf8")}`,
     );
-    const resumedTaskId = String(resumed.task.job_id);
+    const resumed = parsedToolResult(resumeRaw);
+    assert.equal("task" in resumed, false, "resume_task must not duplicate payload under task");
+    assert.equal("log_dir" in resumed, false);
+    assert.equal("next_step" in resumed, false);
+    const resumedTaskId = String(resumed.job_id);
     assert.ok(resumedTaskId && resumedTaskId !== taskId, "resume_task must spawn a follow-up job");
 
     await manager.waitOrPoll([resumedTaskId], 10);

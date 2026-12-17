@@ -5,6 +5,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import * as telemetry from "../telemetry/telemetry";
+import { roundHalfEven } from "../shared/utils";
 import { buildCachedTaskDetails } from "./actions";
 import {
   ALL_BATCHES,
@@ -18,6 +19,7 @@ import { getDelegationGranularity, resolveDefaultExecutorSafe } from "./helpers"
 import { jobChainInfo } from "./store";
 import { coerceProjectRoot, dashboardJob, normalizeProjectRoot } from "./projection";
 import { isTaskResolved, resumedParentIdsOf } from "./resolution";
+import { readConversationRollup, type PrunedConversationRollup } from "./retention";
 
 export const DASHBOARD_SUMMARY_MAX_CHARS = 240;
 export const DASHBOARD_DIFF_STAT_MAX_CHARS = 160;
@@ -330,6 +332,46 @@ export function latestBatchId(metas: Dict[]): string | null {
 // Aggregated dashboard state
 // ---------------------------------------------------------------------------
 
+function mergeRollupIntoHealthSummary(
+  health: Dict,
+  rollup: PrunedConversationRollup,
+): Dict {
+  const inputTokens = Number(health.input_tokens || 0) + rollup.input_tokens;
+  const cachedInputTokens =
+    Number(health.cached_input_tokens || 0) + rollup.cached_input_tokens;
+  const netNewInputTokens =
+    Number(health.net_new_input_tokens || 0) + rollup.net_new_input_tokens;
+  const outputTokens = Number(health.output_tokens || 0) + rollup.output_tokens;
+  const totalTokens =
+    Number(health.total_tokens || 0) + rollup.input_tokens + rollup.output_tokens;
+  const existingCost =
+    typeof health.cost_usd === "number" && Number.isFinite(health.cost_usd)
+      ? health.cost_usd
+      : null;
+  const costUsd =
+    rollup.cost_usd > 0
+      ? roundHalfEven((existingCost ?? 0) + rollup.cost_usd, 6)
+      : existingCost;
+  const unresolvedPrunedFailed = Math.max(
+    0,
+    rollup.failed_count - (rollup.resolved_failed_count ?? 0),
+  );
+  return {
+    ...health,
+    total_jobs: Number(health.total_jobs || 0) + rollup.job_count,
+    completed_jobs: Number(health.completed_jobs || 0) + rollup.completed_count,
+    failed_jobs: Number(health.failed_jobs || 0) + unresolvedPrunedFailed,
+    input_tokens: inputTokens,
+    cached_input_tokens: cachedInputTokens,
+    net_new_input_tokens: netNewInputTokens,
+    output_tokens: outputTokens,
+    total_tokens: totalTokens,
+    cache_hit_rate:
+      inputTokens > 0 ? roundHalfEven(cachedInputTokens / inputTokens, 4) : null,
+    cost_usd: costUsd,
+  };
+}
+
 export function getDashboardState(
   host: JobManagerHost,
   options?: DashboardOptions | number,
@@ -457,8 +499,21 @@ export function getDashboardState(
     allJobs = allMetas.map((meta) => buildJob(meta));
   }
   const batchJobs = focusBatchId ? baseMetas.map((meta) => buildJob(meta)) : allJobs;
-  const healthSummary = telemetry.summarizeHealth(allJobs);
-  const projectHealthSummary = telemetry.summarizeHealth(batchJobs);
+  const prunedRollup =
+    sessionScoped && !unboundScope && conversationId
+      ? readConversationRollup(host.stateDir, conversationId)
+      : null;
+  const rawHealthSummary = telemetry.summarizeHealth(allJobs);
+  const rawProjectHealthSummary = telemetry.summarizeHealth(batchJobs);
+  const healthSummary = prunedRollup
+    ? mergeRollupIntoHealthSummary(rawHealthSummary, prunedRollup)
+    : rawHealthSummary;
+  const projectHealthSummary =
+    prunedRollup && batchJobs === allJobs
+      ? healthSummary
+      : prunedRollup
+        ? mergeRollupIntoHealthSummary(rawProjectHealthSummary, prunedRollup)
+        : rawProjectHealthSummary;
   const statusCounts = new Map<string, number>();
   for (const job of allJobs) {
     statusCounts.set(job.status, (statusCounts.get(job.status) ?? 0) + 1);
@@ -470,18 +525,36 @@ export function getDashboardState(
         String(job.status ?? "").toLowerCase() === status &&
         !isTaskResolved(job, allJobs, resumedParents),
     ).length;
+  const prunedResolved = prunedRollup?.resolved_failed_count ?? 0;
+  const prunedFailedResolved = Math.min(prunedRollup?.failed_count ?? 0, prunedResolved);
+  const prunedCanceledResolved = Math.min(
+    prunedRollup?.canceled_count ?? 0,
+    Math.max(0, prunedResolved - prunedFailedResolved),
+  );
   const summary = {
-    total: allJobs.length,
+    total: allJobs.length + (prunedRollup?.job_count ?? 0),
     running: statusCounts.get("running") ?? 0,
-    completed: statusCounts.get("completed") ?? 0,
-    failed: unresolvedStatus("failed"),
+    completed: (statusCounts.get("completed") ?? 0) + (prunedRollup?.completed_count ?? 0),
+    failed:
+      unresolvedStatus("failed") +
+      Math.max(0, (prunedRollup?.failed_count ?? 0) - prunedFailedResolved),
     timed_out: unresolvedStatus("timed_out"),
-    canceled: unresolvedStatus("canceled"),
+    canceled:
+      unresolvedStatus("canceled") +
+      Math.max(0, (prunedRollup?.canceled_count ?? 0) - prunedCanceledResolved),
     interrupted: unresolvedStatus("interrupted"),
-    claude_count: allJobs.filter((job) => job.executor === "claude").length,
-    codex_count: allJobs.filter((job) => job.executor === "codex").length,
-    dsh_count: allJobs.filter((job) => job.executor === "dsh").length,
-    agy_count: allJobs.filter((job) => job.executor === "agy").length,
+    claude_count:
+      allJobs.filter((job) => job.executor === "claude").length +
+      (prunedRollup?.by_executor?.claude?.tasks ?? 0),
+    codex_count:
+      allJobs.filter((job) => job.executor === "codex").length +
+      (prunedRollup?.by_executor?.codex?.tasks ?? 0),
+    dsh_count:
+      allJobs.filter((job) => job.executor === "dsh").length +
+      (prunedRollup?.by_executor?.dsh?.tasks ?? 0),
+    agy_count:
+      allJobs.filter((job) => job.executor === "agy").length +
+      (prunedRollup?.by_executor?.agy?.tasks ?? 0),
     active_worktrees: allJobs.filter((job) => job.worktree_status === "isolated").length,
   };
 

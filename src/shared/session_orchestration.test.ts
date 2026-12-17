@@ -54,6 +54,10 @@ test("defaults to standby (opt_in) until explicitly enabled per session or alway
       autoBrief.injectSteps[0].systemMessage.systemMessage,
       HIGH_TRUST_ORCHESTRATOR_BRIEF,
     );
+    assert.match(
+      HIGH_TRUST_ORCHESTRATOR_BRIEF,
+      /dispatch_task\(\{[^}]*\bdepends_on\?[^}]*\bassignment_reason\?[^}]*\}\)/,
+    );
     assert.equal(
       buildPreInvocationInjection({
         conversationId: cid,

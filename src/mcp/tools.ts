@@ -172,6 +172,62 @@ export function resolveConversationId(
   return fallback;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+const TASK_LAUNCH_FIELDS = [
+  "job_id",
+  "status",
+  "executor",
+  "profile",
+  "role",
+  "mode",
+  "origin_conversation_id",
+  "effective_cwd",
+  "worktree_root",
+  "worktree_branch",
+  "worktree_status",
+  "task_title",
+  "batch_id",
+  "end_your_turn",
+  "warning",
+  "superseded",
+  "parent_resolution",
+] as const;
+
+/**
+ * Flatten and trim `dispatch_task` / `resume_task` daemon responses at the MCP
+ * boundary so the model receives one lean object without the duplicated
+ * `task: {...}` copy or daemon-only boilerplate.
+ */
+function shapeTaskLaunchResponse(
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  const nested = isRecord(raw.task) ? raw.task : null;
+  const pick = (key: string): unknown =>
+    raw[key] !== undefined ? raw[key] : nested?.[key];
+
+  const shaped: Record<string, unknown> = { ok: raw.ok ?? true };
+  for (const key of TASK_LAUNCH_FIELDS) {
+    const value = pick(key);
+    if (value !== undefined && value !== null) {
+      shaped[key] = value;
+    }
+  }
+  if (pick("executor_fallback") === true) {
+    shaped.executor_fallback = true;
+    const requested = pick("executor_requested");
+    if (requested !== undefined && requested !== null) {
+      shaped.executor_requested = requested;
+    }
+  }
+  if (isRecord(raw.panel_pill) && raw.panel_pill.should_inject === true) {
+    shaped.panel_pill = raw.panel_pill;
+  }
+  return shaped;
+}
+
 function textResult(payload: Record<string, unknown>, compact = false) {
   return {
     content: [
@@ -231,11 +287,14 @@ export function registerTools(
   register("dispatch_task", TOOL_SPECS[0], async (args, extra) => {
     try {
       return textResult(
-        await client.post(
-          "/api/tasks",
-          { ...args, conversation_id: conversationFor(args) },
-          extra?.signal,
+        shapeTaskLaunchResponse(
+          await client.post(
+            "/api/tasks",
+            { ...args, conversation_id: conversationFor(args) },
+            extra?.signal,
+          ),
         ),
+        true,
       );
     } catch (error) {
       return errorResult(error);
@@ -244,11 +303,14 @@ export function registerTools(
   register("resume_task", TOOL_SPECS[1], async (args, extra) => {
     try {
       return textResult(
-        await client.post(
-          taskPath(args.task_id, "resume"),
-          { ...args, conversation_id: conversationFor(args) },
-          extra?.signal,
+        shapeTaskLaunchResponse(
+          await client.post(
+            taskPath(args.task_id, "resume"),
+            { ...args, conversation_id: conversationFor(args) },
+            extra?.signal,
+          ),
         ),
+        true,
       );
     } catch (error) {
       return errorResult(error);

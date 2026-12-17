@@ -1883,3 +1883,25 @@ test("/brawn hook on 0 usable agents keeps session inactive and surfaces clear g
     fs.rmSync(emptyDir, { recursive: true, force: true });
   }
 });
+
+test("PreInvocation active brief exposes depends_on? and assignment_reason? in dispatch_task signature", async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-preinvoke-brief-"));
+  const convId = "44444444-5555-4666-8777-888888888888";
+  try {
+    setSessionOrchestrationMode(convId, stateDir, true);
+    const result = await runPayload(
+      {
+        hookEventName: "PreInvocation",
+        conversationId: convId,
+        prompt: "implement the change",
+      },
+      { PLUGIN_DATA: stateDir },
+    );
+    assert.equal(result.status, 0, result.stderr);
+    const brief = String(result.output?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "");
+    assert.match(brief, /dispatch_task\(\{[^}]*\bdepends_on\?[^}]*\}\)/);
+    assert.match(brief, /dispatch_task\(\{[^}]*\bassignment_reason\?[^}]*\}\)/);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});

@@ -934,7 +934,8 @@ export class JobManager implements JobManagerHost {
     const metas = this.loadAllMetas();
     const policy = resolveRetentionPolicy(null, this.env);
     this.lastRetentionSweepAt = this.now();
-    return runRetention({
+    const report = await runRetention({
+      stateDir: this.stateDir,
       jobsDir: this.jobsDir,
       worktreesDir: this.worktreesDir,
       metas,
@@ -942,6 +943,10 @@ export class JobManager implements JobManagerHost {
       policy,
       immediate: options.immediate === true,
     });
+    for (const dirName of report.removedJobIds) {
+      this.metaCache.delete(path.join(this.jobsDir, dirName, "meta.json"));
+    }
+    return report;
   }
 
   /** Throttled, never-throwing automatic sweep (at most once per hour). */

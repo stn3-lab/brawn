@@ -7,9 +7,15 @@ import {
 } from "../../jobs/capabilities";
 import { hasDshTuiProfile } from "../../jobs/dsh";
 import type { JobManager } from "../../jobs/jobs";
+import {
+  GLOBAL_ROLLUP_KEY,
+  readRetentionRollups,
+  type PrunedConversationRollup,
+} from "../../jobs/retention";
 import { ALL_PROJECTS_ROOT } from "../../jobs/types";
 import { getBackendBuildInfo } from "../../shared/build_info";
 import { SERVER_VERSION } from "../../shared/constants";
+import { roundHalfEven } from "../../shared/utils";
 import { getCachedDoctor } from "../doctor";
 import { normalizeConversationId } from "../../shared/conversation_id";
 import {
@@ -48,13 +54,15 @@ import {
   projectRootForConversation,
   recentSessionsFor,
 } from "./session_view";
-import { asInt, asNumber, asString, isDict, statusText } from "./shared";
+import { asInt, asNumber, asString, isDict, percent, statusText } from "./shared";
 import { topologyFor } from "./topology";
 import type {
   BuildCockpitStateOptions,
   CockpitBrain,
   CockpitBrainHealthSummary,
+  CockpitPulse,
   CockpitSession,
+  CockpitSessionScorecard,
   CockpitSessionSource,
   CockpitSettingsWire,
   CockpitState,
@@ -250,6 +258,105 @@ function slimCockpitDashboardJob(job: Dict): Dict {
   };
 }
 
+/**
+ * Fold persisted pruned-job rollups for a conversation into its live session
+ * scorecard so disk retention never shrinks cumulative subagent counts or
+ * token/tool totals.
+ */
+function mergePrunedRollupIntoScorecard(
+  scorecard: CockpitSessionScorecard,
+  pruned: PrunedConversationRollup,
+): CockpitSessionScorecard {
+  const prunedTokensTotal = pruned.input_tokens + pruned.output_tokens;
+  const tasksTotal = scorecard.tasks_total + pruned.job_count;
+  const tasksCompleted = scorecard.tasks_completed + pruned.completed_count;
+  const unresolvedPrunedFailed = Math.max(
+    0,
+    pruned.failed_count + pruned.canceled_count - (pruned.resolved_failed_count ?? 0),
+  );
+  const tasksFailed = scorecard.tasks_failed + unresolvedPrunedFailed;
+
+  const liveSubagents = scorecard.comparison.subagents;
+  const liveOutput = Math.max(0, liveSubagents.output_tokens);
+  const liveInput = Math.max(0, liveSubagents.total_tokens - liveOutput);
+  const inputTokens = liveInput + pruned.input_tokens;
+  const cachedTokens = scorecard.subagent_cached_tokens + pruned.cached_input_tokens;
+  const outputTokens = liveOutput + pruned.output_tokens;
+  const netNewInput = liveSubagents.uncached_input_tokens + pruned.net_new_input_tokens;
+  const tokensTotal = scorecard.subagent_tokens_total + prunedTokensTotal;
+  const subagentTotal = inputTokens + outputTokens;
+  const toolCalls = scorecard.subagent_tool_calls + pruned.tool_calls;
+  const wallMs = scorecard.subagent_wall_ms + (pruned.wall_ms ?? 0);
+
+  const mergeExec = (name: "dsh" | "claude" | "codex" | "agy") => {
+    const live = scorecard.by_executor[name] ?? { tasks: 0, tokens: 0, token_share: 0 };
+    const extra = pruned.by_executor?.[name];
+    const tasks = live.tasks + (extra?.tasks ?? 0);
+    const tokens = live.tokens + (extra?.tokens ?? 0);
+    return {
+      tasks,
+      tokens,
+      token_share: percent(tokens, tokensTotal),
+    };
+  };
+
+  const combined = tokensTotal + scorecard.brain_context_tokens;
+  return {
+    ...scorecard,
+    tasks_total: tasksTotal,
+    tasks_completed: tasksCompleted,
+    tasks_failed: tasksFailed,
+    subagent_tokens_total: tokensTotal,
+    subagent_cached_tokens: cachedTokens,
+    subagent_cache_hit_rate:
+      inputTokens > 0 ? roundHalfEven(cachedTokens / inputTokens, 4) : 0,
+    subagent_tool_calls: toolCalls,
+    subagent_wall_ms: wallMs,
+    by_executor: {
+      dsh: mergeExec("dsh"),
+      claude: mergeExec("claude"),
+      codex: mergeExec("codex"),
+      agy: mergeExec("agy"),
+    },
+    offload_ratio: percent(tokensTotal, combined),
+    estimated_brain_tokens_saved: netNewInput,
+    comparison: {
+      ...scorecard.comparison,
+      subagents: {
+        uncached_input_tokens: netNewInput,
+        cached_tokens: cachedTokens,
+        output_tokens: outputTokens,
+        total_tokens: subagentTotal,
+        cache_hit_rate:
+          inputTokens > 0 ? roundHalfEven(cachedTokens / inputTokens, 4) : null,
+        job_count: tasksTotal,
+        tool_calls: toolCalls,
+        has_data: tasksTotal > 0 && subagentTotal > 0,
+      },
+    },
+    inputs: {
+      ...scorecard.inputs,
+      subagent_net_new_input_tokens: netNewInput,
+    },
+  };
+}
+
+function mergePrunedRollupIntoPulse(
+  pulse: CockpitPulse,
+  pruned: PrunedConversationRollup,
+): CockpitPulse {
+  const totalCount = pulse.total_count + pruned.job_count;
+  const completedCount = pulse.completed_count + pruned.completed_count;
+  const label =
+    pulse.tone === "done" ? `本轮 ${completedCount} 项已完成` : pulse.label;
+  return {
+    ...pulse,
+    label,
+    completed_count: completedCount,
+    total_count: totalCount,
+  };
+}
+
 /** Build the unified, snake_case Native Cockpit snapshot. */
 export function buildCockpitState(
   jobManager: JobManager,
@@ -436,6 +543,18 @@ export function buildCockpitState(
   const scopedConversationId = unbound
     ? null
     : requestedConversationId ?? (asString(sessionInfo.conversation_id) || null);
+  const allRollups = readRetentionRollups(jobManager.stateDir).conversations;
+  const prunedRollup: PrunedConversationRollup | null =
+    !unbound &&
+    scope === "session" &&
+    scopedConversationId &&
+    Object.prototype.hasOwnProperty.call(allRollups, scopedConversationId)
+      ? allRollups[scopedConversationId]
+      : null;
+  const effectivePulse =
+    prunedRollup && prunedRollup.job_count > 0
+      ? mergePrunedRollupIntoPulse(pulse, prunedRollup)
+      : pulse;
   const context = cockpitContext(
     contextMonitor,
     resolvedRoot,
@@ -449,11 +568,16 @@ export function buildCockpitState(
     jobManager.stateDir,
     scopedConversationId,
   );
+  const mergedJobCounts = conversationJobCounts(jobManager);
+  for (const [convId, rollup] of Object.entries(allRollups)) {
+    if (convId === GLOBAL_ROLLUP_KEY || rollup.job_count <= 0) continue;
+    mergedJobCounts.set(convId, (mergedJobCounts.get(convId) ?? 0) + rollup.job_count);
+  }
   const recentSessions = recentSessionsFor(
     conversations,
     scopedConversationId,
     resolvedProjectRoot,
-    conversationJobCounts(jobManager),
+    mergedJobCounts,
     {
       allProjects: unbound || !resolvedProjectRoot,
       jobManager,
@@ -535,17 +659,21 @@ export function buildCockpitState(
     jobs,
     focusBatchId,
     priority,
-    pulse,
+    effectivePulse,
     attention,
     brain,
     { dshTuiAvailable, preserveNodeIds },
   );
-  const scorecard = sessionScorecardFor(
+  const liveScorecard = sessionScorecardFor(
     allJobs,
     context,
     pending.length,
     asNumber(dashboard.generated_at, jobManager.now()),
   );
+  const scorecard =
+    prunedRollup && prunedRollup.job_count > 0
+      ? mergePrunedRollupIntoScorecard(liveScorecard, prunedRollup)
+      : liveScorecard;
   // Keep `dashboard.jobs` lean: every heavy field (files, diffs, excerpts,
   // steps) either already lives on `topology.nodes` or is fetched on demand via
   // `/api/tasks/:id/details`. In large session-scoped snapshots where older
@@ -586,7 +714,9 @@ export function buildCockpitState(
     }
   }
   if (!hasAnyJobs) {
-    hasAnyJobs = hasAnyHistoricalJobs(jobManager.stateDir);
+    hasAnyJobs =
+      hasAnyHistoricalJobs(jobManager.stateDir) ||
+      Object.values(allRollups).some((entry) => entry.job_count > 0);
   }
   const onboardingState = readOnboardingState(jobManager.stateDir);
   const onboarding = {
@@ -625,7 +755,7 @@ export function buildCockpitState(
     attention_open_count: attentionOpenCount,
     priority_state: priority,
     brain,
-    pulse,
+    pulse: effectivePulse,
     topology,
     context,
     dashboard: slimDashboard,

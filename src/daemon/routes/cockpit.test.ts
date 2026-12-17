@@ -451,3 +451,138 @@ test("/api/state/cockpit keeps a 150-job session under 200 KB while exposing all
   assert.equal(selectedOld.changed_file_stats.length, 12);
   assert.equal(selectedOld.attempts.length, 1);
 });
+
+test("/api/state/cockpit preserves exact subagent count and token/tool totals after retention pruning and double-sweep", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-cockpit-retention-"));
+  cleanupDirs.push(base);
+  const antigravity = path.join(base, "antigravity");
+  const plugins = path.join(base, "plugins");
+  const stateDir = path.join(base, "state");
+  const projectDir = path.join(base, "project");
+  for (const dir of [
+    path.join(antigravity, "brain"),
+    path.join(antigravity, "mcp"),
+    path.join(antigravity, "builtin", "skills"),
+    plugins,
+    path.join(stateDir, "jobs"),
+    projectDir,
+  ]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const manager = new JobManager(stateDir, {
+    pluginRoot: plugins,
+    now: () => NOW_SEC,
+    env: {
+      BRAWN_RETENTION_MAX_JOBS: "20",
+      BRAWN_RETENTION_MAX_DAYS: "14",
+    },
+    probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agy: false, agentapi: true }),
+  });
+  const monitor = new ContextMonitor({
+    antigravityDir: antigravity,
+    pluginsDir: plugins,
+    stateDir,
+    clock: () => new Date(NOW_MS),
+  });
+  const conversationId = "44444444-5555-4666-8777-888888889999";
+
+  // Seed 35 completed + 1 unresolved failed + 1 running = 37 jobs in one session.
+  for (let i = 0; i < 35; i += 1) {
+    seedHeavyJob(manager, projectDir, conversationId, {
+      job_id: `hist-${String(i).padStart(3, "0")}`,
+      created_at: NOW_SEC - 10_000 + i * 60,
+      started_at: NOW_SEC - 9_999 + i * 60,
+      finished_at: NOW_SEC - 9_970 + i * 60,
+    });
+  }
+  seedHeavyJob(manager, projectDir, conversationId, {
+    job_id: "hist-failed",
+    status: "failed",
+    exit_code: 1,
+    failure_reason: "historical failure",
+    created_at: NOW_SEC - 20_000,
+    started_at: NOW_SEC - 19_999,
+    finished_at: NOW_SEC - 19_950,
+  });
+  seedHeavyJob(manager, projectDir, conversationId, {
+    job_id: "hist-running",
+    status: "running",
+    finished_at: null,
+    created_at: NOW_SEC - 10,
+    started_at: NOW_SEC - 9,
+  });
+
+  const daemon = createDaemonServer({
+    manager,
+    monitor,
+    adapter: new GenericHostAdapter(),
+    mode: "standalone",
+    token: "test-token",
+  });
+  activeServers.push(daemon);
+  const addr = await daemon.start(0);
+
+  const fetchCockpit = async (): Promise<{ payload: Dict; bytes: number }> => {
+    const res = await fetch(
+      `${addr.url}/api/state/cockpit?conversation_id=${encodeURIComponent(conversationId)}&scope=session`,
+      { headers: { Authorization: "Bearer test-token" } },
+    );
+    assert.equal(res.status, 200);
+    const text = await res.text();
+    return { payload: JSON.parse(text) as Dict, bytes: Buffer.byteLength(text, "utf8") };
+  };
+
+  const before = await fetchCockpit();
+  assert.equal(before.payload.session_scorecard.tasks_total, 37);
+  assert.equal(before.payload.session_scorecard.tasks_completed, 35);
+  assert.equal(before.payload.session_scorecard.tasks_failed, 1);
+  assert.equal(before.payload.session_scorecard.tasks_running, 1);
+  assert.equal(before.payload.session_scorecard.subagent_tokens_total, 37 * 15_000);
+  assert.equal(before.payload.session_scorecard.subagent_cached_tokens, 37 * 9_000);
+  assert.equal(before.payload.session_scorecard.subagent_tool_calls, 37 * 12);
+  assert.equal(before.payload.session_scorecard.estimated_brain_tokens_saved, 37 * 3_000);
+
+  // First retention sweep prunes the oldest 16 terminal jobs (36 terminal -> keep 20).
+  const sweep1 = await manager.runRetentionSweep();
+  assert.equal(sweep1.removedJobs, 16);
+  assert.equal(fs.readdirSync(manager.jobsDir).length, 21);
+
+  const after1 = await fetchCockpit();
+  assert.ok(after1.bytes <= before.bytes, "pruning must not inflate cockpit payload size");
+  // No fake topology nodes fabricated for pruned jobs (brain + 21 live jobs).
+  assert.equal(after1.payload.topology.nodes.length, 1 + 21);
+  // Cumulative counts and token/tool sums remain exact.
+  assert.equal(after1.payload.session_scorecard.tasks_total, 37);
+  assert.equal(after1.payload.session_scorecard.tasks_completed, 35);
+  assert.equal(after1.payload.session_scorecard.tasks_failed, 1);
+  assert.equal(after1.payload.session_scorecard.tasks_running, 1);
+  assert.equal(after1.payload.session_scorecard.subagent_tokens_total, 37 * 15_000);
+  assert.equal(after1.payload.session_scorecard.subagent_cached_tokens, 37 * 9_000);
+  assert.equal(after1.payload.session_scorecard.subagent_tool_calls, 37 * 12);
+  assert.equal(after1.payload.session_scorecard.estimated_brain_tokens_saved, 37 * 3_000);
+  assert.equal(after1.payload.session_scorecard.comparison.subagents.job_count, 37);
+  assert.equal(after1.payload.session_scorecard.comparison.subagents.total_tokens, 37 * 15_000);
+  assert.equal(after1.payload.session_scorecard.comparison.subagents.cached_tokens, 37 * 9_000);
+  assert.equal(after1.payload.session_scorecard.comparison.subagents.output_tokens, 37 * 3_000);
+  assert.equal(after1.payload.session_scorecard.comparison.subagents.uncached_input_tokens, 37 * 3_000);
+  assert.equal(after1.payload.session_scorecard.comparison.subagents.tool_calls, 37 * 12);
+  assert.equal(after1.payload.session_scorecard.by_executor.dsh.tasks, 37);
+  assert.equal(after1.payload.session_scorecard.by_executor.dsh.tokens, 37 * 15_000);
+  assert.equal(after1.payload.dashboard.summary.total, 37);
+  assert.equal(after1.payload.pulse.total_count, 37);
+  const recent = (after1.payload.session.recent_sessions as Dict[]).find(
+    (entry) => entry.conversation_id === conversationId,
+  );
+  assert.ok(recent);
+  assert.equal(recent.job_count, 37);
+
+  // Double-sweeping is idempotent: no directories removed and no double counting.
+  const sweep2 = await manager.runRetentionSweep();
+  assert.equal(sweep2.removedJobs, 0);
+  const after2 = await fetchCockpit();
+  assert.equal(after2.payload.session_scorecard.tasks_total, 37);
+  assert.equal(after2.payload.session_scorecard.subagent_tokens_total, 37 * 15_000);
+  assert.equal(after2.payload.session_scorecard.subagent_tool_calls, 37 * 12);
+  assert.equal(after2.payload.dashboard.summary.total, 37);
+});

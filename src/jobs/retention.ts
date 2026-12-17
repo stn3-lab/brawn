@@ -9,7 +9,16 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { removeWorktree, runGit } from "./git_ops";
-import { isPidAlive } from "../shared/utils";
+import { isTaskResolved, resumedParentIdsOf } from "./resolution";
+import { normalizeConversationId } from "../shared/conversation_id";
+import {
+  atomicWriteJson,
+  fileStatSig,
+  isPidAlive,
+  roundHalfEven,
+  withFileLock,
+} from "../shared/utils";
+import { analyzeStdout } from "../telemetry/telemetry";
 import type { Dict, DiskUsageSummary, RetentionReport } from "./types";
 
 export type { DiskUsageSummary, RetentionReport };
@@ -18,6 +27,40 @@ export const DEFAULT_RETENTION_MAX_JOBS = 120;
 export const DEFAULT_RETENTION_MAX_DAYS = 14;
 export const DEFAULT_ORPHAN_GRACE_SEC = 24 * 60 * 60;
 export const RETENTION_SWEEP_INTERVAL_SEC = 60 * 60;
+export const RETENTION_ROLLUP_FILENAME = "retention_rollups.json";
+export const GLOBAL_ROLLUP_KEY = "__global__";
+
+const MAX_TRACKED_PRUNED_IDS = 10_000;
+const ROLLUP_LOCK_WAIT_MS = 1_000;
+const CANONICAL_EXECUTORS = ["dsh", "claude", "codex", "agy"] as const;
+type CanonicalExecutor = (typeof CANONICAL_EXECUTORS)[number];
+
+export interface PrunedExecutorTotals {
+  tasks: number;
+  tokens: number;
+}
+
+export interface PrunedConversationRollup {
+  job_count: number;
+  completed_count: number;
+  failed_count: number;
+  canceled_count: number;
+  input_tokens: number;
+  cached_input_tokens: number;
+  net_new_input_tokens: number;
+  output_tokens: number;
+  tool_calls: number;
+  cost_usd: number;
+  wall_ms?: number;
+  resolved_failed_count?: number;
+  by_executor?: Partial<Record<CanonicalExecutor, PrunedExecutorTotals>>;
+}
+
+export interface RetentionRollupStore {
+  version: 1;
+  conversations: Record<string, PrunedConversationRollup>;
+  pruned_job_ids: string[];
+}
 
 const TERMINAL_JOB_STATUSES = new Set([
   "completed",
@@ -49,6 +92,8 @@ const DEFAULT_RETENTION_POLICY: RetentionPolicy = {
 export interface RetentionInput {
   jobsDir: string;
   worktreesDir: string;
+  /** Optional state root for persisting pruned rollups (defaults to dirname(jobsDir)). */
+  stateDir?: string;
   /** Optional parsed metas used only as a fallback for classification. */
   metas?: Dict[];
   nowSec: number;
@@ -135,6 +180,380 @@ function pathInside(root: string, candidate: string): boolean {
 
 function isDict(value: unknown): value is Dict {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonNegInt(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return Math.trunc(num);
+}
+
+function nonNegFloat(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num <= 0) return 0;
+  return num;
+}
+
+function isUnsafeObjectKey(key: string): boolean {
+  return key === "__proto__" || key === "constructor" || key === "prototype";
+}
+
+function createEmptyConversationRollup(): PrunedConversationRollup {
+  return {
+    job_count: 0,
+    completed_count: 0,
+    failed_count: 0,
+    canceled_count: 0,
+    input_tokens: 0,
+    cached_input_tokens: 0,
+    net_new_input_tokens: 0,
+    output_tokens: 0,
+    tool_calls: 0,
+    cost_usd: 0,
+  };
+}
+
+function createEmptyRollupStore(): RetentionRollupStore {
+  return {
+    version: 1,
+    conversations: {},
+    pruned_job_ids: [],
+  };
+}
+
+function sanitizeConversationRollup(raw: unknown): PrunedConversationRollup {
+  if (!isDict(raw)) {
+    return createEmptyConversationRollup();
+  }
+  const rollup: PrunedConversationRollup = {
+    job_count: nonNegInt(raw.job_count),
+    completed_count: nonNegInt(raw.completed_count),
+    failed_count: nonNegInt(raw.failed_count),
+    canceled_count: nonNegInt(raw.canceled_count),
+    input_tokens: nonNegInt(raw.input_tokens),
+    cached_input_tokens: nonNegInt(raw.cached_input_tokens),
+    net_new_input_tokens: nonNegInt(raw.net_new_input_tokens),
+    output_tokens: nonNegInt(raw.output_tokens),
+    tool_calls: nonNegInt(raw.tool_calls),
+    cost_usd: roundHalfEven(nonNegFloat(raw.cost_usd), 6),
+  };
+  const wallMs = nonNegInt(raw.wall_ms);
+  if (wallMs > 0) {
+    rollup.wall_ms = wallMs;
+  }
+  const resolvedFailed = nonNegInt(raw.resolved_failed_count);
+  if (resolvedFailed > 0) {
+    rollup.resolved_failed_count = resolvedFailed;
+  }
+  if (isDict(raw.by_executor)) {
+    const byExecutor: Partial<Record<CanonicalExecutor, PrunedExecutorTotals>> = {};
+    for (const exec of CANONICAL_EXECUTORS) {
+      const entry = raw.by_executor[exec];
+      if (!isDict(entry)) continue;
+      const tasks = nonNegInt(entry.tasks);
+      const tokens = nonNegInt(entry.tokens);
+      if (tasks > 0 || tokens > 0) {
+        byExecutor[exec] = { tasks, tokens };
+      }
+    }
+    if (Object.keys(byExecutor).length > 0) {
+      rollup.by_executor = byExecutor;
+    }
+  }
+  return rollup;
+}
+
+function sanitizeRollupStore(raw: unknown): RetentionRollupStore {
+  if (!isDict(raw)) {
+    return createEmptyRollupStore();
+  }
+  const conversations: Record<string, PrunedConversationRollup> = {};
+  if (isDict(raw.conversations)) {
+    for (const [key, value] of Object.entries(raw.conversations)) {
+      const trimmed = key.trim();
+      if (!trimmed || isUnsafeObjectKey(trimmed)) continue;
+      const sanitized = sanitizeConversationRollup(value);
+      if (sanitized.job_count > 0) {
+        conversations[trimmed] = sanitized;
+      }
+    }
+  }
+  const seenIds = new Set<string>();
+  const prunedJobIds: string[] = [];
+  if (Array.isArray(raw.pruned_job_ids)) {
+    for (const entry of raw.pruned_job_ids) {
+      if (typeof entry !== "string") continue;
+      const id = entry.trim();
+      if (!id || seenIds.has(id)) continue;
+      seenIds.add(id);
+      prunedJobIds.push(id);
+    }
+  }
+  return {
+    version: 1,
+    conversations,
+    pruned_job_ids:
+      prunedJobIds.length > MAX_TRACKED_PRUNED_IDS
+        ? prunedJobIds.slice(prunedJobIds.length - MAX_TRACKED_PRUNED_IDS)
+        : prunedJobIds,
+  };
+}
+
+interface RollupCacheEntry {
+  size: number;
+  mtimeNs: bigint;
+  store: RetentionRollupStore;
+}
+
+const ROLLUP_CACHE = new Map<string, RollupCacheEntry>();
+
+/** Path to the persisted pruned-job rollup file under `<stateDir>`. */
+export function retentionRollupPath(stateDir: string): string {
+  return path.join(stateDir, RETENTION_ROLLUP_FILENAME);
+}
+
+/**
+ * Read persisted pruned-job rollups from `<stateDir>/retention_rollups.json`.
+ * Never throws: missing or corrupt files return a clean empty store.
+ */
+export function readRetentionRollups(stateDir: string): RetentionRollupStore {
+  const target = retentionRollupPath(stateDir);
+  const signature = fileStatSig(target);
+  if (!signature) {
+    ROLLUP_CACHE.delete(target);
+    return createEmptyRollupStore();
+  }
+  const cached = ROLLUP_CACHE.get(target);
+  if (cached && cached.size === signature.size && cached.mtimeNs === signature.mtimeNs) {
+    return structuredClone(cached.store);
+  }
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(target, "utf8"));
+    const store = sanitizeRollupStore(parsed);
+    ROLLUP_CACHE.set(target, {
+      size: signature.size,
+      mtimeNs: signature.mtimeNs,
+      store,
+    });
+    return structuredClone(store);
+  } catch {
+    ROLLUP_CACHE.delete(target);
+    return createEmptyRollupStore();
+  }
+}
+
+/**
+ * Read the pruned rollup for one specific conversation, or `null` when absent.
+ * Never falls back to `__global__` and never throws.
+ */
+export function readConversationRollup(
+  stateDir: string,
+  conversationId: string | null | undefined,
+): PrunedConversationRollup | null {
+  const normalized = normalizeConversationId(conversationId);
+  if (!normalized) {
+    return null;
+  }
+  const store = readRetentionRollups(stateDir);
+  const entry = Object.prototype.hasOwnProperty.call(store.conversations, normalized)
+    ? store.conversations[normalized]
+    : null;
+  return entry && entry.job_count > 0 ? entry : null;
+}
+
+interface JobRollupDelta {
+  jobKey: string;
+  conversationKey: string;
+  statusBucket: "completed" | "failed" | "canceled";
+  resolvedFailure: boolean;
+  executor: CanonicalExecutor | null;
+  inputTokens: number;
+  cachedInputTokens: number;
+  netNewInputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  toolCalls: number;
+  costUsd: number;
+  wallMs: number;
+}
+
+function extractJobTelemetry(meta: Dict, dir: string): Dict {
+  const explicitPath =
+    typeof meta.stdout_path === "string" && meta.stdout_path.trim()
+      ? meta.stdout_path.trim()
+      : "";
+  const stdoutPath =
+    explicitPath && fs.existsSync(explicitPath)
+      ? explicitPath
+      : path.join(dir, "stdout.log");
+  try {
+    const analysis = analyzeStdout(stdoutPath, meta.executor ?? null);
+    if (analysis.telemetry.has_data === true) {
+      return { ...analysis.telemetry };
+    }
+  } catch {
+    // Corrupt/unreadable stdout log must never block retention.
+  }
+  return isDict(meta.telemetry) ? { ...meta.telemetry } : {};
+}
+
+function buildJobRollupDelta(
+  dirName: string,
+  dir: string,
+  meta: Dict,
+  allMetas: Dict[],
+  resumedParents: ReadonlySet<string>,
+): JobRollupDelta {
+  const conversationKey =
+    normalizeConversationId(meta.origin_conversation_id) ?? GLOBAL_ROLLUP_KEY;
+  const status = String(meta.status ?? "").trim().toLowerCase();
+  const statusBucket: "completed" | "failed" | "canceled" =
+    status === "completed"
+      ? "completed"
+      : status === "canceled" || status === "cancelled"
+        ? "canceled"
+        : "failed";
+  const resolvedFailure =
+    statusBucket !== "completed" && isTaskResolved(meta, allMetas, resumedParents);
+
+  const rawExecutor = String(meta.executor ?? "").trim().toLowerCase();
+  const executor: CanonicalExecutor | null =
+    rawExecutor === "dsh" ||
+    rawExecutor === "claude" ||
+    rawExecutor === "codex" ||
+    rawExecutor === "agy"
+      ? rawExecutor
+      : null;
+
+  const tele = extractJobTelemetry(meta, dir);
+  const inputTokens = nonNegInt(tele.input_tokens);
+  const cachedInputTokens = nonNegInt(tele.cached_input_tokens);
+  const netNewInputTokens =
+    tele.net_new_input_tokens !== undefined && tele.net_new_input_tokens !== null
+      ? nonNegInt(tele.net_new_input_tokens)
+      : Math.max(0, inputTokens - cachedInputTokens);
+  const outputTokens = nonNegInt(tele.output_tokens);
+  const totalTokens =
+    tele.total_tokens !== undefined && tele.total_tokens !== null
+      ? nonNegInt(tele.total_tokens)
+      : inputTokens + outputTokens;
+  const toolCalls = nonNegInt(tele.tool_calls);
+  const costUsd = nonNegFloat(tele.cost_usd ?? meta.cost_usd);
+
+  const createdAt = Number(meta.created_at);
+  const finishedAt = Number(meta.finished_at ?? meta.ended_at);
+  const wallMs =
+    Number.isFinite(createdAt) && Number.isFinite(finishedAt) && finishedAt > createdAt
+      ? Math.round(roundHalfEven(finishedAt - createdAt, 1) * 1000)
+      : 0;
+
+  return {
+    jobKey: dirName,
+    conversationKey,
+    statusBucket,
+    resolvedFailure,
+    executor,
+    inputTokens,
+    cachedInputTokens,
+    netNewInputTokens,
+    outputTokens,
+    totalTokens,
+    toolCalls,
+    costUsd,
+    wallMs,
+  };
+}
+
+function applyDeltasToStore(
+  store: RetentionRollupStore,
+  deltas: ReadonlyArray<JobRollupDelta>,
+): { changed: boolean } {
+  const seen = new Set<string>(store.pruned_job_ids);
+  let changed = false;
+  for (const delta of deltas) {
+    if (seen.has(delta.jobKey)) {
+      continue;
+    }
+    seen.add(delta.jobKey);
+    store.pruned_job_ids.push(delta.jobKey);
+    const key = delta.conversationKey;
+    const target = Object.prototype.hasOwnProperty.call(store.conversations, key)
+      ? store.conversations[key]
+      : (store.conversations[key] = createEmptyConversationRollup());
+    target.job_count += 1;
+    if (delta.statusBucket === "completed") {
+      target.completed_count += 1;
+    } else if (delta.statusBucket === "canceled") {
+      target.canceled_count += 1;
+    } else {
+      target.failed_count += 1;
+    }
+    if (delta.resolvedFailure) {
+      target.resolved_failed_count = (target.resolved_failed_count ?? 0) + 1;
+    }
+    target.input_tokens += delta.inputTokens;
+    target.cached_input_tokens += delta.cachedInputTokens;
+    target.net_new_input_tokens += delta.netNewInputTokens;
+    target.output_tokens += delta.outputTokens;
+    target.tool_calls += delta.toolCalls;
+    target.cost_usd = roundHalfEven(target.cost_usd + delta.costUsd, 6);
+    if (delta.wallMs > 0) {
+      target.wall_ms = (target.wall_ms ?? 0) + delta.wallMs;
+    }
+    if (delta.executor !== null) {
+      if (!target.by_executor) {
+        target.by_executor = {};
+      }
+      const existingExec = target.by_executor[delta.executor] ?? { tasks: 0, tokens: 0 };
+      target.by_executor[delta.executor] = {
+        tasks: existingExec.tasks + 1,
+        tokens: existingExec.tokens + delta.totalTokens,
+      };
+    }
+    changed = true;
+  }
+  if (store.pruned_job_ids.length > MAX_TRACKED_PRUNED_IDS) {
+    store.pruned_job_ids = store.pruned_job_ids.slice(
+      store.pruned_job_ids.length - MAX_TRACKED_PRUNED_IDS,
+    );
+  }
+  return { changed };
+}
+
+function persistPrunedRollups(
+  stateDir: string,
+  deltas: ReadonlyArray<JobRollupDelta>,
+): { ok: boolean; error?: string } {
+  if (deltas.length === 0) {
+    return { ok: true };
+  }
+  const target = retentionRollupPath(stateDir);
+  const writeOnce = (): void => {
+    ROLLUP_CACHE.delete(target);
+    const store = readRetentionRollups(stateDir);
+    const { changed } = applyDeltasToStore(store, deltas);
+    if (changed) {
+      atomicWriteJson(target, store);
+      ROLLUP_CACHE.delete(target);
+    }
+  };
+  try {
+    withFileLock(target, writeOnce, { maxWaitMs: ROLLUP_LOCK_WAIT_MS });
+    return { ok: true };
+  } catch (lockError) {
+    try {
+      writeOnce();
+      return { ok: true };
+    } catch (writeError) {
+      const detail =
+        writeError instanceof Error
+          ? writeError.message
+          : lockError instanceof Error
+            ? lockError.message
+            : String(writeError);
+      return { ok: false, error: `Could not persist retention rollups: ${detail}` };
+    }
+  }
 }
 
 /** Read every job directory and its meta asynchronously, keyed by directory entry name. */
@@ -398,7 +817,7 @@ function selectPrunableJobDirs(
   jobsDir: string,
   policy: RetentionPolicy,
   nowSec: number,
-): Array<{ dirName: string; dir: string }> {
+): Array<{ dirName: string; dir: string; meta: Dict }> {
   const terminal = entries
     .filter((entry) => {
       if (entry.meta === null) return false;
@@ -413,7 +832,7 @@ function selectPrunableJobDirs(
       return rightStamp - leftStamp;
     });
   const maxAgeSec = policy.maxDays * 24 * 60 * 60;
-  const prunable: Array<{ dirName: string; dir: string }> = [];
+  const prunable: Array<{ dirName: string; dir: string; meta: Dict }> = [];
   terminal.forEach((entry, index) => {
     const meta = entry.meta!;
     const stamp = jobTimestamp(meta);
@@ -430,7 +849,7 @@ function selectPrunableJobDirs(
     if (!pathInside(jobsDir, dir) || !fs.existsSync(dir)) {
       return;
     }
-    prunable.push({ dirName: entry.dirName, dir });
+    prunable.push({ dirName: entry.dirName, dir, meta });
   });
   return prunable;
 }
@@ -600,14 +1019,31 @@ export async function runRetention(input: RetentionInput): Promise<RetentionRepo
     }
   }
 
-  for (const { dirName, dir } of selectPrunableJobDirs(entries, input.jobsDir, policy, input.nowSec)) {
-    const bytes = await directoryBytes(dir);
-    if (await removeDirectory(dir)) {
-      report.removedJobs += 1;
-      report.reclaimedBytes += bytes;
-      report.removedJobIds.push(dirName);
-    } else {
-      report.errors.push(`Could not remove job directory ${dirName}`);
+  const prunable = selectPrunableJobDirs(entries, input.jobsDir, policy, input.nowSec);
+  if (prunable.length > 0) {
+    const stateDir = input.stateDir ?? path.dirname(input.jobsDir);
+    const allMetas = entries
+      .filter((entry): entry is { dirName: string; meta: Dict } => entry.meta !== null)
+      .map((entry) => entry.meta);
+    const resumedParents = resumedParentIdsOf(allMetas);
+    const deltas = prunable.map(({ dirName, dir, meta }) =>
+      buildJobRollupDelta(dirName, dir, meta, allMetas, resumedParents),
+    );
+    const persisted = persistPrunedRollups(stateDir, deltas);
+    if (!persisted.ok && persisted.error) {
+      report.errors.push(persisted.error);
+    }
+    if (persisted.ok) {
+      for (const { dirName, dir } of prunable) {
+        const bytes = await directoryBytes(dir);
+        if (await removeDirectory(dir)) {
+          report.removedJobs += 1;
+          report.reclaimedBytes += bytes;
+          report.removedJobIds.push(dirName);
+        } else {
+          report.errors.push(`Could not remove job directory ${dirName}`);
+        }
+      }
     }
   }
 

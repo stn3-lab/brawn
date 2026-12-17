@@ -10,8 +10,12 @@ import {
   DEFAULT_ORPHAN_GRACE_SEC,
   DEFAULT_RETENTION_MAX_DAYS,
   DEFAULT_RETENTION_MAX_JOBS,
+  GLOBAL_ROLLUP_KEY,
   inspectStorage,
+  readConversationRollup,
+  readRetentionRollups,
   resolveRetentionPolicy,
+  retentionRollupPath,
   runRetention,
 } from "./retention";
 
@@ -583,6 +587,226 @@ test("runRetention and JobManager.runRetentionSweep remove safe worktrees non-bl
     });
     assert.equal(second.removedWorktrees, 0);
     assert.deepEqual(second.skippedWorktrees, ["dirty-async"]);
+  } finally {
+    removeDir(root);
+  }
+});
+
+test("retention persists per-conversation and __global__ rollups before deleting job dirs and double-sweep is idempotent", async () => {
+  const root = tempDir();
+  try {
+    const stateDir = path.join(root, "state");
+    const jobsDir = path.join(stateDir, "jobs");
+    const worktreesDir = path.join(stateDir, "worktrees");
+    fs.mkdirSync(jobsDir, { recursive: true });
+    fs.mkdirSync(worktreesDir, { recursive: true });
+    const now = 1_000_000_000;
+    const convA = "11111111-2222-4333-8444-555555556666";
+
+    // Two old jobs for convA (1 completed, 1 failed) + one old job without conversation -> __global__
+    writeJob(jobsDir, {
+      job_id: "pruned-conv-a-1",
+      origin_conversation_id: convA,
+      executor: "dsh",
+      status: "completed",
+      created_at: now - 30 * DAY,
+      finished_at: now - 30 * DAY + 40,
+      telemetry: {
+        input_tokens: 10_000,
+        cached_input_tokens: 7_000,
+        net_new_input_tokens: 3_000,
+        output_tokens: 2_000,
+        total_tokens: 12_000,
+        tool_calls: 9,
+        cost_usd: 0.0125,
+      },
+    });
+    writeJob(jobsDir, {
+      job_id: "pruned-conv-a-2",
+      origin_conversation_id: convA,
+      executor: "claude",
+      status: "failed",
+      created_at: now - 25 * DAY,
+      finished_at: now - 25 * DAY + 15,
+      telemetry: {
+        input_tokens: 5_000,
+        cached_input_tokens: 2_000,
+        net_new_input_tokens: 3_000,
+        output_tokens: 1_000,
+        total_tokens: 6_000,
+        tool_calls: 4,
+        cost_usd: 0.05,
+      },
+    });
+    writeJob(jobsDir, {
+      job_id: "pruned-global-1",
+      executor: "codex",
+      status: "canceled",
+      created_at: now - 20 * DAY,
+      finished_at: now - 20 * DAY + 10,
+      telemetry: {
+        input_tokens: 4_000,
+        cached_input_tokens: 1_000,
+        net_new_input_tokens: 3_000,
+        output_tokens: 500,
+        total_tokens: 4_500,
+        tool_calls: 2,
+        cost_usd: 0.02,
+      },
+    });
+    // One recent job for convA that stays on disk.
+    writeJob(jobsDir, {
+      job_id: "kept-conv-a-3",
+      origin_conversation_id: convA,
+      executor: "dsh",
+      status: "completed",
+      created_at: now - 1 * DAY,
+      finished_at: now - 1 * DAY + 20,
+      telemetry: {
+        input_tokens: 8_000,
+        cached_input_tokens: 6_000,
+        net_new_input_tokens: 2_000,
+        output_tokens: 1_500,
+        total_tokens: 9_500,
+        tool_calls: 6,
+      },
+    });
+
+    const first = await runRetention({
+      stateDir,
+      jobsDir,
+      worktreesDir,
+      nowSec: now,
+      policy: { maxJobs: 10, maxDays: 14, orphanGraceSec: DAY },
+    });
+    assert.equal(first.removedJobs, 3);
+    assert.equal(fs.existsSync(path.join(jobsDir, "pruned-conv-a-1")), false);
+    assert.equal(fs.existsSync(path.join(jobsDir, "pruned-conv-a-2")), false);
+    assert.equal(fs.existsSync(path.join(jobsDir, "pruned-global-1")), false);
+    assert.equal(fs.existsSync(path.join(jobsDir, "kept-conv-a-3")), true);
+
+    const rollupA = readConversationRollup(stateDir, convA);
+    assert.ok(rollupA);
+    assert.equal(rollupA.job_count, 2);
+    assert.equal(rollupA.completed_count, 1);
+    assert.equal(rollupA.failed_count, 1);
+    assert.equal(rollupA.canceled_count, 0);
+    assert.equal(rollupA.input_tokens, 15_000);
+    assert.equal(rollupA.cached_input_tokens, 9_000);
+    assert.equal(rollupA.net_new_input_tokens, 6_000);
+    assert.equal(rollupA.output_tokens, 3_000);
+    assert.equal(rollupA.tool_calls, 13);
+    assert.equal(rollupA.cost_usd, 0.0625);
+    assert.deepEqual(rollupA.by_executor, {
+      dsh: { tasks: 1, tokens: 12_000 },
+      claude: { tasks: 1, tokens: 6_000 },
+    });
+
+    const store = readRetentionRollups(stateDir);
+    const globalRollup = store.conversations[GLOBAL_ROLLUP_KEY];
+    assert.ok(globalRollup);
+    assert.equal(globalRollup.job_count, 1);
+    assert.equal(globalRollup.canceled_count, 1);
+    assert.equal(globalRollup.input_tokens, 4_000);
+    assert.equal(globalRollup.output_tokens, 500);
+    assert.equal(globalRollup.tool_calls, 2);
+    assert.equal(globalRollup.cost_usd, 0.02);
+
+    // Second sweep (normal) is completely idempotent.
+    const second = await runRetention({
+      stateDir,
+      jobsDir,
+      worktreesDir,
+      nowSec: now,
+      policy: { maxJobs: 10, maxDays: 14, orphanGraceSec: DAY },
+    });
+    assert.equal(second.removedJobs, 0);
+    assert.deepEqual(readConversationRollup(stateDir, convA), rollupA);
+
+    // Even if a previously rolled-up job directory is still present (e.g., failed unlink),
+    // re-sweeping removes the dir without double-counting into rollups.
+    writeJob(jobsDir, {
+      job_id: "pruned-conv-a-1",
+      origin_conversation_id: convA,
+      executor: "dsh",
+      status: "completed",
+      created_at: now - 30 * DAY,
+      finished_at: now - 30 * DAY + 40,
+      telemetry: {
+        input_tokens: 10_000,
+        cached_input_tokens: 7_000,
+        net_new_input_tokens: 3_000,
+        output_tokens: 2_000,
+        total_tokens: 12_000,
+        tool_calls: 9,
+        cost_usd: 0.0125,
+      },
+    });
+    const third = await runRetention({
+      stateDir,
+      jobsDir,
+      worktreesDir,
+      nowSec: now,
+      policy: { maxJobs: 10, maxDays: 14, orphanGraceSec: DAY },
+    });
+    assert.equal(third.removedJobs, 1);
+    assert.equal(fs.existsSync(path.join(jobsDir, "pruned-conv-a-1")), false);
+    assert.deepEqual(readConversationRollup(stateDir, convA), rollupA);
+  } finally {
+    removeDir(root);
+  }
+});
+
+test("retention recovers safely from corrupt or missing rollup summary files", async () => {
+  const root = tempDir();
+  try {
+    const stateDir = path.join(root, "state");
+    const jobsDir = path.join(stateDir, "jobs");
+    const worktreesDir = path.join(stateDir, "worktrees");
+    fs.mkdirSync(jobsDir, { recursive: true });
+    fs.mkdirSync(worktreesDir, { recursive: true });
+    const now = 1_000_000_000;
+    const conv = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+    // Missing file returns empty store without throwing.
+    assert.equal(readConversationRollup(stateDir, conv), null);
+    assert.deepEqual(readRetentionRollups(stateDir).conversations, {});
+
+    // Corrupt JSON does not throw on read or on retention sweep, and heals cleanly.
+    fs.writeFileSync(retentionRollupPath(stateDir), "{not valid json", "utf8");
+    assert.equal(readConversationRollup(stateDir, conv), null);
+
+    writeJob(jobsDir, {
+      job_id: "recover-1",
+      origin_conversation_id: conv,
+      executor: "dsh",
+      status: "completed",
+      created_at: now - 30 * DAY,
+      finished_at: now - 30 * DAY + 10,
+      telemetry: {
+        input_tokens: 2_000,
+        cached_input_tokens: 1_000,
+        net_new_input_tokens: 1_000,
+        output_tokens: 500,
+        tool_calls: 3,
+      },
+    });
+
+    const report = await runRetention({
+      stateDir,
+      jobsDir,
+      worktreesDir,
+      nowSec: now,
+      policy: { maxJobs: 10, maxDays: 14, orphanGraceSec: DAY },
+    });
+    assert.equal(report.removedJobs, 1);
+    assert.deepEqual(report.errors, []);
+    const rollup = readConversationRollup(stateDir, conv);
+    assert.ok(rollup);
+    assert.equal(rollup.job_count, 1);
+    assert.equal(rollup.input_tokens, 2_000);
+    assert.equal(rollup.output_tokens, 500);
+    assert.equal(rollup.tool_calls, 3);
   } finally {
     removeDir(root);
   }
