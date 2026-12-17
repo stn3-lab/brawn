@@ -93,7 +93,7 @@ jobs:
       - name: Install runtime dependencies for archive smoke
         run: npm ci --omit=dev
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-archives
           path: release
@@ -136,7 +136,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: release-archives
           path: release
