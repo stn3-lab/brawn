@@ -2,6 +2,7 @@ import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
 
 import {
+  DEFAULT_REQUEST_TIMEOUT_MS,
   fileUriToPath,
   HttpDaemonClient,
   SIDECAR_BRIDGE_UNAVAILABLE,
@@ -801,4 +802,133 @@ test("connect captures optional host_capabilities from /api/auth/session", async
   });
   await legacyClient.connect();
   assert.equal(legacyClient.hostCapabilities, undefined);
+});
+
+test("state() single-flight aborts superseded cockpit polls and respects bounded default timeout", async () => {
+  assert.ok(
+    DEFAULT_REQUEST_TIMEOUT_MS >= 8_000 && DEFAULT_REQUEST_TIMEOUT_MS <= 10_000,
+    `expected 8-10s default request timeout, got ${DEFAULT_REQUEST_TIMEOUT_MS}`,
+  );
+  const signals: AbortSignal[] = [];
+  let resolvers: Array<(res: Response) => void> = [];
+  const client = new HttpDaemonClient({
+    sidecar: null,
+    fetchImpl: ((_input: RequestInfo | URL, init: RequestInit = {}) => {
+      if (init.signal) signals.push(init.signal);
+      return new Promise<Response>((resolve, reject) => {
+        if (init.signal?.aborted) {
+          reject(new DOMException("Aborted", "AbortError"));
+          return;
+        }
+        init.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+        resolvers.push(resolve);
+      });
+    }) as typeof fetch,
+  });
+
+  const first = client.state({ scope: "session" });
+  await Promise.resolve();
+  assert.equal(signals.length, 1);
+  assert.equal(signals[0]?.aborted, false);
+
+  // Launching a second state() poll immediately aborts the superseded first poll.
+  const second = client.state({ scope: "session" });
+  await Promise.resolve();
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0]?.aborted, true, "superseded state poll must be aborted immediately");
+  assert.equal(signals[1]?.aborted, false);
+
+  await assert.rejects(() => first, /Aborted/);
+  resolvers[1]?.(response({ ok: true, seq: 2 }));
+  const result = await second;
+  assert.equal(result.seq, 2);
+});
+
+test("pagehide aborts in-flight fetches immediately", async () => {
+  const listeners = new Map<string, EventListener>();
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    location: { href: "http://127.0.0.1:7777/" },
+    addEventListener(type: string, listener: EventListener) {
+      listeners.set(type, listener);
+    },
+    removeEventListener(type: string) {
+      listeners.delete(type);
+    },
+  };
+  try {
+    let capturedSignal: AbortSignal | undefined;
+    const client = new HttpDaemonClient({
+      sidecar: null,
+      fetchImpl: ((_input: RequestInfo | URL, init: RequestInit = {}) => {
+        capturedSignal = init.signal ?? undefined;
+        return new Promise<Response>((_resolve, reject) => {
+          init.signal?.addEventListener(
+            "abort",
+            () => reject(new DOMException("Aborted", "AbortError")),
+            { once: true },
+          );
+        });
+      }) as typeof fetch,
+    });
+    const pending = client.state({ scope: "session" });
+    await Promise.resolve();
+    assert.equal(capturedSignal?.aborted, false);
+    listeners.get("pagehide")?.(new Event("pagehide"));
+    assert.equal(capturedSignal?.aborted, true, "pagehide must abort in-flight fetch");
+    await assert.rejects(() => pending, /Aborted/);
+    assert.equal(listeners.has("pagehide"), false, "standalone unload listeners detach once idle");
+  } finally {
+    (globalThis as { window?: unknown }).window = originalWindow;
+  }
+});
+
+test("EventStream.checkHealth probes with ping and reconnects cleanly if pong times out", async () => {
+  vi.useFakeTimers();
+  const sentFrames: string[] = [];
+  class PingableWebSocket extends FakeWebSocket {
+    readyState = 1;
+    send(data: string): void {
+      sentFrames.push(data);
+    }
+  }
+  FakeWebSocket.instances = [];
+  const client = new HttpDaemonClient({
+    sidecar: null,
+    fetchImpl: fakeFetch([], []),
+    webSocketFactory: (url) => new PingableWebSocket(url),
+    daemonBaseUrl: "http://127.0.0.1:7777",
+    reconnectBaseMs: 5,
+    wsStaleMs: 1_000,
+    wsPingTimeoutMs: 50,
+  });
+  await client.connect();
+  const receivedTypes: string[] = [];
+  const stream = client.subscribeEvents(
+    { conversationId: "conv-sleep" },
+    { onEvent: (event) => receivedTypes.push(event.type) },
+  );
+  const first = FakeWebSocket.instances[0] as PingableWebSocket;
+  first.emitOpen();
+
+  // Healthy socket answers pong -> stays open and never emits a synthetic event.
+  stream.checkHealth?.({ force: true });
+  assert.deepEqual(sentFrames, [JSON.stringify({ type: "ping" })]);
+  first.emitMessage({ type: "pong", data: { ok: true } });
+  await advance(80);
+  assert.equal(first.closed, false);
+  assert.equal(FakeWebSocket.instances.length, 1);
+  assert.deepEqual(receivedTypes, []);
+
+  // Zombie socket ignores ping after OS sleep -> ping timeout tears it down and reconnects.
+  stream.checkHealth?.({ force: true });
+  await advance(60);
+  assert.equal(first.closed, true);
+  assert.equal(first.closeReason, "ping-timeout");
+  assert.equal(FakeWebSocket.instances.length, 2, "stale zombie socket reconnects cleanly");
+  stream.close();
 });

@@ -176,6 +176,80 @@ export function computeBrainState(input: BrainStateInput): CockpitBrain {
   };
 }
 
+/**
+ * Slim one dashboard job row for the cockpit snapshot once `topology.nodes`,
+ * `session_scorecard`, `attention`, and `pulse` have already been computed.
+ *
+ * Strips fields already duplicated on `topology.nodes` (changed_files,
+ * changed_file_stats, diff_stat, summary_preview, cwd/paths) and bulky
+ * internal fields while preserving every identifier, status, failure diagnostic,
+ * compact telemetry counter, and active review fact consumed by UI/tests.
+ */
+function slimCockpitDashboardJob(job: Dict): Dict {
+  const tele = isDict(job.telemetry) ? job.telemetry : null;
+  const compactTelemetry = tele
+    ? {
+        total_tokens: asInt(tele.total_tokens),
+        input_tokens: asInt(tele.input_tokens),
+        output_tokens: asInt(tele.output_tokens),
+        cached_input_tokens: asInt(tele.cached_input_tokens),
+        net_new_input_tokens: asInt(tele.net_new_input_tokens),
+        tool_calls: asInt(tele.tool_calls),
+        turns: asInt(tele.turns),
+        ...(tele.cost_usd !== undefined ? { cost_usd: tele.cost_usd } : {}),
+        ...(tele.cache_hit_rate !== undefined ? { cache_hit_rate: tele.cache_hit_rate } : {}),
+      }
+    : undefined;
+  const verification = isDict(job.verification) ? job.verification : null;
+  const review = verification && isDict(verification.review) ? verification.review : null;
+  const reviewStatus = review ? statusText(review.status) : "";
+  const hasReview = Boolean(review && reviewStatus && reviewStatus !== "not_required" && reviewStatus !== "none");
+  const diffScope = verification && isDict(verification.diff_scope) ? verification.diff_scope : null;
+  const outside = Array.isArray(diffScope?.outside_allowed_paths)
+    ? diffScope.outside_allowed_paths.filter(Boolean)
+    : [];
+  const compactVerification =
+    hasReview || outside.length > 0
+      ? {
+          ...(outside.length > 0 ? { diff_scope: { outside_allowed_paths: outside } } : {}),
+          ...(hasReview ? { review } : {}),
+        }
+      : undefined;
+
+  return {
+    job_id: job.job_id,
+    task_title: job.task_title ?? "",
+    parent_job_id: job.parent_job_id ?? null,
+    root_job_id: job.root_job_id ?? job.job_id,
+    attempt_index: job.attempt_index ?? 0,
+    attempt_count: job.attempt_count ?? 1,
+    batch_id: job.batch_id ?? null,
+    origin_conversation_id: job.origin_conversation_id ?? null,
+    executor: job.executor ?? null,
+    role: job.role ?? null,
+    vendor: job.vendor ?? null,
+    model: job.model ?? null,
+    resolved_model: job.resolved_model ?? null,
+    model_provider: job.model_provider ?? "",
+    status: job.status ?? null,
+    stage: job.stage ?? null,
+    orb_state: job.orb_state ?? null,
+    loop_health: job.loop_health ?? "ok",
+    idle_sec: job.idle_sec ?? 0,
+    idle_state: job.idle_state ?? "active",
+    created_at: job.created_at ?? null,
+    started_at: job.started_at ?? null,
+    finished_at: job.finished_at ?? null,
+    elapsed_sec: job.elapsed_sec ?? 0,
+    failure_code: job.failure_code ?? null,
+    failure_duration_sec: job.failure_duration_sec ?? null,
+    failure_touched_files: job.failure_touched_files === true,
+    failure_detail: job.failure_detail ?? null,
+    ...(compactTelemetry ? { telemetry: compactTelemetry } : {}),
+    ...(compactVerification ? { verification: compactVerification } : {}),
+  };
+}
+
 /** Build the unified, snake_case Native Cockpit snapshot. */
 export function buildCockpitState(
   jobManager: JobManager,
@@ -449,6 +523,14 @@ export function buildCockpitState(
     ttl_warning_enabled: DEFAULT_TTL_WARNING_ENABLED,
     pending_completions_count: pending.length,
   });
+  const preserveNodeIds = new Set<string>();
+  const selectedJobId = asString(options.selectedJobId ?? options.selected_job_id);
+  if (selectedJobId) preserveNodeIds.add(selectedJobId);
+  for (const item of pending) {
+    if (typeof item.job_id === "string" && item.job_id.trim()) {
+      preserveNodeIds.add(item.job_id.trim());
+    }
+  }
   const topology = topologyFor(
     jobs,
     focusBatchId,
@@ -456,8 +538,42 @@ export function buildCockpitState(
     pulse,
     attention,
     brain,
-    { dshTuiAvailable },
+    { dshTuiAvailable, preserveNodeIds },
   );
+  const scorecard = sessionScorecardFor(
+    allJobs,
+    context,
+    pending.length,
+    asNumber(dashboard.generated_at, jobManager.now()),
+  );
+  // Keep `dashboard.jobs` lean: every heavy field (files, diffs, excerpts,
+  // steps) either already lives on `topology.nodes` or is fetched on demand via
+  // `/api/tasks/:id/details`. In large session-scoped snapshots where settled
+  // topology nodes were capped, align `dashboard.jobs` to the visible chains
+  // while keeping summary/scorecard totals across the full session.
+  const keptTopologyJobIds = new Set<string>();
+  for (const node of topology.nodes) {
+    if (node.id === "brain") continue;
+    keptTopologyJobIds.add(node.id);
+    if (node.job_id) keptTopologyJobIds.add(node.job_id);
+    for (const attempt of node.attempts) {
+      if (attempt.job_id) keptTopologyJobIds.add(attempt.job_id);
+    }
+  }
+  const hasSeparateAllJobs = Array.isArray(dashboard.all_jobs);
+  const visibleDashboardJobs =
+    !hasSeparateAllJobs && jobs.length > keptTopologyJobIds.size && keptTopologyJobIds.size > 0
+      ? jobs.filter((job) => {
+          const id = asString(job.job_id);
+          const root = asString(job.root_job_id);
+          return keptTopologyJobIds.has(id) || (root !== "" && keptTopologyJobIds.has(root));
+        })
+      : jobs;
+  const slimDashboard: Dict = {
+    ...dashboard,
+    jobs: visibleDashboardJobs.map(slimCockpitDashboardJob),
+    ...(hasSeparateAllJobs ? { all_jobs: allJobs.map(slimCockpitDashboardJob) } : {}),
+  };
   let hasAnyJobs = allJobs.length > 0;
   if (!hasAnyJobs && typeof jobManager.loadAllMetas === "function") {
     try {
@@ -509,18 +625,13 @@ export function buildCockpitState(
     pulse,
     topology,
     context,
-    dashboard,
+    dashboard: slimDashboard,
     session,
     pending_completions: pendingCompletionSummary(pending, {
       mode: DEFAULT_INTERJECTED_WAKE_MODE,
       graceSec: resolveInterjectedWakeGraceSec(env),
     }),
     pending_completions_count: pending.length,
-    session_scorecard: sessionScorecardFor(
-      allJobs,
-      context,
-      pending.length,
-      asNumber(dashboard.generated_at, jobManager.now()),
-    ),
+    session_scorecard: scorecard,
   };
 }

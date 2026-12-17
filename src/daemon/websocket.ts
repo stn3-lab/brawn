@@ -10,11 +10,12 @@ import type { PanelPresenceSnapshot } from "../shared/panel_pill";
 import type { DaemonEvent, DaemonEventInput } from "./types";
 
 const EVENT_RING_CAPACITY = 200;
-const EVENT_HEARTBEAT_MS = 25_000;
+export const EVENT_HEARTBEAT_MS = 15_000;
 export const EVENT_MAX_CLIENTS = 200;
 export const DEFAULT_HTTP_PRESENCE_TTL_MS = 60_000;
 const UNBOUND_PRESENCE_KEY = "__unbound__";
 const MAX_PAYLOAD_BYTES = 64 * 1024;
+const MAX_CLIENT_BUFFERED_BYTES = MAX_PAYLOAD_BYTES * 4;
 const SHUTDOWN_GRACE_MS = 25;
 
 export interface DaemonEventFilter {
@@ -27,6 +28,7 @@ export interface DaemonEventFilter {
 interface ClientState {
   filter: DaemonEventFilter;
   alive: boolean;
+  lastSeenAt: number;
 }
 
 interface DaemonEventBusOptions {
@@ -327,6 +329,7 @@ export class DaemonEventBus {
     const state: ClientState = {
       filter: normalizedFilter(filter),
       alive: true,
+      lastSeenAt: Date.now(),
     };
     this.clients.set(client, state);
     this.ensureHeartbeat();
@@ -334,9 +337,32 @@ export class DaemonEventBus {
 
     client.on("pong", () => {
       state.alive = true;
+      state.lastSeenAt = Date.now();
     });
-    client.on("message", () => {
+    client.on("message", (raw) => {
       state.alive = true;
+      state.lastSeenAt = Date.now();
+      // Respond to lightweight app-level ping probes so browser clients can
+      // verify socket liveness immediately after OS sleep/wake.
+      const text = Buffer.isBuffer(raw)
+        ? raw.toString("utf8").trim()
+        : Array.isArray(raw)
+          ? Buffer.concat(raw).toString("utf8").trim()
+          : Buffer.from(raw).toString("utf8").trim();
+      if (text === "ping") {
+        this.sendFrame(client, { type: "pong", data: { ok: true } });
+        return;
+      }
+      if (text.startsWith("{")) {
+        try {
+          const parsed = JSON.parse(text) as { type?: unknown };
+          if (parsed && parsed.type === "ping") {
+            this.sendFrame(client, { type: "pong", data: { ok: true } });
+          }
+        } catch {
+          // Ignore malformed client frames.
+        }
+      }
     });
     client.on("error", () => {
       this.detach(client);
@@ -364,7 +390,11 @@ export class DaemonEventBus {
     if (this.heartbeatTimer !== null) return;
     this.heartbeatTimer = setInterval(() => {
       for (const [client, state] of [...this.clients]) {
-        if (!state.alive) {
+        if (
+          !state.alive ||
+          client.readyState !== WebSocket.OPEN ||
+          client.bufferedAmount > MAX_CLIENT_BUFFERED_BYTES
+        ) {
           this.detach(client);
           try {
             client.terminate();

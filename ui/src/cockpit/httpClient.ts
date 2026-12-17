@@ -74,13 +74,17 @@ export interface EventStreamHandlers {
 export interface EventStream {
   close: () => void;
   key: string;
+  /** Verify socket liveness (e.g. after visibilitychange/online/OS sleep) and reconnect if stale. */
+  checkHealth?: (options?: { force?: boolean }) => void;
 }
 
 export interface CockpitWebSocket {
+  readonly readyState?: number;
   onopen: ((event: Event) => void) | null;
   onerror: ((event: Event) => void) | null;
   onclose: ((event: CloseEvent) => void) | null;
   onmessage: ((event: MessageEvent) => void) | null;
+  send?(data: string): void;
   close(code?: number, reason?: string): void;
 }
 
@@ -108,13 +112,19 @@ export interface HttpDaemonClientOptions {
   requestTimeoutMs?: number;
   /** Tiny ceiling for the optional host workspace probe at boot. */
   workspaceProbeTimeoutMs?: number;
+  /** Max idle time before a wake/visibility health check treats a WS as stale. */
+  wsStaleMs?: number;
+  /** Max time to wait for a pong reply to a wake liveness probe before reconnecting. */
+  wsPingTimeoutMs?: number;
 }
 
 type Json = Record<string, unknown>;
 
 const STATE_PATH = "/api/state/cockpit";
-const DEFAULT_REQUEST_TIMEOUT_MS = 15_000;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_WORKSPACE_PROBE_TIMEOUT_MS = 150;
+export const DEFAULT_WS_STALE_MS = 30_000;
+export const DEFAULT_WS_PING_TIMEOUT_MS = 2_500;
 
 export const SIDECAR_BRIDGE_UNAVAILABLE = "Sidecar host bridge unavailable";
 
@@ -284,6 +294,8 @@ export class HttpDaemonClient {
   private readonly reconnectBaseMs: number;
   private readonly requestTimeoutMs: number;
   private readonly workspaceProbeTimeoutMs: number;
+  private readonly wsStaleMs: number;
+  private readonly wsPingTimeoutMs: number;
   /** Captured once because the URL bar is scrubbed right after construction. */
   private readonly sidecarUiToken: string;
   /** Advances on every live `workspace-change` push. */
@@ -291,6 +303,12 @@ export class HttpDaemonClient {
   private workspaceUnsubscribe: (() => void) | null = null;
   private workspaceHandlers = new Set<(projectRoot: string) => void>();
   private readonly activeStreams = new Set<EventStream>();
+  private readonly inFlightControllers = new Set<AbortController>();
+  private stateAbortController: AbortController | null = null;
+  private unloadListenersAttached = false;
+  private readonly onUnloadAbort = (): void => {
+    this.abortInFlight();
+  };
   private conversation = "";
   private workspaceRoot = "";
   private ready = false;
@@ -314,6 +332,8 @@ export class HttpDaemonClient {
       1,
       options.workspaceProbeTimeoutMs ?? DEFAULT_WORKSPACE_PROBE_TIMEOUT_MS,
     );
+    this.wsStaleMs = Math.max(1, options.wsStaleMs ?? DEFAULT_WS_STALE_MS);
+    this.wsPingTimeoutMs = Math.max(1, options.wsPingTimeoutMs ?? DEFAULT_WS_PING_TIMEOUT_MS);
     const sidecarContext = Boolean(this.sidecar) || hasSidecarHostGlobals();
     this.sidecarUiToken = sidecarContext ? readSidecarUiToken() : "";
     if (sidecarContext) scrubSidecarTokenFromUrl();
@@ -473,9 +493,57 @@ export class HttpDaemonClient {
     this.workspaceHandlers.delete(handler);
   }
 
+  /** Abort every currently in-flight HTTP request (used on pagehide/beforeunload/disconnect). */
+  abortInFlight(): void {
+    this.abortStateRequests();
+    for (const controller of [...this.inFlightControllers]) {
+      try {
+        controller.abort();
+      } catch {
+        // Already aborted.
+      }
+    }
+    this.inFlightControllers.clear();
+    this.syncUnloadListeners();
+  }
+
+  /** Abort any superseded or backgrounded `/api/state/cockpit` poll. */
+  abortStateRequests(): void {
+    const current = this.stateAbortController;
+    this.stateAbortController = null;
+    if (!current) return;
+    try {
+      current.abort();
+    } catch {
+      // Already aborted.
+    }
+  }
+
+  private syncUnloadListeners(): void {
+    const pageWindow = typeof window !== "undefined" ? window : null;
+    if (!pageWindow) return;
+    // Active WebSocket streams already listen on pagehide/beforeunload and
+    // call `abortInFlight()`. Attach standalone unload listeners only while
+    // requests are in flight without an active stream so we never leak or
+    // overwrite listeners in minimal test shims.
+    const shouldAttach =
+      this.inFlightControllers.size > 0 && this.activeStreams.size === 0;
+    if (shouldAttach && !this.unloadListenersAttached) {
+      pageWindow.addEventListener?.("pagehide", this.onUnloadAbort as EventListener);
+      pageWindow.addEventListener?.("beforeunload", this.onUnloadAbort as EventListener);
+      this.unloadListenersAttached = true;
+    } else if (!shouldAttach && this.unloadListenersAttached) {
+      pageWindow.removeEventListener?.("pagehide", this.onUnloadAbort as EventListener);
+      pageWindow.removeEventListener?.("beforeunload", this.onUnloadAbort as EventListener);
+      this.unloadListenersAttached = false;
+    }
+  }
+
   disconnect(): void {
+    this.abortInFlight();
     for (const stream of [...this.activeStreams]) stream.close();
     this.activeStreams.clear();
+    this.syncUnloadListeners();
     this.workspaceUnsubscribe?.();
     this.workspaceUnsubscribe = null;
     this.workspaceHandlers.clear();
@@ -500,6 +568,8 @@ export class HttpDaemonClient {
     // Bound every request. A host bridge that never settles (or a daemon that
     // stops answering) must reject and let the caller leave its loading state.
     const controller = new AbortController();
+    this.inFlightControllers.add(controller);
+    this.syncUnloadListeners();
     let detach: (() => void) | null = null;
     const external = init.signal;
     if (external) {
@@ -538,6 +608,8 @@ export class HttpDaemonClient {
       .finally(() => {
         if (timer !== undefined) clearTimeout(timer);
         detach?.();
+        this.inFlightControllers.delete(controller);
+        this.syncUnloadListeners();
       });
   }
 
@@ -563,8 +635,32 @@ export class HttpDaemonClient {
     });
   }
 
-  state(args: Record<string, unknown> = {}): Promise<Json> {
-    return this.json<Json>(`${STATE_PATH}${queryString(args)}`);
+  state(args: Record<string, unknown> = {}, init: RequestInit = {}): Promise<Json> {
+    // Single-flight `/api/state/cockpit`: abort any superseded in-flight poll
+    // so concurrent polls can never pile up against HTTP/1.1's 6-socket cap.
+    this.abortStateRequests();
+    const controller = new AbortController();
+    this.stateAbortController = controller;
+    let detachExternal: (() => void) | null = null;
+    const external = init.signal;
+    if (external) {
+      if (external.aborted) {
+        controller.abort();
+      } else {
+        const onAbort = (): void => controller.abort();
+        external.addEventListener("abort", onAbort, { once: true });
+        detachExternal = () => external.removeEventListener("abort", onAbort);
+      }
+    }
+    return this.json<Json>(`${STATE_PATH}${queryString(args)}`, {
+      ...init,
+      signal: controller.signal,
+    }).finally(() => {
+      detachExternal?.();
+      if (this.stateAbortController === controller) {
+        this.stateAbortController = null;
+      }
+    });
   }
 
   taskAction(action: string, jobId: string, body: Json = {}): Promise<Json> {
@@ -654,10 +750,17 @@ export class HttpDaemonClient {
     let unloading = false;
     let socket: CockpitWebSocket | null = null;
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+    let pongTimer: ReturnType<typeof setTimeout> | undefined;
     let attempt = 0;
     let lastEventId = 0;
     let openSeq = 0;
     let lastStatus: EventStreamStatus | null = null;
+    let lastActivityAt = Date.now();
+
+    const clearPongTimer = (): void => {
+      if (pongTimer !== undefined) clearTimeout(pongTimer);
+      pongTimer = undefined;
+    };
 
     const emitStatus = (status: EventStreamStatus): void => {
       if (lastStatus === status) return;
@@ -675,6 +778,7 @@ export class HttpDaemonClient {
     };
 
     const closeSocket = (code: number, reason: string): void => {
+      clearPongTimer();
       const current = socket;
       socket = null;
       if (!current) return;
@@ -748,11 +852,15 @@ export class HttpDaemonClient {
       next.onopen = () => {
         if (closed || next !== socket) return;
         attempt = 0;
+        lastActivityAt = Date.now();
+        clearPongTimer();
         emitStatus("connected");
         handlers.onOpen?.();
       };
       next.onmessage = (event: MessageEvent) => {
         if (closed || next !== socket) return;
+        lastActivityAt = Date.now();
+        clearPongTimer();
         let parsed: DaemonEvent | null = null;
         try {
           parsed = JSON.parse(String(event.data)) as DaemonEvent | null;
@@ -760,6 +868,7 @@ export class HttpDaemonClient {
           // A malformed frame must not tear the socket down.
         }
         if (!parsed || typeof parsed.type !== "string") return;
+        if (parsed.type === "pong") return;
         if (typeof parsed.id === "number" && parsed.id > lastEventId) {
           lastEventId = parsed.id;
         }
@@ -772,6 +881,7 @@ export class HttpDaemonClient {
       next.onerror = () => {
         if (closed || next !== socket) return;
         errorSeen = true;
+        clearPongTimer();
         handlers.onError?.();
         try {
           next.close();
@@ -783,10 +893,55 @@ export class HttpDaemonClient {
       next.onclose = () => {
         if (next !== socket) return;
         socket = null;
+        clearPongTimer();
         if (closed || pageSuspended || unloading) return;
         if (!errorSeen) handlers.onError?.();
         scheduleReconnect();
       };
+    };
+
+    const forceReconnect = (reason: string): void => {
+      if (closed || pageSuspended || unloading) return;
+      clearReconnect();
+      attempt = 0;
+      closeSocket(1000, reason);
+      void openSocket();
+    };
+
+    const checkHealth = (options: { force?: boolean } = {}): void => {
+      if (closed || pageSuspended || unloading) return;
+      const current = socket;
+      const readyState = current && typeof current.readyState === "number" ? current.readyState : null;
+      const socketClosed =
+        current === null ||
+        (readyState !== null && readyState !== 1) ||
+        lastStatus === "reconnecting" ||
+        lastStatus === "disconnected";
+      if (socketClosed) {
+        forceReconnect("stale-reconnect");
+        return;
+      }
+      const idleMs = Date.now() - lastActivityAt;
+      const isStale = idleMs >= this.wsStaleMs;
+      if (!options.force && !isStale) return;
+      if (typeof current.send === "function") {
+        if (pongTimer !== undefined) return;
+        try {
+          current.send(JSON.stringify({ type: "ping" }));
+        } catch {
+          forceReconnect("stale-reconnect");
+          return;
+        }
+        pongTimer = setTimeout(() => {
+          pongTimer = undefined;
+          if (closed || pageSuspended || unloading || socket !== current) return;
+          forceReconnect("ping-timeout");
+        }, this.wsPingTimeoutMs);
+        return;
+      }
+      if (isStale || options.force) {
+        forceReconnect("stale-reconnect");
+      }
     };
 
     const pageWindow = typeof window !== "undefined" ? window : null;
@@ -803,6 +958,7 @@ export class HttpDaemonClient {
       if (!unloading) pageSuspended = true;
       openSeq += 1;
       clearReconnect();
+      this.abortInFlight();
       closeSocket(1000, reason);
       emitStatus("disconnected");
     };
@@ -821,19 +977,23 @@ export class HttpDaemonClient {
     void openSocket();
     const stream: EventStream = {
       key,
+      checkHealth,
       close: () => {
         closed = true;
         openSeq += 1;
         clearReconnect();
+        clearPongTimer();
         removePageListener("pagehide", onPageHide);
         removePageListener("beforeunload", onBeforeUnload);
         removePageListener("pageshow", onPageShow);
         closeSocket(1000, "client closed");
         emitStatus("disconnected");
         this.activeStreams.delete(stream);
+        this.syncUnloadListeners();
       },
     };
     this.activeStreams.add(stream);
+    this.syncUnloadListeners();
     return stream;
   }
 

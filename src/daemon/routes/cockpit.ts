@@ -72,7 +72,23 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
   const state = deps.cockpitStateBuilder
     ? deps.cockpitStateBuilder(options)
     : (buildCockpitState(deps.manager, deps.monitor, options) as unknown as Dict);
-  sendJson(res, 200, { ...state, ok: true });
+  // `dashboard.all_jobs` is an internal bridge aggregate already reflected in
+  // `summary` and `session_scorecard`; never double-serialize it over HTTP.
+  const rawDashboard = state.dashboard;
+  const wireState =
+    rawDashboard &&
+    typeof rawDashboard === "object" &&
+    !Array.isArray(rawDashboard) &&
+    "all_jobs" in rawDashboard
+      ? {
+          ...state,
+          dashboard: (() => {
+            const { all_jobs: _omit, ...rest } = rawDashboard as Dict;
+            return rest;
+          })(),
+        }
+      : state;
+  sendJson(res, 200, { ...wireState, ok: true });
 }
 
 export function handleBenchmark(ctx: RouteContext): void {

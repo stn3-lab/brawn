@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { clearCapabilityCache, findExecutable, probeEnvironmentCapabilities } from "./capabilities";
+import {
+  clearCapabilityCache,
+  findExecutable,
+  probeEnvironmentCapabilities,
+  setVersionProbeTimeoutMsForTests,
+  VERSION_PROBE_TIMEOUT_MS,
+} from "./capabilities";
 import { agyFallbackDirs, resolveAgyBin } from "./executors/agy";
 import { setWindowsRegistryPathReader } from "../shared/executable";
 import * as jobs from "./jobs";
@@ -748,6 +754,115 @@ test("capability probe reports dsh readiness and dsh_tui_available while keeping
     assert.equal(dshReady?.readiness_reason, null);
     assert.equal(dshReady?.native_open_supported, true);
   } finally {
+    cleanup(base);
+  }
+});
+
+test("capability probe uses a 5s timeout, retries once on timeout, retains last-known-good, and avoids poisoning 30s cache", async () => {
+  assert.equal(VERSION_PROBE_TIMEOUT_MS, 5_000);
+  const base = tmp();
+  const home = path.join(base, "home");
+  const bin = path.join(base, "bin");
+  const agyPath = IS_WIN ? path.join(bin, "agy.cmd") : path.join(bin, "agy");
+  const counterFile = path.join(base, "calls.txt");
+  const modeFile = path.join(base, "mode.txt");
+  const scriptPath = path.join(base, "agy-probe.cjs");
+  fs.mkdirSync(home, { recursive: true });
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(
+    scriptPath,
+    [
+      'const fs = require("node:fs");',
+      `const counterFile = ${JSON.stringify(counterFile)};`,
+      `const modeFile = ${JSON.stringify(modeFile)};`,
+      'const count = fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, "utf8")) + 1 : 1;',
+      'fs.writeFileSync(counterFile, String(count), "utf8");',
+      'const mode = fs.existsSync(modeFile) ? fs.readFileSync(modeFile, "utf8").trim() : "ok";',
+      'if (mode === "hang" || (mode === "hang-once" && count === 1)) {',
+      "  setTimeout(() => process.exit(0), 5000);",
+      "} else {",
+      '  console.log("agy 1.4.2");',
+      "  process.exit(0);",
+      "}",
+    ].join("\n"),
+    "utf8",
+  );
+  if (IS_WIN) {
+    fs.writeFileSync(agyPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, "utf8");
+  } else {
+    fs.writeFileSync(agyPath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, {
+      mode: 0o755,
+    });
+    fs.chmodSync(agyPath, 0o755);
+  }
+
+  const env = testEnv({
+    PATH: bin,
+    HOME: home,
+    BRAWN_DISABLE_PATH_FALLBACKS: "1",
+    BRAWN_AGY_BIN: agyPath,
+  });
+  const cache = new Map();
+  let now = 1_000;
+  setVersionProbeTimeoutMsForTests(450);
+  try {
+    // 1. Cold timeout on both attempts returns available: false without poisoning the 30s cache.
+    fs.writeFileSync(modeFile, "hang", "utf8");
+    const coldTimeout = await probeEnvironmentCapabilities({
+      env,
+      platform: process.platform,
+      homeDir: home,
+      cache,
+      now: () => now,
+      ttlMs: 30_000,
+    });
+    assert.equal(coldTimeout.agy, false);
+    assert.equal(Number(fs.readFileSync(counterFile, "utf8")), 2);
+
+    // Immediately after recovery (same timestamp, no forceRefresh), probe must NOT serve poisoned false.
+    fs.writeFileSync(counterFile, "0", "utf8");
+    fs.writeFileSync(modeFile, "hang-once", "utf8");
+    // 2. First attempt times out, single retry succeeds -> available: true.
+    const retried = await probeEnvironmentCapabilities({
+      env,
+      platform: process.platform,
+      homeDir: home,
+      cache,
+      now: () => now,
+      ttlMs: 30_000,
+    });
+    assert.equal(retried.agy, true);
+    assert.equal(Number(fs.readFileSync(counterFile, "utf8")), 2);
+    const agyEntry = retried.executors?.find((item) => item.name === "agy");
+    assert.equal(agyEntry?.version, "agy 1.4.2");
+
+    // 3. Previously known-good binary still on disk retains available: true across transient timeout.
+    now += 31_000;
+    fs.writeFileSync(modeFile, "hang", "utf8");
+    const retained = await probeEnvironmentCapabilities({
+      env,
+      platform: process.platform,
+      homeDir: home,
+      cache,
+      now: () => now,
+      ttlMs: 30_000,
+    });
+    assert.equal(retained.agy, true);
+    assert.equal(retained.executors?.find((item) => item.name === "agy")?.version, "agy 1.4.2");
+
+    // 4. Deleting the binary from disk still transitions available to false on refresh.
+    fs.rmSync(agyPath);
+    const deleted = await probeEnvironmentCapabilities({
+      env,
+      platform: process.platform,
+      homeDir: home,
+      cache,
+      now: () => now,
+      forceRefresh: true,
+    });
+    assert.equal(deleted.agy, false);
+  } finally {
+    setVersionProbeTimeoutMsForTests(null);
     cleanup(base);
   }
 });

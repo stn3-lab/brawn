@@ -807,8 +807,10 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
       /Cannot resume job .* because executor 'codex' is disabled/,
     );
 
-    // 4. With default CLI builder + capabilities: when all available executors are disabled,
-    //    omitted executor rejects with a clear error (never falls back to disabled or unavailable).
+    // 4. With default CLI builder + capabilities:
+    //    4a. When agy is still enabled in Settings (only dsh/claude/codex disabled) but agy is
+    //        unavailable, never fall back to disabled executors and NEVER tell the user that
+    //        no enabled local agents exist in Settings — name the enabled executor ('agy') instead.
     const capManager = new jobs.JobManager(stateDir, {
       pluginRoot: pluginDir,
       env: {},
@@ -820,6 +822,18 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
         agentapi: true,
       }),
     });
+    await assert.rejects(
+      () => capManager.dispatchTask({ prompt: "run", cwd: projectDir }),
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        assert.match(message, /enabled executor 'agy'/i);
+        assert.doesNotMatch(message, /no enabled local agents are available/i);
+        return true;
+      },
+    );
+
+    //    4b. Only when ALL executors are disabled does dispatch throw the Settings message.
+    manager.updateSettings({ disabled_executors: ["dsh", "claude", "codex", "agy"] });
     await assert.rejects(
       () => capManager.dispatchTask({ prompt: "run", cwd: projectDir }),
       /no enabled local agents are available/i,
@@ -843,6 +857,93 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
     );
   } finally {
     cleanup(stateDir, projectDir, pluginDir);
+  }
+});
+
+test("dispatchTask retries once with forceRefresh on cached probe failure and reports accurate diagnostic on persistent failure", async () => {
+  const stateDir = tmp("brawn-refresh-state-");
+  const projectDir = tmp("brawn-refresh-proj-");
+  const pluginDir = tmp("brawn-refresh-plugin-");
+  const binDir = tmp("brawn-refresh-bin-");
+  try {
+    // Create a fake `agy` binary that runs cleanly when spawned by dispatchTask.
+    const agyBin = process.platform === "win32" ? path.join(binDir, "agy.cmd") : path.join(binDir, "agy");
+    if (process.platform === "win32") {
+      fs.writeFileSync(agyBin, "@echo off\r\nexit /b 0\r\n", "utf8");
+    } else {
+      fs.writeFileSync(agyBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+      fs.chmodSync(agyBin, 0o755);
+    }
+
+    // 1. Cached check returns agy: false; forceRefresh retry returns agy: true -> dispatch succeeds.
+    const refreshFlags: boolean[] = [];
+    const recoveringManager = new jobs.JobManager(stateDir, {
+      pluginRoot: pluginDir,
+      env: { PATH: binDir, BRAWN_AGY_BIN: agyBin, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
+      probeCapabilities: (options) => {
+        const forced = options?.forceRefresh === true;
+        refreshFlags.push(forced);
+        return {
+          dsh: true,
+          claude: true,
+          codex: true,
+          agy: forced,
+          agentapi: true,
+          executors: [
+            { name: "dsh", available: true, path: "/bin/dsh", version: "1.0", is_default: false },
+            { name: "claude", available: true, path: "/bin/claude", version: "1.0", is_default: false },
+            { name: "codex", available: true, path: "/bin/codex", version: "1.0", is_default: false },
+            { name: "agy", available: forced, path: agyBin, version: forced ? "1.0" : null, is_default: true },
+          ],
+        };
+      },
+    });
+    recoveringManager.updateSettings({
+      default_executor: "agy",
+      disabled_executors: ["dsh", "claude", "codex"],
+    });
+    refreshFlags.length = 0;
+    const dispatched = await recoveringManager.dispatchTask({ prompt: "run", cwd: projectDir });
+    assert.equal(dispatched.executor, "agy");
+    assert.deepEqual(refreshFlags, [false, true]);
+    await recoveringManager.waitOrPoll([dispatched.job_id], 5, 25);
+
+    // 2. When enabled agy binary exists on disk but fails probe even after forceRefresh,
+    //    error names 'agy' and its probe failure instead of blaming Settings.
+    const failingFlags: boolean[] = [];
+    const failingManager = new jobs.JobManager(stateDir, {
+      pluginRoot: pluginDir,
+      env: { PATH: binDir, BRAWN_AGY_BIN: agyBin, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
+      probeCapabilities: (options) => {
+        failingFlags.push(options?.forceRefresh === true);
+        return {
+          dsh: true,
+          claude: true,
+          codex: true,
+          agy: false,
+          agentapi: true,
+          executors: [
+            { name: "dsh", available: true, path: "/bin/dsh", version: "1.0", is_default: false },
+            { name: "claude", available: true, path: "/bin/claude", version: "1.0", is_default: false },
+            { name: "codex", available: true, path: "/bin/codex", version: "1.0", is_default: false },
+            { name: "agy", available: false, path: agyBin, version: null, is_default: true },
+          ],
+        };
+      },
+    });
+    await assert.rejects(
+      () => failingManager.dispatchTask({ prompt: "run", cwd: projectDir }),
+      (error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        assert.match(message, /enabled executor 'agy'/i);
+        assert.match(message, /probe|timed out/i);
+        assert.doesNotMatch(message, /no enabled local agents are available/i);
+        return true;
+      },
+    );
+    assert.deepEqual(failingFlags, [false, true]);
+  } finally {
+    cleanup(stateDir, projectDir, pluginDir, binDir);
   }
 });
 

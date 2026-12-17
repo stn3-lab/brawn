@@ -6,7 +6,7 @@
 // `dsh` is confirmed with `--version` so a stale override cannot look healthy.
 //
 // The probe exposes a per-executor status list (`executors`) alongside the
-// boolean flags. Version probes are best-effort, capped at 2 s per CLI, and a
+// boolean flags. Version probes are best-effort, capped at 5 s per CLI, and a
 // missing/broken executable never fails the whole probe.
 
 import { spawn } from "node:child_process";
@@ -50,8 +50,17 @@ export type {
 };
 
 const DEFAULT_CACHE_TTL_MS = 30_000;
-const VERSION_PROBE_TIMEOUT_MS = 2_000;
+const TRANSIENT_NEGATIVE_CACHE_TTL_MS = 2_000;
+export const VERSION_PROBE_TIMEOUT_MS = 5_000;
+let versionProbeTimeoutMs = VERSION_PROBE_TIMEOUT_MS;
 const defaultCache = new Map<string, { at: number; value: EnvironmentCapabilities }>();
+const entryTtlMs = new WeakMap<EnvironmentCapabilities, number>();
+
+/** Override the `--version` probe timeout in tests (pass `null` to restore default). */
+export function setVersionProbeTimeoutMsForTests(ms: number | null): void {
+  versionProbeTimeoutMs =
+    typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? ms : VERSION_PROBE_TIMEOUT_MS;
+}
 
 function homeDirFor(env: Record<string, string | undefined>, _platform: NodeJS.Platform): string {
   return executableEnvValue(env, "HOME", "USERPROFILE") || os.homedir();
@@ -107,16 +116,22 @@ function firstVersionLine(stdout: string, stderr: string): string | null {
   return null;
 }
 
+interface VersionProbeResult {
+  ok: boolean;
+  version: string | null;
+  timedOut: boolean;
+}
+
 function probeVersion(
   bin: string,
   env: Record<string, string | undefined>,
-): Promise<{ ok: boolean; version: string | null }> {
+): Promise<VersionProbeResult> {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
     let settled = false;
     let timer: NodeJS.Timeout | null = null;
-    const finish = (ok: boolean): void => {
+    const finish = (ok: boolean, timedOut = false): void => {
       if (settled) {
         return;
       }
@@ -124,7 +139,7 @@ function probeVersion(
       if (timer !== null) {
         clearTimeout(timer);
       }
-      resolve({ ok, version: firstVersionLine(stdout, stderr) });
+      resolve({ ok, version: firstVersionLine(stdout, stderr), timedOut });
     };
     let child;
     try {
@@ -138,15 +153,15 @@ function probeVersion(
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
       });
     } catch {
-      resolve({ ok: false, version: null });
+      resolve({ ok: false, version: null, timedOut: false });
       return;
     }
     timer = setTimeout(() => {
-      finish(false);
+      finish(false, true);
       if (child.pid) {
         void terminateProcessGroup(child.pid);
       }
-    }, VERSION_PROBE_TIMEOUT_MS);
+    }, versionProbeTimeoutMs);
     child.stdout?.on("data", (chunk) => {
       if (stdout.length < 4_000) {
         stdout += String(chunk);
@@ -157,8 +172,8 @@ function probeVersion(
         stderr += String(chunk);
       }
     });
-    child.on("error", () => finish(false));
-    child.on("close", (code) => finish(code === 0));
+    child.on("error", () => finish(false, false));
+    child.on("close", (code) => finish(code === 0, false));
   });
 }
 
@@ -237,12 +252,17 @@ function cachedValue(
   if (options.forceRefresh === true) {
     return null;
   }
-  const ttlMs = options.ttlMs ?? DEFAULT_CACHE_TTL_MS;
+  const requestedTtlMs = options.ttlMs ?? DEFAULT_CACHE_TTL_MS;
   const now = options.now ?? (() => Date.now());
   const at = now();
   const cached = cache.get(key);
-  if (cached && at - cached.at >= 0 && at - cached.at < ttlMs) {
-    return { ...cached.value, executors: cached.value.executors?.map((item) => ({ ...item })) };
+  if (!cached) {
+    return null;
+  }
+  const storedTtlMs = entryTtlMs.get(cached.value);
+  const ttlMs = storedTtlMs !== undefined ? Math.min(requestedTtlMs, storedTtlMs) : requestedTtlMs;
+  if (at - cached.at >= 0 && at - cached.at < ttlMs) {
+    return cloneCapabilities(cached.value);
   }
   return null;
 }
@@ -259,9 +279,14 @@ function storeValue(
   key: string,
   value: EnvironmentCapabilities,
   options: CapabilityProbeOptions,
+  ttlOverrideMs?: number,
 ): void {
   const now = options.now ?? (() => Date.now());
-  cache.set(key, { at: now(), value: cloneCapabilities(value) });
+  const stored = cloneCapabilities(value);
+  if (ttlOverrideMs !== undefined) {
+    entryTtlMs.set(stored, ttlOverrideMs);
+  }
+  cache.set(key, { at: now(), value: stored });
 }
 
 /**
@@ -307,7 +332,7 @@ export function getCachedEnvironmentCapabilities(
  * Probe all CLI executors concurrently with `Promise.all`.
  *
  * Results are cached for a short window because the dashboard and cockpit poll
- * this on every refresh. Each child is bounded to ~2 s and failures are
+ * this on every refresh. Each child is bounded to ~5 s and failures are
  * isolated per executor.
  */
 export async function probeEnvironmentCapabilities(
@@ -331,6 +356,12 @@ export async function probeEnvironmentCapabilities(
   if (cached) {
     return cached;
   }
+  const previousEntry = cache.get(key);
+  const previousByName = new Map(
+    (previousEntry?.value.executors ?? []).map((item) => [item.name, item]),
+  );
+  let hasUncachedTimeout = false;
+  let hasShortTtlResult = false;
   const dshTuiAvailable = hasDshTuiProfile({ env, platform, homeDir });
   const statuses = await Promise.all(
     executorSpecs(env, platform, homeDir).map(async (spec) => {
@@ -348,8 +379,34 @@ export async function probeEnvironmentCapabilities(
       // A file that exists but cannot answer `--version` is a broken/stale
       // shim, not a usable executor: marking it available would prevent the
       // smart default from falling through to a working CLI.
-      const probe = await probeVersion(spec.path, env);
-      const available = probe.ok;
+      let probe = await probeVersion(spec.path, env);
+      if (!probe.ok && probe.timedOut) {
+        probe = await probeVersion(spec.path, env);
+      }
+      let available = probe.ok;
+      let version = probe.version;
+      if (!available) {
+        const previous = previousByName.get(spec.name);
+        if (
+          probe.timedOut &&
+          previous?.available === true &&
+          previous.path === spec.path &&
+          isExecutableFile(spec.path, platform)
+        ) {
+          // Binary still exists on disk and was previously confirmed healthy;
+          // retain last-known-good across transient timeouts and re-verify soon.
+          available = true;
+          version = previous.version;
+          hasShortTtlResult = true;
+        } else if (probe.timedOut) {
+          // Do not poison the 30 s cache with a transient timeout failure.
+          hasUncachedTimeout = true;
+        } else {
+          // Binary exists on disk but exited non-zero; use a short negative TTL
+          // so transient startup failures recover quickly.
+          hasShortTtlResult = true;
+        }
+      }
       const readiness =
         spec.name === "dsh" && available
           ? inspectDshReadiness({ env, platform, homeDir })
@@ -358,7 +415,7 @@ export async function probeEnvironmentCapabilities(
         name: spec.name,
         available,
         path: spec.path,
-        version: probe.version,
+        version,
         is_default: spec.name === defaultExecutor,
         ...(readiness
           ? {
@@ -371,7 +428,12 @@ export async function probeEnvironmentCapabilities(
     }),
   );
   const value = buildCapabilities(statuses, env, platform, homeDir, dshTuiAvailable);
-  storeValue(cache, key, value, options);
+  const ttlOverrideMs = hasUncachedTimeout
+    ? 0
+    : hasShortTtlResult
+      ? TRANSIENT_NEGATIVE_CACHE_TTL_MS
+      : undefined;
+  storeValue(cache, key, value, options, ttlOverrideMs);
   return cloneCapabilities(value);
 }
 

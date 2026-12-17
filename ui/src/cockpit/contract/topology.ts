@@ -25,7 +25,7 @@ import {
   reviewFor,
   reviewerEngineFor,
 } from "./lifecycle";
-import { COCKPIT_TONES, arr, getNum, getPct, getStamp, mapList, nn, oneOfNull, pick, rec, str, text } from "./schemas";
+import { bool, COCKPIT_TONES, arr, getNum, getPct, getStamp, hasKeys, mapList, nn, oneOfNull, pick, rec, str, text } from "./schemas";
 import type { Json } from "./schemas";
 import type { CockpitAttempt, CockpitEdge, CockpitLifecycle, CockpitNode, CockpitTaskFields, CockpitTone } from "./types";
 
@@ -86,13 +86,54 @@ function taskFieldsFromJob(job: JobView): CockpitTaskFields {
 const attemptTone = (rawTone: unknown, orbState: OrbState | null, source?: JobView): CockpitTone =>
   oneOfNull(rawTone, COCKPIT_TONES) ?? (orbState ? ORB_TO_TONE[orbState] : undefined) ?? (source ? nodeTone(source) : "queued");
 
+function reviewFromWire(entry: Json, vendor: ReturnType<typeof vendorFrom>): CockpitTaskFields["review"] {
+  const reviewRaw = rec(pick(entry, "review"));
+  if (!hasKeys(reviewRaw)) return null;
+  const rawStatus = str(pick(reviewRaw, "status"), "not_required").toLowerCase();
+  const status =
+    rawStatus === "approved"
+      ? "approved"
+      : rawStatus === "changes_requested" || rawStatus === "rejected"
+        ? "rejected"
+        : rawStatus === "pending"
+          ? "pending"
+          : "none";
+  const crossReviewed = bool(pick(reviewRaw, "cross_reviewed"));
+  const reviewerRaw = text(reviewRaw, "reviewer_executor", "reviewer");
+  if (status === "none" && !crossReviewed && !reviewerRaw) return null;
+  return {
+    status,
+    summary: text(reviewRaw, "summary"),
+    implementer: executorBadge(vendor),
+    reviewer: reviewerRaw ? executorBadge(vendorFrom(reviewerRaw)) : t("cockpit.reviewer"),
+    crossReviewed,
+  };
+}
+
 function taskFieldsFromWire(
   entry: Json,
   source: JobView | undefined,
   opts: { jobId: string; rawOrb: OrbState | null; defaultStatus: string; summary: string },
 ): CockpitTaskFields {
-  const providedFiles = readFiles(pick(entry, "changed_files", "files"), source?.outsidePaths ?? [], readFileStats(entry));
+  const wireOutside = arr(pick(rec(pick(entry, "diff_scope")), "outside_allowed_paths"))
+    .map((p) => str(p))
+    .filter(Boolean);
+  const outside = source?.outsidePaths.length ? source.outsidePaths : wireOutside;
+  const fileStats = readFileStats(entry);
+  const providedFiles = readFiles(pick(entry, "changed_files", "files"), outside, fileStats);
+  const seenPaths = new Set(providedFiles.map((file) => file.path));
+  for (const [path, stat] of fileStats) {
+    if (!seenPaths.has(path)) {
+      providedFiles.push({
+        path,
+        additions: stat.additions,
+        deletions: stat.deletions,
+        outside: outside.includes(path),
+      });
+    }
+  }
   const emittedLogs = logLines(pick(entry, "log_tail")).slice(-8);
+  const vendor = vendorFrom(text(entry, "vendor", "executor") || source?.executor || "");
   const model = text(entry, "resolved_model", "model", "model_name") || source?.model || "";
   return {
     jobId: opts.jobId,
@@ -100,7 +141,7 @@ function taskFieldsFromWire(
     tone: attemptTone(entry.tone, opts.rawOrb, source),
     pill: text(entry, "pill", "status_label") || (source ? nodePill(source) : ""),
     orbState: opts.rawOrb ?? (source ? nodeOrbState(source) : "queued"),
-    vendor: vendorFrom(text(entry, "vendor", "executor") || source?.executor || ""),
+    vendor,
     provider: source ? providerFor(source) : providerFor({ modelProvider: text(entry, "model_provider", "provider"), model }),
     model,
     elapsedSec: Math.max(0, getNum(entry, "elapsed_sec") ?? source?.elapsedSec ?? 0),
@@ -109,7 +150,7 @@ function taskFieldsFromWire(
     activity: text(entry, "activity") || source?.activity || "",
     summary: opts.summary,
     diffStat: text(entry, "diff_stat") || source?.diffStat || "",
-    review: source ? reviewFor(source) : null,
+    review: (source ? reviewFor(source) : null) ?? reviewFromWire(entry, vendor),
     files: providedFiles.length ? providedFiles : (source?.files ?? []),
     logTail: emittedLogs.length ? emittedLogs : (source?.logTail.slice(-8) ?? []),
     tokens: source?.tokens ?? nn(entry, "tokens", "total_tokens"),
@@ -228,6 +269,12 @@ function readTopologyNodes(value: unknown, jobs: readonly JobView[], lifecycle: 
     const isBrain = canonicalId === "brain" || (kind === "brain" && col === 0);
     const calmBrain = isBrain && lifecycle === "running";
     const rawOrb = normalizeOrbState(str(pick(node, "state", "orb_state")));
+    const fields = taskFieldsFromWire(node, source, {
+      jobId: source?.id ?? rawJobId,
+      rawOrb,
+      defaultStatus: "",
+      summary: text(node, "summary") || source?.summary || text(node, "summary_excerpt"),
+    });
     const rawAttempts = arr(node.attempts);
     const attempts = rawAttempts.length
       ? mapList(rawAttempts, (item, idx): CockpitAttempt | null => {
@@ -235,23 +282,33 @@ function readTopologyNodes(value: unknown, jobs: readonly JobView[], lifecycle: 
           const attemptSource = jobById.get(text(raw, "job_id", "id"));
           const attemptJobId = text(raw, "job_id", "id") || attemptSource?.id || "";
           if (!attemptJobId) return null;
+          const isLatestAttempt = Boolean(fields.jobId && attemptJobId === fields.jobId);
+          const attemptFields = taskFieldsFromWire(raw, attemptSource, {
+            jobId: attemptJobId,
+            rawOrb: normalizeOrbState(str(pick(raw, "orb_state", "state"))),
+            defaultStatus: "unknown",
+            summary:
+              text(raw, "summary", "summary_excerpt") ||
+              attemptSource?.summary ||
+              (isLatestAttempt ? fields.summary : ""),
+          });
+          // The backend omits duplicated heavy fields (files, diff_stat,
+          // summary_excerpt, activity) on the latest attempt because they
+          // already live on the parent node; hydrate them seamlessly here.
           return {
-            ...taskFieldsFromWire(raw, attemptSource, {
-              jobId: attemptJobId,
-              rawOrb: normalizeOrbState(str(pick(raw, "orb_state", "state"))),
-              defaultStatus: "unknown",
-              summary: text(raw, "summary", "summary_excerpt") || attemptSource?.summary || "",
-            }),
+            ...attemptFields,
+            activity: attemptFields.activity || (isLatestAttempt ? fields.activity : ""),
+            diffStat: attemptFields.diffStat || (isLatestAttempt ? fields.diffStat : ""),
+            files: attemptFields.files.length
+              ? attemptFields.files
+              : isLatestAttempt
+                ? fields.files
+                : [],
+            review: attemptFields.review ?? (isLatestAttempt ? fields.review : null),
             attemptIndex: getNum(raw, "attempt_index") ?? idx,
           };
         })
       : attemptsFromChain(chain);
-    const fields = taskFieldsFromWire(node, source, {
-      jobId: source?.id ?? rawJobId,
-      rawOrb,
-      defaultStatus: "",
-      summary: text(node, "summary") || source?.summary || text(node, "summary_excerpt"),
-    });
     const rawDeps = readDependsOn(node);
     const rawNativeOpen = pick(node, "native_open_supported");
     return {

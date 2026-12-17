@@ -19,6 +19,69 @@ import { jobChainInfo } from "./store";
 import { coerceProjectRoot, dashboardJob, normalizeProjectRoot } from "./projection";
 import { isTaskResolved, resumedParentIdsOf } from "./resolution";
 
+export const DASHBOARD_SUMMARY_MAX_CHARS = 240;
+export const DASHBOARD_DIFF_STAT_MAX_CHARS = 160;
+export const DASHBOARD_CHANGED_FILES_MAX = 30;
+
+function clipCompactText(value: unknown, maxChars: number): string {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw || raw.length <= maxChars) return raw;
+  return `${raw.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+/** Collapse multi-line `git diff --stat` output to its compact summary line. */
+export function compactDiffStat(value: unknown, maxChars = DASHBOARD_DIFF_STAT_MAX_CHARS): string {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw) return "";
+  const lines = raw
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+  const summaryLine =
+    lines.length === 1
+      ? lines[0]
+      : [...lines].reverse().find((line) => /\d+\s+files?\s+changed/.test(line)) ??
+        lines[lines.length - 1];
+  return clipCompactText(summaryLine, maxChars);
+}
+
+/**
+ * Strip heavy on-demand / internal fields (`steps`, `final_diff_summary`,
+ * `workspace_baseline`, `stderr_tail`, full prompts/messages) and cap list/text
+ * fields on a dashboard job row while preserving all UI-consumed metadata and
+ * exact counts (`changed_files_count`, `verification.diff_scope`, `telemetry`).
+ */
+export function compactDashboardJob(job: Dict): Dict {
+  const {
+    steps: _steps,
+    current_step: _currentStep,
+    final_diff_summary: _finalDiffSummary,
+    workspace_baseline: _workspaceBaseline,
+    stderr_tail: _stderrTail,
+    prompt: _prompt,
+    last_message: _lastMessage,
+    wake_anchor: _wakeAnchor,
+    wake_deferred_at: _wakeDeferredAt,
+    wake_deferred_reason: _wakeDeferredReason,
+    ...rest
+  } = job;
+  const changedFiles = Array.isArray(rest.changed_files)
+    ? rest.changed_files.slice(0, DASHBOARD_CHANGED_FILES_MAX)
+    : [];
+  const changedFileStats = Array.isArray(rest.changed_file_stats)
+    ? rest.changed_file_stats.slice(0, DASHBOARD_CHANGED_FILES_MAX)
+    : [];
+  return {
+    ...rest,
+    changed_files: changedFiles,
+    changed_file_stats: changedFileStats,
+    diff_stat: compactDiffStat(rest.diff_stat),
+    summary_preview: clipCompactText(rest.summary_preview, DASHBOARD_SUMMARY_MAX_CHARS),
+  };
+}
+
 function projectsWithRunningJobs(metas: Dict[]): Map<string, Dict[]> {
   const grouped = new Map<string, Dict[]>();
   for (const meta of metas) {
@@ -385,7 +448,7 @@ export function getDashboardState(
       attempt_index: 0,
       attempt_count: 1,
     };
-    return dashboardJob(host, meta, { ...info, peers: baseMetas });
+    return compactDashboardJob(dashboardJob(host, meta, { ...info, peers: baseMetas }));
   };
 
   const jobs = visibleMetas.map((meta) => buildJob(meta));

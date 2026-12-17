@@ -34,6 +34,7 @@ import {
   isSessionRequestCurrent,
 } from "../cockpit/sessionState";
 import type { SessionRequestToken } from "../cockpit/sessionState";
+import { DEFAULT_WS_STALE_MS, type EventStream } from "../cockpit/httpClient";
 import { HttpCockpitAdapter } from "../cockpit/httpAdapter";
 import { errorTabTitle, runningTabTitle } from "../cockpit/tabTitle";
 import { t } from "../i18n";
@@ -266,7 +267,9 @@ export const cockpitFetcher = createFetchCoordinator<CockpitState>({
   run: async (context) => {
     const token = captureSessionRequest(currentSessionSelection());
     try {
-      const payload = await client.state(cockpitRequestArgs(token));
+      const payload = await client.state(cockpitRequestArgs(token), {
+        signal: context.signal,
+      });
       if (context.superseded() || !isSessionRequestCurrent(token, currentSessionSelection())) {
         return state.cockpitState;
       }
@@ -281,6 +284,11 @@ export const cockpitFetcher = createFetchCoordinator<CockpitState>({
       applyCockpitSession(withHostCaps, token);
       return state.cockpitState;
     } catch (error) {
+      // An aborted request was intentionally superseded (newer refresh, hidden
+      // tab, or page unload) — never flash a scary transport error for it.
+      if (context.signal.aborted || context.superseded()) {
+        return state.cockpitState;
+      }
       // Surface a retryable error instead of leaving the panel spinning.
       state.toolError = t("main.hostConnectFailed", { error: describeError(error) });
       throw error;
@@ -366,7 +374,15 @@ export function scheduleRealtimeRefresh(): void {
   }, REALTIME_DEBOUNCE_MS);
 }
 
-let eventStream: { close: () => void; key: string } | null = null;
+let eventStream: EventStream | null = null;
+let lastPollWallMs = 0;
+
+function clearRealtimeTimer(): void {
+  if (realtimeTimer !== undefined) {
+    window.clearTimeout(realtimeTimer);
+    realtimeTimer = undefined;
+  }
+}
 
 /** Close the live stream while the tab is hidden (zero idle connections). */
 export function pauseEventStream(): void {
@@ -422,6 +438,13 @@ export function subscribeEventStream(): void {
 
 export async function cockpitPollTick(): Promise<void> {
   if (!state.autoRefresh || document.hidden) return;
+  const now = Date.now();
+  const expectedInterval = state.streamStatus === "connected" ? POLL_MS : 2_500;
+  // Detect macOS sleep/wake while the panel stayed visible (no visibilitychange).
+  if (lastPollWallMs > 0 && now - lastPollWallMs > expectedInterval + 15_000) {
+    eventStream?.checkHealth?.({ force: true });
+  }
+  lastPollWallMs = now;
   try {
     const next = await fetchCockpitState({ force: true });
     if (next) requestRefresh();
@@ -431,22 +454,33 @@ export async function cockpitPollTick(): Promise<void> {
   }
 }
 
-let cockpitVisibilityInstalled = false;
+let cockpitVisibilityDocument: Document | null = null;
+let hiddenAtMs = 0;
 
-/** Refresh immediately when the tab becomes visible again. */
+/** Refresh immediately when the tab becomes visible again or wakes from OS sleep. */
 export function installCockpitVisibilityRefresh(): void {
-  if (typeof document === "undefined" || cockpitVisibilityInstalled) return;
-  cockpitVisibilityInstalled = true;
+  if (typeof document === "undefined" || cockpitVisibilityDocument === document) return;
+  cockpitVisibilityDocument = document;
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) {
       // Keep the lightweight idle WS alive while hidden/occluded so
-      // `panel_presence.json` does not falsely treat an open panel as closed.
+      // `panel_presence.json` does not falsely treat an open panel as closed,
+      // but abort any in-flight cockpit HTTP poll so sockets never linger.
+      hiddenAtMs = Date.now();
+      clearRealtimeTimer();
+      cockpitFetcher.abort();
+      client.abortStateRequests();
       return;
     }
+    const hiddenDurationMs = hiddenAtMs > 0 ? Date.now() - hiddenAtMs : 0;
+    hiddenAtMs = 0;
     const hadPendingRefresh = pendingHiddenRefresh;
     pendingHiddenRefresh = false;
-    // Safety reconnect (no-op when the scoped stream is already open).
-    resumeEventStream();
+    if (eventStream) {
+      eventStream.checkHealth?.({ force: hiddenDurationMs >= DEFAULT_WS_STALE_MS });
+    } else {
+      resumeEventStream();
+    }
     if (state.autoRefresh) {
       scheduleCockpitPolling();
     }
@@ -454,4 +488,23 @@ export function installCockpitVisibilityRefresh(): void {
       void refreshTelemetryAndDashboard().catch(() => requestRefresh());
     }
   });
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", () => {
+      if (eventStream) {
+        eventStream.checkHealth?.({ force: true });
+      } else {
+        resumeEventStream();
+      }
+      if (state.connected && (typeof document === "undefined" || !document.hidden)) {
+        void refreshTelemetryAndDashboard().catch(() => requestRefresh());
+      }
+    });
+    const abortOnUnload = (): void => {
+      clearRealtimeTimer();
+      cockpitFetcher.abort();
+      client.abortInFlight();
+    };
+    window.addEventListener("pagehide", abortOnUnload);
+    window.addEventListener("beforeunload", abortOnUnload);
+  }
 }

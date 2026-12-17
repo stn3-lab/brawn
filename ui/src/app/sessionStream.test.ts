@@ -260,3 +260,79 @@ test("cockpit polling runs at 2.5s while the stream is offline and 45s once conn
     dom.restore();
   }
 });
+
+test("hiding the panel aborts in-flight cockpit polls and online checks WS health", async () => {
+  class WakeWebSocket extends FakeWebSocket {
+    readyState = 1;
+    sent: string[] = [];
+    send(data: string): void {
+      this.sent.push(data);
+    }
+  }
+  const originalWebSocket = (globalThis as { WebSocket?: unknown }).WebSocket;
+  (globalThis as { WebSocket?: unknown }).WebSocket = WakeWebSocket;
+  const dom = installHappyDomGlobals({ url: "http://127.0.0.1:7777/" });
+  try {
+    let hidden = false;
+    Object.defineProperty(dom.document, "hidden", {
+      configurable: true,
+      get: () => hidden,
+    });
+    const app = dom.document.createElement("div");
+    app.setAttribute("id", "app");
+    dom.document.body.append(app);
+    const session = await import("./session");
+    const { state } = await import("./state");
+    const { client } = await import("./shell");
+    state.connected = true;
+    state.autoRefresh = false;
+    state.activeConversationId = "conv-wake";
+    state.sessionProjectRoot = "/work/wake";
+    state.toolError = "";
+    FakeWebSocket.instances = [];
+
+    const signals: AbortSignal[] = [];
+    const originalState = client.state;
+    client.state = (_args = {}, init: RequestInit = {}) => {
+      if (init.signal) signals.push(init.signal);
+      return new Promise((_resolve, reject) => {
+        init.signal?.addEventListener(
+          "abort",
+          () => reject(new DOMException("Aborted", "AbortError")),
+          { once: true },
+        );
+      });
+    };
+
+    try {
+      session.installCockpitVisibilityRefresh();
+      session.syncEventStream();
+      const ws = FakeWebSocket.instances[0] as WakeWebSocket;
+      assert.ok(ws);
+      ws.onopen?.(new Event("open"));
+
+      // Start an in-flight poll, then hide the panel -> fetch is aborted cleanly without error banner.
+      const inFlight = session.fetchCockpitState({ force: true });
+      await Promise.resolve();
+      assert.equal(signals.length, 1);
+      assert.equal(signals[0]?.aborted, false);
+      hidden = true;
+      dom.document.dispatchEvent(new dom.window.Event("visibilitychange") as unknown as Event);
+      await inFlight;
+      assert.equal(signals[0]?.aborted, true, "hiding panel aborts in-flight cockpit poll");
+      assert.equal(state.toolError, "", "intentional abort must not flash a transport error");
+
+      // Online event after OS sleep probes WS health immediately.
+      hidden = false;
+      dom.window.dispatchEvent(new dom.window.Event("online"));
+      assert.deepEqual(ws.sent, [JSON.stringify({ type: "ping" })]);
+      session.cockpitFetcher.abort();
+      session.pauseEventStream();
+    } finally {
+      client.state = originalState;
+    }
+  } finally {
+    dom.restore();
+    (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
+  }
+});

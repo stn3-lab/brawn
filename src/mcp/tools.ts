@@ -219,7 +219,7 @@ export function registerTools(
   const register = (
     name: ToolName,
     spec: ToolSpec,
-    handler: (args: any) => Promise<any>,
+    handler: (args: any, extra?: { signal?: AbortSignal }) => Promise<any>,
     annotations?: { readOnlyHint?: boolean },
   ) =>
     server.registerTool(
@@ -228,59 +228,87 @@ export function registerTools(
       handler,
     );
 
-  register("dispatch_task", TOOL_SPECS[0], async (args) => {
-    try {
-      return textResult(await client.post("/api/tasks", { ...args, conversation_id: conversationFor(args) }));
-    } catch (error) {
-      return errorResult(error);
-    }
-  });
-  register("resume_task", TOOL_SPECS[1], async (args) => {
+  register("dispatch_task", TOOL_SPECS[0], async (args, extra) => {
     try {
       return textResult(
-        await client.post(taskPath(args.task_id, "resume"), { ...args, conversation_id: conversationFor(args) }),
+        await client.post(
+          "/api/tasks",
+          { ...args, conversation_id: conversationFor(args) },
+          extra?.signal,
+        ),
       );
     } catch (error) {
       return errorResult(error);
     }
   });
-  register("inspect_task", TOOL_SPECS[2], async (args) => {
+  register("resume_task", TOOL_SPECS[1], async (args, extra) => {
     try {
       return textResult(
-        await client.get(`/api/tasks/${encodeURIComponent(args.task_id)}/details`, {
-          include_diff: args.include_diff ? "true" : undefined,
-          diff_max_lines: args.diff_max_lines,
-          include_logs: args.include_logs ? "true" : undefined,
-          log_tail_lines: args.log_tail_lines,
-        }),
+        await client.post(
+          taskPath(args.task_id, "resume"),
+          { ...args, conversation_id: conversationFor(args) },
+          extra?.signal,
+        ),
+      );
+    } catch (error) {
+      return errorResult(error);
+    }
+  });
+  register("inspect_task", TOOL_SPECS[2], async (args, extra) => {
+    try {
+      return textResult(
+        await client.get(
+          `/api/tasks/${encodeURIComponent(args.task_id)}/details`,
+          {
+            include_diff: args.include_diff ? "true" : undefined,
+            diff_max_lines: args.diff_max_lines,
+            include_logs: args.include_logs ? "true" : undefined,
+            log_tail_lines: args.log_tail_lines,
+          },
+          extra?.signal,
+        ),
         true,
       );
     } catch (error) {
       return errorResult(error);
     }
   }, { readOnlyHint: true });
-  register("list_tasks", TOOL_SPECS[3], async (args) => {
+  register("list_tasks", TOOL_SPECS[3], async (args, extra) => {
     try {
-      const payload = await client.get("/api/tasks", { ...args, conversation_id: conversationFor(args) });
+      const payload = await client.get(
+        "/api/tasks",
+        { ...args, conversation_id: conversationFor(args) },
+        extra?.signal,
+      );
       return textResult(payload, true);
     } catch (error) {
       return errorResult(error);
     }
   }, { readOnlyHint: true });
-  register("merge_task", TOOL_SPECS[4], async (args) => {
+  register("merge_task", TOOL_SPECS[4], async (args, extra) => {
     try {
-      return textResult(await client.post(taskPath(args.task_id, "merge"), { cleanup: args.cleanup === true }));
+      return textResult(
+        await client.post(
+          taskPath(args.task_id, "merge"),
+          { cleanup: args.cleanup === true },
+          extra?.signal,
+        ),
+      );
     } catch (error) {
       return errorResult(error);
     }
   });
-  register("cancel_task", TOOL_SPECS[5], async (args) => {
+  register("cancel_task", TOOL_SPECS[5], async (args, extra) => {
     try {
       return textResult(
-        await client.post(taskPath(args.task_id, "cancel"), {
-          cleanup_worktree: args.cleanup_worktree === true,
-          reason: args.reason,
-        }),
+        await client.post(
+          taskPath(args.task_id, "cancel"),
+          {
+            cleanup_worktree: args.cleanup_worktree === true,
+            reason: args.reason,
+          },
+          extra?.signal,
+        ),
       );
     } catch (error) {
       return errorResult(error);

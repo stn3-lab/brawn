@@ -14,6 +14,8 @@ export interface FetchRequestContext {
   superseded(): boolean;
   /** True for the follow-up read issued after a queued forced refresh. */
   followUp: boolean;
+  /** Aborted immediately if this request is superseded or cancelled on hide/unload. */
+  signal: AbortSignal;
 }
 
 export interface FetchCoordinatorOptions<T> {
@@ -32,6 +34,8 @@ export interface FetchCoordinatorOptions<T> {
 
 export interface FetchCoordinator<T> {
   fetch(options?: { force?: boolean }): Promise<T | null>;
+  /** Abort any in-flight request and cancel queued follow-up reads. */
+  abort(): void;
   isPolling(): boolean;
   pendingCount(): number;
 }
@@ -43,6 +47,7 @@ export function createFetchCoordinator<T>(
   let pendingForce = false;
   let sequence = 0;
   let requestId = 0;
+  let activeController: AbortController | null = null;
   const resolvers: Array<(value: T | null) => void> = [];
 
   const current = (): T | null => {
@@ -66,6 +71,9 @@ export function createFetchCoordinator<T>(
       sequence += 1;
       if (polling) {
         pendingForce = true;
+        // Abort the superseded in-flight request immediately so stale/hung
+        // HTTP/1.1 sockets never stall the forced refresh or pile up.
+        activeController?.abort();
         return new Promise<T | null>((resolve) => resolvers.push(resolve));
       }
     } else if (polling) {
@@ -73,10 +81,13 @@ export function createFetchCoordinator<T>(
     }
 
     const requestSequence = sequence;
+    const controller = new AbortController();
+    activeController = controller;
     const context: FetchRequestContext = {
       requestId: ++requestId,
       superseded: () => requestSequence !== sequence,
       followUp,
+      signal: controller.signal,
     };
     const active = resolvers.splice(0);
     polling = true;
@@ -96,6 +107,9 @@ export function createFetchCoordinator<T>(
     } catch {
       return result;
     } finally {
+      if (activeController === controller) {
+        activeController = null;
+      }
       polling = false;
       let settled = result;
       if (pendingForce) {
@@ -124,6 +138,11 @@ export function createFetchCoordinator<T>(
 
   return {
     fetch: (fetchOptions = {}) => read(Boolean(fetchOptions.force)),
+    abort: () => {
+      sequence += 1;
+      pendingForce = false;
+      activeController?.abort();
+    },
     isPolling: () => polling,
     pendingCount: () => resolvers.length,
   };

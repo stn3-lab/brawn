@@ -19,8 +19,85 @@ import type {
   CockpitTopologyNode,
   Dict,
 } from "./types";
-export function attemptFromJob(job: Dict, fallbackIndex: number): CockpitTopologyAttempt {
+export const TOPOLOGY_SUMMARY_MAX_CHARS = 200;
+export const TOPOLOGY_OLDER_SUMMARY_MAX_CHARS = 120;
+export const TOPOLOGY_ATTEMPT_SUMMARY_MAX_CHARS = 160;
+export const TOPOLOGY_DIFF_STAT_MAX_CHARS = 160;
+export const TOPOLOGY_NODE_FILES_MAX = 20;
+export const TOPOLOGY_OLDER_NODE_FILES_MAX = 6;
+export const TOPOLOGY_ATTEMPT_FILES_MAX = 10;
+export const TOPOLOGY_ATTEMPTS_PER_NODE_MAX = 8;
+export const TOPOLOGY_SETTLED_NODES_MAX = 40;
+export const TOPOLOGY_RECENT_SETTLED_DETAIL_COUNT = 15;
+
+const ACTIVE_NODE_STATUSES = new Set([
+  "running",
+  "queued",
+  "pending",
+  "starting",
+  "in_progress",
+  "verifying",
+]);
+
+const EMPTY_DIFF_SCOPE = {
+  files_changed: 0,
+  insertions: 0,
+  deletions: 0,
+  outside_allowed_paths: [] as string[],
+};
+
+function clipExcerpt(value: unknown, maxChars: number): string {
+  const raw = asString(value).trim();
+  if (!raw || raw.length <= maxChars) return raw;
+  return `${raw.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+function compactDiffStat(value: unknown): string {
+  const raw = asString(value).trim();
+  if (!raw) return "";
+  const lines = raw
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+  const summary =
+    lines.length === 1
+      ? lines[0]
+      : [...lines].reverse().find((line) => /\d+\s+files?\s+changed/.test(line)) ??
+        lines[lines.length - 1];
+  return clipExcerpt(summary, TOPOLOGY_DIFF_STAT_MAX_CHARS);
+}
+
+function unstatedChangedFiles(
+  rawFiles: unknown,
+  stats: ReadonlyArray<{ path: string }>,
+  max: number,
+): string[] {
+  if (!Array.isArray(rawFiles) || rawFiles.length === 0) return [];
+  const covered = new Set(stats.map((stat) => stat.path));
+  const remaining: string[] = [];
+  for (const entry of rawFiles) {
+    const text = String(entry).trim();
+    if (!text) continue;
+    const normalized = text.replace(/^[\sMADRCU?!]{1,3}\s+/, "").trim();
+    if (covered.has(text) || covered.has(normalized)) continue;
+    remaining.push(text);
+    if (remaining.length >= max) break;
+  }
+  return remaining;
+}
+
+export function attemptFromJob(
+  job: Dict,
+  fallbackIndex: number,
+  options: { omitNodeDuplicates?: boolean } = {},
+): CockpitTopologyAttempt {
   const attemptIndex = asNumber(job.attempt_index, Number.NaN);
+  const omitDuplicates = options.omitNodeDuplicates === true;
+  const stats = omitDuplicates
+    ? []
+    : changedFileStats(job).slice(0, TOPOLOGY_ATTEMPT_FILES_MAX);
   return {
     job_id: asString(job.job_id),
     attempt_index: Number.isFinite(attemptIndex) ? Math.max(0, Math.trunc(attemptIndex)) : fallbackIndex,
@@ -29,10 +106,10 @@ export function attemptFromJob(job: Dict, fallbackIndex: number): CockpitTopolog
     model_provider: asString(job.model_provider),
     model: asString(job.resolved_model),
     orb_state: asString(job.orb_state, "queued"),
-    activity: asString(job.activity_label) || asString(job.stage),
-    diff_scope: diffScopeFor(job),
-    diff_stat: asString(job.diff_stat),
-    summary_excerpt: asString(job.summary_preview),
+    activity: omitDuplicates ? "" : asString(job.activity_label) || asString(job.stage),
+    diff_scope: omitDuplicates ? { ...EMPTY_DIFF_SCOPE, outside_allowed_paths: [] } : diffScopeFor(job),
+    diff_stat: omitDuplicates ? "" : compactDiffStat(job.diff_stat),
+    summary_excerpt: omitDuplicates ? "" : clipExcerpt(job.summary_preview, TOPOLOGY_ATTEMPT_SUMMARY_MAX_CHARS),
     elapsed_sec: asNumber(job.elapsed_sec),
     created_at: (() => {
       const value = asNumber(job.created_at, Number.NaN);
@@ -43,8 +120,10 @@ export function attemptFromJob(job: Dict, fallbackIndex: number): CockpitTopolog
       return Number.isFinite(value) ? value : null;
     })(),
     session_id: asString(job.session_id) || null,
-    changed_files: Array.isArray(job.changed_files) ? job.changed_files.map(String) : [],
-    changed_file_stats: changedFileStats(job),
+    changed_files: omitDuplicates
+      ? []
+      : unstatedChangedFiles(job.changed_files, stats, TOPOLOGY_ATTEMPT_FILES_MAX),
+    changed_file_stats: stats,
     ...failureDiagnosticsFor(job),
   };
 }
@@ -59,6 +138,7 @@ export function nodeFromJob(
   } = {},
 ): CockpitTopologyNode {
   const role = statusText(job.role);
+  const stats = changedFileStats(job).slice(0, TOPOLOGY_NODE_FILES_MAX);
   return {
     id: overrides.id || asString(job.job_id),
     kind: role === "reviewer" ? "reviewer" : "worker",
@@ -68,7 +148,7 @@ export function nodeFromJob(
     root_job_id: asString(job.root_job_id) || asString(job.job_id),
     attempt_index: overrides.attemptIndex ?? Math.max(0, asInt(job.attempt_index)),
     attempt_count: Math.max(1, overrides.attemptCount ?? asInt(job.attempt_count, 1)),
-    attempts: overrides.attempts ?? [attemptFromJob(job, 0)],
+    attempts: overrides.attempts ?? [attemptFromJob(job, 0, { omitNodeDuplicates: true })],
     depends_on: (Array.isArray(job.depends_on) ? job.depends_on : [])
       .map(String)
       .filter(Boolean),
@@ -84,10 +164,10 @@ export function nodeFromJob(
     activity: asString(job.activity_label) || asString(job.stage),
     diff_scope: diffScopeFor(job),
     review: reviewInfo(job),
-    changed_files: Array.isArray(job.changed_files) ? job.changed_files.map(String) : [],
-    changed_file_stats: changedFileStats(job),
-    diff_stat: asString(job.diff_stat),
-    summary_excerpt: asString(job.summary_preview),
+    changed_files: unstatedChangedFiles(job.changed_files, stats, TOPOLOGY_NODE_FILES_MAX),
+    changed_file_stats: stats,
+    diff_stat: compactDiffStat(job.diff_stat),
+    summary_excerpt: clipExcerpt(job.summary_preview, TOPOLOGY_SUMMARY_MAX_CHARS),
     elapsed_sec: asNumber(job.elapsed_sec),
     session_id: asString(job.session_id) || null,
     ...failureDiagnosticsFor(job),
@@ -167,6 +247,36 @@ export function brainNode(
 
 export interface TopologyForOptions {
   dshTuiAvailable?: boolean;
+  /** Node / job IDs that must never be pruned by the settled-history cap. */
+  preserveNodeIds?: ReadonlySet<string>;
+  /** Maximum number of settled historical chains kept in the topology view. */
+  maxSettledNodes?: number;
+}
+
+function nodeRecency(node: CockpitTopologyNode): number {
+  return node.ended_at ?? node.started_at ?? node.created_at ?? 0;
+}
+
+function isPinnedTopologyNode(
+  node: CockpitTopologyNode,
+  preserveIds?: ReadonlySet<string>,
+): boolean {
+  if (ACTIVE_NODE_STATUSES.has(statusText(node.status))) return true;
+  if (node.attention?.active === true) return true;
+  if (preserveIds && preserveIds.size > 0) {
+    if (preserveIds.has(node.id) || preserveIds.has(node.job_id)) return true;
+    if (node.attempts.some((attempt) => preserveIds.has(attempt.job_id))) return true;
+  }
+  return false;
+}
+
+function compactOlderSettledNode(node: CockpitTopologyNode): CockpitTopologyNode {
+  return {
+    ...node,
+    summary_excerpt: clipExcerpt(node.summary_excerpt, TOPOLOGY_OLDER_SUMMARY_MAX_CHARS),
+    changed_files: node.changed_files.slice(0, TOPOLOGY_OLDER_NODE_FILES_MAX),
+    changed_file_stats: node.changed_file_stats.slice(0, TOPOLOGY_OLDER_NODE_FILES_MAX),
+  };
 }
 
 export function topologyFor(
@@ -218,7 +328,18 @@ export function topologyFor(
     const latest = ordered[ordered.length - 1] as Dict;
     const explicitCount = ordered.reduce((maximum, attempt) => Math.max(maximum, asInt(attempt.attempt_count, 1)), 1);
     const attemptCount = Math.max(ordered.length, explicitCount, 1);
-    const attempts = ordered.map((attempt, index) => attemptFromJob(attempt, index));
+    const boundedOrdered =
+      ordered.length > TOPOLOGY_ATTEMPTS_PER_NODE_MAX
+        ? ordered.slice(-TOPOLOGY_ATTEMPTS_PER_NODE_MAX)
+        : ordered;
+    const baseOffset = ordered.length - boundedOrdered.length;
+    const attempts = boundedOrdered.map((attempt, index) =>
+      attemptFromJob(attempt, baseOffset + index, {
+        // The latest attempt already lives on the parent node; avoid duplicating
+        // changed_files, changed_file_stats, diff_stat and summary_excerpt.
+        omitNodeDuplicates: index === boundedOrdered.length - 1,
+      }),
+    );
     const node = nodeFromJob(latest, { id: root, attemptIndex: ordered.length - 1, attemptCount, attempts });
     if (typeof options?.dshTuiAvailable === "boolean") {
       node.native_open_supported =
@@ -248,7 +369,64 @@ export function topologyFor(
     else workerNodes.push(node);
   }
 
-  const nodes = [brainNode(jobs, priority, pulse, brain), ...workerNodes, ...reviewerNodes];
+  const allTaskNodes = [...workerNodes, ...reviewerNodes];
+  const maxSettled = Math.max(
+    1,
+    Math.trunc(options?.maxSettledNodes ?? TOPOLOGY_SETTLED_NODES_MAX),
+  );
+  const pinnedNodes: CockpitTopologyNode[] = [];
+  const settledNodes: CockpitTopologyNode[] = [];
+  for (const node of allTaskNodes) {
+    if (isPinnedTopologyNode(node, options?.preserveNodeIds)) {
+      pinnedNodes.push(node);
+    } else {
+      settledNodes.push(node);
+    }
+  }
+  const keptIds = new Set<string>(pinnedNodes.map((node) => node.id));
+  const settledByRecency = [...settledNodes].sort(
+    (left, right) => nodeRecency(right) - nodeRecency(left),
+  );
+  const recentDetailIds = new Set<string>();
+  for (const node of settledByRecency.slice(0, maxSettled)) {
+    keptIds.add(node.id);
+    if (recentDetailIds.size < TOPOLOGY_RECENT_SETTLED_DETAIL_COUNT) {
+      recentDetailIds.add(node.id);
+    }
+  }
+  // Preserve dependency ancestors of pinned (active / alert / pending) nodes so
+  // live Star Map bridge orbs and Git Graph branches stay connected.
+  const taskById = new Map(allTaskNodes.map((node) => [node.id, node]));
+  const ancestorQueue = [...pinnedNodes.map((node) => node.id)];
+  const visitedAncestors = new Set<string>(ancestorQueue);
+  while (ancestorQueue.length > 0) {
+    const currentId = ancestorQueue.shift() as string;
+    const current = taskById.get(currentId);
+    if (!current) continue;
+    for (const dep of current.depends_on) {
+      if (visitedAncestors.has(dep) || !taskById.has(dep)) continue;
+      visitedAncestors.add(dep);
+      keptIds.add(dep);
+      ancestorQueue.push(dep);
+    }
+  }
+
+  const keptWorkers = workerNodes
+    .filter((node) => keptIds.has(node.id))
+    .map((node) =>
+      isPinnedTopologyNode(node, options?.preserveNodeIds) || recentDetailIds.has(node.id)
+        ? node
+        : compactOlderSettledNode(node),
+    );
+  const keptReviewers = reviewerNodes
+    .filter((node) => keptIds.has(node.id))
+    .map((node) =>
+      isPinnedTopologyNode(node, options?.preserveNodeIds) || recentDetailIds.has(node.id)
+        ? node
+        : compactOlderSettledNode(node),
+    );
+
+  const nodes = [brainNode(jobs, priority, pulse, brain), ...keptWorkers, ...keptReviewers];
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
   const edges: CockpitTopologyEdge[] = [];
   const seenEdges = new Set<string>();

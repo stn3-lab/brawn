@@ -40,7 +40,14 @@ import {
   type ResumeTaskOptions,
   type WorkspaceBaseline,
 } from "./types";
-import { EXECUTOR_NAMES, defaultExecutorPinnedByEnv, resolveDshReasoningEffort } from "../shared/settings";
+import {
+  EXECUTOR_NAMES,
+  defaultExecutorPinnedByEnv,
+  resolveDefaultExecutorSafe,
+  resolveDshReasoningEffort,
+  type ExecutorName,
+} from "../shared/settings";
+import type { EnvironmentCapabilities } from "./capability_types";
 import { composeExecutionPrompt } from "./execution_hints";
 import {
   expandUser,
@@ -72,9 +79,26 @@ import type { ExecutorAdapter } from "./executors/types";
 import { resolveCodexConfigModel } from "./executors/codex_config";
 import { formatProfilePrompt, resolveAgentProfile } from "./profiles";
 
+interface AvailableExecutorsSnapshot {
+  capabilities: EnvironmentCapabilities;
+  available: Set<string>;
+}
+
 /** Executors whose adapter reports them as installed in this environment. */
-async function availableExecutors(host: JobManagerHost): Promise<Set<string>> {
-  const capabilities = await host.capabilities();
+async function availableExecutors(
+  host: JobManagerHost,
+  options: { forceRefresh?: boolean } = {},
+): Promise<AvailableExecutorsSnapshot> {
+  const capabilities =
+    options.forceRefresh === true && typeof host.capabilityProbe === "function"
+      ? await host.capabilityProbe({
+          env: host.env,
+          stateDir: host.stateDir,
+          pluginRoot: host.pluginRoot,
+          defaultExecutor: resolveDefaultExecutorSafe(host.pluginRoot, host.stateDir, host.env),
+          forceRefresh: true,
+        })
+      : await host.capabilities();
   const available = new Set<string>();
   for (const name of EXECUTOR_NAMES) {
     const adapter = getExecutorAdapter(name);
@@ -82,7 +106,59 @@ async function availableExecutors(host: JobManagerHost): Promise<Set<string>> {
       available.add(name);
     }
   }
-  return available;
+  return { capabilities, available };
+}
+
+function unavailableExecutorMessage(
+  executor: string,
+  capabilities: EnvironmentCapabilities | null,
+): string {
+  const entry = capabilities?.executors?.find((item) => item.name === executor);
+  if (entry?.path) {
+    return (
+      `Cannot start a job because executor '${executor}' (${entry.path}) failed its health probe or timed out. ` +
+      `Verify \`${executor} --version\` succeeds and retry.`
+    );
+  }
+  return missingExecutorMessage(executor);
+}
+
+function unavailableEnabledExecutorsMessage(
+  enabledExecutors: readonly ExecutorName[],
+  disabledCount: number,
+  capabilities: EnvironmentCapabilities | null,
+): string {
+  const byName = new Map(
+    (capabilities?.executors ?? []).map((item) => [item.name, item]),
+  );
+  const probeFailed = enabledExecutors.filter((name) => Boolean(byName.get(name)?.path));
+  if (disabledCount === 0 && probeFailed.length === 0) {
+    return missingAnyExecutorsMessage();
+  }
+  if (enabledExecutors.length === 1) {
+    const only = enabledExecutors[0];
+    const entry = byName.get(only);
+    if (entry?.path) {
+      return (
+        `Cannot start a job because enabled executor '${only}' (${entry.path}) failed its health probe or timed out. ` +
+        `Verify \`${only} --version\` succeeds and retry.`
+      );
+    }
+    return (
+      `Cannot start a job because enabled executor '${only}' is unavailable (binary not found or health probe failed). ` +
+      missingExecutorMessage(only)
+    );
+  }
+  const details = enabledExecutors.map((name) => {
+    const entry = byName.get(name);
+    return entry?.path
+      ? `'${name}' (${entry.path}: probe failed or timed out)`
+      : `'${name}' (binary unavailable)`;
+  });
+  return (
+    `Cannot start a job because none of the enabled executors (${enabledExecutors.map((n) => `'${n}'`).join(", ")}) are available: ` +
+    `${details.join("; ")}.`
+  );
 }
 
 /** A dispatch may supersede at most this many failed tasks. */
@@ -286,9 +362,33 @@ async function prepareDispatch(
       ? "acp"
       : requestedExecutor ?? resolveDefaultExecutor(host.pluginRoot, host.stateDir, host.env);
   let executorFallback: { requested: string; selected: string } | null = null;
-  const available = host.usesDefaultCliBuilder ? await availableExecutors(host) : null;
+  let probeSnapshot = host.usesDefaultCliBuilder ? await availableExecutors(host) : null;
+  let available = probeSnapshot ? probeSnapshot.available : null;
+  let capabilities = probeSnapshot ? probeSnapshot.capabilities : null;
+  let refreshedAvailability = false;
+  const refreshAvailable = async (): Promise<void> => {
+    if (refreshedAvailability || !host.usesDefaultCliBuilder) {
+      return;
+    }
+    refreshedAvailability = true;
+    probeSnapshot = await availableExecutors(host, { forceRefresh: true });
+    available = probeSnapshot.available;
+    capabilities = probeSnapshot.capabilities;
+  };
   const isUsable = (name: string): boolean =>
     !disabledExecutors.has(name) && (available === null || available.has(name));
+
+  // If the selected/default executor is enabled and fails the cached check,
+  // re-probe once with forceRefresh before falling back or failing.
+  if (
+    acpAdapter === null &&
+    available !== null &&
+    !disabledExecutors.has(executor) &&
+    !available.has(executor)
+  ) {
+    await refreshAvailable();
+  }
+
   if (acpAdapter === null && requestedExecutor === undefined && !isUsable(executor)) {
     if (defaultExecutorPinnedByEnv(host.env)) {
       if (disabledExecutors.has(executor)) {
@@ -296,19 +396,23 @@ async function prepareDispatch(
           `Executor '${executor}' (from BRAWN_DEFAULT_EXECUTOR) is disabled in Brawn Settings. Enable it in Settings or unset BRAWN_DEFAULT_EXECUTOR.`,
         );
       }
-      throw new Error(missingExecutorMessage(executor));
+      throw new Error(unavailableExecutorMessage(executor, capabilities));
     }
-    const fallback = EXECUTOR_NAMES.find((name) => isUsable(name));
+    let fallback = EXECUTOR_NAMES.find((name) => isUsable(name));
     if (fallback === undefined) {
-      if (
-        disabledExecutors.size >= EXECUTOR_NAMES.length ||
-        (available !== null && available.size > 0)
-      ) {
+      const enabledExecutors = EXECUTOR_NAMES.filter((name) => !disabledExecutors.has(name));
+      if (enabledExecutors.length === 0) {
         throw new Error(
           "Cannot start a job because no enabled local agents are available. Enable at least one local agent in Brawn Settings.",
         );
       }
-      throw new Error(missingAnyExecutorsMessage());
+      await refreshAvailable();
+      fallback = EXECUTOR_NAMES.find((name) => isUsable(name));
+      if (fallback === undefined) {
+        throw new Error(
+          unavailableEnabledExecutorsMessage(enabledExecutors, disabledExecutors.size, capabilities),
+        );
+      }
     }
     executorFallback = { requested: executor, selected: fallback };
     executor = fallback;
@@ -374,7 +478,7 @@ async function prepareDispatch(
       throw new Error(acpAdapter.missingMessage());
     }
   } else if (available !== null && !available.has(executor)) {
-    throw new Error(missingExecutorMessage(executor));
+    throw new Error(unavailableExecutorMessage(executor, capabilities));
   }
   const stamp = new Date(host.clock() * 1000);
   const hhmmss =

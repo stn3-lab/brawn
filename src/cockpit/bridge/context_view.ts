@@ -138,11 +138,13 @@ export function cockpitContext(
     main_session_usage: sessionUsage,
     buckets: Array.isArray(context.buckets) ? context.buckets : [],
     recent_turns: Array.isArray(context.turns) ? context.turns.slice(-12) : [],
-    turns: Array.isArray(context.turns) ? context.turns : [],
+    turns: Array.isArray(context.turns) ? context.turns.slice(-40) : [],
     turn_summary: turnSummary,
     deferred: Array.isArray(context.deferred) ? context.deferred : [],
     details: isDict(context.details) ? context.details : {},
-    conversations: Array.isArray(selected.conversations) ? selected.conversations : [],
+    conversations: Array.isArray(selected.conversations)
+      ? selected.conversations.slice(0, 20)
+      : [],
     alerts: Array.isArray(selected.alerts) ? selected.alerts : [],
     usage_5h: fiveHourSummary,
     usage_since_reset: sinceResetSummary,

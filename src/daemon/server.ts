@@ -42,6 +42,11 @@ import {
 } from "./browser";
 
 export const DAEMON_BIND_HOST = "127.0.0.1";
+/** Bound idle HTTP/1.1 keep-alive, header, and full-request lifetimes so
+ *  half-open sockets left behind by macOS sleep/wake cannot linger. */
+export const DAEMON_KEEP_ALIVE_TIMEOUT_MS = 5_000;
+export const DAEMON_HEADERS_TIMEOUT_MS = 10_000;
+export const DAEMON_REQUEST_TIMEOUT_MS = 30_000;
 
 export interface CreateDaemonServerDeps {
   manager: JobManager;
@@ -449,6 +454,9 @@ export function createDaemonServer(
       });
     });
   });
+  server.keepAliveTimeout = DAEMON_KEEP_ALIVE_TIMEOUT_MS;
+  server.headersTimeout = DAEMON_HEADERS_TIMEOUT_MS;
+  server.requestTimeout = DAEMON_REQUEST_TIMEOUT_MS;
 
   server.on("upgrade", (req, socket, head) => {
     const url = new URL(req.url ?? "/", "http://127.0.0.1");

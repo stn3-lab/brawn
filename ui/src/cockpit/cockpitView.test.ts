@@ -1319,6 +1319,50 @@ test("forced fetch settles every caller when follow-up and onFresh throw", async
   assert.equal(coordinator.pendingCount(), 0);
 });
 
+test("createFetchCoordinator aborts superseded in-flight signal on forced refresh and abort()", async () => {
+  const signals: AbortSignal[] = [];
+  let request = 0;
+  const coordinator = createFetchCoordinator<number>({
+    current: () => 0,
+    run: async (context) => {
+      request += 1;
+      signals.push(context.signal);
+      if (request === 1) {
+        return new Promise<number>((_resolve, reject) => {
+          context.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+            once: true,
+          });
+        });
+      }
+      return 2;
+    },
+  });
+  const first = coordinator.fetch();
+  await Promise.resolve();
+  assert.equal(signals[0]?.aborted, false);
+  const forced = coordinator.fetch({ force: true });
+  assert.equal(signals[0]?.aborted, true, "forced refresh aborts superseded in-flight request");
+  const results = await Promise.all([first, forced]);
+  assert.deepEqual(results, [0, 2]);
+  assert.equal(request, 2);
+
+  // Explicit abort() cancels an in-flight read without starting a follow-up.
+  const hangCoordinator = createFetchCoordinator<number>({
+    current: () => 5,
+    run: (context) =>
+      new Promise<number>((_resolve, reject) => {
+        context.signal.addEventListener("abort", () => reject(new Error("aborted")), {
+          once: true,
+        });
+      }),
+  });
+  const pending = hangCoordinator.fetch({ force: true });
+  await Promise.resolve();
+  hangCoordinator.abort();
+  assert.equal(await pending, 5);
+  assert.equal(hangCoordinator.isPolling(), false);
+});
+
 test("settings guard blocks stale poll rollbacks during save and the hold window", () => {
   const base: CockpitUiSettings = {
     delegationGranularity: "balanced",
