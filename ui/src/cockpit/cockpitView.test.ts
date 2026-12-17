@@ -16,9 +16,10 @@ import {
   starLayoutStaysInside,
   starTierFor,
   STAR_ALERT_SIZE,
+  STAR_ACTIVE_MIN_HEIGHT,
   STAR_ACTIVE_SIZE,
   STAR_BRAIN_SIZE,
-  STAR_MIN_HEIGHT,
+  STAR_SETTLED_STRIP_HEIGHT,
   starDependencyEdges,
   STAR_GEM_SIZE,
   type StarMapLayout,
@@ -238,7 +239,7 @@ test("star map keeps the Brain (with its context badge) clear of every primary o
     assert.ok(brain, `brain missing at ${width}px`);
     assert.equal(primary.length, 4, `primary orbs missing at ${width}px`);
     assert.ok(Math.abs(brain.x - width / 2) <= 0.5, "Brain must be centered horizontally");
-    assert.ok(layout.height >= STAR_MIN_HEIGHT, "Star Map must use vertical breathing room");
+    assert.ok(layout.height >= STAR_ACTIVE_MIN_HEIGHT, "Star Map must use vertical breathing room");
     assert.ok(
       brain.bounds.bottom - (brain.y + brain.size / 2) >= 20,
       "Brain bounds must reserve room for the context badge",
@@ -798,7 +799,8 @@ test("all settled tasks render as a wrapped 12-column gem grid", async () => {
   assert.equal(layout.overflow.length, 0);
   assert.equal(layout.gemColumns, 12);
   assert.equal(layout.gemRows, 3);
-  assert.ok(layout.height >= 380);
+  assert.ok(layout.height >= STAR_ACTIVE_MIN_HEIGHT);
+  assert.equal(layout.height, Math.ceil(layout.settledBottom + layout.margin));
   assert.ok(gems.every((gem) => gem.size === STAR_GEM_SIZE));
   assert.equal(starLayoutStaysInside(layout), true);
   const rowTops = [...new Set(gems.map((gem) => Math.round(gem.y)))];
@@ -1060,11 +1062,11 @@ test("hover highlight is the same undirected connected component from either end
 });
 
 /* ------------------------------------------------------------------ *
- * 2. Settled zone bottom anchor
+ * 2. Settled zone top-anchored flow (zero vertical jump on expand/collapse)
  * ------------------------------------------------------------------ */
 
-test("settled zone is bottom-anchored with the breathing room above it", () => {
-  const settled = Array.from({ length: 3 }, (_, index) => ({
+test("settled zone flows directly below the stage with zero dead space and zero jump when expanding", () => {
+  const settled3 = Array.from({ length: 3 }, (_, index) => ({
     id: `done-${index}`,
     tier: "settled" as const,
   }));
@@ -1072,29 +1074,62 @@ test("settled zone is bottom-anchored with the breathing room above it", () => {
     width: 440,
     brain: { id: "brain", tier: "brain" },
     active: [{ id: "run", tier: "active" }],
-    settled,
+    settled: settled3,
   });
   const bottomWhitespace = layout.height - layout.margin - layout.settledBottom;
   assert.ok(
-    Math.abs(bottomWhitespace) < 0.01,
-    `settled zone must touch the bottom padding, got ${bottomWhitespace}px of dead space`,
+    bottomWhitespace >= 0 && bottomWhitespace < 1,
+    `settled zone must fit content tightly without dead space, got ${bottomWhitespace}px`,
   );
-  assert.ok(
-    layout.settledTop - layout.primaryBottom >= 39,
-    "the extra air must sit between the active stage and the settled strip",
-  );
+  assert.equal(layout.settledHeaderY, layout.primaryBottom + 15);
+  assert.equal(layout.settledTop, layout.settledHeaderY + STAR_SETTLED_STRIP_HEIGHT);
   assert.equal(layout.safe.bottom, layout.height - STAR_MARGIN);
-  assert.ok(layout.nodes.filter((node) => node.tier === "settled").length === 3);
+  assert.equal(layout.nodes.filter((node) => node.tier === "settled").length, 3);
 
-  const packed = computeStarMapLayout({
-    width: 440,
-    brain: { id: "brain", tier: "brain" },
-    settled: Array.from({ length: 30 }, (_, index) => ({
-      id: `g-${index}`,
-      tier: "settled" as const,
-    })),
-  });
-  assert.ok(packed.height - packed.margin - packed.settledBottom <= 0.01);
+  // Expanding/collapsing settled gems must never shift Brain, active orbs,
+  // SETTLED header, or leading gems in either idle+settled or active+settled states.
+  for (const active of [[], [{ id: "run", tier: "active" as const }]]) {
+    const collapsed = computeStarMapLayout({
+      width: 440,
+      brain: { id: "brain", tier: "brain" },
+      active,
+      settled: Array.from({ length: 23 }, (_, index) => ({
+        id: `g-${index}`,
+        tier: "settled" as const,
+      })),
+      settledTrailingSlot: true,
+    });
+    const expanded = computeStarMapLayout({
+      width: 440,
+      brain: { id: "brain", tier: "brain" },
+      active,
+      settled: Array.from({ length: 60 }, (_, index) => ({
+        id: `g-${index}`,
+        tier: "settled" as const,
+      })),
+      settledTrailingSlot: true,
+    });
+    assert.equal(collapsed.settledHeaderY, expanded.settledHeaderY);
+    assert.equal(collapsed.settledTop, expanded.settledTop);
+    assert.ok(expanded.height > collapsed.height, "expanding grows canvas downward");
+    assert.equal(
+      collapsed.nodes.find((n) => n.id === "brain")?.y,
+      expanded.nodes.find((n) => n.id === "brain")?.y,
+    );
+    if (active.length > 0) {
+      assert.equal(
+        collapsed.nodes.find((n) => n.id === "run")?.y,
+        expanded.nodes.find((n) => n.id === "run")?.y,
+      );
+    }
+    for (let i = 0; i < 23; i += 1) {
+      assert.equal(
+        collapsed.nodes.find((n) => n.id === `g-${i}`)?.y,
+        expanded.nodes.find((n) => n.id === `g-${i}`)?.y,
+      );
+    }
+    assert.ok(expanded.height - expanded.margin - expanded.settledBottom < 1);
+  }
 });
 
 /* ------------------------------------------------------------------ *

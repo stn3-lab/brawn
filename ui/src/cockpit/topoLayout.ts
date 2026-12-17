@@ -896,8 +896,9 @@ export function computeStarMapLayout(input: {
   const cluster: StarCluster | null = null;
 
   // Adaptive height: shrink cleanly around the centered Brain Orb when idle
-  // (only the brain node), expand smoothly to 280px+ when active orbs appear,
-  // and 380px+ with bottom-anchored settled gems.
+  // (only the brain node), floor at STAR_ACTIVE_MIN_HEIGHT when stage orbs
+  // appear, and grow downward strictly from content as settled rows expand so
+  // the Brain, active stage, and SETTLED header never jump vertically.
   const isIdleOnly = stageNodes.length === 0 && !hasSettled;
   let height: number;
   if (isIdleOnly) {
@@ -920,36 +921,12 @@ export function computeStarMapLayout(input: {
       }
     }
   } else {
-    const minStageHeight = hasSettled ? STAR_MIN_HEIGHT : STAR_ACTIVE_MIN_HEIGHT;
+    const minStageHeight =
+      stageNodes.length > 0 ? STAR_ACTIVE_MIN_HEIGHT : STAR_IDLE_HEIGHT;
     height = Math.max(
       minStageHeight,
       Math.ceil((hasSettled ? settledBottom : primaryBottom) + margin),
     );
-  }
-  if (hasSettled) {
-    const shift = Math.max(0, height - margin - settledBottom);
-    if (shift > 0) {
-      settledHeaderY += shift;
-      settledTop += shift;
-      settledBottom += shift;
-      for (const node of placed) {
-        if (node.tier !== "settled") continue;
-        node.y += shift;
-        node.bounds = {
-          ...node.bounds,
-          top: node.bounds.top + shift,
-          bottom: node.bounds.bottom + shift,
-        };
-      }
-      if (settledTrailingOrb) {
-        settledTrailingOrb.y += shift;
-        settledTrailingOrb.bounds = {
-          ...settledTrailingOrb.bounds,
-          top: settledTrailingOrb.bounds.top + shift,
-          bottom: settledTrailingOrb.bounds.bottom + shift,
-        };
-      }
-    }
   }
   return {
     width,

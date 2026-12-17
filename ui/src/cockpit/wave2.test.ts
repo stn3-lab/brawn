@@ -361,8 +361,60 @@ test("Star Map layout shrinks to idle height when only Brain exists and expands 
     alerts: [],
     settled: [{ id: "done-1", tier: "settled" }],
   });
-  assert.ok(settledLayout.height >= STAR_MIN_HEIGHT);
+  assert.ok(settledLayout.height > STAR_IDLE_HEIGHT);
+  assert.ok(settledLayout.height < STAR_MIN_HEIGHT, "idle+1 settled gem must not leave a 380px void");
+  assert.equal(
+    settledLayout.height,
+    Math.ceil(settledLayout.settledBottom + settledLayout.margin),
+  );
   assert.equal(settledLayout.nodes.some((n) => n.tier === "settled"), true);
+
+  // Expanding/collapsing settled gems grows/shrinks downward only without shifting header or leading gems.
+  for (const active of [[], [{ id: "run-1", tier: "active" as const }]]) {
+    const collapsed = computeStarMapLayout({
+      width: 440,
+      brain: { id: "brain", tier: "brain" },
+      active,
+      alerts: [],
+      settled: Array.from({ length: 23 }, (_, idx) => ({
+        id: `s-${idx}`,
+        tier: "settled" as const,
+      })),
+      settledTrailingSlot: true,
+    });
+    const expanded = computeStarMapLayout({
+      width: 440,
+      brain: { id: "brain", tier: "brain" },
+      active,
+      alerts: [],
+      settled: Array.from({ length: 48 }, (_, idx) => ({
+        id: `s-${idx}`,
+        tier: "settled" as const,
+      })),
+      settledTrailingSlot: true,
+    });
+    assert.equal(collapsed.settledHeaderY, expanded.settledHeaderY);
+    assert.equal(collapsed.settledTop, expanded.settledTop);
+    assert.equal(
+      collapsed.nodes.find((n) => n.id === "brain")?.y,
+      expanded.nodes.find((n) => n.id === "brain")?.y,
+    );
+    if (active.length > 0) {
+      assert.equal(
+        collapsed.nodes.find((n) => n.id === "run-1")?.y,
+        expanded.nodes.find((n) => n.id === "run-1")?.y,
+      );
+    }
+    assert.equal(
+      collapsed.nodes.find((n) => n.id === "s-0")?.y,
+      expanded.nodes.find((n) => n.id === "s-0")?.y,
+    );
+    assert.equal(
+      collapsed.nodes.find((n) => n.id === "s-12")?.y,
+      expanded.nodes.find((n) => n.id === "s-12")?.y,
+    );
+    assert.ok(expanded.height > collapsed.height);
+  }
 });
 
 test("1-click footer orchestration switch works immediately while Star Map stays pure with zero floating corner badges", async () => {
@@ -1442,11 +1494,20 @@ test("Star Map uses full-row-aligned +N / collapse orbs across widths, persists 
     assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 23);
     assert.equal(gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.textContent, "+98");
 
-    // Clicking +N expands all 121 gems inline and renders the compact collapse orb in slot 121.
+    // Clicking +N expands all 121 gems inline and renders the compact collapse orb in slot 121,
+    // growing downward only without shifting Brain, SETTLED header, or leading gems.
+    const settledHost = root.querySelector<HTMLElement>("[data-star-settled]")!;
+    const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
     const collapsedHeight = Number.parseFloat(canvas.style.height);
+    const collapsedHeaderY = settledHost.style.getPropertyValue("--settled-header-y");
+    const collapsedBrainTop = brainBtn.style.top;
+    const collapsedFirstGemTop = gemsHost.querySelectorAll<HTMLElement>(".gi-star-gem")[0]!.style.top;
     gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.click();
     assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 121);
     assert.equal(gemsHost.querySelector("[data-star-settled-more]"), null);
+    assert.equal(settledHost.style.getPropertyValue("--settled-header-y"), collapsedHeaderY);
+    assert.equal(brainBtn.style.top, collapsedBrainTop);
+    assert.equal(gemsHost.querySelectorAll<HTMLElement>(".gi-star-gem")[0]!.style.top, collapsedFirstGemTop);
     const collapseOrb = gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-collapse]")!;
     assert.ok(collapseOrb, "collapse orb must appear right after the last gem when expanded");
     assert.equal(collapseOrb.title, "Collapse");
