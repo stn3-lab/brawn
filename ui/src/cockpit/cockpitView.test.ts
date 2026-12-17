@@ -23,6 +23,7 @@ import {
   STAR_GEM_SIZE,
   type StarMapLayout,
   starConnectedComponent,
+  starSettledGemColumns,
   STAR_MARGIN,
 } from "./topoLayout";
 import {
@@ -802,6 +803,42 @@ test("all settled tasks render as a wrapped 12-column gem grid", async () => {
   assert.equal(starLayoutStaysInside(layout), true);
   const rowTops = [...new Set(gems.map((gem) => Math.round(gem.y)))];
   assert.equal(rowTops.length, 3, "gems align into clean rows");
+
+  // Trailing orb slot shares exact grid geometry across widths and grows height when wrapping.
+  for (const width of [220, 280, 440]) {
+    const cols = starSettledGemColumns(width);
+    const collapsed = computeStarMapLayout({
+      width,
+      brain: { id: "brain", tier: "brain" },
+      settled: Array.from({ length: cols * 2 - 1 }, (_, i) => ({
+        id: `c-${i}`,
+        tier: "settled" as const,
+      })),
+      settledTrailingSlot: true,
+    });
+    assert.equal(collapsed.gemColumns, cols);
+    assert.equal(collapsed.gemRows, 2);
+    assert.ok(collapsed.settledTrailingOrb);
+    assert.equal(collapsed.settledTrailingOrb.row, 1);
+    assert.equal(collapsed.settledTrailingOrb.column, cols - 1);
+    assert.equal(starLayoutStaysInside(collapsed), true, `trailing +N orb clips at ${width}px`);
+
+    // Exact full-row boundary + collapse orb wraps cleanly onto row 2 col 0 without clipping.
+    const wrapped = computeStarMapLayout({
+      width,
+      brain: { id: "brain", tier: "brain" },
+      settled: Array.from({ length: cols * 2 }, (_, i) => ({
+        id: `w-${i}`,
+        tier: "settled" as const,
+      })),
+      settledTrailingSlot: true,
+    });
+    assert.equal(wrapped.gemRows, 3);
+    assert.ok(wrapped.settledTrailingOrb);
+    assert.equal(wrapped.settledTrailingOrb.row, 2);
+    assert.equal(wrapped.settledTrailingOrb.column, 0);
+    assert.equal(starLayoutStaysInside(wrapped), true, `wrapped collapse orb clips at ${width}px`);
+  }
 });
 
 /* ------------------------------------------------------------------ *

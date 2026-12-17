@@ -502,7 +502,6 @@ export class CockpitController {
     this.graph = new GitGraphView(this.graphHost, {
       adapter: this.adapter,
       onNotify: (message) => this.showToast(message),
-      onSelectNode: (nodeId) => this.star?.setSelectedNode(nodeId),
     });
     this.settings = new SettingsView(this.settingsHost, {
       updateSettings: this.adapter.updateSettings
@@ -725,7 +724,6 @@ export class CockpitController {
       this.setGraphOpen(!this.graphOpen);
       return;
     }
-    this.star?.setSelectedNode(nodeId);
     this.setGraphOpen(true);
     if (this.state) this.graph?.update(this.state);
     this.graph?.revealTask(nodeId);

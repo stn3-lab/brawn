@@ -321,6 +321,16 @@ export interface StarCluster {
   bounds: TopoBounds;
 }
 
+export interface StarSettledActionSlot {
+  index: number;
+  row: number;
+  column: number;
+  x: number;
+  y: number;
+  size: number;
+  bounds: TopoBounds;
+}
+
 export interface StarMapLayout {
   width: number;
   height: number;
@@ -335,6 +345,8 @@ export interface StarMapLayout {
   gemRows: number;
   gemColumns: number;
   nodes: StarPlacedNode[];
+  /** Grid-aligned trailing slot for the `+N` overflow orb or collapse orb, if present. */
+  settledTrailingOrb: StarSettledActionSlot | null;
   /** Always empty: the field remains for callers/tests that read it. */
   overflow: StarPlacedNode[];
   /** Always null: overflow is never collapsed into a pill. */
@@ -483,6 +495,23 @@ function clampLayoutWidth(width: number): number {
   return Number.isFinite(width) && width > 0 ? width : 360;
 }
 
+/**
+ * Number of settled micro-gem columns that fit inside the Star Map canvas at
+ * `width`. Shared by both `computeStarMapLayout` and the settled overflow
+ * slice so the `+N` orb always lands flush at the end of a full row.
+ */
+export function starSettledGemColumns(width: number): number {
+  const safeWidth = clampLayoutWidth(width);
+  const available = Math.max(0, safeWidth - STAR_MARGIN * 2 - 8);
+  return Math.max(
+    1,
+    Math.min(
+      STAR_GEMS_PER_ROW,
+      Math.floor(available / (STAR_GEM_SIZE + 8)),
+    ),
+  );
+}
+
 /** Tier priority used to break cycles: a bridge is placed above live nodes. */
 function stageCyclePriority(node: StarInputNode): number {
   if (node.tier === "bridge") return 0;
@@ -584,6 +613,8 @@ export function computeStarMapLayout(input: {
   /** Settled ancestors promoted from the tray to compact in-stage micro-orbs. */
   bridges?: readonly StarInputNode[];
   settled?: readonly StarInputNode[];
+  /** Reserve one grid-aligned trailing slot after `settled` for `+N` or collapse orb. */
+  settledTrailingSlot?: boolean;
   maxGems?: number;
 }): StarMapLayout {
   const width = clampLayoutWidth(input.width);
@@ -820,23 +851,21 @@ export function computeStarMapLayout(input: {
   let settledHeaderY = primaryBottom + (hasSettled ? 15 : 0);
   let settledTop = hasSettled ? settledHeaderY + STAR_SETTLED_STRIP_HEIGHT : primaryBottom;
   const available = Math.max(0, width - margin * 2 - 8);
-  const gemColumns = Math.max(
-    1,
-    Math.min(
-      STAR_GEMS_PER_ROW,
-      Math.floor(available / (STAR_GEM_SIZE + 8)),
-    ),
-  );
+  const gemColumns = starSettledGemColumns(width);
   const gemCell = Math.min(30, available / gemColumns);
   const gridWidth = gemCell * gemColumns;
   const gridLeft = (width - gridWidth) / 2;
   let settledBottom = settledTop;
-  const placeGem = (item: StarInputNode, index: number): void => {
+  const gemHalo = 4;
+  const gemSlotPosition = (index: number) => {
     const row = Math.floor(index / gemColumns);
     const column = index % gemColumns;
     const x = gridLeft + gemCell * (column + 0.5);
     const y = settledTop + STAR_GEM_SIZE / 2 + row * STAR_GEM_ROW_GAP;
-    const gemHalo = 4;
+    return { index, row, column, x, y };
+  };
+  const placeGem = (item: StarInputNode, index: number): void => {
+    const { x, y } = gemSlotPosition(index);
     const placedNode: StarPlacedNode = {
       id: item.id,
       tier: "settled",
@@ -851,7 +880,18 @@ export function computeStarMapLayout(input: {
     settledBottom = Math.max(settledBottom, y + STAR_GEM_SIZE / 2 + gemHalo);
   };
   settled.forEach(placeGem);
-  const gemRows = Math.ceil(settled.length / gemColumns);
+  let settledTrailingOrb: StarSettledActionSlot | null = null;
+  if (hasSettled && input.settledTrailingSlot) {
+    const slot = gemSlotPosition(settled.length);
+    settledTrailingOrb = {
+      ...slot,
+      size: STAR_GEM_SIZE,
+      bounds: starBounds(slot.x, slot.y, STAR_GEM_SIZE, gemHalo),
+    };
+    settledBottom = Math.max(settledBottom, slot.y + STAR_GEM_SIZE / 2 + gemHalo);
+  }
+  const totalSettledSlots = settled.length + (settledTrailingOrb ? 1 : 0);
+  const gemRows = Math.ceil(totalSettledSlots / gemColumns);
   const overflowNodes: StarPlacedNode[] = [];
   const cluster: StarCluster | null = null;
 
@@ -901,6 +941,14 @@ export function computeStarMapLayout(input: {
           bottom: node.bounds.bottom + shift,
         };
       }
+      if (settledTrailingOrb) {
+        settledTrailingOrb.y += shift;
+        settledTrailingOrb.bounds = {
+          ...settledTrailingOrb.bounds,
+          top: settledTrailingOrb.bounds.top + shift,
+          bottom: settledTrailingOrb.bounds.bottom + shift,
+        };
+      }
     }
   }
   return {
@@ -914,6 +962,7 @@ export function computeStarMapLayout(input: {
     gemRows,
     gemColumns,
     nodes: placed,
+    settledTrailingOrb,
     overflow: overflowNodes,
     cluster,
     maxGems: settled.length,
@@ -928,7 +977,11 @@ export function starLayoutStaysInside(layout: StarMapLayout, inset = 0): boolean
     bounds.right <= layout.safe.right + inset &&
     bounds.top >= layout.safe.top - inset &&
     bounds.bottom <= layout.safe.bottom + inset;
-  return layout.nodes.every((node) => inside(node.bounds)) && (!layout.cluster || inside(layout.cluster.bounds));
+  return (
+    layout.nodes.every((node) => inside(node.bounds)) &&
+    (!layout.cluster || inside(layout.cluster.bounds)) &&
+    (!layout.settledTrailingOrb || inside(layout.settledTrailingOrb.bounds))
+  );
 }
 
 /* ------------------------------------------------------------------ *

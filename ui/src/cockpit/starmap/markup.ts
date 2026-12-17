@@ -13,6 +13,7 @@ import {
   starDependencyEdges,
   starTetherPath,
   STAR_BRIDGE_SIZE,
+  STAR_GEMS_PER_ROW,
   type StarMapLayout,
   type StarTier,
 } from "../topoLayout";
@@ -25,13 +26,18 @@ export { statusLabel } from "../statusLabel";
 
 export const HOVER_INTENT_MS = 150;
 export const COMPLETION_HALO_MS = 2000;
-/** Default number of newest settled gems visible in the Star Map before collapsing. */
-export const STAR_SETTLED_VISIBLE_DEFAULT = 16;
+/** Number of full gem rows shown when the settled tray is collapsed. */
+export const STAR_SETTLED_COLLAPSED_ROWS = 2;
+/** Default collapsed slot capacity at full 12-column width (2 full rows). */
+export const STAR_SETTLED_VISIBLE_DEFAULT =
+  STAR_GEMS_PER_ROW * STAR_SETTLED_COLLAPSED_ROWS;
 
 export interface VisibleSettledOptions {
   expanded?: boolean;
-  limit?: number;
-  selectedId?: string | null;
+  /** Column count from `starSettledGemColumns(width)` so `+N` lands flush on a full row. */
+  columns?: number;
+  /** Number of collapsed rows (defaults to `STAR_SETTLED_COLLAPSED_ROWS = 2`). */
+  rows?: number;
   pendingJobIds?: ReadonlySet<string>;
 }
 
@@ -39,6 +45,8 @@ export interface VisibleSettledResult {
   visible: CockpitNode[];
   hiddenCount: number;
   totalCount: number;
+  collapsedCapacity: number;
+  collapsible: boolean;
 }
 
 function settledRecency(node: CockpitNode): number {
@@ -54,19 +62,10 @@ export function sortSettledNodes(nodes: readonly CockpitNode[]): CockpitNode[] {
   });
 }
 
-function matchesNodeId(node: CockpitNode, targetId: string | null | undefined): boolean {
-  const id = targetId?.trim();
-  if (!id) return false;
-  if (node.id === id || node.jobId === id) return true;
-  return node.attempts.some((attempt) => attempt.jobId === id);
-}
-
 function isPinnedSettledGem(
   node: CockpitNode,
-  selectedId: string | null | undefined,
   pendingIds: ReadonlySet<string> | undefined,
 ): boolean {
-  if (matchesNodeId(node, selectedId)) return true;
   if (node.attention?.active === true) return true;
   if (node.attention?.code && node.attention.resolved !== true) return true;
   if (pendingIds && pendingIds.size > 0) {
@@ -77,10 +76,15 @@ function isPinnedSettledGem(
 }
 
 /**
- * Partition settled Star Map gems into the visible slice and collapsed count.
+ * Partition settled Star Map gems into a row-aligned visible slice and hidden count.
  *
- * Shows the newest `limit` (default 16) gems when collapsed while always
- * keeping any currently selected or unresolved-attention settled gem visible.
+ * - Default collapsed capacity = 2 full rows (`columns * rows`, e.g. 24 on 12 cols).
+ * - When `settled.length <= collapsedCapacity`, renders all gems with no overflow orb.
+ * - When overflowing and collapsed, reserves the exact final slot of the last row
+ *   for the `+N` orb (`slots - 1` gems) while preserving unresolved-attention /
+ *   pending gems. If pinned count exceeds `slots - 1`, rounds up to the next full
+ *   row boundary `Math.ceil((pinned + 1) / columns) * columns - 1` so the row
+ *   before `+N` is always 100% full.
  */
 export function selectVisibleSettledGems(
   settled: readonly CockpitNode[],
@@ -88,20 +92,58 @@ export function selectVisibleSettledGems(
 ): VisibleSettledResult {
   const ordered = sortSettledNodes(settled);
   const totalCount = ordered.length;
-  const limit = Math.max(1, Math.trunc(options.limit ?? STAR_SETTLED_VISIBLE_DEFAULT));
-  if (options.expanded === true || totalCount <= limit) {
-    return { visible: ordered, hiddenCount: 0, totalCount };
+  const columns = Math.max(1, Math.trunc(options.columns ?? STAR_GEMS_PER_ROW));
+  const rows = Math.max(1, Math.trunc(options.rows ?? STAR_SETTLED_COLLAPSED_ROWS));
+  const collapsedCapacity = columns * rows;
+
+  if (totalCount <= collapsedCapacity) {
+    return {
+      visible: ordered,
+      hiddenCount: 0,
+      totalCount,
+      collapsedCapacity,
+      collapsible: false,
+    };
   }
+
   const pinned: CockpitNode[] = [];
   const unpinned: CockpitNode[] = [];
   for (const node of ordered) {
-    if (isPinnedSettledGem(node, options.selectedId, options.pendingJobIds)) {
+    if (isPinnedSettledGem(node, options.pendingJobIds)) {
       pinned.push(node);
     } else {
       unpinned.push(node);
     }
   }
-  const unpinnedSlots = Math.max(0, limit - pinned.length);
+
+  const baseVisibleLimit = Math.max(0, collapsedCapacity - 1);
+  const visibleLimit =
+    pinned.length > baseVisibleLimit
+      ? Math.ceil((pinned.length + 1) / columns) * columns - 1
+      : baseVisibleLimit;
+  const effectiveCapacity = visibleLimit + 1;
+
+  if (totalCount <= effectiveCapacity) {
+    return {
+      visible: ordered,
+      hiddenCount: 0,
+      totalCount,
+      collapsedCapacity,
+      collapsible: false,
+    };
+  }
+
+  if (options.expanded === true) {
+    return {
+      visible: ordered,
+      hiddenCount: 0,
+      totalCount,
+      collapsedCapacity,
+      collapsible: true,
+    };
+  }
+
+  const unpinnedSlots = Math.max(0, visibleLimit - pinned.length);
   const visibleIds = new Set<string>();
   for (const node of pinned) visibleIds.add(node.id);
   for (const node of unpinned.slice(0, unpinnedSlots)) visibleIds.add(node.id);
@@ -110,6 +152,8 @@ export function selectVisibleSettledGems(
     visible,
     hiddenCount: Math.max(0, totalCount - visible.length),
     totalCount,
+    collapsedCapacity,
+    collapsible: true,
   };
 }
 
@@ -288,13 +332,6 @@ export function starMapShellMarkup(): string {
           <div class="gi-star-settled" data-star-settled hidden>
             <div class="gi-star-settled-bar">
               <span class="gi-star-settled-label" data-star-settled-label>${esc(t("star.settled"))}</span>
-              <button
-                type="button"
-                class="gi-star-settled-toggle mono"
-                data-star-settled-toggle
-                aria-expanded="false"
-                hidden
-              ></button>
             </div>
             <div class="gi-star-gems" data-star-gems></div>
           </div>
@@ -343,6 +380,10 @@ export function gemButtonMarkup(node: CockpitNode): string {
     size: 14,
     key: `gem:${node.id}`,
   })}<span class="gi-star-gem-glow" aria-hidden="true"></span>`;
+}
+
+export function settledCollapseIconMarkup(): string {
+  return `<svg class="gi-star-settled-orb-icon" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.75 7.5 6 4.25 9.25 7.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
 export function buildTetherPathsMarkup(

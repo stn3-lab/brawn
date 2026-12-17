@@ -15,6 +15,7 @@ import {
   computeStarMapLayout,
   starConnectedComponent,
   starMapPartition,
+  starSettledGemColumns,
   starTierFor,
   type StarMapLayout,
   type StarTier,
@@ -39,9 +40,9 @@ import {
   isLiveNode,
   primaryNodeMarkup,
   selectVisibleSettledGems,
+  settledCollapseIconMarkup,
   shortNodeTitle,
   sortSettledNodes,
-  STAR_SETTLED_VISIBLE_DEFAULT,
   starMapShellMarkup,
   statusLabel,
   syntheticBrain,
@@ -100,7 +101,6 @@ export class MiniTopology {
   private readonly settledEl: HTMLElement;
   private readonly gemsEl: HTMLElement;
   private readonly settledLabel: HTMLElement;
-  private readonly settledToggle: HTMLButtonElement;
   private readonly onboardingEl: HTMLElement;
   private readonly pendingEl: HTMLElement;
   private readonly brainButton: HTMLButtonElement;
@@ -113,6 +113,7 @@ export class MiniTopology {
   private layout: StarMapLayout | null = null;
   private readonly nodeRefs = new Map<string, NodeRefs>();
   private readonly gemRefs = new Map<string, HTMLButtonElement>();
+  private settledActionBtn: HTMLButtonElement | null = null;
   private pendingJobIds = new Set<string>();
   private pendingSignature = "";
   private pendingOpen = false;
@@ -129,7 +130,6 @@ export class MiniTopology {
   private readonly stageTiers = new Map<string, StarTier>();
   private readonly justSettled = new Set<string>();
   private settledExpanded = false;
-  private selectedId: string | null = null;
   private settledConversationId = "";
   private hoverId: string | null = null;
   private hoverHighlightId: string | null = null;
@@ -145,6 +145,7 @@ export class MiniTopology {
   /** Last width used for BOTH the layout and the SVG viewBox (one system). */
   private measuredWidth = 0;
   private lastLayoutWidth = 0;
+  private pendingObservedWidth: number | undefined;
   private readonly resizeObserver: ResizeObserver | null = null;
 
   private readonly onWindowResize = (): void => {
@@ -172,11 +173,6 @@ export class MiniTopology {
   private readonly onCanvasKeyDown = (event: KeyboardEvent): void => {
     this.handleKey(event);
   };
-  private readonly onSettledToggleClick = (event: Event): void => {
-    event.preventDefault();
-    event.stopPropagation();
-    this.toggleSettledExpanded();
-  };
 
   constructor(root: HTMLElement, options: MiniTopoOptions = {}) {
     this.root = root;
@@ -199,7 +195,6 @@ export class MiniTopology {
     this.settledEl = root.querySelector<HTMLElement>("[data-star-settled]")!;
     this.gemsEl = root.querySelector<HTMLElement>("[data-star-gems]")!;
     this.settledLabel = root.querySelector<HTMLElement>("[data-star-settled-label]")!;
-    this.settledToggle = root.querySelector<HTMLButtonElement>("[data-star-settled-toggle]")!;
     this.onboardingEl = root.querySelector<HTMLElement>("[data-star-onboarding]")!;
     this.pendingEl = root.querySelector<HTMLElement>("[data-star-pending]")!;
     this.popover = root.querySelector<HTMLElement>("[data-star-popover]")!;
@@ -222,7 +217,6 @@ export class MiniTopology {
 
     this.primaryEl.addEventListener("click", this.onStarClick);
     this.settledEl.addEventListener("click", this.onStarClick);
-    this.settledToggle.addEventListener("click", this.onSettledToggleClick);
     this.primaryEl.addEventListener("mouseover", this.onStarHoverIn);
     this.settledEl.addEventListener("mouseover", this.onStarHoverIn);
     this.primaryEl.addEventListener("mouseout", this.onStarHoverOut);
@@ -282,7 +276,6 @@ export class MiniTopology {
     document.removeEventListener("keydown", this.onKey);
     this.primaryEl.removeEventListener("click", this.onStarClick);
     this.settledEl.removeEventListener("click", this.onStarClick);
-    this.settledToggle.removeEventListener("click", this.onSettledToggleClick);
     this.primaryEl.removeEventListener("mouseover", this.onStarHoverIn);
     this.settledEl.removeEventListener("mouseover", this.onStarHoverIn);
     this.primaryEl.removeEventListener("mouseout", this.onStarHoverOut);
@@ -301,6 +294,8 @@ export class MiniTopology {
     this.unmountPending = null;
     this.unmountPopover?.();
     this.unmountPopover = null;
+    this.settledActionBtn?.remove();
+    this.settledActionBtn = null;
   }
 
   /* ---------------------------- update ---------------------------- */
@@ -318,7 +313,6 @@ export class MiniTopology {
       nextConversationId !== this.settledConversationId
     ) {
       this.settledExpanded = false;
-      this.selectedId = null;
     }
     if (nextConversationId) this.settledConversationId = nextConversationId;
     // The cockpit passes the full polled state; standalone embedders may pass
@@ -328,6 +322,8 @@ export class MiniTopology {
         ? { ...state, pendingCompletions: [...this.pendingCompletionsOption] }
         : state;
     this.pendingJobIds = pendingJobIds(this.state.pendingCompletions);
+    const measured = this.measureWidth();
+    if (measured > 0) this.measuredWidth = measured;
     const all = this.activeNodes(state.nodes);
     const brain = all.find((node) => node.id === "brain") ?? syntheticBrain();
     const partition = starMapPartition(all);
@@ -337,8 +333,8 @@ export class MiniTopology {
     const active = all.filter((node) => activeIds.has(node.id));
     const alerts = all.filter((node) => alertIds.has(node.id));
     const bridged = all.filter((node) => bridgeIds.has(node.id));
-    const { allSettled, visibleSettled, hiddenCount, totalCount } =
-      this.settledProjection(all, partition);
+    const { allSettled, visibleSettled, hiddenCount, totalCount, collapsible } =
+      this.settledProjection(all, partition, this.measuredWidth);
     if (totalCount === 0) this.settledExpanded = false;
 
     this.stageTiers.clear();
@@ -348,12 +344,21 @@ export class MiniTopology {
     // its completion halo on the very first tray frame.
     this.markTransitions([...active, ...alerts, ...bridged, ...allSettled]);
     this.syncPrimaryNodes([...active, ...alerts, ...bridged]);
-    this.syncGems(visibleSettled, totalCount, hiddenCount);
+    this.syncGems(visibleSettled, totalCount, hiddenCount, collapsible);
     this.applyPendingHighlights();
     this.syncOnboarding();
     this.syncPendingHud();
     this.updateContextBadge(state.context);
-    this.layoutCanvas(state, brain, active, alerts, partition.bridges, visibleSettled);
+    this.layoutCanvas(
+      state,
+      brain,
+      active,
+      alerts,
+      partition.bridges,
+      visibleSettled,
+      collapsible,
+      this.measuredWidth,
+    );
     const isIdleOnly =
       active.length === 0 &&
       alerts.length === 0 &&
@@ -368,51 +373,29 @@ export class MiniTopology {
     this.timerAnchor = Date.now();
   }
 
-  /** Highlight a selected task node and ensure a selected settled gem stays visible. */
-  setSelectedNode(id: string | null): void {
-    const next = id?.trim() || null;
-    if (next === this.selectedId) return;
-    this.selectedId = next;
-    this.applySelectionClasses();
-    if (!this.disposed && this.state) {
-      this.refreshSettledView();
-    }
-  }
-
-  private isNodeSelected(node: CockpitNode): boolean {
-    if (!this.selectedId) return false;
-    if (node.id === this.selectedId || node.jobId === this.selectedId) return true;
-    return node.attempts.some((attempt) => attempt.jobId === this.selectedId);
-  }
-
-  private applySelectionClasses(): void {
-    for (const [id, refs] of this.nodeRefs) {
-      const node = this.nodeById(id);
-      refs.button.classList.toggle("is-selected", Boolean(node && this.isNodeSelected(node)));
-    }
-    for (const [id, button] of this.gemRefs) {
-      const node = this.nodeById(id);
-      button.classList.toggle("is-selected", Boolean(node && this.isNodeSelected(node)));
-    }
-  }
-
   private settledProjection(
     all: readonly CockpitNode[],
     partition: ReturnType<typeof starMapPartition>,
+    width = this.measuredWidth,
   ): {
     allSettled: CockpitNode[];
     visibleSettled: CockpitNode[];
     hiddenCount: number;
     totalCount: number;
+    collapsible: boolean;
   } {
     const trayIds = new Set(partition.settled.map((entry) => entry.id));
     const allSettled = sortSettledNodes(all.filter((node) => trayIds.has(node.id)));
-    const { visible, hiddenCount, totalCount } = selectVisibleSettledGems(allSettled, {
-      expanded: this.settledExpanded,
-      selectedId: this.selectedId,
-      pendingJobIds: this.pendingJobIds,
-    });
-    return { allSettled, visibleSettled: visible, hiddenCount, totalCount };
+    const columns = starSettledGemColumns(width);
+    const { visible, hiddenCount, totalCount, collapsible } = selectVisibleSettledGems(
+      allSettled,
+      {
+        expanded: this.settledExpanded,
+        columns,
+        pendingJobIds: this.pendingJobIds,
+      },
+    );
+    return { allSettled, visibleSettled: visible, hiddenCount, totalCount, collapsible };
   }
 
   private toggleSettledExpanded(): void {
@@ -422,8 +405,13 @@ export class MiniTopology {
     this.refreshSettledView();
   }
 
-  private refreshSettledView(): void {
+  private refreshSettledView(widthOverride?: number): void {
     if (this.disposed || !this.state) return;
+    const width =
+      typeof widthOverride === "number" && Number.isFinite(widthOverride) && widthOverride > 0
+        ? widthOverride
+        : this.measureWidth();
+    if (width > 0) this.measuredWidth = width;
     const all = this.activeNodes(this.state.nodes);
     const brain = all.find((node) => node.id === "brain") ?? syntheticBrain();
     const partition = starMapPartition(all);
@@ -431,13 +419,26 @@ export class MiniTopology {
     const alertIds = new Set(partition.alerts.map((entry) => entry.id));
     const active = all.filter((node) => activeIds.has(node.id));
     const alerts = all.filter((node) => alertIds.has(node.id));
-    const { visibleSettled, hiddenCount, totalCount } = this.settledProjection(all, partition);
-    this.syncGems(visibleSettled, totalCount, hiddenCount);
+    const { visibleSettled, hiddenCount, totalCount, collapsible } = this.settledProjection(
+      all,
+      partition,
+      this.measuredWidth,
+    );
+    this.syncGems(visibleSettled, totalCount, hiddenCount, collapsible);
     this.applyPendingHighlights();
     this.settledEl.hidden = totalCount === 0;
     this.settledLabel.textContent =
       totalCount > 0 ? t("star.settledCount", { n: totalCount }) : t("star.settled");
-    this.layoutCanvas(this.state, brain, active, alerts, partition.bridges, visibleSettled);
+    this.layoutCanvas(
+      this.state,
+      brain,
+      active,
+      alerts,
+      partition.bridges,
+      visibleSettled,
+      collapsible,
+      this.measuredWidth,
+    );
   }
 
   /**
@@ -573,7 +574,6 @@ export class MiniTopology {
       refs.button.classList.toggle("is-alert", tier === "alert");
       refs.button.classList.toggle("is-active", tier === "active");
       refs.button.classList.toggle("is-bridge", isBridge);
-      refs.button.classList.toggle("is-selected", this.isNodeSelected(node));
       refs.button.classList.toggle("just-settled", this.justSettled.has(node.id));
       if (isBridge) {
         refs.button.title = `${node.title} · ${statusLabel(node)}`;
@@ -606,6 +606,7 @@ export class MiniTopology {
     settled: readonly CockpitNode[],
     totalCount = settled.length,
     hiddenCount = 0,
+    collapsible = false,
   ): void {
     this.settledEl.hidden = totalCount === 0;
     const want = new Set(settled.map((node) => node.id));
@@ -622,7 +623,7 @@ export class MiniTopology {
         button.className = "gi-star-gem";
         button.dataset.starNode = node.id;
         button.innerHTML = gemButtonMarkup(node);
-        this.gemsEl.appendChild(button);
+        this.gemsEl.insertBefore(button, this.settledActionBtn ?? null);
         this.gemRefs.set(node.id, button);
         mountOrbs(button);
       } else if (
@@ -641,38 +642,54 @@ export class MiniTopology {
       button.dataset.resolvedBy = node.attention.resolvedBy || "";
       button.dataset.resolvedFailure = isResolvedFailure ? "1" : "0";
       button.classList.toggle("is-resolved-failure", isResolvedFailure);
-      button.classList.toggle("is-selected", this.isNodeSelected(node));
       button.classList.toggle("just-settled", this.justSettled.has(node.id));
       button.style.setProperty("--gem-color", isResolvedFailure ? "#b45a5a" : gemColor(node.provider));
       button.title = `${node.title} · ${statusLabel(node)}`;
       button.setAttribute("aria-label", `${node.title} · ${statusLabel(node)}`);
     });
-    this.syncSettledToggle(totalCount, hiddenCount);
+    this.syncSettledActionOrb(hiddenCount, collapsible);
   }
 
-  private syncSettledToggle(totalCount: number, hiddenCount: number): void {
-    const collapsible = totalCount > STAR_SETTLED_VISIBLE_DEFAULT;
-    this.settledToggle.hidden = !collapsible;
+  private syncSettledActionOrb(hiddenCount: number, collapsible: boolean): void {
     if (!collapsible) {
-      this.settledToggle.setAttribute("aria-expanded", "false");
-      delete this.settledToggle.dataset.settledState;
+      if (this.settledActionBtn) {
+        this.settledActionBtn.remove();
+        this.settledActionBtn = null;
+      }
       return;
+    }
+    let button = this.settledActionBtn;
+    if (!button) {
+      button = document.createElement("button");
+      button.type = "button";
+      this.settledActionBtn = button;
     }
     if (this.settledExpanded) {
-      const label = t("star.settledCollapseTitle", { n: STAR_SETTLED_VISIBLE_DEFAULT });
-      this.settledToggle.textContent = t("star.settledCollapse");
-      this.settledToggle.title = label;
-      this.settledToggle.setAttribute("aria-label", label);
-      this.settledToggle.setAttribute("aria-expanded", "true");
-      this.settledToggle.dataset.settledState = "expanded";
-      return;
+      const label = t("star.settledCollapse");
+      button.className = "gi-star-settled-orb is-collapse";
+      button.removeAttribute("data-star-settled-more");
+      button.setAttribute("data-star-settled-collapse", "");
+      button.setAttribute("aria-expanded", "true");
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      if (button.dataset.orbMode !== "collapse") {
+        button.dataset.orbMode = "collapse";
+        button.innerHTML = settledCollapseIconMarkup();
+      }
+    } else {
+      const label = t("star.settledExpandTitle", { n: hiddenCount });
+      button.className = "gi-star-settled-orb is-more mono";
+      button.removeAttribute("data-star-settled-collapse");
+      button.setAttribute("data-star-settled-more", String(hiddenCount));
+      button.setAttribute("aria-expanded", "false");
+      button.title = label;
+      button.setAttribute("aria-label", label);
+      button.dataset.orbMode = "more";
+      button.textContent = t("star.settledMore", { n: hiddenCount });
     }
-    const label = t("star.settledExpandTitle", { n: hiddenCount });
-    this.settledToggle.textContent = t("star.settledMore", { n: hiddenCount });
-    this.settledToggle.title = label;
-    this.settledToggle.setAttribute("aria-label", label);
-    this.settledToggle.setAttribute("aria-expanded", "false");
-    this.settledToggle.dataset.settledState = "collapsed";
+    if (this.gemsEl.lastElementChild !== button) {
+      this.gemsEl.appendChild(button);
+    }
   }
 
   /* ------------------------- onboarding cards --------------------- */
@@ -952,6 +969,11 @@ export class MiniTopology {
 
   private observeWidth(observed?: number): void {
     if (this.disposed) return;
+    if (typeof observed === "number" && Number.isFinite(observed) && observed > 0) {
+      this.pendingObservedWidth = observed;
+    } else {
+      this.pendingObservedWidth = undefined;
+    }
     const width = this.measureWidth(observed);
     if (width <= 0) {
       // Initial hidden render: schedule a frame so a later layout pass measures
@@ -970,7 +992,9 @@ export class MiniTopology {
       this.layoutFrame = 0;
       // Re-measure inside the frame: the element may have gained width since
       // the schedule call.
-      const width = this.measureWidth();
+      const observed = this.pendingObservedWidth;
+      this.pendingObservedWidth = undefined;
+      const width = this.measureWidth(observed);
       if (width > 0) this.measuredWidth = width;
       this.relayout();
     });
@@ -983,17 +1007,21 @@ export class MiniTopology {
     alerts: readonly CockpitNode[],
     bridges: readonly { id: string; layer?: number; dependsOn?: readonly string[] }[],
     settled: readonly CockpitNode[],
+    settledTrailingSlot = false,
+    widthOverride?: number,
   ): void {
-    const measured = this.measureWidth();
-    if (measured > 0) this.measuredWidth = measured;
-    // One measured width feeds BOTH the layout and the SVG viewBox, so DOM orbs
-    // and SVG tethers share an identical coordinate system.
-    const width = this.measuredWidth;
+    const width =
+      typeof widthOverride === "number" && Number.isFinite(widthOverride) && widthOverride > 0
+        ? widthOverride
+        : this.measureWidth();
     if (width <= 0) {
       // Still hidden. Do not compute (or cache) a guessed layout; retry next frame.
       this.scheduleRelayout();
       return;
     }
+    // One measured width feeds BOTH the layout and the SVG viewBox, so DOM orbs
+    // and SVG tethers share an identical coordinate system.
+    this.measuredWidth = width;
     this.lastLayoutWidth = width;
     const settledInput = settled.map((node) => ({ id: node.id, tier: "settled" as const }));
     this.layout = computeStarMapLayout({
@@ -1016,6 +1044,7 @@ export class MiniTopology {
         dependsOn: node.dependsOn,
       })),
       settled: settledInput,
+      settledTrailingSlot,
     });
     const layout = this.layout;
     this.canvasEl.style.height = `${layout.height}px`;
@@ -1049,6 +1078,17 @@ export class MiniTopology {
       button.dataset.safeTop = placed.bounds.top.toFixed(1);
       button.dataset.safeBottom = placed.bounds.bottom.toFixed(1);
     }
+    if (this.settledActionBtn && layout.settledTrailingOrb) {
+      const slot = layout.settledTrailingOrb;
+      this.settledActionBtn.style.left = `${slot.x.toFixed(1)}px`;
+      this.settledActionBtn.style.top = `${slot.y.toFixed(1)}px`;
+      this.settledActionBtn.dataset.gridRow = String(slot.row);
+      this.settledActionBtn.dataset.gridCol = String(slot.column);
+      this.settledActionBtn.dataset.safeLeft = slot.bounds.left.toFixed(1);
+      this.settledActionBtn.dataset.safeRight = slot.bounds.right.toFixed(1);
+      this.settledActionBtn.dataset.safeTop = slot.bounds.top.toFixed(1);
+      this.settledActionBtn.dataset.safeBottom = slot.bounds.bottom.toFixed(1);
+    }
     this.settledEl.style.setProperty(
       "--settled-header-y",
       `${Math.max(0, layout.settledHeaderY - 10).toFixed(1)}px`,
@@ -1059,15 +1099,7 @@ export class MiniTopology {
 
   private relayout(): void {
     if (this.disposed || !this.state) return;
-    const all = this.activeNodes(this.state.nodes);
-    const brain = all.find((node) => node.id === "brain") ?? syntheticBrain();
-    const partition = starMapPartition(all);
-    const activeIds = new Set(partition.active.map((entry) => entry.id));
-    const alertIds = new Set(partition.alerts.map((entry) => entry.id));
-    const active = all.filter((node) => activeIds.has(node.id));
-    const alerts = all.filter((node) => alertIds.has(node.id));
-    const { visibleSettled } = this.settledProjection(all, partition);
-    this.layoutCanvas(this.state, brain, active, alerts, partition.bridges, visibleSettled);
+    this.refreshSettledView(this.measuredWidth);
   }
 
   private scheduleEdges(): void {
@@ -1145,6 +1177,15 @@ export class MiniTopology {
   }
 
   private onCanvasClick(event: Event): void {
+    if (
+      event.target instanceof Element &&
+      event.target.closest("[data-star-settled-more], [data-star-settled-collapse]")
+    ) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.toggleSettledExpanded();
+      return;
+    }
     const target = this.canvasTarget(event.target);
     if (!target) return;
     event.preventDefault();
@@ -1156,8 +1197,6 @@ export class MiniTopology {
     }
     // Subagent orbs and settled micro-gems open the inline graph and reveal
     // that exact task row.
-    this.selectedId = target.id;
-    this.applySelectionClasses();
     this.onOpenFull?.(target.id);
   }
 
@@ -1199,14 +1238,7 @@ export class MiniTopology {
     this.closePopover();
     this.justSettled.clear();
     this.settledExpanded = false;
-    this.selectedId = null;
     this.settledConversationId = "";
-    for (const refs of this.nodeRefs.values()) {
-      refs.button.classList.remove("is-selected");
-    }
-    for (const button of this.gemRefs.values()) {
-      button.classList.remove("is-selected");
-    }
   }
 
   /**
@@ -1326,7 +1358,9 @@ export class MiniTopology {
     if (event.key !== "Enter" && event.key !== " ") return false;
     if (
       document.activeElement instanceof HTMLElement &&
-      document.activeElement.closest("[data-star-settled-toggle]")
+      document.activeElement.closest(
+        "[data-star-settled-more], [data-star-settled-collapse]",
+      )
     ) {
       return false;
     }
@@ -1338,8 +1372,6 @@ export class MiniTopology {
     if (!id || id === "brain") return false;
     event.preventDefault();
     this.closePopover();
-    this.selectedId = id;
-    this.applySelectionClasses();
     this.onOpenFull?.(id);
     return true;
   }

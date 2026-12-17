@@ -16,6 +16,7 @@ export {
   selectVisibleSettledGems,
   shortNodeTitle,
   sortSettledNodes,
+  STAR_SETTLED_COLLAPSED_ROWS,
   STAR_SETTLED_VISIBLE_DEFAULT,
   starModelBadge,
   statusLabel,

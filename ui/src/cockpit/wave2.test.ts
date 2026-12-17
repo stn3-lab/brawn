@@ -17,13 +17,14 @@ import type {
   CockpitRecentSession,
   CockpitState,
 } from "./cockpitContract";
-import { emptyState, SessionSwitcher } from "./cockpitView";
+import { CockpitController, emptyState, SessionSwitcher } from "./cockpitView";
 import { GitGraphView } from "./gitGraphView";
 import {
   HOVER_INTENT_MS,
   MiniTopology,
   pendingCapsuleMarkup,
   selectVisibleSettledGems,
+  STAR_SETTLED_COLLAPSED_ROWS,
   STAR_SETTLED_VISIBLE_DEFAULT,
 } from "./miniTopo";
 import {
@@ -31,6 +32,7 @@ import {
   STAR_ACTIVE_MIN_HEIGHT,
   STAR_IDLE_HEIGHT,
   STAR_MIN_HEIGHT,
+  starSettledGemColumns,
 } from "./topoLayout";
 
 afterEach(() => {
@@ -1314,9 +1316,23 @@ test("SidePanel renders quiet footer update pill + inline panel for normal updat
   }
 });
 
-test("Star Map collapses long settled lists to 16 recent gems, preserves selection/attention, persists across ticks, and resets on session switch", () => {
+test("Star Map uses full-row-aligned +N / collapse orbs across widths, persists across ticks, resets on session switch, and has no header toggle or cross-card coupling", async () => {
   const dom = installRichDom();
   setLanguage("en");
+  const resizeCallbacks: Array<(entries: Array<{ contentRect: { width: number } }>) => void> = [];
+  const origResizeObserver = globalThis.ResizeObserver;
+  class MockResizeObserver {
+    private readonly cb: (entries: Array<{ contentRect: { width: number } }>) => void;
+    constructor(cb: (entries: Array<{ contentRect: { width: number } }>) => void) {
+      this.cb = cb;
+      resizeCallbacks.push(cb);
+    }
+    observe(): void {}
+    disconnect(): void {}
+    unobserve(): void {}
+  }
+  globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
   try {
     const settledNodes = Array.from({ length: 121 }, (_, idx) =>
       makeNode({
@@ -1331,30 +1347,54 @@ test("Star Map collapses long settled lists to 16 recent gems, preserves selecti
       }),
     );
 
-    // Pure selector: newest 16 by default, preserving selected + unresolved-attention gems.
+    // 1. Pure selector: 2 full rows (slots = gemColumns * 2); when overflowing, slots - 1 gems + "+N".
+    assert.equal(STAR_SETTLED_COLLAPSED_ROWS, 2);
+    assert.equal(STAR_SETTLED_VISIBLE_DEFAULT, 24);
+    assert.equal(starSettledGemColumns(440), 12);
+    assert.equal(starSettledGemColumns(280), 10);
+    assert.equal(starSettledGemColumns(220), 8);
+
     const attentionNode = {
       ...settledNodes[5]!,
       attention: { ...settledNodes[5]!.attention, active: true, code: "failed" },
     };
     const withAttention = settledNodes.map((n, i) => (i === 5 ? attentionNode : n));
-    const slice = selectVisibleSettledGems(withAttention, {
-      selectedId: "settled-002",
+    const slice12 = selectVisibleSettledGems(withAttention, {
+      columns: 12,
+      pendingJobIds: new Set(["settled-002"]),
     });
-    assert.equal(STAR_SETTLED_VISIBLE_DEFAULT, 16);
-    assert.equal(slice.totalCount, 121);
-    assert.equal(slice.visible.length, 16);
-    assert.equal(slice.hiddenCount, 105);
-    assert.equal(slice.visible[0]?.id, "settled-120", "newest gem comes first");
-    assert.ok(
-      slice.visible.some((n) => n.id === "settled-002"),
-      "selected older settled gem stays visible",
-    );
-    assert.ok(
-      slice.visible.some((n) => n.id === "settled-005"),
-      "unresolved-attention settled gem stays visible",
-    );
+    assert.equal(slice12.totalCount, 121);
+    assert.equal(slice12.collapsedCapacity, 24);
+    assert.equal(slice12.collapsible, true);
+    assert.equal(slice12.visible.length, 23, "2 full rows (24 slots) minus 1 slot for +N orb");
+    assert.equal(slice12.hiddenCount, 98);
+    assert.equal(slice12.visible[0]?.id, "settled-120", "newest gem comes first");
+    assert.ok(slice12.visible.some((n) => n.id === "settled-002"), "pending gem stays visible");
+    assert.ok(slice12.visible.some((n) => n.id === "settled-005"), "unresolved-attention gem stays visible");
 
-    // DOM integration via MiniTopology
+    // Narrow 8-column width -> 16 slots -> 15 gems + "+106".
+    const slice8 = selectVisibleSettledGems(settledNodes, { columns: 8 });
+    assert.equal(slice8.collapsedCapacity, 16);
+    assert.equal(slice8.visible.length, 15);
+    assert.equal(slice8.hiddenCount, 106);
+
+    // Pinned count exceeding slots - 1 rounds up to a full row boundary so row before +N is 100% full.
+    const manyPinned = new Set(settledNodes.slice(0, 25).map((n) => n.id));
+    const pinnedSlice = selectVisibleSettledGems(settledNodes.slice(0, 40), {
+      columns: 12,
+      pendingJobIds: manyPinned,
+    });
+    assert.equal(pinnedSlice.visible.length, 35, "Math.ceil((25 + 1) / 12) * 12 - 1 = 35");
+    assert.equal(pinnedSlice.hiddenCount, 5);
+    assert.equal((pinnedSlice.visible.length + 1) % 12, 0);
+
+    // <= slots shows all gems with no overflow orb.
+    const fitsExactly = selectVisibleSettledGems(settledNodes.slice(0, 24), { columns: 12 });
+    assert.equal(fitsExactly.visible.length, 24);
+    assert.equal(fitsExactly.hiddenCount, 0);
+    assert.equal(fitsExactly.collapsible, false);
+
+    // 2. DOM integration via MiniTopology (at 440px -> 12 columns).
     const root = dom.document.createElement("div");
     dom.document.body.append(root);
     const star = new MiniTopology(root as unknown as HTMLElement);
@@ -1367,28 +1407,58 @@ test("Star Map collapses long settled lists to 16 recent gems, preserves selecti
 
     star.update(makeSessionState("conv-long-1", settledNodes));
     const label = root.querySelector<HTMLElement>("[data-star-settled-label]")!;
-    const toggle = root.querySelector<HTMLButtonElement>("[data-star-settled-toggle]")!;
     const gemsHost = root.querySelector<HTMLElement>("[data-star-gems]")!;
+    const canvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
 
+    // No header toggle button exists anywhere in the settled title bar.
+    assert.equal(root.querySelector("[data-star-settled-toggle]"), null);
     assert.equal(label.textContent, "Settled · 121");
-    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 16);
-    assert.equal(toggle.hidden, false);
-    assert.equal(toggle.textContent, "+105");
-    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 23);
 
-    // Selecting an older settled gem keeps it visible in the collapsed 16-gem slice.
-    star.setSelectedNode("settled-003");
-    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 16);
-    const selectedGem = gemsHost.querySelector<HTMLElement>('[data-star-node="settled-003"]');
-    assert.ok(selectedGem, "selected older gem must appear in collapsed tray");
-    assert.equal(selectedGem.classList.contains("is-selected"), true);
+    const moreOrb = gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!;
+    assert.ok(moreOrb, "+N overflow orb must render in the gem grid");
+    assert.equal(gemsHost.querySelector("[data-star-settled-collapse]"), null);
+    assert.equal(moreOrb.textContent, "+98");
+    assert.equal(moreOrb.title, "Show 98 more settled tasks");
+    assert.equal(moreOrb.getAttribute("aria-expanded"), "false");
+    assert.equal(moreOrb.dataset.gridRow, "1", "+N sits on the 2nd row (index 1)");
+    assert.equal(moreOrb.dataset.gridCol, "11", "+N sits in the exact final column (col 11 of 12)");
+    // Shares exact row Y with row-2 gems.
+    const row2FirstGem = gemsHost.querySelectorAll<HTMLElement>(".gi-star-gem")[12]!;
+    assert.equal(moreOrb.style.top, row2FirstGem.style.top);
 
-    // Clicking the inline pill expands all 121 gems and updates localized label.
-    toggle.click();
+    // Dynamic ResizeObserver narrowing from 440px -> 220px (12 cols -> 8 cols) recomputes slice & orb slot.
+    resizeCallbacks.at(-1)?.([{ contentRect: { width: 220 } }]);
+    await flush();
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 15);
+    const narrowMoreOrb = gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!;
+    assert.equal(narrowMoreOrb.textContent, "+106");
+    assert.equal(narrowMoreOrb.dataset.gridRow, "1");
+    assert.equal(narrowMoreOrb.dataset.gridCol, "7", "exact final column of 8-col grid");
+
+    // Resize back to 440px (12 cols).
+    resizeCallbacks.at(-1)?.([{ contentRect: { width: 440 } }]);
+    await flush();
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 23);
+    assert.equal(gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.textContent, "+98");
+
+    // Clicking +N expands all 121 gems inline and renders the compact collapse orb in slot 121.
+    const collapsedHeight = Number.parseFloat(canvas.style.height);
+    gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.click();
     assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 121);
-    assert.equal(toggle.textContent, "Collapse");
-    assert.equal(toggle.getAttribute("aria-expanded"), "true");
-    assert.equal(label.textContent, "Settled · 121");
+    assert.equal(gemsHost.querySelector("[data-star-settled-more]"), null);
+    const collapseOrb = gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-collapse]")!;
+    assert.ok(collapseOrb, "collapse orb must appear right after the last gem when expanded");
+    assert.equal(collapseOrb.title, "Collapse");
+    assert.equal(collapseOrb.getAttribute("aria-expanded"), "true");
+    assert.equal(collapseOrb.dataset.gridRow, "10");
+    assert.equal(collapseOrb.dataset.gridCol, "1");
+    assert.ok(Number.parseFloat(canvas.style.height) > collapsedHeight);
+    assert.ok(
+      Number.parseFloat(collapseOrb.dataset.safeBottom ?? "0") <=
+        Number.parseFloat(canvas.dataset.safeBottom ?? "0") + 0.1,
+      "collapse orb must never be clipped by the canvas bottom",
+    );
 
     // Live WS/poll ticks on the same conversation preserve expanded state.
     const nextTickNodes = [
@@ -1406,11 +1476,18 @@ test("Star Map collapses long settled lists to 16 recent gems, preserves selecti
     ];
     star.update(makeSessionState("conv-long-1", nextTickNodes));
     assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 122);
-    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    assert.ok(gemsHost.querySelector("[data-star-settled-collapse]"));
     assert.equal(label.textContent, "Settled · 122");
 
-    // Switching to another conversation resets expanded & selection cleanly.
-    const otherSessionNodes = Array.from({ length: 20 }, (_, idx) =>
+    // Clicking collapse orb returns cleanly to 2 full rows with +N orb.
+    gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-collapse]")!.click();
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 23);
+    assert.equal(gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.textContent, "+99");
+
+    // Switching to another conversation resets expanded state cleanly.
+    gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.click();
+    assert.ok(gemsHost.querySelector("[data-star-settled-collapse]"));
+    const otherSessionNodes = Array.from({ length: 30 }, (_, idx) =>
       makeNode({
         id: `other-${idx}`,
         jobId: `other-${idx}`,
@@ -1422,27 +1499,75 @@ test("Star Map collapses long settled lists to 16 recent gems, preserves selecti
       }),
     );
     star.update(makeSessionState("conv-long-2", otherSessionNodes));
-    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 16);
-    assert.equal(toggle.textContent, "+4");
-    assert.equal(toggle.getAttribute("aria-expanded"), "false");
-    assert.equal(label.textContent, "Settled · 20");
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 23);
+    assert.equal(gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.textContent, "+7");
+    assert.equal(label.textContent, "Settled · 30");
 
-    // zh-CN localization check on toggle pill
+    // zh-CN localization check on +N and collapse orbs.
     setLanguage("zh");
-    toggle.click();
-    assert.equal(toggle.textContent, "收起");
-    assert.equal(label.textContent, "已沉淀 · 20");
-    toggle.click();
-    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 16);
-    assert.equal(toggle.textContent, "+4");
+    star.update(makeSessionState("conv-long-2", otherSessionNodes));
+    assert.equal(label.textContent, "已沉淀 · 30");
+    assert.equal(
+      gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.title,
+      "展开其余 7 个已沉淀任务",
+    );
+    gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.click();
+    assert.equal(
+      gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-collapse]")!.title,
+      "收起",
+    );
+    gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-collapse]")!.click();
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 23);
 
-    // <= 16 settled gems hides the toggle pill completely.
-    star.update(makeSessionState("conv-long-2", otherSessionNodes.slice(0, 12)));
-    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 12);
-    assert.equal(toggle.hidden, true);
+    // <= 24 settled gems renders all gems with NO overflow or collapse orb.
+    star.update(makeSessionState("conv-long-2", otherSessionNodes.slice(0, 24)));
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 24);
+    assert.equal(gemsHost.querySelector("[data-star-settled-more]"), null);
+    assert.equal(gemsHost.querySelector("[data-star-settled-collapse]"), null);
 
     star.dispose();
+
+    // 3. Independent cards: clicking/expanding rows in Execution Graph must NOT mutate Star Map.
+    setLanguage("en");
+    const cockpitHost = dom.document.createElement("div");
+    dom.document.body.append(cockpitHost);
+    const cockpit = new CockpitController(cockpitHost as unknown as HTMLElement, {
+      mode: "embedded",
+      adapter: makeAdapter(),
+      manualPolling: true,
+    });
+    const thirtyState = makeSessionState("conv-independent", otherSessionNodes);
+    cockpit.update(thirtyState);
+
+    const starGemsBefore = [...cockpitHost.querySelectorAll<HTMLElement>("[data-star-gems] .gi-star-gem")].map(
+      (el) => el.dataset.starNode,
+    );
+    assert.equal(starGemsBefore.length, 23);
+    assert.equal(starGemsBefore.includes("other-0"), false, "oldest gem is behind +7 orb");
+
+    const olderGraphRowToggle = cockpitHost.querySelector<HTMLElement>(
+      '[data-graph-row="other-0"] [data-graph-toggle]',
+    )!;
+    assert.ok(olderGraphRowToggle, "Execution Graph renders older settled task");
+    olderGraphRowToggle.click();
+
+    const starGemsAfter = [...cockpitHost.querySelectorAll<HTMLElement>("[data-star-gems] .gi-star-gem")].map(
+      (el) => el.dataset.starNode,
+    );
+    assert.deepEqual(starGemsAfter, starGemsBefore, "Graph click must not mutate Star Map settled slice");
+    assert.equal(
+      cockpitHost.querySelectorAll("[data-page-topo] .is-selected").length,
+      0,
+      "Graph click must not inject selection styling into Star Map",
+    );
+    assert.equal(
+      cockpitHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")?.textContent,
+      "+7",
+    );
+
+    cockpit.dispose();
   } finally {
+    globalThis.ResizeObserver = origResizeObserver;
     dom.restore();
   }
 });
