@@ -22,7 +22,7 @@
     "package:release": "node scripts/package-release.mjs"
   },
   "devDependencies": {
-    "@types/node": "^22.10.2",
+    "@types/node": "^26.6.12",
     "@types/semver": "^7.8.0",
     "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
