@@ -83,7 +83,7 @@ const SHARED_DETAILS = {
   skills: {
     total_count: 6, loaded_count: 2,
     items: [
-      { name: "delegate-and-review", source: "plugin", loaded: true, tokens: 1_850, path: "skills/delegate-and-review/SKILL.md" },
+      { name: "brawn", source: "plugin", loaded: true, tokens: 450, path: "skills/brawn/SKILL.md" },
       { name: "web-perf", source: "plugin", loaded: true, tokens: 1_420, path: "skills/web-perf/SKILL.md" },
       { name: "api-migration", source: "builtin", loaded: false, tokens: 2_300, path: "builtin/skills/api-migration/SKILL.md" },
     ],

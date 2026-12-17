@@ -43,6 +43,7 @@ import {
 export interface GitGraphViewOptions {
   adapter?: CockpitAdapter;
   onNotify?: (message: string) => void;
+  onSelectNode?: (nodeId: string | null) => void;
 }
 
 export const CANCEL_ARM_TIMEOUT_MS = 5000;
@@ -196,6 +197,7 @@ export class GitGraphView {
   private readonly root: HTMLElement;
   private readonly adapter: CockpitAdapter | undefined;
   private readonly onNotify: ((message: string) => void) | undefined;
+  private readonly onSelectNode: ((nodeId: string | null) => void) | undefined;
   private readonly body: HTMLElement;
   private readonly svg: SVGSVGElement;
   private readonly rowsHost: HTMLElement;
@@ -239,6 +241,7 @@ export class GitGraphView {
     this.root = root;
     this.adapter = options.adapter;
     this.onNotify = options.onNotify;
+    this.onSelectNode = options.onSelectNode;
     root.classList.add("gi-git-graph");
     this.renderPanel();
     this.body = root.querySelector<HTMLElement>("[data-graph-body]")!;
@@ -351,6 +354,7 @@ export class GitGraphView {
     const next = toggleAccordion(this.open, id);
     this.open.clear();
     for (const value of next) this.open.add(value);
+    this.onSelectNode?.(this.open.has(id) ? id : null);
     this.renderPanel();
     this.scheduleDraw();
   }
@@ -472,6 +476,7 @@ export class GitGraphView {
     if (this.disposed) return;
     this.open.add(id);
     this.revealedNodeId = id;
+    this.onSelectNode?.(id);
     this.clearRevealTimer();
     this.renderPanel();
     const row = this.rowsHost.querySelector<HTMLElement>(

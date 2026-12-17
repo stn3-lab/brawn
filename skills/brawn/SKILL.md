@@ -1,10 +1,13 @@
 ---
 name: brawn
 description: >-
-  Activate Brawn session-scoped orchestration for the entire conversation
-  via the /brawn slash command (or pause it with /brawn off). Use when
-  the user invokes /brawn on turn 1 or mid-session to delegate coding work
-  to local subagent executors while keeping AGY product-facing.
+  Activate Brawn session-scoped orchestration for the entire conversation via
+  /brawn (or pause with /brawn off), or whenever the user asks to delegate
+  coding, debugging, refactoring, UI, or codebase exploration work to local
+  executors — DeepSeek Harness (`dsh`, default), Claude Code (`claude`),
+  Codex CLI (`codex`), or Antigravity CLI (`agy`) — through Brawn's
+  brawn_bridge MCP server and the Brawn side panel while keeping AGY
+  product-facing.
 ---
 
 # `/brawn` — Session-Scoped Orchestration Switch
@@ -13,10 +16,10 @@ Typing `/brawn` activates **Brawn High-Trust Contract Mode for this entire conve
 
 ## How to handle the user's message
 
-- **`/brawn <task>`**: Orchestration is now active for this session. Do **not** read MCP schema JSON files or `delegate-and-review/SKILL.md` first — dispatch directly via `call_mcp_tool(ServerName="brawn_brawn_bridge", ToolName="dispatch_task", Arguments={...})`:
-  - Core tools: `dispatch_task({prompt, cwd, conversation_id, task_title, batch_id, phase?("explore"|"plan"|"execute"|"review"|"verify"|"other"), role?("implementer"|"explorer"|"reviewer"|"tester"), executor?("dsh"|"codex"|"claude"|"agy"), model?, reasoning_effort?("inherit"|"low"|"medium"|"high"), allowed_paths?, use_worktree?})` | `inspect_task({task_id, include_diff?})` | `resume_task({task_id, prompt, conversation_id?})` | `merge_task({task_id, cleanup?})` | `cancel_task({task_id, cleanup_worktree?, reason?})`.
+- **`/brawn <task>`** (or a natural-language delegation request): Orchestration is now active for this session. Do **not** read MCP schema JSON files first — dispatch directly via `call_mcp_tool(ServerName="brawn_brawn_bridge", ToolName="dispatch_task", Arguments={...})`:
+  - Core tools: `dispatch_task({prompt, cwd, conversation_id, task_title, batch_id, phase?("explore"|"plan"|"execute"|"review"|"verify"|"other"), role?("implementer"|"explorer"|"reviewer"|"tester"), executor?("dsh"|"codex"|"claude"|"agy"), model?, reasoning_effort?("inherit"|"low"|"medium"|"high"), depends_on?, assignment_reason?, allowed_paths?, use_worktree?})` | `inspect_task({task_id, include_diff?})` | `resume_task({task_id, prompt, conversation_id?})` | `merge_task({task_id, cleanup?})` | `cancel_task({task_id, cleanup_worktree?, reason?})`.
   - Write a crisp 3-part **Delta Contract** (~500–1,000 chars): **(a) Goal & Non-goals**, **(b) Key Invariants & Pitfalls** (2–4 high-signal edge cases), and **(c) Exact Targeted Verification Command** (never parrot long specs or add unrelated repo-wide test sweeps).
-  - Omit `executor` to use the configured default; optionally set `reasoning_effort` (`medium` for routine fixes, `high` for complex debugging/reviews). End the turn immediately after `dispatch_task` / `resume_task` (never poll).
+  - Omit `executor` to use the configured default (`dsh` unless overridden in Settings / `BRAWN_DEFAULT_EXECUTOR`); optionally set `reasoning_effort` (`medium` for routine fixes, `high` for complex debugging/reviews). End the turn immediately after `dispatch_task` / `resume_task` (never poll).
   - On completion, inspect the inline diff and objective command results via `inspect_task(task_id=..., include_diff=true)` (`details.git.diff` + `details.commands`) without re-reading full modified files or re-running passing tests unless a concrete issue appears.
 - **Bare `/brawn`** (no task attached): Reply in one crisp sentence confirming Brawn orchestration is now active for this session and ask what they would like to build.
 - **`/brawn off` / `/brawn pause`**: Reply in one crisp sentence confirming Brawn orchestration is paused for this session (back to native Antigravity Standby).

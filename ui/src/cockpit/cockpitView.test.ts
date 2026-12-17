@@ -750,8 +750,18 @@ test("zh and en dictionaries keep 100% key parity and natural English", () => {
 
   setLanguage("en");
   assert.equal(t("star.settledCount", { n: 27 }), "Settled · 27");
+  assert.equal(t("star.settledMore", { n: 105 }), "+105");
+  assert.equal(t("star.settledExpandTitle", { n: 105 }), "Show 105 more settled tasks");
+  assert.equal(t("star.settledCollapse"), "Collapse");
+  assert.equal(t("star.settledCollapseTitle", { n: 16 }), "Show only the 16 most recent settled tasks");
   assert.equal(t("graph.title"), "Execution graph");
   assert.equal(t("graph.brainWorking"), "Brain · Working");
+  setLanguage("zh");
+  assert.equal(t("star.settledCount", { n: 121 }), "已沉淀 · 121");
+  assert.equal(t("star.settledMore", { n: 105 }), "+105");
+  assert.equal(t("star.settledExpandTitle", { n: 105 }), "展开其余 105 个已沉淀任务");
+  assert.equal(t("star.settledCollapse"), "收起");
+  assert.equal(t("star.settledCollapseTitle", { n: 16 }), "仅显示最近 16 个已沉淀任务");
   setLanguage("auto");
 });
 

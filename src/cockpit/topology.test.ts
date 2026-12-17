@@ -36,6 +36,11 @@ import {
   recordBrainIdle,
   recordBrainRunning,
 } from "./brain_state";
+import {
+  TOPOLOGY_RECENT_SETTLED_DETAIL_COUNT,
+  TOPOLOGY_SETTLED_NODES_MAX,
+  topologyFor,
+} from "./bridge/topology";
 import { writePendingCompletions } from "../wake/pending_completions";
 
 (() => {
@@ -393,5 +398,88 @@ test("every topology node exposes dependency, chronology, batch and attention me
   } finally {
     cleanup(fixture.base);
   }
+});
+
+test("topology keeps up to 200 settled chains while compacting heavy fields beyond the newest 24", () => {
+  assert.equal(TOPOLOGY_SETTLED_NODES_MAX, 200);
+  assert.equal(TOPOLOGY_RECENT_SETTLED_DETAIL_COUNT, 24);
+  const jobs: Dict[] = Array.from({ length: 120 }, (_, i) => ({
+    job_id: `settled-${String(i).padStart(3, "0")}`,
+    task_title: `Settled ${i}`,
+    executor: "dsh",
+    resolved_model: "deepseek-chat",
+    status: "completed",
+    orb_state: "completed",
+    activity_label: "done",
+    summary_preview: `Detailed summary for task ${i}`,
+    diff_stat: "2 files changed, 10 insertions(+)",
+    changed_files: [`src/file_${i}.ts`],
+    changed_file_stats: [{ path: `src/file_${i}.ts`, additions: 10, deletions: 2 }],
+    created_at: NOW_SEC - 10_000 + i * 10,
+    started_at: NOW_SEC - 9_999 + i * 10,
+    finished_at: NOW_SEC - 9_990 + i * 10,
+    elapsed_sec: 9,
+    effective_cwd: "/workspace/project",
+    project_root: "/workspace/project",
+  }));
+  const topo = topologyFor(
+    jobs,
+    null,
+    "done",
+    {
+      tone: "done",
+      label: "All clear",
+      active_count: 0,
+      completed_count: jobs.length,
+      total_count: jobs.length,
+      hotspot: null,
+    },
+    null,
+    {
+      state: "idle",
+      brain_active: false,
+      subagent_active: false,
+      active_subagents: 0,
+      source: "none",
+      reason: null,
+      cache_ttl_alert: false,
+      health_summary: {
+        context_used_pct: 10,
+        context_warn_pct: 60,
+        context_critical_pct: 80,
+        cache_ttl_alert: false,
+        cache_ttl_warning_enabled: true,
+        active_subagents: 0,
+        attention_open_count: 0,
+        pending_completions_count: 0,
+      },
+    },
+    { preserveNodeIds: new Set(["settled-002"]) },
+  );
+
+  // Brain + all 120 settled chains (never truncated at 40).
+  assert.equal(topo.nodes.length, 121);
+  const newest = topo.nodes.find((n) => n.id === "settled-119")!;
+  assert.ok(newest.summary_excerpt.length > 0);
+  assert.equal(newest.changed_file_stats.length, 1);
+  assert.equal(newest.attempts.length, 1);
+
+  const boundaryDetailed = topo.nodes.find((n) => n.id === "settled-096")!;
+  assert.ok(boundaryDetailed.summary_excerpt.length > 0);
+  assert.equal(boundaryDetailed.attempts.length, 1);
+
+  const olderCompact = topo.nodes.find((n) => n.id === "settled-095")!;
+  assert.ok(!olderCompact.summary_excerpt, "older settled node strips summary_excerpt");
+  assert.deepEqual(olderCompact.attempts, []);
+  assert.ok(!olderCompact.changed_files?.length, "older settled node strips changed_files");
+  assert.ok(!olderCompact.changed_file_stats?.length, "older settled node strips changed_file_stats");
+  assert.ok(!olderCompact.diff_stat, "older settled node strips diff_stat");
+  assert.ok(!olderCompact.activity, "older settled node strips activity");
+  assert.equal(olderCompact.title, "Settled 95");
+
+  // Explicitly preserved older chain keeps full details.
+  const pinnedOlder = topo.nodes.find((n) => n.id === "settled-002")!;
+  assert.ok(pinnedOlder.summary_excerpt.length > 0);
+  assert.equal(pinnedOlder.attempts.length, 1);
 });
 })();

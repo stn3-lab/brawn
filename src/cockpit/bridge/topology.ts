@@ -20,15 +20,13 @@ import type {
   Dict,
 } from "./types";
 export const TOPOLOGY_SUMMARY_MAX_CHARS = 200;
-export const TOPOLOGY_OLDER_SUMMARY_MAX_CHARS = 120;
 export const TOPOLOGY_ATTEMPT_SUMMARY_MAX_CHARS = 160;
 export const TOPOLOGY_DIFF_STAT_MAX_CHARS = 160;
 export const TOPOLOGY_NODE_FILES_MAX = 20;
-export const TOPOLOGY_OLDER_NODE_FILES_MAX = 6;
 export const TOPOLOGY_ATTEMPT_FILES_MAX = 10;
 export const TOPOLOGY_ATTEMPTS_PER_NODE_MAX = 8;
-export const TOPOLOGY_SETTLED_NODES_MAX = 40;
-export const TOPOLOGY_RECENT_SETTLED_DETAIL_COUNT = 15;
+export const TOPOLOGY_SETTLED_NODES_MAX = 200;
+export const TOPOLOGY_RECENT_SETTLED_DETAIL_COUNT = 24;
 
 const ACTIVE_NODE_STATUSES = new Set([
   "running",
@@ -271,12 +269,46 @@ function isPinnedTopologyNode(
 }
 
 function compactOlderSettledNode(node: CockpitTopologyNode): CockpitTopologyNode {
-  return {
-    ...node,
-    summary_excerpt: clipExcerpt(node.summary_excerpt, TOPOLOGY_OLDER_SUMMARY_MAX_CHARS),
-    changed_files: node.changed_files.slice(0, TOPOLOGY_OLDER_NODE_FILES_MAX),
-    changed_file_stats: node.changed_file_stats.slice(0, TOPOLOGY_OLDER_NODE_FILES_MAX),
+  // Older settled chains beyond the recent-detail window only need compact
+  // identity, lineage, chronology, status, and executor metadata so the
+  // Execution Graph can display up to 200 tasks while keeping the cockpit
+  // snapshot well under 200 KB. The UI normalizer (`readTopologyNodes`)
+  // hydrates omitted heavy/default fields seamlessly.
+  const hasAttention = node.attention.active || node.attention.resolved;
+  const compact: Dict = {
+    id: node.id,
+    kind: node.kind,
+    title: node.title,
+    job_id: node.job_id,
+    attempt_count: node.attempt_count,
+    attempts: [],
+    depends_on: node.depends_on,
+    created_at: node.created_at,
+    started_at: node.started_at,
+    ended_at: node.ended_at,
+    batch_id: node.batch_id,
+    executor: node.executor,
+    ...(node.model_provider ? { model_provider: node.model_provider } : {}),
+    ...(node.model ? { model: node.model } : {}),
+    status: node.status,
+    orb_state: node.orb_state,
+    elapsed_sec: node.elapsed_sec,
+    ...(node.session_id ? { session_id: node.session_id } : {}),
+    ...(typeof node.native_open_supported === "boolean"
+      ? { native_open_supported: node.native_open_supported }
+      : {}),
+    ...(node.review ? { review: node.review } : {}),
+    ...(node.failure_code
+      ? {
+          failure_code: node.failure_code,
+          failure_duration_sec: node.failure_duration_sec,
+          failure_touched_files: node.failure_touched_files,
+          ...(node.failure_detail ? { failure_detail: node.failure_detail } : {}),
+        }
+      : {}),
+    attention: hasAttention ? node.attention : { active: false },
   };
+  return compact as CockpitTopologyNode;
 }
 
 export function topologyFor(

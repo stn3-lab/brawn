@@ -25,6 +25,93 @@ export { statusLabel } from "../statusLabel";
 
 export const HOVER_INTENT_MS = 150;
 export const COMPLETION_HALO_MS = 2000;
+/** Default number of newest settled gems visible in the Star Map before collapsing. */
+export const STAR_SETTLED_VISIBLE_DEFAULT = 16;
+
+export interface VisibleSettledOptions {
+  expanded?: boolean;
+  limit?: number;
+  selectedId?: string | null;
+  pendingJobIds?: ReadonlySet<string>;
+}
+
+export interface VisibleSettledResult {
+  visible: CockpitNode[];
+  hiddenCount: number;
+  totalCount: number;
+}
+
+function settledRecency(node: CockpitNode): number {
+  return node.finishedAt ?? node.endedAt ?? node.startedAt ?? node.createdAt ?? 0;
+}
+
+/** Sort settled Star Map gems newest-first with deterministic tie-breaking. */
+export function sortSettledNodes(nodes: readonly CockpitNode[]): CockpitNode[] {
+  return [...nodes].sort((left, right) => {
+    const finish = settledRecency(right) - settledRecency(left);
+    if (finish !== 0) return finish;
+    return right.elapsedSec - left.elapsedSec;
+  });
+}
+
+function matchesNodeId(node: CockpitNode, targetId: string | null | undefined): boolean {
+  const id = targetId?.trim();
+  if (!id) return false;
+  if (node.id === id || node.jobId === id) return true;
+  return node.attempts.some((attempt) => attempt.jobId === id);
+}
+
+function isPinnedSettledGem(
+  node: CockpitNode,
+  selectedId: string | null | undefined,
+  pendingIds: ReadonlySet<string> | undefined,
+): boolean {
+  if (matchesNodeId(node, selectedId)) return true;
+  if (node.attention?.active === true) return true;
+  if (node.attention?.code && node.attention.resolved !== true) return true;
+  if (pendingIds && pendingIds.size > 0) {
+    if (pendingIds.has(node.id) || (node.jobId && pendingIds.has(node.jobId))) return true;
+    if (node.attempts.some((attempt) => pendingIds.has(attempt.jobId))) return true;
+  }
+  return false;
+}
+
+/**
+ * Partition settled Star Map gems into the visible slice and collapsed count.
+ *
+ * Shows the newest `limit` (default 16) gems when collapsed while always
+ * keeping any currently selected or unresolved-attention settled gem visible.
+ */
+export function selectVisibleSettledGems(
+  settled: readonly CockpitNode[],
+  options: VisibleSettledOptions = {},
+): VisibleSettledResult {
+  const ordered = sortSettledNodes(settled);
+  const totalCount = ordered.length;
+  const limit = Math.max(1, Math.trunc(options.limit ?? STAR_SETTLED_VISIBLE_DEFAULT));
+  if (options.expanded === true || totalCount <= limit) {
+    return { visible: ordered, hiddenCount: 0, totalCount };
+  }
+  const pinned: CockpitNode[] = [];
+  const unpinned: CockpitNode[] = [];
+  for (const node of ordered) {
+    if (isPinnedSettledGem(node, options.selectedId, options.pendingJobIds)) {
+      pinned.push(node);
+    } else {
+      unpinned.push(node);
+    }
+  }
+  const unpinnedSlots = Math.max(0, limit - pinned.length);
+  const visibleIds = new Set<string>();
+  for (const node of pinned) visibleIds.add(node.id);
+  for (const node of unpinned.slice(0, unpinnedSlots)) visibleIds.add(node.id);
+  const visible = ordered.filter((node) => visibleIds.has(node.id));
+  return {
+    visible,
+    hiddenCount: Math.max(0, totalCount - visible.length),
+    totalCount,
+  };
+}
 
 export interface MiniTopoOptions {
   adapter?: CockpitAdapter;
@@ -199,8 +286,15 @@ export function starMapShellMarkup(): string {
           <svg class="gi-star-svg" aria-hidden="true"></svg>
           <div class="gi-star-primary" data-star-primary></div>
           <div class="gi-star-settled" data-star-settled hidden>
-            <div class="gi-star-settled-bar" aria-hidden="true">
+            <div class="gi-star-settled-bar">
               <span class="gi-star-settled-label" data-star-settled-label>${esc(t("star.settled"))}</span>
+              <button
+                type="button"
+                class="gi-star-settled-toggle mono"
+                data-star-settled-toggle
+                aria-expanded="false"
+                hidden
+              ></button>
             </div>
             <div class="gi-star-gems" data-star-gems></div>
           </div>

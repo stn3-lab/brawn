@@ -107,6 +107,10 @@ export const EN: Record<string, string> = {
 
   "star.settled": "Settled",
   "star.settledCount": "Settled · {n}",
+  "star.settledMore": "+{n}",
+  "star.settledExpandTitle": "Show {n} more settled tasks",
+  "star.settledCollapse": "Collapse",
+  "star.settledCollapseTitle": "Show only the {n} most recent settled tasks",
   "star.empty": "Ask for something and the Brain will dispatch subagents here",
   "star.active": "Active",
   "star.attention": "Needs attention",

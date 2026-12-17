@@ -19,7 +19,13 @@ import type {
 } from "./cockpitContract";
 import { emptyState, SessionSwitcher } from "./cockpitView";
 import { GitGraphView } from "./gitGraphView";
-import { HOVER_INTENT_MS, MiniTopology, pendingCapsuleMarkup } from "./miniTopo";
+import {
+  HOVER_INTENT_MS,
+  MiniTopology,
+  pendingCapsuleMarkup,
+  selectVisibleSettledGems,
+  STAR_SETTLED_VISIBLE_DEFAULT,
+} from "./miniTopo";
 import {
   computeStarMapLayout,
   STAR_ACTIVE_MIN_HEIGHT,
@@ -1303,6 +1309,139 @@ test("SidePanel renders quiet footer update pill + inline panel for normal updat
     assert.equal(root.querySelector<HTMLElement>("[data-marketplace-migration]"), null);
 
     panel.dispose();
+  } finally {
+    dom.restore();
+  }
+});
+
+test("Star Map collapses long settled lists to 16 recent gems, preserves selection/attention, persists across ticks, and resets on session switch", () => {
+  const dom = installRichDom();
+  setLanguage("en");
+  try {
+    const settledNodes = Array.from({ length: 121 }, (_, idx) =>
+      makeNode({
+        id: `settled-${String(idx).padStart(3, "0")}`,
+        jobId: `settled-${String(idx).padStart(3, "0")}`,
+        title: `Settled task ${idx}`,
+        status: "completed",
+        tone: "pass",
+        orbState: "completed",
+        finishedAt: 1_700_000_000 + idx * 10,
+        endedAt: 1_700_000_000 + idx * 10,
+      }),
+    );
+
+    // Pure selector: newest 16 by default, preserving selected + unresolved-attention gems.
+    const attentionNode = {
+      ...settledNodes[5]!,
+      attention: { ...settledNodes[5]!.attention, active: true, code: "failed" },
+    };
+    const withAttention = settledNodes.map((n, i) => (i === 5 ? attentionNode : n));
+    const slice = selectVisibleSettledGems(withAttention, {
+      selectedId: "settled-002",
+    });
+    assert.equal(STAR_SETTLED_VISIBLE_DEFAULT, 16);
+    assert.equal(slice.totalCount, 121);
+    assert.equal(slice.visible.length, 16);
+    assert.equal(slice.hiddenCount, 105);
+    assert.equal(slice.visible[0]?.id, "settled-120", "newest gem comes first");
+    assert.ok(
+      slice.visible.some((n) => n.id === "settled-002"),
+      "selected older settled gem stays visible",
+    );
+    assert.ok(
+      slice.visible.some((n) => n.id === "settled-005"),
+      "unresolved-attention settled gem stays visible",
+    );
+
+    // DOM integration via MiniTopology
+    const root = dom.document.createElement("div");
+    dom.document.body.append(root);
+    const star = new MiniTopology(root as unknown as HTMLElement);
+    const makeSessionState = (conversationId: string, nodes: CockpitNode[]) =>
+      makeBaseState({
+        session: { ...makeBaseState().session, conversationId },
+        context: { ...makeBaseState().context, conversationId },
+        nodes: [makeBrainNode(), ...nodes],
+      });
+
+    star.update(makeSessionState("conv-long-1", settledNodes));
+    const label = root.querySelector<HTMLElement>("[data-star-settled-label]")!;
+    const toggle = root.querySelector<HTMLButtonElement>("[data-star-settled-toggle]")!;
+    const gemsHost = root.querySelector<HTMLElement>("[data-star-gems]")!;
+
+    assert.equal(label.textContent, "Settled · 121");
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 16);
+    assert.equal(toggle.hidden, false);
+    assert.equal(toggle.textContent, "+105");
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+
+    // Selecting an older settled gem keeps it visible in the collapsed 16-gem slice.
+    star.setSelectedNode("settled-003");
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 16);
+    const selectedGem = gemsHost.querySelector<HTMLElement>('[data-star-node="settled-003"]');
+    assert.ok(selectedGem, "selected older gem must appear in collapsed tray");
+    assert.equal(selectedGem.classList.contains("is-selected"), true);
+
+    // Clicking the inline pill expands all 121 gems and updates localized label.
+    toggle.click();
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 121);
+    assert.equal(toggle.textContent, "Collapse");
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    assert.equal(label.textContent, "Settled · 121");
+
+    // Live WS/poll ticks on the same conversation preserve expanded state.
+    const nextTickNodes = [
+      ...settledNodes,
+      makeNode({
+        id: "settled-121",
+        jobId: "settled-121",
+        title: "Settled task 121",
+        status: "completed",
+        tone: "pass",
+        orbState: "completed",
+        finishedAt: 1_700_002_000,
+        endedAt: 1_700_002_000,
+      }),
+    ];
+    star.update(makeSessionState("conv-long-1", nextTickNodes));
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 122);
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    assert.equal(label.textContent, "Settled · 122");
+
+    // Switching to another conversation resets expanded & selection cleanly.
+    const otherSessionNodes = Array.from({ length: 20 }, (_, idx) =>
+      makeNode({
+        id: `other-${idx}`,
+        jobId: `other-${idx}`,
+        title: `Other ${idx}`,
+        status: "completed",
+        tone: "pass",
+        orbState: "completed",
+        finishedAt: 1_700_010_000 + idx * 10,
+      }),
+    );
+    star.update(makeSessionState("conv-long-2", otherSessionNodes));
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 16);
+    assert.equal(toggle.textContent, "+4");
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(label.textContent, "Settled · 20");
+
+    // zh-CN localization check on toggle pill
+    setLanguage("zh");
+    toggle.click();
+    assert.equal(toggle.textContent, "收起");
+    assert.equal(label.textContent, "已沉淀 · 20");
+    toggle.click();
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 16);
+    assert.equal(toggle.textContent, "+4");
+
+    // <= 16 settled gems hides the toggle pill completely.
+    star.update(makeSessionState("conv-long-2", otherSessionNodes.slice(0, 12)));
+    assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 12);
+    assert.equal(toggle.hidden, true);
+
+    star.dispose();
   } finally {
     dom.restore();
   }

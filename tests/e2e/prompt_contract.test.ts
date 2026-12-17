@@ -21,7 +21,7 @@ type Dict = Record<string, any>;
 
 const PLUGIN_DIR = PLUGIN_ROOT;
 const RULES_PATH = path.join(PLUGIN_DIR, "rules", "AGENTS.md");
-const SKILL_PATH = path.join(PLUGIN_DIR, "skills", "delegate-and-review", "SKILL.md");
+const SKILL_PATH = path.join(PLUGIN_DIR, "skills", "brawn", "SKILL.md");
 const SELF_IMPROVE_PATH = path.join(PLUGIN_DIR, ".agents", "skills", "self-improve", "SKILL.md");
 const DEVELOPMENT_PATH = path.join(PLUGIN_DIR, "DEVELOPMENT.md");
 const README_PATH = path.join(PLUGIN_DIR, "README.md");
@@ -36,7 +36,7 @@ const RULES = fs.readFileSync(RULES_PATH, "utf8");
 const SKILL = fs.readFileSync(SKILL_PATH, "utf8");
 const PROMPTS: Array<[string, string]> = [
   ["rules/AGENTS.md", RULES],
-  ["skills/delegate-and-review/SKILL.md", SKILL],
+  ["skills/brawn/SKILL.md", SKILL],
 ];
 
 const toolByName = new Map<string, Dict>(
@@ -78,7 +78,7 @@ test("resident rules stay within their line and character budget", () => {
   assert.ok(
     lines <= MAX_RULE_LINES,
     `rules/AGENTS.md must stay <= ${MAX_RULE_LINES} lines (currently ${lines}); ` +
-      "move staged procedure into skills/delegate-and-review/SKILL.md",
+      "move extra operational detail into skills/brawn/SKILL.md",
   );
   assert.ok(
     lines >= MIN_RULE_LINES,
@@ -92,37 +92,41 @@ test("resident rules stay within their line and character budget", () => {
   );
 });
 
-test("skill carries the staged detail the resident prompt intentionally omits", () => {
-  // The prompt was compressed, not amputated: the operational depth has to live
-  // somewhere, and SKILL.md is that somewhere.
-  assert.ok(SKILL.length > RULES.length, "SKILL.md should hold the full staged SOP");
-  assert.match(SKILL, /Phase 0/);
-  assert.match(SKILL, /Phase 5/);
+test("brawn skill covers /brawn toggle, delegation triggers, and core tools", () => {
+  assert.match(SKILL, /\/brawn/);
+  assert.match(SKILL, /\/brawn off/);
+  assert.match(SKILL, /Delta Contract/);
+  assert.match(SKILL, /\bdsh\b/);
+  assert.match(SKILL, /\bclaude\b/i);
+  assert.match(SKILL, /\bcodex\b/i);
+  assert.match(SKILL, /\bagy\b/i);
   assert.match(SKILL, /use_worktree/);
   assert.match(SKILL, /allowed_paths/);
-  assert.match(SKILL, /max_consecutive_errors/);
   assert.match(SKILL, /merge_task/);
+  assert.match(SKILL, /cancel_task/);
 });
 
 // ---------------------------------------------------------------------------
 // Behavioral invariants
 // ---------------------------------------------------------------------------
 
-const REQUIRED_INVARIANTS: Array<{ name: string; pattern: RegExp }> = [
-  { name: "product-only chat", pattern: /product[- ]level|product-only|product language|product outcomes/i },
+const REQUIRED_INVARIANTS: Array<{ name: string; pattern: RegExp; residentOnly?: boolean }> = [
+  { name: "product-only chat", pattern: /product[- ]level|product-only|product-facing|product language|product outcomes/i },
   { name: "session-scoped high-trust orchestration", pattern: /session-scoped|high-trust/i },
   { name: "dsh is the default executor", pattern: /dsh/ },
-  { name: "claude/codex as explicit alternatives", pattern: /claude/i },
+  { name: "claude as explicit alternative", pattern: /claude/i },
   { name: "codex as explicit alternative", pattern: /codex/i },
+  { name: "agy as explicit alternative", pattern: /\bagy\b/i },
   { name: "end the turn after dispatch", pattern: /end the turn/i },
   { name: "side panel is the default surface", pattern: /side panel/i },
   { name: "objective evidence review", pattern: /diff_scope|telemetry|verification/i },
-  { name: "cross-engine review", pattern: /different[- ]engine|cross-engine/i },
+  { name: "cross-engine review", pattern: /different[- ]engine|cross-engine/i, residentOnly: true },
 ];
 
 test("both prompts keep every core behavioral invariant", () => {
   for (const [label, text] of PROMPTS) {
     for (const invariant of REQUIRED_INVARIANTS) {
+      if (invariant.residentOnly && label !== "rules/AGENTS.md") continue;
       assert.match(text, invariant.pattern, `${label} must keep the "${invariant.name}" invariant`);
     }
   }
@@ -145,22 +149,20 @@ test("required dispatch metadata is stated in both prompts", () => {
 test("prompts forbid the polling and raw-log anti-patterns", () => {
   for (const [label, text] of PROMPTS) {
     assert.match(text, /inspect_task/, `${label} must name the inspect_task escape hatch`);
-    assert.match(text, /stdout\.log|raw (?:executor )?log/i, `${label} must forbid raw log reads`);
     assert.match(text, /poll/i, `${label} must forbid polling`);
   }
+  assert.match(RULES, /stdout\.log|raw (?:executor )?log/i, "rules/AGENTS.md must forbid raw log reads");
 });
 
 test("strict delegation opt-outs are documented where agents will read them", () => {
-  for (const [label, text] of PROMPTS) {
-    assert.ok(
-      text.includes("BRAWN_STRICT_DELEGATE"),
-      `${label} must document the strict-delegation opt-out`,
-    );
-    assert.ok(
-      text.includes("BRAWN_DIRECT_EDIT_EMERGENCY"),
-      `${label} must document the emergency edit bypass`,
-    );
-  }
+  assert.ok(
+    RULES.includes("BRAWN_STRICT_DELEGATE"),
+    "rules/AGENTS.md must document the strict-delegation opt-out",
+  );
+  assert.ok(
+    RULES.includes("BRAWN_DIRECT_EDIT_EMERGENCY"),
+    "rules/AGENTS.md must document the emergency edit bypass",
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -174,7 +176,7 @@ test("prompts and shipped docs contain no retired terminology", () => {
   // name a retired term in order to explain it. Live prompts must never carry one.
   const surfaces: Array<[string, string]> = [
     ["rules/AGENTS.md", RULES],
-    ["skills/delegate-and-review/SKILL.md", SKILL],
+    ["skills/brawn/SKILL.md", SKILL],
     [".agents/skills/self-improve/SKILL.md", fs.readFileSync(SELF_IMPROVE_PATH, "utf8")],
     ["README.md", fs.readFileSync(README_PATH, "utf8")],
   ];
@@ -185,8 +187,9 @@ test("prompts and shipped docs contain no retired terminology", () => {
   }
 });
 
-test("no swarm skill remains and self-improve stays project-level", () => {
+test("no retired skills remain and self-improve stays project-level", () => {
   assert.equal(fs.existsSync(path.join(PLUGIN_DIR, "skills", "swarm-offload")), false);
+  assert.equal(fs.existsSync(path.join(PLUGIN_DIR, "skills", "delegate-and-review")), false);
   assert.ok(fs.existsSync(SELF_IMPROVE_PATH), ".agents/skills/self-improve must exist");
   assert.equal(
     fs.existsSync(path.join(PLUGIN_DIR, "skills", "self-improve")),
@@ -216,10 +219,13 @@ test("runtime dependency claims describe a self-contained bundle", () => {
 
 const REFERENCE_BLOCK = /`([a-z][a-z0-9_]*)\(([^`]*)`/g;
 
+const HOST_WRAPPER_TOOLS = new Set(["call_mcp_tool"]);
+
 /** Extract `tool_name(...)` mentions from a prompt, with the argument text between the parens. */
 function toolReferences(text: string): Array<{ tool: string; args: string }> {
   const refs: Array<{ tool: string; args: string }> = [];
   for (const match of text.matchAll(REFERENCE_BLOCK)) {
+    if (HOST_WRAPPER_TOOLS.has(match[1])) continue;
     refs.push({ tool: match[1], args: match[2] });
   }
   return refs;
@@ -297,7 +303,7 @@ test("the key dispatch parameters the prompts teach are real schema fields", () 
     for (const prop of schemaPropertyNames(tool)) known.add(prop);
   }
   for (const [label, text] of PROMPTS) {
-    for (const match of text.matchAll(/([a-z][a-z0-9_]*)=(?:\d|"|\[)/g)) {
+    for (const match of text.matchAll(/\b([a-z][a-z0-9_]*)=(?:\d|"|\[)/g)) {
       const name = match[1];
       assert.ok(
         known.has(name),

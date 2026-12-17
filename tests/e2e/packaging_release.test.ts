@@ -351,13 +351,11 @@ test("publish script syncs lean runtime and node server works", () => {
         "plugin.json",
         "rules/AGENTS.md",
         "sidecars/cockpit/sidecar.json",
-        "skills/delegate-and-review/SKILL.md",
         "skills/brawn/SKILL.md",
       ].sort(),
     );
     assert.deepEqual(fs.readdirSync(path.join(target, "skills")).sort(), [
       "brawn",
-      "delegate-and-review",
     ]);
     assert.equal(files.some((name) => name.startsWith(".agents/")), false);
     assert.equal(files.some((name) => name.endsWith(".py")), false);
@@ -525,7 +523,6 @@ test("publish heals a dirty target dir (stale .agents/, release/, dashboard.html
     );
     assert.deepEqual(fs.readdirSync(path.join(target, "skills")).sort(), [
       "brawn",
-      "delegate-and-review",
     ]);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

@@ -22,8 +22,8 @@ policy and pushes bounded lifecycle events to the Daemon when it is reachable.
 1. **Product-only chat**: Chat is for product design, decisions, tradeoffs, and outcome-level
    progress. Internal noise such as shell commands, test counts, build logs, Git worktree mechanics,
    and raw job IDs stays out of the conversation unless the user asks for technical detail. The
-   resident policy lives in [`rules/AGENTS.md`](rules/AGENTS.md); the staged SOP lives in
-   [`skills/delegate-and-review/SKILL.md`](skills/delegate-and-review/SKILL.md).
+   resident policy lives in [`rules/AGENTS.md`](rules/AGENTS.md); the activation and delegation
+   skill lives in [`skills/brawn/SKILL.md`](skills/brawn/SKILL.md).
 2. **Default delegate-all**: Dispatch every workspace code, UI, test, and config edit —
    including small one-line fixes — through `dispatch_task` (default `dsh`), and use `resume_task` for
    follow-ups. Reading source files into AGY permanently bloats every later turn (the "compound token
@@ -87,8 +87,8 @@ opt-in only.
 - `rules/AGENTS.md`: resident product-first and delegation policy (kept deliberately small; a
   contract test caps its size).
 - `skills/`: user-level skills shipped with the plugin.
-  - `delegate-and-review`: Product direction -> Explore -> Dispatch (default `dsh`) -> Review ->
-    Merge workflow.
+  - `brawn`: `/brawn` session-scoped orchestration switch and natural-language delegation skill
+    (`dsh` default, `claude`, `codex`, `agy`).
 - `.agents/skills/self-improve`: project-level contributor skill for safely evolving this plugin in
   isolated worktrees. It is never published to the plugin install directory.
 
@@ -439,7 +439,7 @@ pending completion shows the bell instead. Worktree jobs report `worktree_status
 
 A static contract test (`tests/e2e/prompt_contract.test.ts`, zero cost) keeps the resident prompt
 consistent with the code and the intended behavior: it caps `rules/AGENTS.md` size, asserts the core
-behavioral invariants are present in `rules/AGENTS.md` and `skills/delegate-and-review/SKILL.md` and
+behavioral invariants are present in `rules/AGENTS.md` and `skills/brawn/SKILL.md` and
 cross-checks every tool name and key argument the prompts reference against `TOOL_DEFINITIONS`
 exported from `src/mcp/tools.ts`.
 

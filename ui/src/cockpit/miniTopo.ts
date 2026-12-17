@@ -13,11 +13,16 @@ export {
   gemColor,
   HOVER_INTENT_MS,
   isLiveNode,
+  selectVisibleSettledGems,
   shortNodeTitle,
+  sortSettledNodes,
+  STAR_SETTLED_VISIBLE_DEFAULT,
   starModelBadge,
   statusLabel,
   type MiniTopoOptions,
   type StarModelBadge,
+  type VisibleSettledOptions,
+  type VisibleSettledResult,
 } from "./starmap/markup";
 export {
   pendingCapsuleMarkup,

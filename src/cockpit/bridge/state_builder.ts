@@ -548,25 +548,28 @@ export function buildCockpitState(
   );
   // Keep `dashboard.jobs` lean: every heavy field (files, diffs, excerpts,
   // steps) either already lives on `topology.nodes` or is fetched on demand via
-  // `/api/tasks/:id/details`. In large session-scoped snapshots where settled
-  // topology nodes were capped, align `dashboard.jobs` to the visible chains
-  // while keeping summary/scorecard totals across the full session.
-  const keptTopologyJobIds = new Set<string>();
+  // `/api/tasks/:id/details`. In large session-scoped snapshots where older
+  // settled topology nodes were compacted (attempts stripped), align
+  // `dashboard.jobs` to the detailed (pinned + recent) chains while keeping
+  // summary/scorecard totals across the full session and compact nodes in
+  // `topology.nodes` for the Execution Graph.
+  const detailedTopologyJobIds = new Set<string>();
   for (const node of topology.nodes) {
     if (node.id === "brain") continue;
-    keptTopologyJobIds.add(node.id);
-    if (node.job_id) keptTopologyJobIds.add(node.job_id);
+    if (node.attempts.length === 0) continue;
+    detailedTopologyJobIds.add(node.id);
+    if (node.job_id) detailedTopologyJobIds.add(node.job_id);
     for (const attempt of node.attempts) {
-      if (attempt.job_id) keptTopologyJobIds.add(attempt.job_id);
+      if (attempt.job_id) detailedTopologyJobIds.add(attempt.job_id);
     }
   }
   const hasSeparateAllJobs = Array.isArray(dashboard.all_jobs);
   const visibleDashboardJobs =
-    !hasSeparateAllJobs && jobs.length > keptTopologyJobIds.size && keptTopologyJobIds.size > 0
+    !hasSeparateAllJobs && jobs.length > detailedTopologyJobIds.size && detailedTopologyJobIds.size > 0
       ? jobs.filter((job) => {
           const id = asString(job.job_id);
           const root = asString(job.root_job_id);
-          return keptTopologyJobIds.has(id) || (root !== "" && keptTopologyJobIds.has(root));
+          return detailedTopologyJobIds.has(id) || (root !== "" && detailedTopologyJobIds.has(root));
         })
       : jobs;
   const slimDashboard: Dict = {

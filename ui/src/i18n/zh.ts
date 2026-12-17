@@ -107,6 +107,10 @@ export const ZH: Record<string, string> = {
 
   "star.settled": "已沉淀",
   "star.settledCount": "已沉淀 · {n}",
+  "star.settledMore": "+{n}",
+  "star.settledExpandTitle": "展开其余 {n} 个已沉淀任务",
+  "star.settledCollapse": "收起",
+  "star.settledCollapseTitle": "仅显示最近 {n} 个已沉淀任务",
   "star.empty": "提出需求后，主脑会在这里派发子代理",
   "star.active": "活跃",
   "star.attention": "待处理",

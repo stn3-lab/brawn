@@ -684,7 +684,7 @@ test("no python runtime commands remain in shipped configuration", () => {
     fs.readFileSync(path.join(PLUGIN_DIR, "hooks.json"), "utf8"),
     fs.readFileSync(path.join(PLUGIN_DIR, "plugin.json"), "utf8"),
     fs.readFileSync(path.join(PLUGIN_DIR, "rules", "AGENTS.md"), "utf8"),
-    fs.readFileSync(path.join(PLUGIN_DIR, "skills", "delegate-and-review", "SKILL.md"), "utf8"),
+    fs.readFileSync(path.join(PLUGIN_DIR, "skills", "brawn", "SKILL.md"), "utf8"),
     fs.readFileSync(path.join(PLUGIN_DIR, ".agents", "skills", "self-improve", "SKILL.md"), "utf8"),
   ];
   for (const text of surfaces) {
@@ -706,7 +706,7 @@ test("docs and policy present dsh as the default subagent executor", () => {
   const manifest = loadJson("plugin.json");
   const rules = fs.readFileSync(path.join(PLUGIN_DIR, "rules", "AGENTS.md"), "utf8");
   const skills = [
-    fs.readFileSync(path.join(PLUGIN_DIR, "skills", "delegate-and-review", "SKILL.md"), "utf8"),
+    fs.readFileSync(path.join(PLUGIN_DIR, "skills", "brawn", "SKILL.md"), "utf8"),
     fs.readFileSync(path.join(PLUGIN_DIR, ".agents", "skills", "self-improve", "SKILL.md"), "utf8"),
   ];
 
@@ -738,7 +738,7 @@ test("shipped docs and skills reference only the unified side panel", () => {
     fs.readFileSync(path.join(PLUGIN_DIR, "README.md"), "utf8"),
     fs.readFileSync(path.join(PLUGIN_DIR, "plugin.json"), "utf8"),
     fs.readFileSync(path.join(PLUGIN_DIR, "rules", "AGENTS.md"), "utf8"),
-    fs.readFileSync(path.join(PLUGIN_DIR, "skills", "delegate-and-review", "SKILL.md"), "utf8"),
+    fs.readFileSync(path.join(PLUGIN_DIR, "skills", "brawn", "SKILL.md"), "utf8"),
     fs.readFileSync(path.join(PLUGIN_DIR, ".agents", "skills", "self-improve", "SKILL.md"), "utf8"),
   ];
   for (const text of surfaces) {
@@ -747,9 +747,13 @@ test("shipped docs and skills reference only the unified side panel", () => {
     assert.ok(!/Context & Usage (?:monitor|panel)(?: as a separate| entrypoint| side| aux)/i.test(text));
   }
   const readme = surfaces[0];
+  const manifestText = surfaces[1];
   const development = fs.readFileSync(path.join(PLUGIN_DIR, "DEVELOPMENT.md"), "utf8");
   assert.match(readme, /side panel/i);
-  assert.match(readme, /Context & Usage/);
+  assert.match(readme, /sidecar:\/\/brawn\/cockpit\//);
+  assert.match(readme, /cockpit/i);
+  assert.match(manifestText, /Context & Usage/);
+  assert.match(development, /Context & Usage/);
   for (const window of ["5h", "since_reset", "today", "7d", "all"]) {
     assert.ok(
       development.includes(`\`${window}\``),

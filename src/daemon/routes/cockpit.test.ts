@@ -8,7 +8,10 @@ import WebSocket from "ws";
 
 import { GenericHostAdapter } from "../../adapters/generic_adapter";
 import { ContextMonitor } from "../../cockpit/context_monitor";
-import { TOPOLOGY_SETTLED_NODES_MAX } from "../../cockpit/bridge/topology";
+import {
+  TOPOLOGY_RECENT_SETTLED_DETAIL_COUNT,
+  TOPOLOGY_SETTLED_NODES_MAX,
+} from "../../cockpit/bridge/topology";
 import { JobManager } from "../../jobs/jobs";
 import { addPendingCompletion } from "../../wake/pending_completions";
 import {
@@ -254,11 +257,23 @@ test("/api/state/cockpit keeps a 113-job session compact (<250 KB) with exact co
   assert.ok(nodeIds.has("old-unresolved-failure"));
   assert.ok(nodeIds.has("settled-000"));
   assert.ok(nodeIds.has("settled-109"));
-  // Brain + 4 pinned (2 running, 1 failure, 1 pending) + capped 60 settled.
+  // Brain + 4 pinned (2 running, 1 failure, 1 pending) + all 109 remaining settled
+  // chains (up to TOPOLOGY_SETTLED_NODES_MAX = 200) stay visible for Execution Graph.
+  assert.equal(payload.topology.nodes.length, 1 + 113);
   assert.ok(
     payload.topology.nodes.length <= 1 + 4 + TOPOLOGY_SETTLED_NODES_MAX,
     `expected bounded topology nodes, got ${payload.topology.nodes.length}`,
   );
+  // Older settled chains beyond newest 24 are compacted so payload stays lean.
+  const olderSettledWire = (payload.topology.nodes as Dict[]).find(
+    (n) => n.id === "settled-010",
+  );
+  assert.ok(olderSettledWire, "older settled node remains browsable in Execution Graph");
+  assert.ok(!olderSettledWire.summary_excerpt);
+  assert.deepEqual(olderSettledWire.attempts, []);
+  assert.ok(!olderSettledWire.changed_files?.length);
+  assert.ok(!olderSettledWire.changed_file_stats?.length);
+  assert.ok(!olderSettledWire.diff_stat);
 
   // Dashboard jobs must not leak bulky on-demand fields or duplicate file lists.
   for (const job of payload.dashboard.jobs as Dict[]) {
@@ -316,4 +331,123 @@ test("/api/state/cockpit keeps a 113-job session compact (<250 KB) with exact co
   } finally {
     ws.terminate();
   }
+});
+
+test("/api/state/cockpit keeps a 150-job session under 200 KB while exposing all chains to Execution Graph", async () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-cockpit-150-"));
+  cleanupDirs.push(base);
+  const antigravity = path.join(base, "antigravity");
+  const plugins = path.join(base, "plugins");
+  const stateDir = path.join(base, "state");
+  const projectDir = path.join(base, "project");
+  for (const dir of [
+    path.join(antigravity, "brain"),
+    path.join(antigravity, "mcp"),
+    path.join(antigravity, "builtin", "skills"),
+    plugins,
+    path.join(stateDir, "jobs"),
+    projectDir,
+  ]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const manager = new JobManager(stateDir, {
+    pluginRoot: plugins,
+    now: () => NOW_SEC,
+    env: {},
+    probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agy: false, agentapi: true }),
+  });
+  const monitor = new ContextMonitor({
+    antigravityDir: antigravity,
+    pluginsDir: plugins,
+    stateDir,
+    clock: () => new Date(NOW_MS),
+  });
+  const conversationId = "22222222-3333-4444-8555-666666667777";
+
+  for (let i = 0; i < 148; i += 1) {
+    seedHeavyJob(manager, projectDir, conversationId, {
+      job_id: `task-${String(i).padStart(3, "0")}`,
+      created_at: NOW_SEC - 20_000 + i * 30,
+      started_at: NOW_SEC - 19_999 + i * 30,
+      finished_at: NOW_SEC - 19_970 + i * 30,
+    });
+  }
+  seedHeavyJob(manager, projectDir, conversationId, {
+    job_id: "live-149",
+    status: "running",
+    finished_at: null,
+    created_at: NOW_SEC - 20,
+    started_at: NOW_SEC - 19,
+  });
+  seedHeavyJob(manager, projectDir, conversationId, {
+    job_id: "fail-150",
+    status: "failed",
+    exit_code: 1,
+    failure_reason: "Test failure",
+    created_at: NOW_SEC - 10,
+    started_at: NOW_SEC - 9,
+    finished_at: NOW_SEC - 5,
+  });
+
+  const daemon = createDaemonServer({
+    manager,
+    monitor,
+    adapter: new GenericHostAdapter(),
+    mode: "standalone",
+    token: "test-token",
+  });
+  activeServers.push(daemon);
+
+  const addr = await daemon.start(0);
+  const res = await fetch(
+    `${addr.url}/api/state/cockpit?conversation_id=${encodeURIComponent(conversationId)}&scope=session`,
+    { headers: { Authorization: "Bearer test-token" } },
+  );
+  assert.equal(res.status, 200);
+  const rawBody = await res.text();
+  const payloadBytes = Buffer.byteLength(rawBody, "utf8");
+  assert.ok(
+    payloadBytes < 200 * 1024,
+    `expected <200 KiB for 150-job cockpit payload, got ${Math.round(payloadBytes / 1024)} KiB`,
+  );
+
+  const payload = JSON.parse(rawBody) as Dict;
+  const nodes = payload.topology.nodes as Dict[];
+  assert.equal(nodes.length, 1 + 150, "all 150 tasks must stay browsable in Execution Graph");
+  assert.equal(payload.session_scorecard.tasks_total, 150);
+
+  const compactOld = nodes.find((n) => n.id === "task-004")!;
+  assert.ok(!compactOld.summary_excerpt);
+  assert.deepEqual(compactOld.attempts, []);
+  assert.ok(!compactOld.changed_file_stats?.length);
+  assert.equal(compactOld.title, "Task task-004");
+  assert.equal(compactOld.status, "completed");
+
+  const detailedSettledCount = nodes.filter(
+    (n) => n.id.startsWith("task-") && n.attempts.length > 0,
+  ).length;
+  // Newest 24 settled chains retain full detail.
+  assert.equal(detailedSettledCount, TOPOLOGY_RECENT_SETTLED_DETAIL_COUNT);
+
+  const uiState = normalizeCockpitState(payload);
+  assert.equal(uiState.nodes.length, 1 + 150);
+  const uiOld = uiState.nodes.find((n) => n.id === "task-004");
+  assert.ok(uiOld);
+  assert.equal(uiOld.title, "Task task-004");
+  assert.equal(uiOld.status, "completed");
+
+  // Explicitly selecting an older settled task preserves its full details on demand.
+  const selectedRes = await fetch(
+    `${addr.url}/api/state/cockpit?conversation_id=${encodeURIComponent(conversationId)}&scope=session&selected_job_id=task-005`,
+    { headers: { Authorization: "Bearer test-token" } },
+  );
+  assert.equal(selectedRes.status, 200);
+  const selectedPayload = (await selectedRes.json()) as Dict;
+  const selectedOld = (selectedPayload.topology.nodes as Dict[]).find(
+    (n) => n.id === "task-005",
+  )!;
+  assert.ok(selectedOld.summary_excerpt.length > 0);
+  assert.equal(selectedOld.changed_file_stats.length, 12);
+  assert.equal(selectedOld.attempts.length, 1);
 });
