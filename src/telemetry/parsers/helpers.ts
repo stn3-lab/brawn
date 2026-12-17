@@ -113,9 +113,11 @@ export function itemStatus(eventType: string, item: Dict): string {
   return "in_progress";
 }
 
+const COMMAND_EXITED_PREFIX_RE = /^\s*Command exited with code\s+(\d+)\b/i;
 const BRACKET_EXIT_CODE_RE = /\[exit code:\s*(\d+)\]/i;
 const BRACKET_EXIT_CODE_GLOBAL_RE = /\[exit code:\s*(\d+)\]/gi;
 const BRACKET_EXIT_CODE_LINE_RE = /^\[exit code:\s*\d+\]$/i;
+const EXITED_WITH_CODE_RE = /\bexited\s+with\s+(?:exit\s+)?(?:code|status)[:=\s]+(\d+)\b/i;
 const PLAIN_EXIT_CODE_RE = /\bexit(?:\s+code|\s+status)[:=\s]+(\d+)\b/i;
 
 /** True when a trimmed output line is solely a `[exit code: N]` marker. */
@@ -134,11 +136,15 @@ export function hasNonZeroBracketExitCode(raw: unknown): boolean {
   return false;
 }
 
-/** Extract an exit code from a `[exit code: N]` or `exit code/status: N` marker. */
+/** Extract an exit code from `Command exited with code N`, `[exit code: N]`, or `exit code/status: N`. */
 export function parseExitCodeFromText(raw: unknown): number | null {
   const text = typeof raw === "string" ? raw : formatValue(raw);
+  const cmdPrefix = COMMAND_EXITED_PREFIX_RE.exec(text);
+  if (cmdPrefix) return Number.parseInt(cmdPrefix[1], 10);
   const bracket = BRACKET_EXIT_CODE_RE.exec(text);
   if (bracket) return Number.parseInt(bracket[1], 10);
+  const exitedWith = EXITED_WITH_CODE_RE.exec(text);
+  if (exitedWith) return Number.parseInt(exitedWith[1], 10);
   const plain = PLAIN_EXIT_CODE_RE.exec(text);
   if (plain) return Number.parseInt(plain[1], 10);
   return null;

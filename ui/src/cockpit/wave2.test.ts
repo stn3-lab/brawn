@@ -170,10 +170,10 @@ function makePending(
 }
 
 /* ------------------------------------------------------------------ *
- * 1. Frameless Sidecar + Minimal Footer + Unified Toast + SessionSwitcher
+ * 1. Pinned Top Bar (Sidecar + Standalone) + No Footer + Unified Toast + SessionSwitcher
  * ------------------------------------------------------------------ */
 
-test("SidePanel hides topbar in sidecar mode, renders minimal footer controls, toggles shell classes, and unifies toast", () => {
+test("SidePanel keeps controls in top bar above body in sidecar & standalone modes, removes bottom footer, toggles shell classes, and unifies toast", () => {
   const dom = installRichDom();
   setLanguage("zh");
   try {
@@ -201,35 +201,50 @@ test("SidePanel hides topbar in sidecar mode, renders minimal footer controls, t
       ...overrides,
     });
 
-    // Sidecar mode: frameless (topbar hidden), reconnect hidden while connected,
-    // no dead side-detail or legacy dev tabs.
+    // Sidecar mode: topbar visible with reconnect + settings, session switcher hidden,
+    // no empty bottom footer, no dead side-detail or legacy dev tabs.
     panel.update(baseView());
     const shell = root.querySelector<HTMLElement>(".side-shell")!;
     const topbar = root.querySelector<HTMLElement>("[data-side-topbar]")!;
-    const footer = root.querySelector<HTMLElement>("[data-side-footer]")!;
+    const switcher = root.querySelector<HTMLElement>("[data-session-switcher]")!;
+    const body = root.querySelector<HTMLElement>("[data-side-body]")!;
     const reconnect = root.querySelector<HTMLElement>("[data-side-reconnect]")!;
     const settings = root.querySelector<HTMLElement>("[data-side-settings]")!;
     const toast = root.querySelector<HTMLElement>("[data-side-toast]")!;
 
     assert.equal(shell.dataset.hostMode, "sidecar");
     assert.equal(shell.classList.contains("is-sidecar"), true);
-    assert.equal(topbar.hidden, true);
-    assert.ok(footer.contains(reconnect));
-    assert.ok(footer.contains(settings));
+    assert.equal(topbar.hidden, false);
+    assert.equal(switcher.hidden, true);
+    assert.equal(root.querySelector<HTMLElement>("[data-side-footer]"), null);
+    assert.equal(root.querySelector<HTMLElement>("footer"), null);
+    assert.ok(topbar.contains(reconnect));
+    assert.ok(topbar.contains(settings));
+    assert.ok(
+      Boolean(topbar.compareDocumentPosition(body) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING),
+      "top bar must precede the scrollable body & Star Map",
+    );
     assert.equal(root.querySelector<HTMLElement>("[data-side-tabs]"), null);
     assert.equal(reconnect.hidden, true);
     assert.equal(shell.classList.contains("is-cockpit-only"), true);
     assert.equal(root.classList.contains("is-cockpit-only"), false);
     assert.equal(root.querySelector<HTMLElement>("[data-side-detail]"), null);
 
-    // Reconnecting/disconnected shows the button and invokes onReconnect on click.
+    // Settings button in top bar opens Settings slide-over cleanly.
+    settings.click();
+    assert.equal(settings.getAttribute("aria-expanded"), "true");
+    assert.equal(settings.classList.contains("is-open"), true);
+    settings.click();
+    assert.equal(settings.getAttribute("aria-expanded"), "false");
+
+    // Reconnecting/disconnected shows the button in the top bar and invokes onReconnect on click.
     panel.update(baseView({ connectionStatus: "reconnecting" }));
     assert.equal(reconnect.hidden, false);
     assert.equal(reconnect.classList.contains("is-reconnecting"), true);
     reconnect.click();
     assert.equal(reconnected, 1);
 
-    // Standalone mode shows topbar and toast notice.
+    // Standalone mode shows session switcher alongside top bar controls and toast notice.
     panel.update(
       baseView({
         hostMode: "standalone",
@@ -239,6 +254,7 @@ test("SidePanel hides topbar in sidecar mode, renders minimal footer controls, t
       }),
     );
     assert.equal(topbar.hidden, false);
+    assert.equal(switcher.hidden, false);
     assert.equal(shell.classList.contains("is-sidecar"), false);
     assert.equal(reconnect.hidden, true);
     assert.equal(shell.classList.contains("is-cockpit-only"), true);
@@ -417,7 +433,7 @@ test("Star Map layout shrinks to idle height when only Brain exists and expands 
   }
 });
 
-test("1-click footer orchestration switch works immediately while Star Map stays pure with zero floating corner badges", async () => {
+test("1-click top-bar orchestration switch works immediately above Star Map while Star Map stays pure with zero floating corner badges", async () => {
   vi.useFakeTimers();
   const dom = installRichDom();
   setLanguage("zh");
@@ -471,17 +487,24 @@ test("1-click footer orchestration switch works immediately while Star Map stays
     });
 
     panel.update(makePanelView(makeBaseState({ context: standbyContext })));
+    const topbar = root.querySelector<HTMLElement>("[data-side-topbar]")!;
+    const topbarLeft = root.querySelector<HTMLElement>("[data-side-topbar-left]")!;
     const canvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
     const brainCanvas = root.querySelector<HTMLElement>("[data-brain-orb]")!;
     const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
-    const footerLeft = root.querySelector<HTMLElement>("[data-side-footer-left]")!;
-    const modeToggle = footerLeft.querySelector<HTMLButtonElement>("[data-session-mode]")!;
+    const modeToggle = topbarLeft.querySelector<HTMLButtonElement>("[data-session-mode]")!;
     const contextBadge = root.querySelector<HTMLElement>("[data-context-badge]")!;
 
-    // Star Map canvas is 100% pure with zero floating corner toggle badges.
+    // Star Map canvas is 100% pure with zero floating corner toggle badges,
+    // and orchestration switch + Settings live in the top bar above Star Map with no footer.
     assert.equal(canvas.querySelector("[data-star-mode-toggle]"), null);
     assert.equal(canvas.querySelector("[data-session-mode]"), null);
-    assert.ok(modeToggle, "orchestration switch must live inside .side-footer-left");
+    assert.equal(root.querySelector("[data-side-footer]"), null);
+    assert.ok(topbar.contains(modeToggle), "orchestration switch must live inside .side-topbar-left");
+    assert.ok(
+      Boolean(modeToggle.compareDocumentPosition(canvas) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING),
+      "orchestration switch must appear above the Star Map",
+    );
     assert.equal(modeToggle.getAttribute("role"), "switch");
 
     assert.equal(canvas.classList.contains("is-idle"), true);
@@ -591,7 +614,7 @@ test("1-click footer orchestration switch works immediately while Star Map stays
   }
 });
 
-test("1-click footer mode switch stays in Standby and warns when all local agents are disabled", async () => {
+test("1-click top-bar mode switch stays in Standby and warns when all local agents are disabled", async () => {
   const dom = installRichDom();
   setLanguage("zh");
   try {
@@ -641,7 +664,7 @@ test("1-click footer mode switch stays in Standby and warns when all local agent
       ),
     );
     const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
-    const modeToggle = root.querySelector<HTMLButtonElement>("[data-side-footer-left] [data-session-mode]")!;
+    const modeToggle = root.querySelector<HTMLButtonElement>("[data-side-topbar-left] [data-session-mode]")!;
     const toast = root.querySelector<HTMLElement>("[data-side-toast]")!;
     modeToggle.click();
     await flush();
@@ -1234,7 +1257,7 @@ test("GitGraphView displays subagent resolved model alongside executor with full
   }
 });
 
-test("SidePanel renders quiet footer update pill + inline panel for normal updates, critical top banner, and gated Marketplace migration card", async () => {
+test("SidePanel renders quiet top-bar update pill + inline panel for normal updates, critical top banner, and gated Marketplace migration card", async () => {
   const dom = installRichDom();
   setLanguage("zh");
   try {
@@ -1294,16 +1317,23 @@ test("SidePanel renders quiet footer update pill + inline panel for normal updat
       }),
     );
 
+    const topbar = root.querySelector<HTMLElement>("[data-side-topbar]")!;
+    const body = root.querySelector<HTMLElement>("[data-side-body]")!;
     const pill = root.querySelector<HTMLElement>("[data-update-pill]")!;
+    assert.ok(topbar.contains(pill), "update pill must live in the top bar");
     assert.equal(pill.hidden, false);
     assert.equal(pill.textContent, "v0.2.1 ↑");
     assert.equal(root.querySelector<HTMLElement>("[data-update-critical-banner]"), null);
     assert.equal(root.querySelector<HTMLElement>("[data-marketplace-migration]"), null);
 
-    // Clicking pill opens compact inline panel with upgrade/copy/skip actions.
+    // Clicking pill opens compact inline panel right below topbar (above body) with upgrade/copy/skip actions.
     pill.click();
     const inlinePanel = root.querySelector<HTMLElement>("[data-update-panel]")!;
     assert.equal(inlinePanel.hidden, false);
+    assert.ok(
+      Boolean(inlinePanel.compareDocumentPosition(body) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING),
+      "inline update panel must drop down above the scrollable body",
+    );
     assert.ok(inlinePanel.querySelector<HTMLElement>("[data-update-upgrade]"));
     assert.ok(inlinePanel.querySelector<HTMLElement>("[data-update-copy]"));
     assert.ok(inlinePanel.querySelector<HTMLElement>("[data-update-dismiss]"));

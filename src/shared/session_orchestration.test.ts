@@ -58,6 +58,9 @@ test("defaults to standby (opt_in) until explicitly enabled per session or alway
       HIGH_TRUST_ORCHESTRATOR_BRIEF,
       /dispatch_task\(\{[^}]*\bdepends_on\?[^}]*\bassignment_reason\?[^}]*\}\)/,
     );
+    assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /details\.verification\.receipt/);
+    assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /receipt\.risk_level === "high"/);
+    assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /single-engine/i);
     assert.equal(
       buildPreInvocationInjection({
         conversationId: cid,

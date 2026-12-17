@@ -415,6 +415,182 @@ function needsDiffScope(meta: Dict): boolean {
   );
 }
 
+export interface VerificationReceipt {
+  commands_passed: number;
+  commands_failed: number;
+  source_files_changed: number;
+  test_files_changed: number;
+  exported_api_changed: boolean;
+  test_assertions_removed: boolean;
+  outside_allowed_paths: number;
+  risk_level: "low" | "medium" | "high";
+  risk_reasons: string[];
+}
+
+export interface VerificationReceiptInput {
+  commands: stream_parser.ExecutedCommandRecord[];
+  changedFiles: string[];
+  diffScope: telemetry.DiffScope;
+  diffText?: string | null;
+}
+
+const EXPORT_LINE_RE = /^\s*export\s+/;
+const COMMENT_LINE_RE = /^\s*(?:\/\/|\/\*|\*|#)/;
+const TEST_ASSERT_LINE_RE =
+  /\b(?:assert(?:\.[a-zA-Z_$][\w$]*)?|expect|should)\s*\(|^\s*assert\b|^\s*(?:it|test|describe)\s*(?:\.(?:only|skip|todo|each))?\s*\(|^\s*(?:def\s+test_|func\s+Test[A-Z])/;
+const CORE_SENSITIVE_PATH_RE =
+  /(?:^|\/)(?:auth|security|guard|permissions?|policies?|crypto|secrets?|token|oauth|rbac|acl|sandbox|hooks|locks?|mutex|semaphore|queue|scheduler|concurren\w*|worker|pool|transaction|atomic)(?:[./_-]|$)|(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.toml|go\.mod|pyproject\.toml|tsconfig(?:\.[^/]+)?\.json|Dockerfile|docker-compose\.ya?ml|Makefile|hooks\.json|manifest\.json|\.env(?:\.[^/]+)?)$|(?:^|\/)(?:\.github\/workflows\/|config\/)|(?:^|\/)[^/]*config[^/]*\.(?:json|ya?ml|toml|ts|js|mjs|cjs)$/i;
+
+function scanDiffHeuristics(diffText: string): {
+  exportedApiChanged: boolean;
+  testAssertionsRemoved: boolean;
+} {
+  if (!diffText) {
+    return { exportedApiChanged: false, testAssertionsRemoved: false };
+  }
+  let exportedApiChanged = false;
+  let testAssertionsRemoved = false;
+  let currentFile = "";
+  let currentIsTest = false;
+  let hasFileHeader = false;
+
+  for (const rawLine of diffText.split(/\r?\n/)) {
+    if (rawLine.startsWith("diff --git ")) {
+      hasFileHeader = true;
+      const match = /^diff --git (?:"?a\/.+?"?) (?:"?b\/(.+?)"?)$/.exec(rawLine);
+      currentFile = match?.[1] ?? "";
+      currentIsTest = currentFile ? git_ops.isTestFilePath(currentFile) : false;
+      continue;
+    }
+    if (rawLine.startsWith("+++ ")) {
+      if (rawLine !== "+++ /dev/null") {
+        hasFileHeader = true;
+        currentFile = rawLine.slice(4).trim().replace(/^"+|"+$/g, "").replace(/^b\//, "");
+        currentIsTest = currentFile ? git_ops.isTestFilePath(currentFile) : false;
+      }
+      continue;
+    }
+    if (rawLine.startsWith("--- ") || rawLine.startsWith("@@ ")) {
+      continue;
+    }
+    const isAdded = rawLine.startsWith("+");
+    const isRemoved = rawLine.startsWith("-");
+    if (!isAdded && !isRemoved) continue;
+    const content = rawLine.slice(1);
+    if (!content.trim() || COMMENT_LINE_RE.test(content)) continue;
+
+    if (!exportedApiChanged && (!hasFileHeader || !currentIsTest) && EXPORT_LINE_RE.test(content)) {
+      exportedApiChanged = true;
+    }
+    if (isRemoved && !testAssertionsRemoved && (!hasFileHeader || currentIsTest) && TEST_ASSERT_LINE_RE.test(content)) {
+      testAssertionsRemoved = true;
+    }
+    if (exportedApiChanged && testAssertionsRemoved) {
+      break;
+    }
+  }
+  return { exportedApiChanged, testAssertionsRemoved };
+}
+
+/** Build a compact, deterministic verification receipt with risk classification. */
+export function buildVerificationReceipt(input: VerificationReceiptInput): VerificationReceipt {
+  let commandsPassed = 0;
+  let commandsFailed = 0;
+  for (const cmd of input.commands) {
+    if (cmd.ok && (cmd.exit_code === 0 || cmd.exit_code === null)) {
+      commandsPassed += 1;
+    } else {
+      commandsFailed += 1;
+    }
+  }
+
+  const uniqueFiles: string[] = [];
+  const seen = new Set<string>();
+  for (const rawPath of input.changedFiles) {
+    const cleaned = String(rawPath ?? "").trim().replace(/\\/g, "/");
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    uniqueFiles.push(cleaned);
+  }
+
+  let sourceFilesChanged = 0;
+  let testFilesChanged = 0;
+  let sensitiveFileTouched = false;
+  for (const filePath of uniqueFiles) {
+    if (git_ops.isTestFilePath(filePath)) {
+      testFilesChanged += 1;
+    } else {
+      sourceFilesChanged += 1;
+      if (CORE_SENSITIVE_PATH_RE.test(filePath)) {
+        sensitiveFileTouched = true;
+      }
+    }
+  }
+
+  const { exportedApiChanged, testAssertionsRemoved } = scanDiffHeuristics(input.diffText ?? "");
+  const outsideAllowedPaths = input.diffScope.outside_allowed_paths.length;
+  const totalFiles = Math.max(sourceFilesChanged + testFilesChanged, input.diffScope.files_changed);
+
+  const highReasons: string[] = [];
+  const mediumReasons: string[] = [];
+  if (commandsFailed > 0) {
+    highReasons.push("command_failed");
+  }
+  if (outsideAllowedPaths > 0) {
+    highReasons.push("outside_allowed_paths");
+  }
+  if (testAssertionsRemoved) {
+    highReasons.push("test_assertions_removed");
+  }
+  if (exportedApiChanged && totalFiles > 1) {
+    highReasons.push("exported_api_changed_multi_file");
+  }
+  if (sensitiveFileTouched) {
+    highReasons.push("core_sensitive_file");
+  }
+
+  if (exportedApiChanged && totalFiles <= 1) {
+    mediumReasons.push("exported_api_changed");
+  }
+  if (sourceFilesChanged > 0 && commandsPassed === 0 && commandsFailed === 0) {
+    mediumReasons.push("unverified_source_changes");
+  }
+  if (sourceFilesChanged >= 5 || input.diffScope.insertions + input.diffScope.deletions >= 300) {
+    mediumReasons.push("large_diff");
+  }
+
+  const riskLevel: "low" | "medium" | "high" =
+    highReasons.length > 0 ? "high" : mediumReasons.length > 0 ? "medium" : "low";
+
+  return {
+    commands_passed: commandsPassed,
+    commands_failed: commandsFailed,
+    source_files_changed: sourceFilesChanged,
+    test_files_changed: testFilesChanged,
+    exported_api_changed: exportedApiChanged,
+    test_assertions_removed: testAssertionsRemoved,
+    outside_allowed_paths: outsideAllowedPaths,
+    risk_level: riskLevel,
+    risk_reasons: [...highReasons, ...mediumReasons],
+  };
+}
+
+function collectReceiptFiles(diffInfo: Dict | null, gitInfo: Dict | null, meta: Dict): string[] {
+  const source = gitInfo ?? diffInfo;
+  if (source && Array.isArray(source.changed_file_stats) && source.changed_file_stats.length > 0) {
+    return source.changed_file_stats
+      .map((entry: unknown) => (isDict(entry) ? String(entry.path ?? "") : ""))
+      .filter(Boolean);
+  }
+  if (source && Array.isArray(source.changed_files) && source.changed_files.length > 0) {
+    return source.changed_files.map((entry: unknown) => String(entry ?? "")).filter(Boolean);
+  }
+  if (Array.isArray(meta.changed_files) && meta.changed_files.length > 0) {
+    return meta.changed_files.map((entry: unknown) => String(entry ?? "")).filter(Boolean);
+  }
+  return [];
+}
+
 function assembleTaskDetails(
   host: JobManagerHost,
   jobId: string,
@@ -453,9 +629,24 @@ function assembleTaskDetails(
       meta.allowed_paths ?? null,
     );
   }
+  const resolvedDiffScope = withPersistedDiffEvidence(diffScope, meta);
+  const executedCommands = stream_parser.extractExecutedCommands(stdoutPath, 6);
+  const rawFullDiff =
+    includeDiff && gitInfo !== null && typeof gitInfo.diff === "string"
+      ? git_ops.reorderDiffSourceFirst(gitInfo.diff)
+      : "";
+  if (includeDiff && gitInfo !== null && typeof gitInfo.diff === "string") {
+    gitInfo.diff = rawFullDiff;
+  }
   const verification = telemetry.buildVerification({
-    diffScope: withPersistedDiffEvidence(diffScope, meta),
+    diffScope: resolvedDiffScope,
     review: withPersistedReview(telemetry.computeReview(meta, host.loadAllMetas()), meta),
+  });
+  verification.receipt = buildVerificationReceipt({
+    commands: executedCommands,
+    changedFiles: collectReceiptFiles(diffInfo, gitInfo, meta),
+    diffScope: resolvedDiffScope,
+    diffText: rawFullDiff,
   });
 
   const details: Dict = {
@@ -475,7 +666,6 @@ function assembleTaskDetails(
     last_message: fullMsg,
     last_message_truncated: msgTruncated,
   };
-  const executedCommands = stream_parser.extractExecutedCommands(stdoutPath, 6);
   if (executedCommands.length > 0) {
     details.commands = executedCommands;
   }

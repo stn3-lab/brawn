@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { TOOL_DEFINITIONS } from "../../src/mcp/server";
+import { HIGH_TRUST_ORCHESTRATOR_BRIEF } from "../../src/shared/session_orchestration";
 import { PLUGIN_ROOT } from "../helpers/pluginRoot";
 
 /// <reference lib="dom" />
@@ -37,6 +38,10 @@ const SKILL = fs.readFileSync(SKILL_PATH, "utf8");
 const PROMPTS: Array<[string, string]> = [
   ["rules/AGENTS.md", RULES],
   ["skills/brawn/SKILL.md", SKILL],
+];
+const ALL_ORCHESTRATION_PROMPTS: Array<[string, string]> = [
+  ...PROMPTS,
+  ["HIGH_TRUST_ORCHESTRATOR_BRIEF", HIGH_TRUST_ORCHESTRATOR_BRIEF],
 ];
 
 const toolByName = new Map<string, Dict>(
@@ -132,8 +137,8 @@ test("both prompts keep every core behavioral invariant", () => {
   }
 });
 
-test("required dispatch metadata is stated in both prompts", () => {
-  for (const [label, text] of PROMPTS) {
+test("required dispatch metadata is stated in all orchestration prompts", () => {
+  for (const [label, text] of ALL_ORCHESTRATION_PROMPTS) {
     for (const field of [
       "task_title",
       "batch_id",
@@ -146,8 +151,27 @@ test("required dispatch metadata is stated in both prompts", () => {
   }
 });
 
+test("3-tier Manager PR-Diff Gate is aligned across rules, skill, and injected brief", () => {
+  for (const [label, text] of ALL_ORCHESTRATION_PROMPTS) {
+    assert.match(text, /details\.verification\.receipt/, `${label} must cite details.verification.receipt`);
+    assert.match(text, /details\.commands/, `${label} must cite details.commands`);
+    assert.match(text, /details\.git\.diff/, `${label} must cite details.git.diff`);
+    assert.match(text, /receipt\.risk_level === "high"/, `${label} must gate reviewer escalation on high-risk receipt`);
+    assert.match(text, /depends_on:\s*\[/, `${label} must link high-risk reviewer via depends_on`);
+    assert.match(
+      text,
+      /single-engine|only one (?:local )?engine/i,
+      `${label} must keep isolated reviewer review in single-engine setups`,
+    );
+  }
+  assert.ok(
+    HIGH_TRUST_ORCHESTRATOR_BRIEF.length <= 2600,
+    `HIGH_TRUST_ORCHESTRATOR_BRIEF must stay compact (currently ${HIGH_TRUST_ORCHESTRATOR_BRIEF.length} chars)`,
+  );
+});
+
 test("prompts forbid the polling and raw-log anti-patterns", () => {
-  for (const [label, text] of PROMPTS) {
+  for (const [label, text] of ALL_ORCHESTRATION_PROMPTS) {
     assert.match(text, /inspect_task/, `${label} must name the inspect_task escape hatch`);
     assert.match(text, /poll/i, `${label} must forbid polling`);
   }
@@ -177,6 +201,7 @@ test("prompts and shipped docs contain no retired terminology", () => {
   const surfaces: Array<[string, string]> = [
     ["rules/AGENTS.md", RULES],
     ["skills/brawn/SKILL.md", SKILL],
+    ["HIGH_TRUST_ORCHESTRATOR_BRIEF", HIGH_TRUST_ORCHESTRATOR_BRIEF],
     [".agents/skills/self-improve/SKILL.md", fs.readFileSync(SELF_IMPROVE_PATH, "utf8")],
     ["README.md", fs.readFileSync(README_PATH, "utf8")],
   ];
@@ -231,8 +256,30 @@ function toolReferences(text: string): Array<{ tool: string; args: string }> {
   return refs;
 }
 
+/** Extract argument names from both `key=value` and `{key?, ...}` tool reference forms. */
+function referencedToolArgs(argsText: string): Set<string> {
+  const args = new Set<string>();
+  for (const match of argsText.matchAll(/([a-z][a-z0-9_]*)\s*=/g)) {
+    args.add(match[1]);
+  }
+  const trimmed = argsText.trim();
+  if (trimmed.startsWith("{")) {
+    const stripped = trimmed.replace(/\([^)]*\)/g, "");
+    const braceMatch = /^\{([^}]*)\}/.exec(stripped);
+    if (braceMatch) {
+      for (const entry of braceMatch[1].split(",")) {
+        const key = entry.trim().replace(/\?$/, "");
+        if (/^[a-z][a-z0-9_]*$/.test(key)) {
+          args.add(key);
+        }
+      }
+    }
+  }
+  return args;
+}
+
 test("every tool named in the prompts exists in TOOL_DEFINITIONS", () => {
-  for (const [label, text] of PROMPTS) {
+  for (const [label, text] of ALL_ORCHESTRATION_PROMPTS) {
     const refs = toolReferences(text);
     assert.ok(refs.length > 0, `${label} should reference at least one Brawn tool`);
     for (const ref of refs) {
@@ -245,15 +292,12 @@ test("every tool named in the prompts exists in TOOL_DEFINITIONS", () => {
 });
 
 test("every argument passed in a prompt tool reference exists in that tool's schema", () => {
-  for (const [label, text] of PROMPTS) {
+  for (const [label, text] of ALL_ORCHESTRATION_PROMPTS) {
     for (const ref of toolReferences(text)) {
       const tool = toolByName.get(ref.tool);
       if (!tool) continue; // covered by the previous test
       const properties = schemaPropertyNames(tool);
-      const args = new Set<string>();
-      for (const match of ref.args.matchAll(/([a-z][a-z0-9_]*)\s*=/g)) {
-        args.add(match[1]);
-      }
+      const args = referencedToolArgs(ref.args);
       for (const arg of args) {
         assert.ok(
           properties.has(arg),
@@ -302,7 +346,7 @@ test("the key dispatch parameters the prompts teach are real schema fields", () 
   for (const tool of TOOL_DEFINITIONS as Dict[]) {
     for (const prop of schemaPropertyNames(tool)) known.add(prop);
   }
-  for (const [label, text] of PROMPTS) {
+  for (const [label, text] of ALL_ORCHESTRATION_PROMPTS) {
     for (const match of text.matchAll(/\b([a-z][a-z0-9_]*)=(?:\d|"|\[)/g)) {
       const name = match[1];
       assert.ok(
@@ -314,7 +358,7 @@ test("the key dispatch parameters the prompts teach are real schema fields", () 
 });
 
 test("prompts never reference the removed context-monitor entrypoint", () => {
-  for (const [label, text] of PROMPTS) {
+  for (const [label, text] of ALL_ORCHESTRATION_PROMPTS) {
     assert.ok(!text.includes("open_context_monitor"), `${label} must not reference open_context_monitor`);
     assert.ok(
       !text.includes("ui://brawn/context-monitor.html"),

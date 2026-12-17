@@ -85,9 +85,10 @@ export const ROLE_PREAMBLES: Record<string, string> = {
     "Inspect the codebase and answer concisely. Cite exact file paths, symbol names, " +
     "and line numbers where relevant. Keep your final summary under 400 words. Do not edit files.",
   reviewer:
-    "[Role: Independent Code Reviewer]\n" +
-    "Review the specified code or changes critically for bugs, edge cases, security risks, " +
-    "and missing tests. Cite exact files/lines and prioritize findings by severity.",
+    "[Role: Adversarial Blast-Radius Auditor]\n" +
+    "Audit the changes from a fresh context with zero praise or sycophancy. " +
+    "Inspect callers/consumers of modified symbols across surrounding files to catch cross-file regressions a raw diff hides. " +
+    "Return either `APPROVED` or a concise list (max 5 items) of real bugs, broken invariants, or missing boundary tests with `file:line` evidence.",
   tester:
     "[Role: Test & Verification Engineer]\n" +
     "Write or run tests and verification checks. Report exact commands executed and pass/fail counts concisely.",

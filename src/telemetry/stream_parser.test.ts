@@ -474,7 +474,7 @@ test("extractExecutedCommands records project-agnostic command results across co
         command: "go test ./internal/cache",
         exit_code: 0,
         ok: true,
-        output_tail: "ok flipt/internal/cache 0.12s",
+        summary: "ok flipt/internal/cache 0.12s",
       },
       {
         command: "go vet ./internal/...",
@@ -512,7 +512,7 @@ test("extractExecutedCommands records project-agnostic command results across co
         command: "pytest -q test_a.py",
         exit_code: 0,
         ok: true,
-        output_tail: "109 passed in 1.2s",
+        summary: "109 passed",
       },
       {
         command: "npm run lint",
@@ -550,7 +550,7 @@ test("extractExecutedCommands records project-agnostic command results across co
         command: "cargo test",
         exit_code: 0,
         ok: true,
-        output_tail: "test result: ok. 12 passed",
+        summary: "12 passed",
       },
     ]);
 
@@ -668,8 +668,11 @@ test("extractExecutedCommands preserves verification commands in top 6 and keeps
     assert.equal(commands[0]?.command, "pytest -q tests/test_core.py");
     assert.equal(commands[0]?.exit_code, 0);
     assert.equal(commands[0]?.ok, true);
-    assert.ok((commands[0]?.output_tail?.length ?? 0) <= 220);
+    assert.equal(commands[0]?.summary, "166 passed");
+    assert.equal("output_tail" in (commands[0] ?? {}), false);
     assert.equal(commands[5]?.command, "git status --short #7");
+    assert.equal("output_tail" in (commands[5] ?? {}), false);
+    assert.equal("summary" in (commands[5] ?? {}), false);
   } finally {
     cleanup(dir);
   }
@@ -908,5 +911,119 @@ test("extractDshProfileModel never inherits desktop deepseek-account into headle
     );
   } finally {
     cleanup(home);
+  }
+});
+
+test("extractExecutedCommands extracts agy run_command steps with silent-on-pass and failure output_tail", () => {
+  const dir = tmpDir();
+  try {
+    const agyLog = path.join(dir, "agy.log");
+    fs.writeFileSync(
+      agyLog,
+      jsonl(
+        { event: "init", conversation_id: "agy-cmd-1", init: { cwd: "/tmp/repo" } },
+        // Non-shell tool should be ignored.
+        {
+          event: "step_update",
+          step_update: {
+            step_index: 1,
+            state: "DONE",
+            step_type: "tool",
+            tool_name: "read_file",
+            tool_info: { name: "read_file", parameters: { Path: "package.json" }, output: "ok" },
+          },
+        },
+        // Passing shell command with ordinary multi-line output -> completely silent (no output_tail, no summary).
+        {
+          event: "step_update",
+          step_update: {
+            step_index: 2,
+            state: "ACTIVE",
+            step_type: "tool",
+            tool_name: "run_command",
+            tool_info: { name: "run_command", parameters: { CommandLine: "git status --short" } },
+          },
+        },
+        {
+          event: "step_update",
+          step_update: {
+            step_index: 2,
+            state: "DONE",
+            step_type: "tool",
+            tool_name: "run_command",
+            tool_info: {
+              name: "run_command",
+              output: "Command exited with code 0.\n\nCommand output:\nM src/a.ts\nM src/b.ts\n",
+            },
+          },
+        },
+        // Duplicate DONE for step_index 2 must be deduplicated.
+        {
+          event: "step_update",
+          step_update: {
+            step_index: 2,
+            state: "DONE",
+            step_type: "tool",
+            tool_name: "run_command",
+            tool_info: { name: "run_command", output: "Command exited with code 0.\n" },
+          },
+        },
+        // Passing test command -> silent (no output_tail), compact 1-line summary.
+        {
+          event: "step_update",
+          step_update: {
+            step_index: 3,
+            state: "DONE",
+            step_type: "tool",
+            tool_name: "run_command",
+            tool_info: {
+              name: "run_command",
+              parameters: { CommandLine: "npx vitest run" },
+              output:
+                "Command exited with code 0.\n\nCommand output:\n Test Files  4 passed (4)\n      Tests  104 passed (104)\n   Duration  1.9s\n",
+            },
+          },
+        },
+        // Failing command -> keeps bounded output_tail and exit_code !== 0.
+        {
+          event: "step_update",
+          step_update: {
+            step_index: 4,
+            state: "DONE",
+            step_type: "tool",
+            tool_name: "run_command",
+            tool_info: {
+              name: "run_command",
+              parameters: { CommandLine: "npm run typecheck" },
+              output:
+                "Command exited with code 2.\n\nCommand output:\nsrc/foo.ts(10,5): error TS2322\nFound 1 error.\n",
+            },
+          },
+        },
+      ),
+      "utf8",
+    );
+
+    assert.deepEqual(extractExecutedCommands(agyLog, 6), [
+      {
+        command: "git status --short",
+        exit_code: 0,
+        ok: true,
+      },
+      {
+        command: "npx vitest run",
+        exit_code: 0,
+        ok: true,
+        summary: "104 passed",
+      },
+      {
+        command: "npm run typecheck",
+        exit_code: 2,
+        ok: false,
+        output_tail: "src/foo.ts(10,5): error TS2322 | Found 1 error.",
+      },
+    ]);
+  } finally {
+    cleanup(dir);
   }
 });

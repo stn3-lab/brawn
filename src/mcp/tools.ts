@@ -228,6 +228,38 @@ function shapeTaskLaunchResponse(
   return shaped;
 }
 
+function cleanTaskDetailsForMcp(details: Record<string, unknown>): Record<string, unknown> {
+  const cleaned: Record<string, unknown> = { ...details };
+  if (isRecord(cleaned.worktree) && "warmup" in cleaned.worktree) {
+    const { warmup: _warmup, ...worktreeRest } = cleaned.worktree;
+    void _warmup;
+    cleaned.worktree = worktreeRest;
+  }
+  if (isRecord(cleaned.git) && "changed_files" in cleaned.git) {
+    const hasDiffStat =
+      typeof cleaned.git.diff_stat === "string" && cleaned.git.diff_stat.trim().length > 0;
+    const hasFileStats =
+      Array.isArray(cleaned.git.changed_file_stats) &&
+      (cleaned.git.changed_file_stats.length > 0 ||
+        (Array.isArray(cleaned.git.changed_files) && cleaned.git.changed_files.length === 0));
+    if (hasDiffStat || hasFileStats) {
+      const { changed_files: _changedFiles, ...gitRest } = cleaned.git;
+      void _changedFiles;
+      cleaned.git = gitRest;
+    }
+  }
+  return cleaned;
+}
+
+function shapeInspectTaskResponse(
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  if (isRecord(raw.details)) {
+    return { ...raw, details: cleanTaskDetailsForMcp(raw.details) };
+  }
+  return cleanTaskDetailsForMcp(raw);
+}
+
 function textResult(payload: Record<string, unknown>, compact = false) {
   return {
     content: [
@@ -319,15 +351,17 @@ export function registerTools(
   register("inspect_task", TOOL_SPECS[2], async (args, extra) => {
     try {
       return textResult(
-        await client.get(
-          `/api/tasks/${encodeURIComponent(args.task_id)}/details`,
-          {
-            include_diff: args.include_diff ? "true" : undefined,
-            diff_max_lines: args.diff_max_lines,
-            include_logs: args.include_logs ? "true" : undefined,
-            log_tail_lines: args.log_tail_lines,
-          },
-          extra?.signal,
+        shapeInspectTaskResponse(
+          await client.get(
+            `/api/tasks/${encodeURIComponent(args.task_id)}/details`,
+            {
+              include_diff: args.include_diff ? "true" : undefined,
+              diff_max_lines: args.diff_max_lines,
+              include_logs: args.include_logs ? "true" : undefined,
+              log_tail_lines: args.log_tail_lines,
+            },
+            extra?.signal,
+          ),
         ),
         true,
       );

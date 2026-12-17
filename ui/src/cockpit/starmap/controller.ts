@@ -1192,7 +1192,7 @@ export class MiniTopology {
     event.stopPropagation();
     this.closePopover();
     if (target.id === "brain") {
-      // Pure status + context progress display; toggling lives in the bottom-left footer.
+      // Pure status + context progress display; toggling lives in the top-left bar.
       return;
     }
     // Subagent orbs and settled micro-gems open the inline graph and reveal

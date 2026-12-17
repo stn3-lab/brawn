@@ -13,7 +13,7 @@ import type {
 } from "./cockpit/httpClient";
 import {
   SidePanelErrorBanner,
-  SidePanelFooterLeft,
+  SidePanelTopbarLeft,
   SidePanelUpdateBanners,
   SidePanelUpdatePanel,
   type MigrationResult,
@@ -33,7 +33,7 @@ export interface SidePanelView {
   projectRoot?: string | null;
   projectPinned?: boolean;
   hostCanMessage: boolean;
-  /** Hosting mode: `sidecar` uses a frameless layout without the top bar. */
+  /** Hosting mode: `sidecar` hides the standalone session switcher in the top bar. */
   hostMode?: UiMode;
   /** Live WebSocket connection status; polling is healthy HTTP fallback. */
   connectionStatus?: EventStreamStatus;
@@ -65,22 +65,20 @@ function shellMarkup(): string {
   return `
     <div class="side-shell" data-side-view="overview" data-top-tab="flow" data-host-mode="standalone">
       <header class="side-topbar" data-side-topbar>
+        <div class="side-topbar-left" data-side-topbar-left></div>
         <div class="side-session" data-session-switcher data-session-title></div>
+        <div class="side-topbar-right" data-side-topbar-right>
+          <button class="side-update-pill mono" type="button" data-update-pill hidden></button>
+          <button class="side-gear" type="button" data-side-settings aria-label="${t("view.settings")}" title="${t("view.settings")}" aria-expanded="false">${SIDE_SETTINGS_ICON}</button>
+        </div>
       </header>
+      <div class="side-update-panel" data-update-panel hidden></div>
       <div class="side-body" data-side-body>
         <div class="side-error-slot" data-side-messages hidden></div>
         <div class="side-update-banners" data-side-update-banners hidden></div>
         <section class="side-cockpit" data-side-cockpit aria-label="${escapeHtml(t("side.detail.cockpitAria"))}"></section>
         <div class="side-loading" data-side-loading>${t("common.loading")}</div>
       </div>
-      <div class="side-update-panel" data-update-panel hidden></div>
-      <footer class="side-footer" data-side-footer>
-        <div class="side-footer-left" data-side-footer-left></div>
-        <div class="side-footer-right">
-          <button class="side-update-pill mono" type="button" data-update-pill hidden></button>
-          <button class="side-gear" type="button" data-side-settings aria-label="${t("view.settings")}" title="${t("view.settings")}">${SIDE_SETTINGS_ICON}</button>
-        </div>
-      </footer>
       <div class="gi-toast" data-side-toast role="status" aria-live="polite" hidden></div>
     </div>`;
 }
@@ -145,6 +143,8 @@ function hasEnabledAvailableAgent(state: CockpitState): boolean {
 export class SidePanel {
   private readonly shell: HTMLElement;
   private readonly topbar: HTMLElement;
+  private readonly topbarLeft: HTMLElement;
+  private readonly sessionSwitcherRoot: HTMLElement;
   private readonly body: HTMLElement;
   private readonly sessionSwitcher: SessionSwitcher;
   private readonly loading: HTMLElement;
@@ -156,13 +156,12 @@ export class SidePanel {
   private readonly updatePanel: HTMLElement;
   private readonly updatePill: HTMLButtonElement;
   private readonly cockpitSlot: HTMLElement;
-  private readonly footerLeft: HTMLElement;
   private readonly settingsBtn: HTMLButtonElement;
   private readonly toast: HTMLElement;
   private unmountMessages: (() => void) | null = null;
   private unmountUpdateBanners: (() => void) | null = null;
   private unmountUpdatePanel: (() => void) | null = null;
-  private unmountFooterLeft: (() => void) | null = null;
+  private unmountTopbarLeft: (() => void) | null = null;
   private orchestrationBusy = false;
   private orchestrationOptimistic: boolean | null = null;
   private orchestrationOptimisticConversationId = "";
@@ -186,6 +185,7 @@ export class SidePanel {
     root.innerHTML = shellMarkup();
     const shell = root.querySelector<HTMLElement>(".side-shell");
     const topbar = root.querySelector<HTMLElement>("[data-side-topbar]");
+    const topbarLeft = root.querySelector<HTMLElement>("[data-side-topbar-left]");
     const body = root.querySelector<HTMLElement>("[data-side-body]");
     const sessionSwitcherRoot = root.querySelector<HTMLElement>("[data-session-switcher]");
     const loading = root.querySelector<HTMLElement>("[data-side-loading]");
@@ -194,12 +194,12 @@ export class SidePanel {
     const updatePanel = root.querySelector<HTMLElement>("[data-update-panel]");
     const updatePill = root.querySelector<HTMLButtonElement>("[data-update-pill]");
     const cockpitSlot = root.querySelector<HTMLElement>("[data-side-cockpit]");
-    const footerLeft = root.querySelector<HTMLElement>("[data-side-footer-left]");
     const settingsBtn = root.querySelector<HTMLButtonElement>("[data-side-settings]");
     const toast = root.querySelector<HTMLElement>("[data-side-toast]");
     if (
       !shell ||
       !topbar ||
+      !topbarLeft ||
       !body ||
       !sessionSwitcherRoot ||
       !loading ||
@@ -208,7 +208,6 @@ export class SidePanel {
       !updatePanel ||
       !updatePill ||
       !cockpitSlot ||
-      !footerLeft ||
       !settingsBtn ||
       !toast
     ) {
@@ -216,6 +215,8 @@ export class SidePanel {
     }
     this.shell = shell;
     this.topbar = topbar;
+    this.topbarLeft = topbarLeft;
+    this.sessionSwitcherRoot = sessionSwitcherRoot;
     this.body = body;
     this.sessionSwitcher = new SessionSwitcher(
       sessionSwitcherRoot,
@@ -228,11 +229,11 @@ export class SidePanel {
     this.updatePanel = updatePanel;
     this.updatePill = updatePill;
     this.cockpitSlot = cockpitSlot;
-    this.footerLeft = footerLeft;
     this.settingsBtn = settingsBtn;
     this.toast = toast;
-    this.unmountFooterLeft = mountComponent(
-      h(SidePanelFooterLeft, {
+    this.topbarLeft.hidden = true;
+    this.unmountTopbarLeft = mountComponent(
+      h(SidePanelTopbarLeft, {
         modeVisible: false,
         modeEnabled: false,
         modeBusy: false,
@@ -240,7 +241,7 @@ export class SidePanel {
         connectionStatus: "connected",
         onReconnect: () => this.onReconnect?.(),
       }),
-      this.footerLeft,
+      this.topbarLeft,
     );
     updatePill.addEventListener("click", () => {
       this.updatePanelOpen = !this.updatePanelOpen;
@@ -277,6 +278,10 @@ export class SidePanel {
           onSelectConversation: (conversationId, root) =>
             this.sessionSelectHandler?.(conversationId, root),
           onOpenSettings: () => this.cockpit?.toggleSettings(true),
+          onSettingsVisibilityChange: (open) => {
+            this.settingsBtn.classList.toggle("is-open", open);
+            this.settingsBtn.setAttribute("aria-expanded", String(open));
+          },
         });
       }
       const incomingConvId = view.cockpitState.session.conversationId?.trim() || "";
@@ -309,7 +314,7 @@ export class SidePanel {
     this.settingsBtn.setAttribute("aria-label", t("view.settings"));
     if (this.lastView) {
       this.syncTopbar(this.lastView);
-      this.syncFooterLeft(this.lastView);
+      this.syncTopbarLeft(this.lastView);
       this.syncMessages(this.lastView);
       this.syncUpdates(this.lastView);
     }
@@ -348,8 +353,8 @@ export class SidePanel {
     this.unmountUpdateBanners = null;
     this.unmountUpdatePanel?.();
     this.unmountUpdatePanel = null;
-    this.unmountFooterLeft?.();
-    this.unmountFooterLeft = null;
+    this.unmountTopbarLeft?.();
+    this.unmountTopbarLeft = null;
     this.sessionSwitcher.dispose();
     this.cockpit?.dispose();
     this.cockpit = null;
@@ -378,11 +383,12 @@ export class SidePanel {
     const isSidecar = hostMode === "sidecar";
     this.shell.dataset.hostMode = hostMode;
     this.shell.classList.toggle("is-sidecar", isSidecar);
-    this.topbar.hidden = isSidecar;
+    this.topbar.hidden = false;
+    this.sessionSwitcherRoot.hidden = isSidecar;
     this.syncMessages(view);
     this.syncCockpit(view);
     this.syncTopbar(view);
-    this.syncFooterLeft(view);
+    this.syncTopbarLeft(view);
     this.syncUpdates(view);
     this.applyCockpitVisibility();
   }
@@ -437,7 +443,7 @@ export class SidePanel {
       this.updateBanners.hidden = true;
     }
 
-    // Quiet footer pill for normal updates (non-critical, non-dismissed).
+    // Quiet topbar pill for normal updates (non-critical, non-dismissed).
     const showPill = isNormalAvailable && Boolean(update?.latestVersion);
     this.updatePill.hidden = !showPill;
     if (showPill && update?.latestVersion) {
@@ -577,7 +583,7 @@ export class SidePanel {
     );
   }
 
-  /* ---------------------------- top bar & footer ---------------------------- */
+  /* ---------------------------- top bar ---------------------------- */
 
   private syncTopbar(view: SidePanelView): void {
     this.sessionSelectHandler = view.onSelectConversation;
@@ -592,7 +598,7 @@ export class SidePanel {
     });
   }
 
-  private syncFooterLeft(view: SidePanelView): void {
+  private syncTopbarLeft(view: SidePanelView): void {
     const status: EventStreamStatus = view.connectionStatus ?? "connected";
     const state = view.cockpitState;
     const adapter = view.cockpitAdapter ?? this.cockpitAdapter;
@@ -608,9 +614,11 @@ export class SidePanel {
       conversationId === this.orchestrationOptimisticConversationId
         ? this.orchestrationOptimistic
         : state?.session.orchestrationEnabled === true;
+    const degraded = status === "reconnecting" || status === "disconnected";
+    this.topbarLeft.hidden = !modeVisible && !degraded;
 
-    this.unmountFooterLeft = mountComponent(
-      h(SidePanelFooterLeft, {
+    this.unmountTopbarLeft = mountComponent(
+      h(SidePanelTopbarLeft, {
         modeVisible,
         modeEnabled,
         modeBusy: this.orchestrationBusy,
@@ -618,7 +626,7 @@ export class SidePanel {
         connectionStatus: status,
         onReconnect: () => this.onReconnect?.(),
       }),
-      this.footerLeft,
+      this.topbarLeft,
     );
   }
 
@@ -654,7 +662,7 @@ export class SidePanel {
       session: { ...state.session, orchestrationEnabled: nextEnabled },
     };
     this.cockpit?.update(optimisticState);
-    if (this.lastView) this.syncFooterLeft(this.lastView);
+    if (this.lastView) this.syncTopbarLeft(this.lastView);
     try {
       await adapter.setSessionOrchestrationMode(conversationId, nextEnabled);
       if (
@@ -706,7 +714,7 @@ export class SidePanel {
       this.orchestrationBusy = false;
       this.orchestrationOptimistic = null;
       this.orchestrationOptimisticConversationId = "";
-      if (this.lastView) this.syncFooterLeft(this.lastView);
+      if (this.lastView) this.syncTopbarLeft(this.lastView);
     }
   }
 

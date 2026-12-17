@@ -9,6 +9,7 @@ import {
   spawnSync,
 } from "node:child_process";
 import * as jobs from "./jobs";
+import { ROLE_PREAMBLES } from "./types";
 import * as dsh from "./dsh";
 import * as git_ops from "./git_ops";
 import * as stream_parser from "../telemetry/stream_parser";
@@ -986,6 +987,17 @@ test("resume_task preserves parent origin_conversation_id so auto-wakeup works",
   } finally {
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
+});
+
+test("ROLE_PREAMBLES.reviewer enforces tight adversarial blast-radius audit contract", () => {
+  const prompt = ROLE_PREAMBLES.reviewer;
+  assert.ok(prompt.length < 500, `reviewer preamble must stay < 500 chars (got ${prompt.length})`);
+  assert.match(prompt, /callers\/consumers/i);
+  assert.match(prompt, /cross-file regressions/i);
+  assert.match(prompt, /praise|sycophancy/i);
+  assert.match(prompt, /APPROVED/);
+  assert.match(prompt, /max 5/i);
+  assert.match(prompt, /file:line/);
 });
 
 test("saveMeta writes atomically without meta.json.tmp and loadMeta deep-clones cached nested objects", () => {

@@ -299,7 +299,7 @@ export const EN: Record<string, string> = {
   "settings.guards.activation.title": "Default Session Mode",
   "settings.guards.activation.opt_in": "Opt-in per session",
   "settings.guards.activation.always_on": "Always on",
-  "settings.guards.activation.hint.opt_in": "New sessions start in Standby (zero interference with native AGY / /swarm); click the bottom-left switch or dispatch a task to enable for the entire session.",
+  "settings.guards.activation.hint.opt_in": "New sessions start in Standby (zero interference with native AGY / /swarm); click the top-left switch or dispatch a task to enable for the entire session.",
   "settings.guards.activation.hint.always_on": "Every new session starts with Brawn orchestration and guards active.",
   "settings.guards.strict": "Strict delegation (deny direct AGY code edits in active sessions)",
   "settings.guards.strictHint": "Saves main session context by delegating edits, at the cost of slightly slower task completion.",

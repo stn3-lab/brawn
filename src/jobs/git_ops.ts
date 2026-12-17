@@ -135,18 +135,103 @@ function normalizeBaseCommit(baseCommit?: string | null): string | null {
   return trimmed && isGitSha(trimmed) ? trimmed : null;
 }
 
+const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__)\//i;
+const TEST_FILE_RE = /(?:^|\/)(?:[^/]+\.(?:test|spec)\.[^/]+|test_[^/]+\.py|[^/]+_test\.(?:go|py))$/i;
+
+/** True when a repo-relative path refers to a test file or test directory. */
+export function isTestFilePath(filePath: string): boolean {
+  const normalized = filePath
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^"+|"+$/g, "")
+    .replace(/^(?:a|b)\//, "")
+    .replace(/^\.\//, "");
+  if (!normalized) return false;
+  return TEST_DIR_RE.test(normalized) || TEST_FILE_RE.test(normalized);
+}
+
+function diffSectionPath(section: string): string {
+  const lines = splitLines(section);
+  let fallbackPath = "";
+  for (const line of lines) {
+    if (line.startsWith("@@ ")) break;
+    if (line.startsWith("+++ ") && line !== "+++ /dev/null") {
+      return line.slice(4).trim().replace(/^"+|"+$/g, "").replace(/^b\//, "");
+    }
+    if (line.startsWith("--- ") && line !== "--- /dev/null" && !fallbackPath) {
+      fallbackPath = line.slice(4).trim().replace(/^"+|"+$/g, "").replace(/^a\//, "");
+    }
+  }
+  if (fallbackPath) return fallbackPath;
+  const header = lines[0] ?? "";
+  const match = /^diff --git (?:"?a\/.+?"?) (?:"?b\/(.+?)"?)$/.exec(header);
+  return match?.[1] ?? "";
+}
+
+/**
+ * Reorder unified `git diff` file sections so production/source files appear
+ * before test files (`*.test.*`, `*.spec.*`, `tests/**`, `__tests__/**`),
+ * preserving original order within each group.
+ */
+export function reorderDiffSourceFirst(patchText: string): string {
+  if (!patchText) return patchText;
+  const starts: number[] = [];
+  if (patchText.startsWith("diff --git ")) {
+    starts.push(0);
+  }
+  let searchFrom = 0;
+  while (true) {
+    const idx = patchText.indexOf("\ndiff --git ", searchFrom);
+    if (idx < 0) break;
+    starts.push(idx + 1);
+    searchFrom = idx + 12;
+  }
+  if (starts.length <= 1) {
+    return patchText;
+  }
+
+  const preamble = starts[0] > 0 ? patchText.slice(0, starts[0]) : "";
+  const sourceSections: string[] = [];
+  const testSections: string[] = [];
+  for (let i = 0; i < starts.length; i += 1) {
+    const end = i + 1 < starts.length ? starts[i + 1] : patchText.length;
+    const section = patchText.slice(starts[i], end);
+    if (isTestFilePath(diffSectionPath(section))) {
+      testSections.push(section);
+    } else {
+      sourceSections.push(section);
+    }
+  }
+  if (sourceSections.length === 0 || testSections.length === 0) {
+    return patchText;
+  }
+  const ordered = [...sourceSections, ...testSections];
+  const hadTrailingNewline = patchText.endsWith("\n");
+  let combined = preamble;
+  for (let i = 0; i < ordered.length; i += 1) {
+    const part = ordered[i];
+    if (i < ordered.length - 1) {
+      combined += part.endsWith("\n") ? part : `${part}\n`;
+    } else {
+      combined += hadTrailingNewline && !part.endsWith("\n") ? `${part}\n` : part;
+    }
+  }
+  return combined;
+}
+
 function truncatePatchText(
   patchText: string,
   maxLines: number,
 ): { diff: string; diff_truncated: boolean } {
-  const lines = splitLines(patchText);
+  const ordered = reorderDiffSourceFirst(patchText);
+  const lines = splitLines(ordered);
   if (lines.length > maxLines) {
     return {
       diff: `${lines.slice(0, maxLines).join("\n")}\n... [truncated ${lines.length - maxLines} lines]`,
       diff_truncated: true,
     };
   }
-  return { diff: patchText, diff_truncated: false };
+  return { diff: ordered, diff_truncated: false };
 }
 
 function relativeInside(base: string, target: string): string | null {

@@ -12,7 +12,7 @@ import type {
 import { EN, ZH, setLanguage } from "../i18n";
 import {
   SidePanelErrorBanner,
-  SidePanelFooterLeft,
+  SidePanelTopbarLeft,
   SidePanelReconnectButton,
   SidePanelSessionModeToggle,
   SidePanelUpdateBanners,
@@ -261,10 +261,10 @@ test("SidePanelOverlays mounts banners, inline panel, error banner, and reconcil
     unmountReconnect();
     assert.equal(host.childNodes.length, 0);
 
-    // Session mode toggle + footer-left layout reconciles in place with zero emojis.
+    // Session mode toggle + topbar-left layout reconciles in place with zero emojis.
     let modeToggles = 0;
-    const unmountFooter = mountComponent(
-      h(SidePanelFooterLeft, {
+    const unmountTopbarLeft = mountComponent(
+      h(SidePanelTopbarLeft, {
         modeVisible: true,
         modeEnabled: false,
         modeBusy: false,
@@ -287,7 +287,7 @@ test("SidePanelOverlays mounts banners, inline panel, error banner, and reconcil
     assert.equal(modeToggles, 1);
 
     mountComponent(
-      h(SidePanelFooterLeft, {
+      h(SidePanelTopbarLeft, {
         modeVisible: true,
         modeEnabled: true,
         modeBusy: false,
@@ -314,7 +314,7 @@ test("SidePanelOverlays mounts banners, inline panel, error banner, and reconcil
       host,
     );
     assert.equal(host.querySelector<HTMLButtonElement>("[data-session-mode]")!.hidden, true);
-    unmountFooter();
+    unmountTopbarLeft();
     assert.equal(host.childNodes.length, 0);
   } finally {
     await cleanup();

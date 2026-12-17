@@ -311,55 +311,43 @@ button:focus-visible,
   line-height: 1.45;
 }
 
-/* --- single 38px top chrome --- */
+/* --- pinned 36px top chrome (Active/Standby switch, session switcher, update pill & Settings) --- */
 
 .side-topbar {
   position: relative;
   z-index: 10;
   display: flex;
-  height: 38px;
+  height: 36px;
   flex: none;
   align-items: center;
-  gap: 8px;
-  padding: 0 10px 0 12px;
+  gap: 6px;
+  padding: 0 8px 0 10px;
   border-bottom: 1px solid var(--side-hairline);
+  background: color-mix(in srgb, var(--canvas) 92%, var(--ink) 2%);
 }
 
 .side-topbar[hidden] {
   display: none !important;
 }
 
-/* --- minimal 32px bottom footer --- */
-
-.side-footer {
-  display: flex;
-  height: 32px;
-  flex: none;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-  padding: 0 8px;
-  border-top: 1px solid var(--side-hairline);
-  background: color-mix(in srgb, var(--canvas) 92%, var(--ink) 2%);
-}
-
-.side-footer-left {
+.side-topbar-left {
   display: inline-flex;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   align-items: center;
   gap: 6px;
   overflow: hidden;
 }
 
-.side-footer-right {
+.side-topbar-right {
   display: inline-flex;
   flex: none;
+  margin-left: auto;
   align-items: center;
   gap: 4px;
 }
 
-/* --- high-visibility bottom-left Active/Standby mini toggle switch --- */
+/* --- high-visibility top-left Active/Standby mini toggle switch --- */
 
 .side-mode-toggle {
   display: inline-flex;
@@ -478,7 +466,6 @@ button:focus-visible,
   border-color: color-mix(in srgb, var(--ink) 30%, transparent);
   background: color-mix(in srgb, var(--ink) 8%, transparent);
   color: var(--ink);
-  outline: none;
 }
 
 .side-conn-btn.is-disconnected {
@@ -581,15 +568,26 @@ button:focus-visible,
   padding-top: 8px;
 }
 
-/* --- standalone session top bar --- */
+/* --- standalone session switcher inside top bar --- */
 
 .side-session {
-  position: relative;
+  position: static;
   display: flex;
   min-width: 0;
-  flex: 1;
+  flex: 1 1 auto;
   align-items: center;
   gap: 8px;
+}
+
+.side-topbar-left:not([hidden]) + .side-session:not([hidden]) {
+  padding-left: 6px;
+  border-left: 1px solid var(--side-hairline);
+}
+
+.side-topbar .gi-session-popover {
+  top: calc(100% + 4px);
+  left: 10px;
+  width: min(280px, calc(100% - 20px));
 }
 
 .side-session-title {
@@ -759,7 +757,7 @@ button:focus-visible,
 .side-update-pill {
   display: inline-flex;
   align-items: center;
-  height: 20px;
+  height: 22px;
   padding: 0 7px;
   border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--pill-border));
   border-radius: 999px;
@@ -783,7 +781,7 @@ button:focus-visible,
   flex-direction: column;
   gap: 6px;
   padding: 9px 11px;
-  border-top: 1px solid var(--side-hairline-strong);
+  border-bottom: 1px solid var(--side-hairline-strong);
   background: var(--surface-overlay);
   color: var(--ink);
   flex: none;

@@ -8,6 +8,7 @@ import {
   spawn,
 } from "node:child_process";
 import * as git_ops from "./git_ops";
+import { buildVerificationReceipt } from "./actions";
 import * as jobs from "./jobs";
 import {
   buildCockpitState,
@@ -968,12 +969,186 @@ test("getTaskDetails surfaces deterministic executed commands from stdout JSONL"
         command: "npm test",
         exit_code: 0,
         ok: true,
-        output_tail: "12 passed",
+        summary: "12 passed",
       },
     ]);
+    assert.equal(details.verification.receipt.commands_passed, 1);
+    assert.equal(details.verification.receipt.commands_failed, 0);
+    assert.equal(details.verification.receipt.risk_level, "low");
   } finally {
     cleanup(stateDir, root);
   }
+});
+
+test("reorderDiffSourceFirst places source files before test files and preserves core logic under inline cap", async () => {
+  const sampleDiff = [
+    "diff --git a/a.test.ts b/a.test.ts",
+    "--- a/a.test.ts",
+    "+++ b/a.test.ts",
+    "@@ -1 +1,2 @@",
+    "+test('a', () => {});",
+    "diff --git a/src/__tests__/helper.ts b/src/__tests__/helper.ts",
+    "--- a/src/__tests__/helper.ts",
+    "+++ b/src/__tests__/helper.ts",
+    "@@ -1 +1,2 @@",
+    "+export const h = 1;",
+    "diff --git a/src/core.ts b/src/core.ts",
+    "--- a/src/core.ts",
+    "+++ b/src/core.ts",
+    "@@ -1 +1,2 @@",
+    "+export const core = 1;",
+    "diff --git a/tests/e2e/smoke.ts b/tests/e2e/smoke.ts",
+    "--- a/tests/e2e/smoke.ts",
+    "+++ b/tests/e2e/smoke.ts",
+    "@@ -1 +1,2 @@",
+    "+const smoke = 1;",
+    "diff --git a/src/util.spec.ts b/src/util.spec.ts",
+    "--- a/src/util.spec.ts",
+    "+++ b/src/util.spec.ts",
+    "@@ -1 +1,2 @@",
+    "+const spec = 1;",
+    "diff --git a/src/util.ts b/src/util.ts",
+    "--- a/src/util.ts",
+    "+++ b/src/util.ts",
+    "@@ -1 +1,2 @@",
+    "+const util = 2;",
+    "",
+  ].join("\n");
+
+  const reordered = git_ops.reorderDiffSourceFirst(sampleDiff);
+  const headers = reordered
+    .split("\n")
+    .filter((line) => line.startsWith("diff --git "));
+  assert.deepEqual(headers, [
+    "diff --git a/src/core.ts b/src/core.ts",
+    "diff --git a/src/util.ts b/src/util.ts",
+    "diff --git a/a.test.ts b/a.test.ts",
+    "diff --git a/src/__tests__/helper.ts b/src/__tests__/helper.ts",
+    "diff --git a/tests/e2e/smoke.ts b/tests/e2e/smoke.ts",
+    "diff --git a/src/util.spec.ts b/src/util.spec.ts",
+  ]);
+
+  // Verify end-to-end under the 9.3 KB inline diff cap: huge alphabetically-first test file
+  // must not push a later source file out of the inline diff.
+  const stateDir = tmp();
+  const root = tmp("brawn-src-first-");
+  try {
+    const repo = initRepo(root);
+    const manager = new jobs.JobManager(stateDir, {
+      probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agentapi: true }),
+      buildCliCommand: () => {
+        const script =
+          "const fs=require('fs');" +
+          "const bigTest=Array.from({length:160},(_,i)=>'test(\"case_'+i+'\",()=>{const pad=\"'+'z'.repeat(80)+'\";});').join('\\n')+'\\n';" +
+          "fs.writeFileSync('a_huge.test.ts', bigTest);" +
+          "fs.mkdirSync('src',{recursive:true});" +
+          "fs.writeFileSync('src/z_core.ts', 'export function coreLogic() { return 42; }\\n');";
+        return [[process.execPath, "-e", script], null];
+      },
+    });
+    const job = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "add source and large test",
+      cwd: repo,
+      mode: "workspace_write",
+    });
+    await manager.waitOrPoll([job.job_id], 10, 25);
+
+    const details = await manager.getTaskDetails(job.job_id, {
+      includeDiff: true,
+      diffMaxLines: 250,
+    });
+    const diff = String(details.git?.diff ?? "");
+    const srcIdx = diff.indexOf("diff --git a/src/z_core.ts b/src/z_core.ts");
+    const testIdx = diff.indexOf("diff --git a/a_huge.test.ts b/a_huge.test.ts");
+    assert.ok(srcIdx >= 0, "source file must be preserved inside inline diff");
+    assert.ok(testIdx < 0 || srcIdx < testIdx, "source file must appear before test file");
+    assert.match(diff, /export function coreLogic/);
+    assert.equal(details.verification.receipt.source_files_changed, 1);
+    assert.equal(details.verification.receipt.test_files_changed, 1);
+    assert.equal(details.verification.receipt.exported_api_changed, true);
+    assert.equal(details.verification.receipt.risk_level, "high");
+    assert.ok(details.verification.receipt.risk_reasons.includes("exported_api_changed_multi_file"));
+  } finally {
+    cleanup(stateDir, root);
+  }
+});
+
+test("buildVerificationReceipt classifies low, medium, and high risk deterministically", () => {
+  const cleanScope = { files_changed: 1, insertions: 5, deletions: 2, outside_allowed_paths: [] };
+  const passCmd = [{ command: "npx vitest run", exit_code: 0, ok: true, summary: "10 passed" }];
+
+  // Low risk: single non-sensitive source file, passing command, no export or assertion risk.
+  const low = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["src/app.ts"],
+    diffScope: cleanScope,
+    diffText: "diff --git a/src/app.ts b/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n-const x = 1;\n+const x = 2;\n",
+  });
+  assert.deepEqual(low, {
+    commands_passed: 1,
+    commands_failed: 0,
+    source_files_changed: 1,
+    test_files_changed: 0,
+    exported_api_changed: false,
+    test_assertions_removed: false,
+    outside_allowed_paths: 0,
+    risk_level: "low",
+    risk_reasons: [],
+  });
+
+  // Medium risk: single-file exported API change with passing command.
+  const mediumExport = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["src/app.ts"],
+    diffScope: cleanScope,
+    diffText: "diff --git a/src/app.ts b/src/app.ts\n+++ b/src/app.ts\n@@ -1 +1 @@\n+export function helper() {}\n",
+  });
+  assert.equal(mediumExport.exported_api_changed, true);
+  assert.equal(mediumExport.risk_level, "medium");
+  assert.ok(mediumExport.risk_reasons.includes("exported_api_changed"));
+
+  // High risk: failed command.
+  const highFailedCmd = buildVerificationReceipt({
+    commands: [...passCmd, { command: "npm run lint", exit_code: 1, ok: false, output_tail: "err" }],
+    changedFiles: ["src/app.ts"],
+    diffScope: cleanScope,
+  });
+  assert.equal(highFailedCmd.commands_failed, 1);
+  assert.equal(highFailedCmd.risk_level, "high");
+  assert.ok(highFailedCmd.risk_reasons.includes("command_failed"));
+
+  // High risk: outside_allowed_paths > 0.
+  const highOutside = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["src/app.ts", "other.ts"],
+    diffScope: { files_changed: 2, insertions: 2, deletions: 0, outside_allowed_paths: ["other.ts"] },
+  });
+  assert.equal(highOutside.outside_allowed_paths, 1);
+  assert.equal(highOutside.risk_level, "high");
+  assert.ok(highOutside.risk_reasons.includes("outside_allowed_paths"));
+
+  // High risk: deleted test assertion.
+  const highDeletedAssert = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["src/app.test.ts"],
+    diffScope: cleanScope,
+    diffText:
+      "diff --git a/src/app.test.ts b/src/app.test.ts\n+++ b/src/app.test.ts\n@@ -1,2 +1 @@\n-assert.equal(run(), 42);\n+export const fixture = 1;\n",
+  });
+  assert.equal(highDeletedAssert.test_assertions_removed, true);
+  assert.equal(highDeletedAssert.exported_api_changed, false, "test exports do not count as exported API");
+  assert.equal(highDeletedAssert.risk_level, "high");
+  assert.ok(highDeletedAssert.risk_reasons.includes("test_assertions_removed"));
+
+  // High risk: core security/concurrency/config file touched.
+  const highSensitive = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["src/guard/hook_guard.ts"],
+    diffScope: cleanScope,
+  });
+  assert.equal(highSensitive.risk_level, "high");
+  assert.ok(highSensitive.risk_reasons.includes("core_sensitive_file"));
 });
 
 // ---------------------------------------------------------------------------

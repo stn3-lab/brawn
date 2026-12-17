@@ -177,6 +177,9 @@ test("full-stack MCP stdio -> Daemon -> JobManager -> FakeCLI worktree dispatch,
     assert.equal(inspected.details.session_id, "sess-e2e-1");
     assert.match(String(inspected.details.last_message ?? ""), /Updated in worktree/);
     assert.match(String(inspected.details.git?.diff ?? ""), /\+v2-worktree/);
+    assert.equal("warmup" in (inspected.details.worktree ?? {}), false);
+    assert.equal("changed_files" in (inspected.details.git ?? {}), false);
+    assert.ok(inspected.details.verification?.receipt, "inspect_task must include verification.receipt");
 
     const resumeRaw = await client.callTool({
       name: "resume_task",

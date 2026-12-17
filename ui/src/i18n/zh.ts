@@ -299,7 +299,7 @@ export const ZH: Record<string, string> = {
   "settings.guards.activation.title": "会话默认模式",
   "settings.guards.activation.opt_in": "按会话开启（推荐）",
   "settings.guards.activation.always_on": "全部会话默认开启",
-  "settings.guards.activation.hint.opt_in": "新会话默认待机（零干扰纯 AGY / 原生 /swarm）；点击左下角开关或委派任务后为当前整个会话持久启用。",
+  "settings.guards.activation.hint.opt_in": "新会话默认待机（零干扰纯 AGY / 原生 /swarm）；点击左上角开关或委派任务后为当前整个会话持久启用。",
   "settings.guards.activation.hint.always_on": "所有新会话默认激活 Brawn 编排与安全护栏。",
   "settings.guards.strict": "严格委派（已开启编排的会话禁止 AGY 直接改代码）",
   "settings.guards.strictHint": "开启后可节省主会话上下文，但委派子任务会略微减缓完成速度。",

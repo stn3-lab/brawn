@@ -831,3 +831,65 @@ test("MCP dispatch_task strips duplicated task and only includes panel_pill when
     await mcp.close();
   }
 });
+
+test("MCP inspect_task strips duplicate git.changed_files and internal worktree.warmup", async () => {
+  const fetchImpl: FetchLike = async () => {
+    const body = {
+      ok: true,
+      details: {
+        job_id: "agy-000001-abcdef",
+        status: "completed",
+        worktree: {
+          repo_root: "/tmp/repo",
+          worktree_root: "/tmp/wt",
+          branch: "brawn/wt",
+          warmup: { enabled: true, duration_ms: 12, linked_dirs: ["node_modules"] },
+        },
+        git: {
+          is_git_repo: true,
+          changed_files: ["src/core.ts", "src/core.test.ts"],
+          changed_files_total: 2,
+          changed_file_stats: [
+            { path: "src/core.ts", additions: 5, deletions: 1 },
+            { path: "src/core.test.ts", additions: 10, deletions: 0 },
+          ],
+          diff_stat: " src/core.ts | 6 +++++-\n src/core.test.ts | 10 ++++++++++\n 2 files changed",
+          diff: "diff --git a/src/core.ts b/src/core.ts\n+export const x = 1;\n",
+        },
+      },
+    };
+    return {
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify(body),
+      json: async () => body,
+    };
+  };
+  const client = new DaemonClient({
+    dataDir: "/tmp/brawn-bridge-inspect-clean",
+    env: {},
+    fetchImpl,
+    ensureDaemon: async () => metadata(4466),
+  });
+  const mcp = createBrawnServer(client, { sessionId: "mcp-inspect-clean", env: {} });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await mcp.connect(serverTransport);
+  const sdkClient = new Client({ name: "inspect-clean-test", version: "1.0.0" });
+  await sdkClient.connect(clientTransport);
+  try {
+    const inspected = parsed(
+      await sdkClient.callTool({
+        name: "inspect_task",
+        arguments: { task_id: "agy-000001-abcdef", include_diff: true },
+      }),
+    );
+    assert.equal("warmup" in inspected.details.worktree, false);
+    assert.equal(inspected.details.worktree.branch, "brawn/wt");
+    assert.equal("changed_files" in inspected.details.git, false);
+    assert.equal(inspected.details.git.changed_file_stats.length, 2);
+    assert.match(inspected.details.git.diff_stat, /src\/core\.ts/);
+  } finally {
+    await sdkClient.close();
+    await mcp.close();
+  }
+});

@@ -4,7 +4,7 @@
  * - Critical update banner & Marketplace migration card (`SidePanelUpdateBanners`)
  * - Inline normal-update panel (`SidePanelUpdatePanel`)
  * - Boot/tool error banner with Retry action (`SidePanelErrorBanner`)
- * - Footer-left orchestration switch & reconnect button (`SidePanelFooterLeft`)
+ * - Top-bar-left orchestration switch & reconnect button (`SidePanelTopbarLeft`)
  */
 
 import type { VNode } from "preact";
@@ -385,7 +385,7 @@ export function SidePanelReconnectButton({
   );
 }
 
-export interface SidePanelFooterLeftProps {
+export interface SidePanelTopbarLeftProps {
   modeVisible: boolean;
   modeEnabled: boolean;
   modeBusy: boolean;
@@ -394,14 +394,14 @@ export interface SidePanelFooterLeftProps {
   onReconnect?: () => void;
 }
 
-export function SidePanelFooterLeft({
+export function SidePanelTopbarLeft({
   modeVisible,
   modeEnabled,
   modeBusy,
   onToggleMode,
   connectionStatus,
   onReconnect,
-}: SidePanelFooterLeftProps): VNode {
+}: SidePanelTopbarLeftProps): VNode {
   return (
     <>
       <SidePanelSessionModeToggle
