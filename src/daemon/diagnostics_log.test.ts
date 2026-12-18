@@ -6,6 +6,7 @@ import * as path from "node:path";
 
 import { GenericHostAdapter } from "../adapters/generic_adapter";
 import type { HubTargetResolution } from "../adapters/agy/ls_hub";
+import { safeRealpath } from "../shared/utils";
 import { startDaemon } from "./index";
 import {
   ensureLogsDir,
@@ -410,7 +411,7 @@ test("Daemon serves GET /api/diagnostics, POST /api/actions/open-logs, logs wake
         log_dir: string;
         abnormal_exits: Array<{ pid: number }>;
       };
-      const expectedLogsDir = logsDirPath(fs.realpathSync(dir));
+      const expectedLogsDir = logsDirPath(safeRealpath(dir));
       assert.equal(diag.ok, true);
       assert.equal(diag.log_dir, expectedLogsDir);
       assert.equal(diag.abnormal_exits.length, 1);

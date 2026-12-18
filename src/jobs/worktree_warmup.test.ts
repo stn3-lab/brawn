@@ -18,6 +18,7 @@ function initTestRepo(dir: string): void {
   execFileSync("git", ["init", "-q"], { cwd: dir });
   execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: dir });
   execFileSync("git", ["config", "user.name", "Test User"], { cwd: dir });
+  execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: dir });
   fs.writeFileSync(path.join(dir, ".gitignore"), ".env\n.env.local\nnode_modules/\n");
   fs.writeFileSync(path.join(dir, "index.ts"), "export const ok = true;\n");
   execFileSync("git", ["add", ".gitignore", "index.ts"], { cwd: dir });
@@ -270,6 +271,11 @@ describe("worktree_warmup", () => {
       assert.deepEqual(linked.warmed_dirs, ["node_modules"]);
       assert.ok(linked.strategy === "symlink" || linked.strategy === "junction");
       assert.ok(linked.warnings.some((w) => /affect the main repo/.test(w)));
+      const linkedStatus = execFileSync("git", ["status", "--porcelain"], {
+        cwd: wtLinked,
+        encoding: "utf8",
+      }).trim();
+      assert.equal(linkedStatus, "");
 
       const removed = await removeWorktree(repo, wtLinked, "brawn/linked-1");
       assert.equal(removed.cleaned, true);

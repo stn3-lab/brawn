@@ -115,7 +115,9 @@ test("AgentAPI falls back to PATH and the bundled executable", async () => {
     fs.writeFileSync(bundled, "#!/bin/sh\n", { mode: 0o755 });
     assert.deepEqual(
       resolveAgentApiCommand(["send-message", "c", "m"], {}, home),
-      { file: bundled, args: ["send-message", "c", "m"] },
+      process.platform === "win32"
+        ? { file: bundled, args: ["send-message", "c", "m"], windowsVerbatimArguments: false }
+        : { file: bundled, args: ["send-message", "c", "m"] },
     );
     assert.deepEqual(
       resolveAgentApiCommand(["send-message"], { ANTIGRAVITY_AGENTAPI_EXE: "/x" }, home),

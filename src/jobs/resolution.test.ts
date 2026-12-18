@@ -273,6 +273,49 @@ test("manager clamps oversized dismiss reasons and treats abnormal statuses as f
   }
 });
 
+test("cancel_task on a running task immediately records dismissed resolution and stays idempotent", async () => {
+  const stateDir = tmp();
+  try {
+    const manager = managerFor(stateDir);
+    const running = writeMeta(manager, {
+      job_id: "cancel-active",
+      status: "running",
+      exit_code: null,
+      finished_at: null,
+      origin_conversation_id: "conv-cancel-active",
+    });
+    const first = await manager.manageJob("cancel", running.job_id, 20, {
+      reason: "no longer needed",
+    });
+    assert.equal(first.status, "canceled");
+    assert.equal(first.resolved, true);
+    assert.equal(first.resolution.kind, "dismissed");
+    assert.equal(first.resolution.reason, "no longer needed");
+    assert.ok(Date.parse(first.resolution.at) > 0);
+
+    const meta = manager.loadMeta(running.job_id);
+    assert.equal(meta.status, "canceled");
+    assert.equal(meta.cancel_reason, "no longer needed");
+    assert.equal(meta.resolution.kind, "dismissed");
+    assert.equal(meta.resolution.reason, "no longer needed");
+    assert.equal(isTaskResolved(meta, manager.loadAllMetas()), true);
+    assert.equal(
+      conversationTitleStates(manager.loadAllMetas()).get("conv-cancel-active")?.failed ?? 0,
+      0,
+    );
+
+    const second = await manager.manageJob("cancel", running.job_id, 20, {
+      reason: "late duplicate cancel",
+    });
+    assert.equal(second.status, "canceled");
+    assert.equal(second.resolved, true);
+    assert.deepEqual(second.resolution, first.resolution);
+    assert.equal(manager.loadMeta(running.job_id).cancel_reason, "no longer needed");
+  } finally {
+    cleanup(stateDir);
+  }
+});
+
 test("sidebar derivation counts unresolved abnormal statuses as red failures", () => {
   const states = conversationTitleStates([
     { job_id: "loop", status: "loop_guard", origin_conversation_id: "conv-loop" },

@@ -128,6 +128,7 @@ test("getDiffSummary handles an unborn HEAD without reporting no changes", async
     git(repo, ["init", "-q"]);
     git(repo, ["config", "user.email", "tests@brawn.local"]);
     git(repo, ["config", "user.name", "Brawn Tests"]);
+    git(repo, ["config", "core.autocrlf", "false"]);
     fs.writeFileSync(path.join(repo, "hello.txt"), "hello\nworld\n", "utf8");
 
     const untracked = await getDiffSummary(repo, true);
@@ -217,6 +218,7 @@ test("getDiffSummary honours its cache TTL", async () => {
     git(repo, ["init", "-q"]);
     git(repo, ["config", "user.email", "t@example.com"]);
     git(repo, ["config", "user.name", "t"]);
+    git(repo, ["config", "core.autocrlf", "false"]);
     fs.writeFileSync(path.join(repo, "a.txt"), "one\n");
     git(repo, ["add", "."]);
     git(repo, ["commit", "-qm", "init"]);
@@ -365,6 +367,7 @@ test("worktree create -> incremental diff -> range diff -> merge -> remove works
     execFileSync("git", ["init", "-q"], { cwd: repo });
     execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
     execFileSync("git", ["config", "user.name", "Test User"], { cwd: repo });
+    execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: repo });
     fs.writeFileSync(path.join(repo, ".gitignore"), ".env\n");
     fs.writeFileSync(path.join(repo, "app.ts"), "export const v = 1;\n");
     execFileSync("git", ["add", ".gitignore", "app.ts"], { cwd: repo });
@@ -423,6 +426,7 @@ test("JobManager async hot paths: dispatchTask -> getTaskDetails -> resumeTask -
     execFileSync("git", ["init", "-q"], { cwd: repo });
     execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
     execFileSync("git", ["config", "user.name", "Test User"], { cwd: repo });
+    execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: repo });
     fs.writeFileSync(path.join(repo, "file.ts"), "export const n = 1;\n");
     execFileSync("git", ["add", "file.ts"], { cwd: repo });
     execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });

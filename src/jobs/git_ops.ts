@@ -998,6 +998,93 @@ export interface RemoveWorktreeResult {
   messages: string[];
 }
 
+const SKIP_REAL_DESCEND_DIRS = new Set([".git", "node_modules", ".venv", "venv"]);
+
+/**
+ * Remove a single symlink or Windows NTFS directory junction without ever
+ * traversing into or modifying its target directory.
+ */
+async function detachSymlinkOrJunction(target: string): Promise<void> {
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.lstat(target);
+  } catch {
+    return;
+  }
+  if (!stat.isSymbolicLink()) return;
+  try {
+    await fs.promises.unlink(target);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT") return;
+    if (code === "EPERM" || code === "EISDIR") {
+      // On Windows, NTFS directory junctions / dir symlinks are detached via
+      // non-recursive rmdir (RemoveDirectoryW), which removes only the reparse
+      // point and never touches the target directory.
+      await fs.promises.rmdir(target);
+      return;
+    }
+    throw error;
+  }
+}
+
+/**
+ * Detach symlinks and Windows NTFS junctions inside a worktree before removal
+ * so `git worktree remove --force` never fails on junctions or traverses into
+ * main-repo targets (e.g. warmed `node_modules`).
+ */
+async function detachWorktreeSymlinks(
+  worktreeRoot: string,
+  maxDepth = 6,
+): Promise<void> {
+  let rootStat: fs.Stats;
+  try {
+    rootStat = await fs.promises.lstat(worktreeRoot);
+  } catch {
+    return;
+  }
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return;
+
+  const queue: Array<{ dir: string; depth: number }> = [{ dir: worktreeRoot, depth: 0 }];
+  while (queue.length > 0) {
+    const current = queue.shift()!;
+    let entries: fs.Dirent[];
+    try {
+      entries = await fs.promises.readdir(current.dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const fullPath = path.join(current.dir, entry.name);
+      if (entry.isSymbolicLink()) {
+        await detachSymlinkOrJunction(fullPath).catch(() => {});
+        continue;
+      }
+      if (entry.name === ".git") continue;
+
+      let isDir = entry.isDirectory();
+      if (process.platform === "win32" || (!isDir && !entry.isFile())) {
+        // On Windows, confirm via lstat so an NTFS junction/reparse point is
+        // always detached and never recursed into.
+        try {
+          const st = await fs.promises.lstat(fullPath);
+          if (st.isSymbolicLink()) {
+            await detachSymlinkOrJunction(fullPath).catch(() => {});
+            continue;
+          }
+          isDir = st.isDirectory();
+        } catch {
+          continue;
+        }
+      }
+
+      if (isDir && current.depth < maxDepth && !SKIP_REAL_DESCEND_DIRS.has(entry.name)) {
+        queue.push({ dir: fullPath, depth: current.depth + 1 });
+      }
+    }
+  }
+}
+
 /**
  * Force-remove a Git worktree and its temporary local branch.
  *
@@ -1013,9 +1100,38 @@ export async function removeWorktree(
 ): Promise<RemoveWorktreeResult> {
   const messages: string[] = [];
   let failed = false;
+  const resolvedRepoRoot = safeRealpath(repoRoot);
+  const resolvedWorktreeRoot = safeRealpath(worktreeRoot);
 
-  if (fs.existsSync(worktreeRoot)) {
-    const res = await runGit(repoRoot, ["worktree", "remove", "--force", worktreeRoot]);
+  if (fs.existsSync(resolvedWorktreeRoot)) {
+    if (resolvedWorktreeRoot !== resolvedRepoRoot) {
+      await detachWorktreeSymlinks(resolvedWorktreeRoot);
+    }
+    const tryGitRemove = async (target: string): Promise<GitResult> => {
+      const maxAttempts =
+        process.platform === "win32" && fs.existsSync(path.join(resolvedWorktreeRoot, ".git"))
+          ? 3
+          : 1;
+      let lastRes: GitResult = { returncode: 1, stdout: "", stderr: "" };
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+        lastRes = await runGit(resolvedRepoRoot, ["worktree", "remove", "--force", target]);
+        if (lastRes.returncode === 0) return lastRes;
+        const msg = `${lastRes.stderr}\n${lastRes.stdout}`;
+        if (/not a working tree/i.test(msg) || attempt + 1 >= maxAttempts) {
+          return lastRes;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 75 * (attempt + 1)));
+      }
+      return lastRes;
+    };
+
+    let res = await tryGitRemove(resolvedWorktreeRoot);
+    if (res.returncode !== 0 && resolvedWorktreeRoot !== worktreeRoot) {
+      const fallbackRes = await tryGitRemove(worktreeRoot);
+      if (fallbackRes.returncode === 0) {
+        res = fallbackRes;
+      }
+    }
     if (res.returncode === 0) {
       messages.push(`Removed worktree ${worktreeRoot}`);
     } else {
@@ -1023,12 +1139,12 @@ export async function removeWorktree(
       failed = true;
       messages.push(`Worktree remove failed: ${detail}`);
       try {
-        await rmWithRetryAsync(worktreeRoot);
-        if (fs.existsSync(worktreeRoot)) {
+        await rmWithRetryAsync(resolvedWorktreeRoot);
+        if (fs.existsSync(resolvedWorktreeRoot)) {
           failed = true;
           messages.push(`Worktree directory still exists after removal: ${worktreeRoot}`);
         } else {
-          const prune = await runGit(repoRoot, ["worktree", "prune"]);
+          const prune = await runGit(resolvedRepoRoot, ["worktree", "prune"]);
           if (prune.returncode === 0) {
             messages.push("Removed worktree directory directly and pruned metadata.");
           } else {
@@ -1044,7 +1160,7 @@ export async function removeWorktree(
       }
     }
   } else {
-    const prune = await runGit(repoRoot, ["worktree", "prune"]);
+    const prune = await runGit(resolvedRepoRoot, ["worktree", "prune"]);
     if (prune.returncode === 0) {
       messages.push("Worktree already absent; pruned metadata.");
     } else {
@@ -1055,13 +1171,13 @@ export async function removeWorktree(
 
   // A failed force-remove can leave user edits inside the checkout. Deleting
   // the branch then would make the only reference unrecoverable.
-  if (fs.existsSync(worktreeRoot)) {
+  if (fs.existsSync(resolvedWorktreeRoot)) {
     messages.push(`Worktree still present: ${worktreeRoot}`);
     return { cleaned: false, messages };
   }
 
   if (branchName) {
-    const bres = await runGit(repoRoot, ["branch", "-D", branchName]);
+    const bres = await runGit(resolvedRepoRoot, ["branch", "-D", branchName]);
     if (bres.returncode === 0) {
       messages.push(`Deleted branch ${branchName}`);
     } else {
@@ -1073,7 +1189,7 @@ export async function removeWorktree(
   }
 
   return {
-    cleaned: !failed && !fs.existsSync(worktreeRoot),
+    cleaned: !failed && !fs.existsSync(resolvedWorktreeRoot),
     messages,
   };
 }

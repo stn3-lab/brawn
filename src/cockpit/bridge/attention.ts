@@ -8,7 +8,11 @@ import {
   resolutionTimestamp,
   type TaskResolution,
 } from "../../jobs/resolution";
-import { ACTIVE_TASK_STATUSES, TERMINAL_FAILURE_STATUSES } from "../../jobs/status";
+import {
+  ABNORMAL_FAILURE_STATUSES,
+  ACTIVE_TASK_STATUSES,
+  SILENT_TERMINAL_STATUSES,
+} from "../../jobs/status";
 import {
   asInt,
   asNumber,
@@ -31,7 +35,7 @@ export function neutralAttention(): CockpitAttention {
   };
 }
 
-const FAILED_ATTENTION_STATUSES = TERMINAL_FAILURE_STATUSES;
+const FAILED_ATTENTION_STATUSES = ABNORMAL_FAILURE_STATUSES;
 const NON_TERMINAL_ATTENTION_STATUSES = ACTIVE_TASK_STATUSES;
 
 export function isTerminalJob(job: Dict): boolean {
@@ -309,6 +313,7 @@ export function attentionForJobs(
       result.set(root, neutralAttention());
       continue;
     }
+    const latestCanceled = SILENT_TERMINAL_STATUSES.has(statusText(latest.status));
     const latestFailure = failureCodeFor(latest);
     const earlierFailure =
       latestFailure === null
@@ -318,8 +323,16 @@ export function attentionForJobs(
     // over every deterministic rule below. Legacy `resolved_by_brain` is still
     // honoured for tasks written before `resolution` existed.
     const explicit = explicitResolutionFor(ordered);
-    if (explicit !== null && (latestFailure !== null || earlierFailure !== null)) {
-      const source = latestFailure !== null ? latest : (earlierFailure as Dict);
+    if (
+      explicit !== null &&
+      (latestFailure !== null || earlierFailure !== null || latestCanceled)
+    ) {
+      const source =
+        latestFailure !== null
+          ? latest
+          : earlierFailure !== null
+            ? earlierFailure
+            : latest;
       const resolution = explicit.resolution;
       const kind = resolution?.kind ?? null;
       const explicitBrain =
@@ -352,7 +365,20 @@ export function attentionForJobs(
       continue;
     }
     if (latestFailure === null) {
-      if (earlierFailure !== null && isCleanTerminal(latest)) {
+      if (latestCanceled) {
+        // Deliberately canceled work stays silent even for legacy records
+        // written before `cancel_task` persisted `resolution`.
+        const source = earlierFailure ?? latest;
+        result.set(root, {
+          active: false,
+          code: earlierFailure ? failureCodeFor(earlierFailure) : null,
+          source_job_id: asString(source.job_id) || null,
+          resolved: true,
+          resolved_by: "dismissed",
+          resolved_by_job_id: null,
+          resolved_at: attentionTimestamp(latest, now),
+        });
+      } else if (earlierFailure !== null && isCleanTerminal(latest)) {
         result.set(
           root,
           resolvedByRetryAttention(

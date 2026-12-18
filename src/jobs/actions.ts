@@ -904,9 +904,15 @@ export async function manageJob(
     const reason = normalizeResolutionReason(options.reason);
     let canceled: boolean;
     let justCanceled = false;
+    let resolution = normalizeTaskResolution(latest.resolution);
     if (ACTIVE_TASK_STATUSES.has(status)) {
       latest.status = "canceled";
       latest.cancel_reason = reason;
+      resolution = markTaskResolved(latest, {
+        kind: "dismissed",
+        nowSec: host.clock(),
+        reason,
+      });
       host.saveMeta(latest);
       canceled = true;
       justCanceled = true;
@@ -924,9 +930,17 @@ export async function manageJob(
         void terminatePidGroup(pid);
       }
     }
+    if (justCanceled) {
+      return {
+        job_id: jobId,
+        status: "canceled",
+        resolved: true,
+        resolution,
+      };
+    }
     // Canceling an already-terminal failure is the "archive / dismiss"
     // gesture: keep the job record for audit, but clear its live red state.
-    if (!justCanceled && isTerminalFailureStatus(status)) {
+    if (isTerminalFailureStatus(status)) {
       const existing = normalizeTaskResolution(latest.resolution);
       if (existing !== null || isTaskResolved(latest, host.loadAllMetas())) {
         return {
@@ -936,17 +950,17 @@ export async function manageJob(
           resolution: existing ?? latest.resolution ?? null,
         };
       }
-      const resolution = markTaskResolved(latest, {
+      const dismissedResolution = markTaskResolved(latest, {
         kind: "dismissed",
         nowSec: host.clock(),
-        reason,
+        reason: reason ?? (canceled ? normalizeResolutionReason(latest.cancel_reason) : null),
       });
       host.saveMeta(latest);
       return {
         job_id: jobId,
         status: latest.status,
         resolved: true,
-        resolution,
+        resolution: dismissedResolution,
       };
     }
     return { job_id: jobId, status: canceled ? "canceled" : latest.status };

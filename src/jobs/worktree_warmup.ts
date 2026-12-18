@@ -188,6 +188,87 @@ function isGitIgnored(repoRoot: string, relPath: string): Promise<boolean> {
   });
 }
 
+function resolveGitExcludePath(worktreeRoot: string): Promise<string | null> {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["rev-parse", "--git-path", "info/exclude"],
+      {
+        cwd: worktreeRoot,
+        encoding: "utf8",
+        timeout: 5_000,
+        windowsHide: true,
+      },
+      (error, stdout) => {
+        if (error) {
+          resolve(null);
+          return;
+        }
+        const raw = typeof stdout === "string" ? stdout.trim() : "";
+        resolve(raw ? path.resolve(worktreeRoot, raw) : null);
+      },
+    );
+  });
+}
+
+const EXCLUDE_WRITE_QUEUES = new Map<string, Promise<void>>();
+
+/**
+ * Git `.gitignore` rules with a trailing slash (e.g. `node_modules/`) ignore
+ * real directories but NOT symlinks. When warmup links a gitignored directory
+ * via symlink/junction and Git does not ignore the link in the worktree, add an
+ * anchored pattern (`/<rel>`) to the repo's local `info/exclude` so `git status`
+ * and `git ls-files --others --exclude-standard` stay clean.
+ */
+async function ensureWorktreeExcludeForLink(
+  worktreeRoot: string,
+  rel: string,
+): Promise<void> {
+  if (await isGitIgnored(worktreeRoot, rel)) {
+    return;
+  }
+  const normalized = rel
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^\.\//, "")
+    .replace(/^\/+/, "")
+    .replace(/\/+$/, "");
+  if (!normalized) return;
+
+  const excludePath = await resolveGitExcludePath(worktreeRoot);
+  if (!excludePath) return;
+
+  const pattern = `/${normalized}`;
+  const prev = EXCLUDE_WRITE_QUEUES.get(excludePath) ?? Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(async () => {
+      let existing = "";
+      try {
+        existing = await fs.promises.readFile(excludePath, "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          throw error;
+        }
+      }
+      const existingLines = new Set(existing.split(/\r?\n/).map((line) => line.trim()));
+      if (existingLines.has(pattern)) {
+        return;
+      }
+      await fs.promises.mkdir(path.dirname(excludePath), { recursive: true });
+      const prefix = existing.length > 0 && !existing.endsWith("\n") ? "\n" : "";
+      await fs.promises.appendFile(excludePath, `${prefix}${pattern}\n`, "utf8");
+    });
+  EXCLUDE_WRITE_QUEUES.set(excludePath, next);
+  try {
+    await next;
+  } finally {
+    if (EXCLUDE_WRITE_QUEUES.get(excludePath) === next) {
+      EXCLUDE_WRITE_QUEUES.delete(excludePath);
+    }
+  }
+}
+
 async function discoverDepDirs(
   repoRoot: string,
   realRepoRoot: string | null,
@@ -378,6 +459,9 @@ export async function warmupWorktree(
       if (await pathExists(dest)) continue;
       if (!preVerifiedIgnored?.has(rel) && !(await isGitIgnored(repoRoot, rel))) continue;
       const used = await cloneOrLinkDirectory(src, dest, platform, allowSymlink);
+      if (used === "symlink" || used === "junction") {
+        await ensureWorktreeExcludeForLink(worktreeRoot, rel);
+      }
       recordWarmedDir(report, rel, used);
     } catch (error) {
       report.warnings.push(`deps ${rel}: ${(error as Error)?.message ?? String(error)}`);

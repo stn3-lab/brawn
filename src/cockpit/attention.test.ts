@@ -808,4 +808,65 @@ test("unified resolution kinds clear attention and lifecycle alarms", () => {
   assert.equal(attention.get("dismissed-old")?.resolved_by, "dismissed");
   assert.equal(lifecycleFor(jobs, attention), "done");
 });
+
+test("intentionally canceled tasks stay non-alerting while abnormal failures stay active", async () => {
+  const fixture = setup();
+  try {
+    seedJob(fixture, {
+      job_id: "active-to-cancel",
+      task_title: "Canceled task",
+      batch_id: "batch-cancel",
+      status: "running",
+      exit_code: null,
+      finished_at: null,
+      created_at: NOW_SEC - 20,
+    });
+    const canceled = await fixture.manager.manageJob("cancel", "active-to-cancel", 20, {
+      reason: "user aborted",
+    });
+    assert.equal(canceled.status, "canceled");
+    assert.equal(canceled.resolved, true);
+    assert.equal(canceled.resolution.kind, "dismissed");
+    assert.equal(canceled.resolution.reason, "user aborted");
+
+    const state = cockpit(fixture, { batchId: "batch-cancel" });
+    assert.equal(state.attention_open_count, 0);
+    assert.equal(state.pulse.hotspot, null);
+    const node = state.topology.nodes.find((item: Dict) => item.id === "active-to-cancel");
+    assert.ok(node, "canceled task remains visible in topology history");
+    assert.equal(node.status, "canceled");
+    assert.equal(node.attention.active, false);
+    assert.equal(node.attention.resolved, true);
+    assert.equal(node.attention.resolved_by, "dismissed");
+
+    // Legacy canceled record without `resolution` stays silent, while real
+    // abnormal failure statuses still raise active attention.
+    const mixed = attentionForJobs(
+      [
+        { job_id: "legacy-canceled", status: "canceled", created_at: NOW_SEC - 60, finished_at: NOW_SEC - 50 },
+        { job_id: "real-failed", status: "failed", created_at: NOW_SEC - 40, finished_at: NOW_SEC - 30 },
+        { job_id: "real-timed-out", status: "timed_out", created_at: NOW_SEC - 35, finished_at: NOW_SEC - 25 },
+        { job_id: "real-interrupted", status: "interrupted", created_at: NOW_SEC - 30, finished_at: NOW_SEC - 20 },
+        { job_id: "real-loop-guard", status: "loop_guard", created_at: NOW_SEC - 25, finished_at: NOW_SEC - 15 },
+        { job_id: "real-idle-timeout", status: "idle_timeout", created_at: NOW_SEC - 20, finished_at: NOW_SEC - 10 },
+      ],
+      { now: NOW_SEC },
+    );
+    assert.equal(mixed.get("legacy-canceled")?.active, false);
+    assert.equal(mixed.get("legacy-canceled")?.resolved, true);
+    assert.equal(mixed.get("legacy-canceled")?.resolved_by, "dismissed");
+    for (const id of [
+      "real-failed",
+      "real-timed-out",
+      "real-interrupted",
+      "real-loop-guard",
+      "real-idle-timeout",
+    ]) {
+      assert.equal(mixed.get(id)?.active, true, `${id} must remain an active alert`);
+      assert.equal(mixed.get(id)?.code, "failed");
+    }
+  } finally {
+    cleanup(fixture.base);
+  }
+});
 })();

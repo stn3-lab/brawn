@@ -491,8 +491,17 @@ describe("MCP stdio bridge subprocess shutdown", () => {
       const result = await waitForExit(1_000);
       const elapsed = Date.now() - startedAt;
 
-      assert.equal(result.code, 0);
-      assert.equal(result.signal, null);
+      if (process.platform === "win32") {
+        // Windows has no catchable POSIX SIGTERM: child.kill("SIGTERM") calls
+        // TerminateProcess and Node reports code=null, signal="SIGTERM".
+        assert.ok(
+          result.signal === "SIGTERM" || (result.code === 0 && result.signal === null),
+          `expected SIGTERM termination or clean exit on win32, got ${JSON.stringify(result)}`,
+        );
+      } else {
+        assert.equal(result.code, 0);
+        assert.equal(result.signal, null);
+      }
       assert.ok(elapsed < 500, `bridge took ${elapsed}ms to exit after SIGTERM`);
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");

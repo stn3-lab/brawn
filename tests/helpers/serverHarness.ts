@@ -109,6 +109,7 @@ export function initRepo(root: string, name = "repo"): string {
   assert.equal(git("init").status, 0);
   assert.equal(git("config", "user.email", "test@example.com").status, 0);
   assert.equal(git("config", "user.name", "Tester").status, 0);
+  assert.equal(git("config", "core.autocrlf", "false").status, 0);
   fs.writeFileSync(path.join(repo, "app.txt"), "v1\n", "utf8");
   assert.equal(git("add", "app.txt").status, 0);
   assert.equal(git("commit", "-m", "init").status, 0);
