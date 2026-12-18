@@ -35,14 +35,14 @@
   --mode-active-border-hover: rgba(74, 222, 128, 0.72);
   --mode-active-track: #22c55e;
   --mode-active-glow: rgba(34, 197, 94, 0.45);
-  --mode-standby-fg: #fbbf24;
-  --mode-standby-fg-hover: #fde68a;
-  --mode-standby-bg: rgba(245, 158, 11, 0.12);
-  --mode-standby-bg-hover: rgba(245, 158, 11, 0.2);
-  --mode-standby-border: rgba(245, 158, 11, 0.42);
-  --mode-standby-border-hover: rgba(251, 191, 36, 0.68);
-  --mode-standby-track: #475569;
-  --mode-standby-track-border: rgba(251, 191, 36, 0.55);
+  --mode-standby-fg: rgba(158, 163, 174, 0.78);
+  --mode-standby-fg-hover: #ffffff;
+  --mode-standby-bg: rgba(255, 255, 255, 0.03);
+  --mode-standby-bg-hover: rgba(14, 34, 24, 0.72);
+  --mode-standby-border: rgba(255, 255, 255, 0.11);
+  --mode-standby-border-hover: rgba(74, 222, 128, 0.76);
+  --mode-standby-icon: rgba(158, 163, 174, 0.64);
+  --mode-standby-glow-hover: rgba(34, 197, 94, 0.46);
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
   --font: var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Noto Sans SC", sans-serif);
   --ease: cubic-bezier(0.22, 0.61, 0.24, 1);
@@ -85,14 +85,14 @@
     --mode-active-border-hover: rgba(21, 128, 61, 0.65);
     --mode-active-track: #22c55e;
     --mode-active-glow: rgba(34, 197, 94, 0.42);
-    --mode-standby-fg: #b45309;
-    --mode-standby-fg-hover: #92400e;
-    --mode-standby-bg: rgba(217, 119, 6, 0.11);
-    --mode-standby-bg-hover: rgba(217, 119, 6, 0.18);
-    --mode-standby-border: rgba(217, 119, 6, 0.42);
-    --mode-standby-border-hover: rgba(180, 83, 9, 0.65);
-    --mode-standby-track: #64748b;
-    --mode-standby-track-border: rgba(180, 83, 9, 0.48);
+    --mode-standby-fg: rgba(100, 108, 120, 0.82);
+    --mode-standby-fg-hover: #14532d;
+    --mode-standby-bg: rgba(15, 23, 42, 0.035);
+    --mode-standby-bg-hover: rgba(22, 163, 74, 0.14);
+    --mode-standby-border: rgba(15, 23, 42, 0.12);
+    --mode-standby-border-hover: rgba(22, 163, 74, 0.72);
+    --mode-standby-icon: rgba(100, 108, 120, 0.68);
+    --mode-standby-glow-hover: rgba(22, 163, 74, 0.32);
 }
 
 :root[data-theme="dark"] {
@@ -121,14 +121,14 @@
     --mode-active-border-hover: rgba(74, 222, 128, 0.72);
     --mode-active-track: #22c55e;
     --mode-active-glow: rgba(34, 197, 94, 0.45);
-    --mode-standby-fg: #fbbf24;
-    --mode-standby-fg-hover: #fde68a;
-    --mode-standby-bg: rgba(245, 158, 11, 0.12);
-    --mode-standby-bg-hover: rgba(245, 158, 11, 0.2);
-    --mode-standby-border: rgba(245, 158, 11, 0.42);
-    --mode-standby-border-hover: rgba(251, 191, 36, 0.68);
-    --mode-standby-track: #475569;
-    --mode-standby-track-border: rgba(251, 191, 36, 0.55);
+    --mode-standby-fg: rgba(158, 163, 174, 0.78);
+    --mode-standby-fg-hover: #ffffff;
+    --mode-standby-bg: rgba(255, 255, 255, 0.03);
+    --mode-standby-bg-hover: rgba(14, 34, 24, 0.72);
+    --mode-standby-border: rgba(255, 255, 255, 0.11);
+    --mode-standby-border-hover: rgba(74, 222, 128, 0.76);
+    --mode-standby-icon: rgba(158, 163, 174, 0.64);
+    --mode-standby-glow-hover: rgba(34, 197, 94, 0.46);
 }
 
 @media (prefers-color-scheme: light) {
@@ -163,14 +163,14 @@
     --mode-active-border-hover: rgba(21, 128, 61, 0.65);
     --mode-active-track: #22c55e;
     --mode-active-glow: rgba(34, 197, 94, 0.42);
-    --mode-standby-fg: #b45309;
-    --mode-standby-fg-hover: #92400e;
-    --mode-standby-bg: rgba(217, 119, 6, 0.11);
-    --mode-standby-bg-hover: rgba(217, 119, 6, 0.18);
-    --mode-standby-border: rgba(217, 119, 6, 0.42);
-    --mode-standby-border-hover: rgba(180, 83, 9, 0.65);
-    --mode-standby-track: #64748b;
-    --mode-standby-track-border: rgba(180, 83, 9, 0.48);
+    --mode-standby-fg: rgba(100, 108, 120, 0.82);
+    --mode-standby-fg-hover: #14532d;
+    --mode-standby-bg: rgba(15, 23, 42, 0.035);
+    --mode-standby-bg-hover: rgba(22, 163, 74, 0.14);
+    --mode-standby-border: rgba(15, 23, 42, 0.12);
+    --mode-standby-border-hover: rgba(22, 163, 74, 0.72);
+    --mode-standby-icon: rgba(100, 108, 120, 0.68);
+    --mode-standby-glow-hover: rgba(22, 163, 74, 0.32);
   }
 }
 
@@ -311,7 +311,7 @@ button:focus-visible,
   line-height: 1.45;
 }
 
-/* --- pinned 36px top chrome (Active/Standby switch, session switcher, update pill & Settings) --- */
+/* --- standalone 36px top chrome (session switcher only; hidden in Sidecar) --- */
 
 .side-topbar {
   position: relative;
@@ -320,8 +320,8 @@ button:focus-visible,
   height: 36px;
   flex: none;
   align-items: center;
-  gap: 6px;
-  padding: 0 8px 0 10px;
+  gap: 8px;
+  padding: 0 10px 0 12px;
   border-bottom: 1px solid var(--side-hairline);
   background: color-mix(in srgb, var(--canvas) 92%, var(--ink) 2%);
 }
@@ -330,36 +330,102 @@ button:focus-visible,
   display: none !important;
 }
 
-.side-topbar-left {
-  display: inline-flex;
-  min-width: 0;
-  flex: 0 1 auto;
+/* --- pinned 3-zone bottom footer (left Reconnect?, center Active capsule, right Update? + Settings) --- */
+
+.side-footer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  height: 34px;
+  flex: none;
   align-items: center;
   gap: 6px;
+  padding: 0 8px;
+  border-top: 1px solid var(--side-hairline);
+  background: color-mix(in srgb, var(--canvas) 92%, var(--ink) 2%);
+}
+
+.side-footer-left {
+  grid-column: 1;
+  justify-self: start;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  gap: 4px;
   overflow: hidden;
 }
 
-.side-topbar-right {
+.side-footer-center {
+  grid-column: 2;
+  justify-self: center;
   display: inline-flex;
-  flex: none;
-  margin-left: auto;
+  min-width: 0;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
 }
 
-/* --- high-visibility top-left Active/Standby mini toggle switch --- */
+.side-footer-right {
+  grid-column: 3;
+  justify-self: end;
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  overflow: hidden;
+}
 
-.side-mode-toggle {
+/* --- centered session mode capsule (always anchored; muted Standby -> luminous Active) --- */
+
+@keyframes side-capsule-ignite {
+  0% {
+    border-color: var(--mode-standby-border);
+    background: var(--mode-standby-bg);
+    box-shadow: 0 0 0 0 transparent;
+    color: var(--mode-standby-fg);
+    transform: scale(0.98);
+  }
+  48% {
+    border-color: var(--mode-active-border-hover);
+    background: var(--mode-active-bg-hover);
+    box-shadow:
+      0 0 16px color-mix(in srgb, var(--mode-active-glow) 76%, transparent),
+      0 0 0 3px color-mix(in srgb, var(--mode-active-glow) 22%, transparent);
+    color: var(--mode-active-fg-hover);
+    transform: scale(1.04);
+  }
+  100% {
+    border-color: var(--mode-active-border);
+    background: var(--mode-active-bg);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--mode-active-glow) 34%, transparent);
+    color: var(--mode-active-fg);
+    transform: scale(1);
+  }
+}
+
+.side-mode-capsule-wrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.side-mode-capsule-wrap[hidden] {
+  display: none;
+}
+
+.side-mode-capsule {
   display: inline-flex;
   flex: none;
   height: 22px;
   align-items: center;
   gap: 6px;
-  padding: 0 8px 0 4px;
+  padding: 0 11px 0 9px;
   border-radius: 999px;
-  border: 1px solid var(--mode-standby-border);
-  background: var(--mode-standby-bg);
-  color: var(--mode-standby-fg);
+  border: 1px solid var(--mode-active-border);
+  background: var(--mode-active-bg);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--mode-active-glow) 34%, transparent);
+  color: var(--mode-active-fg);
   font: inherit;
   font-size: var(--gi-text-xs);
   font-weight: 600;
@@ -367,73 +433,108 @@ button:focus-visible,
   white-space: nowrap;
   cursor: pointer;
   transition:
-    background 150ms var(--ease),
-    border-color 150ms var(--ease),
-    color 150ms var(--ease),
-    opacity 150ms var(--ease);
+    transform 160ms var(--ease),
+    background 160ms var(--ease),
+    border-color 160ms var(--ease),
+    color 160ms var(--ease),
+    box-shadow 160ms var(--ease),
+    opacity 160ms var(--ease);
 }
 
-.side-mode-toggle:hover:not(:disabled),
-.side-mode-toggle:focus-visible {
+.side-mode-capsule.is-standby {
+  border-color: var(--mode-standby-border);
+  background: var(--mode-standby-bg);
+  box-shadow: none;
+  color: var(--mode-standby-fg);
+  font-weight: 500;
+}
+
+.side-mode-capsule.is-standby:hover:not(:disabled):not([data-hover-suppressed="true"]),
+.side-mode-capsule.is-standby:focus-visible:not([data-hover-suppressed="true"]) {
   border-color: var(--mode-standby-border-hover);
   background: var(--mode-standby-bg-hover);
+  box-shadow: 0 0 12px var(--mode-standby-glow-hover);
   color: var(--mode-standby-fg-hover);
+  transform: scale(1.03);
 }
 
-.side-mode-toggle.is-active {
-  border-color: var(--mode-active-border);
-  background: var(--mode-active-bg);
-  color: var(--mode-active-fg);
+.side-mode-capsule.is-active.is-revealing {
+  animation: side-capsule-ignite 420ms var(--ease) both;
 }
 
-.side-mode-toggle.is-active:hover:not(:disabled),
-.side-mode-toggle.is-active:focus-visible {
+.side-mode-capsule.is-active:hover:not(:disabled),
+.side-mode-capsule.is-active:focus-visible {
   border-color: var(--mode-active-border-hover);
   background: var(--mode-active-bg-hover);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--mode-active-glow) 48%, transparent);
   color: var(--mode-active-fg-hover);
 }
 
-.side-mode-toggle:disabled {
+.side-mode-capsule:disabled {
   opacity: 0.62;
   cursor: progress;
 }
 
-.side-mode-track {
+.side-mode-capsule.is-standby[data-reveal-state="pending"]:disabled {
+  opacity: 0.92;
+}
+
+.side-mode-indicator {
   position: relative;
   display: inline-flex;
+  width: 11px;
+  height: 11px;
   flex: none;
-  width: 26px;
-  height: 14px;
   align-items: center;
-  padding: 1px;
-  border-radius: 999px;
-  border: 1px solid var(--mode-standby-track-border);
-  background: var(--mode-standby-track);
-  transition:
-    background 160ms var(--ease),
-    border-color 160ms var(--ease),
-    box-shadow 160ms var(--ease);
+  justify-content: center;
 }
 
-.side-mode-toggle.is-active .side-mode-track {
-  border-color: var(--mode-active-track);
-  background: var(--mode-active-track);
-  box-shadow: 0 0 8px var(--mode-active-glow);
-}
-
-.side-mode-thumb {
+.side-mode-power-icon {
   display: block;
+  width: 11px;
+  height: 11px;
+  flex: none;
+  color: var(--mode-standby-icon);
+  transition: color 160ms var(--ease), transform 160ms var(--ease);
+}
+
+.side-mode-capsule.is-standby:hover:not(:disabled):not([data-hover-suppressed="true"]) .side-mode-power-icon,
+.side-mode-capsule.is-standby:focus-visible:not([data-hover-suppressed="true"]) .side-mode-power-icon {
+  color: currentColor;
+  transform: scale(1.04);
+}
+
+.side-mode-dot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--mode-active-track);
+  box-shadow: 0 0 6px var(--mode-active-glow);
+  transition: opacity 140ms var(--ease), transform 140ms var(--ease);
+}
+
+.side-mode-pause-icon {
+  position: absolute;
+  inset: 0;
+  margin: auto;
   width: 10px;
   height: 10px;
-  border-radius: 50%;
-  background: #ffffff;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
-  transform: translateX(0);
-  transition: transform 160ms var(--ease);
+  opacity: 0;
+  transform: scale(0.85);
+  transition: opacity 140ms var(--ease), transform 140ms var(--ease);
 }
 
-.side-mode-toggle.is-active .side-mode-thumb {
-  transform: translateX(12px);
+.side-mode-capsule.is-active:hover:not(:disabled) .side-mode-dot,
+.side-mode-capsule.is-active:focus-visible .side-mode-dot {
+  opacity: 0;
+  transform: scale(0.7);
+}
+
+.side-mode-capsule.is-active:hover:not(:disabled) .side-mode-pause-icon,
+.side-mode-capsule.is-active:focus-visible .side-mode-pause-icon {
+  opacity: 0.92;
+  transform: scale(1);
 }
 
 .side-mode-label {
@@ -444,6 +545,7 @@ button:focus-visible,
   display: inline-flex;
   flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
   height: 22px;
   align-items: center;
   gap: 5px;
@@ -459,6 +561,12 @@ button:focus-visible,
   text-overflow: ellipsis;
   white-space: nowrap;
   transition: background 140ms var(--ease), border-color 140ms var(--ease), color 140ms var(--ease);
+}
+
+.side-conn-btn > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .side-conn-btn:hover,
@@ -571,7 +679,7 @@ button:focus-visible,
 /* --- standalone session switcher inside top bar --- */
 
 .side-session {
-  position: static;
+  position: relative;
   display: flex;
   min-width: 0;
   flex: 1 1 auto;
@@ -579,14 +687,9 @@ button:focus-visible,
   gap: 8px;
 }
 
-.side-topbar-left:not([hidden]) + .side-session:not([hidden]) {
-  padding-left: 6px;
-  border-left: 1px solid var(--side-hairline);
-}
-
 .side-topbar .gi-session-popover {
   top: calc(100% + 4px);
-  left: 10px;
+  left: 0;
   width: min(280px, calc(100% - 20px));
 }
 
@@ -631,6 +734,7 @@ button:focus-visible,
 
 .side-gear {
   display: inline-flex;
+  flex: none;
   width: 24px;
   height: 24px;
   align-items: center;
@@ -756,15 +860,20 @@ button:focus-visible,
 
 .side-update-pill {
   display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
   align-items: center;
   height: 22px;
   padding: 0 7px;
+  overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--pill-border));
   border-radius: 999px;
   background: color-mix(in srgb, var(--accent) 10%, transparent);
   color: var(--accent);
   font-size: var(--gi-text-xs);
   line-height: 1;
+  text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
   transition: background 140ms var(--ease), border-color 140ms var(--ease);
@@ -781,7 +890,7 @@ button:focus-visible,
   flex-direction: column;
   gap: 6px;
   padding: 9px 11px;
-  border-bottom: 1px solid var(--side-hairline-strong);
+  border-top: 1px solid var(--side-hairline-strong);
   background: var(--surface-overlay);
   color: var(--ink);
   flex: none;

@@ -8,6 +8,10 @@ import {
 } from "../../../tests/helpers/happyDom";
 import { topologyFor } from "../../../src/cockpit/bridge/topology";
 import { setLanguage } from "../i18n";
+import {
+  BRAIN_BOOT_DURATION_SEC,
+  BRAIN_REDUCED_TRANSITION_SEC,
+} from "../orbFamily";
 import { SidePanel, type SidePanelView } from "../sidePanel";
 import { normalizeCockpitState } from "./cockpitContract";
 import type {
@@ -170,10 +174,10 @@ function makePending(
 }
 
 /* ------------------------------------------------------------------ *
- * 1. Pinned Top Bar (Sidecar + Standalone) + No Footer + Unified Toast + SessionSwitcher
+ * 1. Bottom Footer Chrome (Sidecar + Standalone) + Unified Toast + SessionSwitcher
  * ------------------------------------------------------------------ */
 
-test("SidePanel keeps controls in top bar above body in sidecar & standalone modes, removes bottom footer, toggles shell classes, and unifies toast", () => {
+test("SidePanel restores 3-zone bottom footer, hides topbar in sidecar, keeps session switcher in standalone topbar, and unifies toast", () => {
   const dom = installRichDom();
   setLanguage("zh");
   try {
@@ -201,50 +205,60 @@ test("SidePanel keeps controls in top bar above body in sidecar & standalone mod
       ...overrides,
     });
 
-    // Sidecar mode: topbar visible with reconnect + settings, session switcher hidden,
-    // no empty bottom footer, no dead side-detail or legacy dev tabs.
+    // Sidecar mode: topbar hidden; 3-zone bottom footer hosts Reconnect (left),
+    // centered Active capsule (center), and Update pill + Settings (right).
     panel.update(baseView());
     const shell = root.querySelector<HTMLElement>(".side-shell")!;
     const topbar = root.querySelector<HTMLElement>("[data-side-topbar]")!;
     const switcher = root.querySelector<HTMLElement>("[data-session-switcher]")!;
     const body = root.querySelector<HTMLElement>("[data-side-body]")!;
+    const footer = root.querySelector<HTMLElement>("[data-side-footer]")!;
+    const footerLeft = root.querySelector<HTMLElement>("[data-side-footer-left]")!;
+    const footerCenter = root.querySelector<HTMLElement>("[data-side-footer-center]")!;
+    const footerRight = root.querySelector<HTMLElement>("[data-side-footer-right]")!;
     const reconnect = root.querySelector<HTMLElement>("[data-side-reconnect]")!;
+    const modeCapsule = root.querySelector<HTMLElement>("[data-session-mode]")!;
     const settings = root.querySelector<HTMLElement>("[data-side-settings]")!;
     const toast = root.querySelector<HTMLElement>("[data-side-toast]")!;
 
     assert.equal(shell.dataset.hostMode, "sidecar");
     assert.equal(shell.classList.contains("is-sidecar"), true);
-    assert.equal(topbar.hidden, false);
+    assert.equal(topbar.hidden, true);
     assert.equal(switcher.hidden, true);
-    assert.equal(root.querySelector<HTMLElement>("[data-side-footer]"), null);
-    assert.equal(root.querySelector<HTMLElement>("footer"), null);
-    assert.ok(topbar.contains(reconnect));
-    assert.ok(topbar.contains(settings));
+    assert.ok(footer);
+    assert.ok(footerLeft.contains(reconnect));
+    assert.ok(footerCenter.contains(modeCapsule));
+    assert.ok(footerRight.contains(settings));
     assert.ok(
-      Boolean(topbar.compareDocumentPosition(body) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING),
-      "top bar must precede the scrollable body & Star Map",
+      Boolean(body.compareDocumentPosition(footer) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING),
+      "bottom footer must follow the scrollable body & Star Map",
     );
     assert.equal(root.querySelector<HTMLElement>("[data-side-tabs]"), null);
     assert.equal(reconnect.hidden, true);
+    assert.equal(
+      modeCapsule.hidden,
+      true,
+      "Adapter without setSessionOrchestrationMode hides the session mode capsule",
+    );
     assert.equal(shell.classList.contains("is-cockpit-only"), true);
     assert.equal(root.classList.contains("is-cockpit-only"), false);
     assert.equal(root.querySelector<HTMLElement>("[data-side-detail]"), null);
 
-    // Settings button in top bar opens Settings slide-over cleanly.
+    // Settings button in bottom footer opens Settings slide-over cleanly.
     settings.click();
     assert.equal(settings.getAttribute("aria-expanded"), "true");
     assert.equal(settings.classList.contains("is-open"), true);
     settings.click();
     assert.equal(settings.getAttribute("aria-expanded"), "false");
 
-    // Reconnecting/disconnected shows the button in the top bar and invokes onReconnect on click.
+    // Reconnecting/disconnected shows the button in footer-left and invokes onReconnect on click.
     panel.update(baseView({ connectionStatus: "reconnecting" }));
     assert.equal(reconnect.hidden, false);
     assert.equal(reconnect.classList.contains("is-reconnecting"), true);
     reconnect.click();
     assert.equal(reconnected, 1);
 
-    // Standalone mode shows session switcher alongside top bar controls and toast notice.
+    // Standalone mode shows topbar with ONLY session switcher; controls stay in bottom footer.
     panel.update(
       baseView({
         hostMode: "standalone",
@@ -255,6 +269,9 @@ test("SidePanel keeps controls in top bar above body in sidecar & standalone mod
     );
     assert.equal(topbar.hidden, false);
     assert.equal(switcher.hidden, false);
+    assert.equal(topbar.contains(settings), false);
+    assert.equal(topbar.contains(reconnect), false);
+    assert.equal(topbar.contains(modeCapsule), false);
     assert.equal(shell.classList.contains("is-sidecar"), false);
     assert.equal(reconnect.hidden, true);
     assert.equal(shell.classList.contains("is-cockpit-only"), true);
@@ -433,7 +450,7 @@ test("Star Map layout shrinks to idle height when only Brain exists and expands 
   }
 });
 
-test("1-click top-bar orchestration switch works immediately above Star Map while Star Map stays pure with zero floating corner badges", async () => {
+test("Brain Orb powers on one-way from Standby with choreographed Active capsule reveal, Active click is no-op, and unbound/missing-callback stay non-activatable", async () => {
   vi.useFakeTimers();
   const dom = installRichDom();
   setLanguage("zh");
@@ -487,29 +504,36 @@ test("1-click top-bar orchestration switch works immediately above Star Map whil
     });
 
     panel.update(makePanelView(makeBaseState({ context: standbyContext })));
-    const topbar = root.querySelector<HTMLElement>("[data-side-topbar]")!;
-    const topbarLeft = root.querySelector<HTMLElement>("[data-side-topbar-left]")!;
+    const footer = root.querySelector<HTMLElement>("[data-side-footer]")!;
+    const footerCenter = root.querySelector<HTMLElement>("[data-side-footer-center]")!;
     const canvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
     const brainCanvas = root.querySelector<HTMLElement>("[data-brain-orb]")!;
     const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
-    const modeToggle = topbarLeft.querySelector<HTMLButtonElement>("[data-session-mode]")!;
+    const brainPower = root.querySelector<HTMLElement>("[data-brain-power]")!;
+    const modeCapsule = footerCenter.querySelector<HTMLButtonElement>("[data-session-mode]")!;
     const contextBadge = root.querySelector<HTMLElement>("[data-context-badge]")!;
 
-    // Star Map canvas is 100% pure with zero floating corner toggle badges,
-    // and orchestration switch + Settings live in the top bar above Star Map with no footer.
+    // Star Map canvas stays pure (no corner toggle); session capsule lives in bottom footer center and stays anchored in Standby.
     assert.equal(canvas.querySelector("[data-star-mode-toggle]"), null);
     assert.equal(canvas.querySelector("[data-session-mode]"), null);
-    assert.equal(root.querySelector("[data-side-footer]"), null);
-    assert.ok(topbar.contains(modeToggle), "orchestration switch must live inside .side-topbar-left");
-    assert.ok(
-      Boolean(modeToggle.compareDocumentPosition(canvas) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING),
-      "orchestration switch must appear above the Star Map",
-    );
-    assert.equal(modeToggle.getAttribute("role"), "switch");
+    assert.ok(footer.contains(modeCapsule));
+    assert.equal(modeCapsule.hidden, false);
+    assert.equal(modeCapsule.getAttribute("role"), "switch");
+    assert.equal(modeCapsule.getAttribute("aria-checked"), "false");
+    assert.equal(modeCapsule.dataset.sessionMode, "standby");
+    assert.equal(modeCapsule.dataset.revealState, "visible");
+    assert.equal(modeCapsule.classList.contains("is-standby"), true);
+    assert.equal(modeCapsule.classList.contains("is-active"), false);
+    assert.equal(modeCapsule.disabled, false);
+    assert.equal(modeCapsule.textContent, "待机");
+    assert.equal(modeCapsule.dataset.hoverSuppressed, undefined);
+    assert.ok(modeCapsule.querySelector(".side-mode-power-icon"));
 
     assert.equal(canvas.classList.contains("is-idle"), true);
     assert.equal(root.querySelector<HTMLElement>("[data-star-empty]"), null);
     assert.equal(brainCanvas.dataset.orbOrchestration, "standby");
+    assert.equal(brainBtn.dataset.brainActivatable, "true");
+    assert.equal(brainPower.hidden, false, "Standby bound Brain Orb must show centered power icon");
     assert.equal(root.querySelector<HTMLElement>("[data-brain-standby-overlay]"), null);
     assert.equal(root.querySelector<HTMLElement>("[data-brain-arm-ring]"), null);
     assert.equal(root.querySelector<HTMLElement>("[data-context-ttl]"), null);
@@ -518,10 +542,6 @@ test("1-click top-bar orchestration switch works immediately above Star Map whil
 
     // Pure Brain Orb always displays context % · tokens even in Standby.
     assert.equal(contextBadge.textContent, "42% · 84.0k");
-    assert.equal(modeToggle.hidden, false);
-    assert.equal(modeToggle.textContent, "待机");
-    assert.equal(modeToggle.getAttribute("aria-checked"), "false");
-    assert.equal(modeToggle.dataset.sessionMode, "standby");
 
     // Repeated Standby polling ticks keep updating real context telemetry.
     panel.update(
@@ -533,7 +553,7 @@ test("1-click top-bar orchestration switch works immediately above Star Map whil
     );
     assert.equal(contextBadge.textContent, "43% · 86.0k");
 
-    // Standby hover popover preserves context telemetry breakdown without TTL jargon.
+    // Standby hover popover preserves context telemetry breakdown and adds click-to-activate hint.
     brainBtn.dispatchEvent(new dom.window.MouseEvent("mouseover", { bubbles: true }) as unknown as Event);
     await vi.advanceTimersByTimeAsync(HOVER_INTENT_MS + 40);
     const standbyPop = root.querySelector<HTMLElement>("[data-star-popover]")!;
@@ -541,22 +561,29 @@ test("1-click top-bar orchestration switch works immediately above Star Map whil
     assert.match(standbyPop.innerHTML, /43%/);
     assert.match(standbyPop.innerHTML, /86\.0k/);
     assert.doesNotMatch(standbyPop.innerHTML, /TTL/);
+    assert.ok(standbyPop.querySelector("[data-brain-standby-hint]"));
 
-    // Clicking Brain Orb does not toggle orchestration.
+    // Clicking Brain Orb in Standby activates orchestration immediately and starts choreographed boot.
     brainBtn.click();
     await vi.advanceTimersByTimeAsync(0);
-    assert.deepEqual(modeCalls, []);
-
-    // 1-click footer switch enables orchestration immediately with zero confirmation and zero emojis.
-    modeToggle.click();
-    await vi.advanceTimersByTimeAsync(0);
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
-    assert.equal(modeToggle.textContent, "编排中");
-    assert.equal(modeToggle.getAttribute("aria-checked"), "true");
-    assert.equal(modeToggle.dataset.sessionMode, "active");
     assert.equal(brainCanvas.dataset.orbOrchestration, "active");
+    assert.equal(brainBtn.dataset.brainActivatable, "false");
+    assert.equal(brainPower.hidden, true);
 
-    // Switch to Active state with a running worker: context badge stays intact.
+    // Choreographed reveal: capsule stays anchored in muted Standby look & disabled during Brain Orb boot even across polls.
+    assert.equal(modeCapsule.hidden, false);
+    assert.equal(modeCapsule.dataset.sessionMode, "active");
+    assert.equal(modeCapsule.getAttribute("aria-checked"), "true");
+    assert.equal(modeCapsule.dataset.revealState, "pending");
+    assert.equal(modeCapsule.classList.contains("is-standby"), true);
+    assert.equal(modeCapsule.classList.contains("is-active"), false);
+    assert.equal(modeCapsule.disabled, true);
+    assert.equal(modeCapsule.textContent, "待机");
+    modeCapsule.click();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(modeCalls, [["conv-wave2", true]], "mid-boot capsule click must not toggle back to Standby");
+    await vi.advanceTimersByTimeAsync(Math.round(BRAIN_BOOT_DURATION_SEC * 1000) - 50);
     const activeState = makeBaseState({
       session: {
         ...makeBaseState().session,
@@ -566,24 +593,121 @@ test("1-click top-bar orchestration switch works immediately above Star Map whil
       nodes: [makeBrainNode(), worker],
     });
     panel.update(makePanelView(activeState));
+    assert.equal(modeCapsule.hidden, false);
+    assert.equal(modeCapsule.classList.contains("is-standby"), true, "poll mid-boot must not light up Active capsule early");
+    assert.equal(modeCapsule.dataset.revealState, "pending");
+    assert.equal(modeCapsule.disabled, true);
+
+    // Once Brain Orb boot completes (~0.95s), centered capsule lights up in place to Active.
+    await vi.advanceTimersByTimeAsync(60);
+    assert.equal(modeCapsule.hidden, false);
+    assert.equal(modeCapsule.dataset.sessionMode, "active");
+    assert.equal(modeCapsule.getAttribute("aria-checked"), "true");
+    assert.equal(modeCapsule.dataset.revealState, "revealing");
+    assert.equal(modeCapsule.classList.contains("is-active"), true);
+    assert.equal(modeCapsule.classList.contains("is-standby"), false);
+    assert.equal(modeCapsule.classList.contains("is-revealing"), true);
+    assert.equal(modeCapsule.disabled, false);
+    assert.equal(modeCapsule.textContent, "编排中");
+    assert.ok(modeCapsule.querySelector(".side-mode-dot"));
     assert.equal(canvas.classList.contains("is-idle"), false);
     assert.equal(root.querySelector<HTMLElement>("[data-brain-orb]"), brainCanvas);
-    assert.equal(brainCanvas.dataset.orbOrchestration, "active");
     assert.equal(brainBtn.getAttribute("data-orchestration"), "active");
     assert.equal(contextBadge.textContent, "42% · 84.0k");
 
-    // 1-click footer switch in Active pauses immediately with zero confirmation.
-    modeToggle.click();
+    // Clicking Brain Orb while Active is a strict no-op (one-way Standby -> Active only).
+    brainBtn.click();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(modeCalls, [["conv-wave2", true]]);
+
+    // Clicking centered Active capsule in footer pauses back to Standby immediately, staying anchored in place.
+    modeCapsule.click();
     await vi.advanceTimersByTimeAsync(0);
     assert.equal(brainBtn.getAttribute("data-pause-armed"), null);
-    assert.equal(modeToggle.textContent, "待机");
-    assert.equal(modeToggle.getAttribute("aria-checked"), "false");
-    assert.equal(modeToggle.dataset.sessionMode, "standby");
+    assert.equal(modeCapsule.hidden, false);
+    assert.equal(modeCapsule.dataset.sessionMode, "standby");
+    assert.equal(modeCapsule.getAttribute("aria-checked"), "false");
+    assert.equal(modeCapsule.dataset.revealState, "visible");
+    assert.equal(modeCapsule.classList.contains("is-standby"), true);
+    assert.equal(modeCapsule.classList.contains("is-active"), false);
+    assert.equal(modeCapsule.textContent, "待机");
+    assert.equal(
+      modeCapsule.dataset.hoverSuppressed,
+      "true",
+      "pausing via the capsule suppresses Standby green hover glow until the pointer leaves",
+    );
+    const modeCapsuleWrap = footerCenter.querySelector<HTMLElement>(".side-mode-capsule-wrap")!;
+    modeCapsuleWrap.dispatchEvent(new window.MouseEvent("mouseleave", { bubbles: false }));
+    assert.equal(modeCapsule.dataset.hoverSuppressed, undefined);
+    assert.ok(modeCapsule.querySelector(".side-mode-power-icon"));
+    assert.equal(brainPower.hidden, false);
+    assert.equal(brainBtn.dataset.brainActivatable, "true");
     assert.equal(contextBadge.textContent, "42% · 84.0k");
     assert.deepEqual(modeCalls, [
       ["conv-wave2", true],
       ["conv-wave2", false],
     ]);
+
+    // Clicking the Standby bottom capsule directly activates orchestration too (same handleSessionModeToggle path),
+    // and reduced-motion live Standby -> Active lights up in place after BRAIN_REDUCED_TRANSITION_SEC (0.18s).
+    const origMatchMedia = dom.window.matchMedia;
+    (dom.window as unknown as { matchMedia: (q: string) => MediaQueryList }).matchMedia = (q: string) =>
+      ({
+        matches: q.includes("prefers-reduced-motion"),
+        media: q,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }) as unknown as MediaQueryList;
+    try {
+      modeCapsule.click();
+      await vi.advanceTimersByTimeAsync(0);
+      assert.deepEqual(modeCalls, [
+        ["conv-wave2", true],
+        ["conv-wave2", false],
+        ["conv-wave2", true],
+      ]);
+      assert.equal(brainCanvas.dataset.orbOrchestration, "active");
+      assert.equal(brainPower.hidden, true);
+      assert.equal(modeCapsule.hidden, false);
+      assert.equal(modeCapsule.classList.contains("is-standby"), true);
+      assert.equal(modeCapsule.dataset.revealState, "pending");
+      assert.equal(modeCapsule.disabled, true);
+      await vi.advanceTimersByTimeAsync(Math.round(BRAIN_REDUCED_TRANSITION_SEC * 1000) - 20);
+      assert.equal(modeCapsule.classList.contains("is-standby"), true);
+      assert.equal(modeCapsule.dataset.revealState, "pending");
+      await vi.advanceTimersByTimeAsync(30);
+      assert.equal(modeCapsule.hidden, false);
+      assert.equal(modeCapsule.classList.contains("is-active"), true);
+      assert.equal(modeCapsule.classList.contains("is-revealing"), true);
+      assert.equal(modeCapsule.dataset.revealState, "revealing");
+      assert.equal(modeCapsule.disabled, false);
+      assert.equal(modeCapsule.textContent, "编排中");
+    } finally {
+      (dom.window as unknown as { matchMedia: typeof origMatchMedia }).matchMedia = origMatchMedia;
+    }
+
+    // Opening / switching into an already-Active session shows Active capsule immediately (zero delay).
+    const alreadyActiveRoot = dom.document.createElement("div");
+    dom.document.body.append(alreadyActiveRoot);
+    const alreadyActivePanel = new SidePanel(alreadyActiveRoot as unknown as HTMLElement);
+    alreadyActivePanel.update(
+      makePanelView(
+        makeBaseState({
+          session: {
+            ...makeBaseState().session,
+            conversationId: "conv-already-active",
+            orchestrationEnabled: true,
+          },
+        }),
+      ),
+    );
+    const immediateCapsule = alreadyActiveRoot.querySelector<HTMLButtonElement>("[data-session-mode]")!;
+    assert.equal(immediateCapsule.hidden, false);
+    assert.equal(immediateCapsule.classList.contains("is-active"), true);
+    assert.equal(immediateCapsule.getAttribute("aria-checked"), "true");
+    assert.equal(immediateCapsule.dataset.revealState, "visible");
+    assert.equal(immediateCapsule.classList.contains("is-revealing"), false);
+    alreadyActivePanel.dispose();
 
     // Hovering a subagent orb renders a slim lightweight preview.
     const workerBtn = root.querySelector<HTMLElement>('[data-star-node="run-1"]')!;
@@ -595,17 +719,37 @@ test("1-click top-bar orchestration switch works immediately above Star Map whil
     assert.match(workerPop.innerHTML, /00:42/);
     assert.doesNotMatch(workerPop.innerHTML, /点击下方展开详情|gi-pop-kv-grid|gi-pop-files-summary/);
 
-    // Hidden when session is unbound or adapter omits setSessionOrchestrationMode.
+    // Unbound session or adapter without setSessionOrchestrationMode hides capsule & Brain Orb power icon and ignores clicks.
+    const callsBeforeGuards = modeCalls.length;
     panel.update(
       makePanelView(
         makeBaseState({
-          session: { ...makeBaseState().session, unbound: true },
+          session: { ...makeBaseState().session, unbound: true, orchestrationEnabled: false },
         }),
       ),
     );
-    assert.equal(modeToggle.hidden, true);
+    assert.equal(modeCapsule.hidden, true);
+
+    panel.update(
+      makePanelView(
+        makeBaseState({
+          session: { ...makeBaseState().session, conversationId: "", orchestrationEnabled: false },
+        }),
+      ),
+    );
+    assert.equal(root.querySelector<HTMLElement>('[data-star-node="brain"]')?.dataset.brainActivatable, "false");
+    assert.equal(root.querySelector<HTMLElement>("[data-brain-power]")?.hidden, true);
+    root.querySelector<HTMLElement>('[data-star-node="brain"]')?.click();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(modeCalls.length, callsBeforeGuards);
+
     panel.update(makePanelView(makeBaseState(), makeAdapter()));
-    assert.equal(modeToggle.hidden, true);
+    assert.equal(modeCapsule.hidden, true);
+    assert.equal(root.querySelector<HTMLElement>('[data-star-node="brain"]')?.dataset.brainActivatable, "false");
+    assert.equal(root.querySelector<HTMLElement>("[data-brain-power]")?.hidden, true);
+    root.querySelector<HTMLElement>('[data-star-node="brain"]')?.click();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(modeCalls.length, callsBeforeGuards);
 
     panel.dispose();
   } finally {
@@ -614,7 +758,86 @@ test("1-click top-bar orchestration switch works immediately above Star Map whil
   }
 });
 
-test("1-click top-bar mode switch stays in Standby and warns when all local agents are disabled", async () => {
+test("Active -> Standby keeps hover suppression through Chromium disabled-triggered blur/mouseleave until wrapper mouseleave", async () => {
+  const dom = installRichDom();
+  setLanguage("zh");
+  try {
+    const root = dom.document.createElement("div");
+    dom.document.body.append(root);
+    const deferred: { resolve: (() => void) | null } = { resolve: null };
+    const adapter = makeAdapter({
+      setSessionOrchestrationMode: async () =>
+        await new Promise<void>((resolve) => {
+          deferred.resolve = resolve;
+        }),
+    });
+    const panel = new SidePanel(root as unknown as HTMLElement);
+    const activeState = makeBaseState({
+      session: {
+        ...makeBaseState().session,
+        orchestrationEnabled: true,
+      },
+    });
+    panel.update({
+      activeProject: {
+        projectRoot: "/workspace/brawn",
+        projectName: "brawn",
+      },
+      hostCanMessage: true,
+      hostMode: "sidecar",
+      connectionStatus: "connected",
+      notice: "",
+      noticeKind: "info",
+      toolError: "",
+      cockpitState: {
+        ...activeState,
+        settings: { ...activeState.settings, language: "zh" },
+      },
+      cockpitAdapter: adapter,
+      activeConversationId: activeState.session.conversationId,
+    });
+
+    const modeCapsuleWrap = root.querySelector<HTMLElement>(".side-mode-capsule-wrap")!;
+    const modeCapsule = root.querySelector<HTMLButtonElement>("[data-session-mode]")!;
+    assert.ok(modeCapsuleWrap.contains(modeCapsule));
+    assert.equal(modeCapsule.dataset.sessionMode, "active");
+    assert.equal(modeCapsule.disabled, false);
+
+    // Clicking Active capsule sets disabled=true while async pause is in flight.
+    modeCapsule.click();
+    assert.equal(modeCapsule.disabled, true);
+    assert.equal(modeCapsule.dataset.sessionMode, "standby");
+    assert.equal(modeCapsule.dataset.hoverSuppressed, "true");
+
+    // Chromium fires synthetic blur and mouseleave on the newly-disabled <button>.
+    modeCapsule.dispatchEvent(new dom.window.FocusEvent("blur", { bubbles: false }) as unknown as Event);
+    modeCapsule.dispatchEvent(new dom.window.MouseEvent("mouseleave", { bubbles: false }) as unknown as Event);
+    assert.equal(
+      modeCapsule.dataset.hoverSuppressed,
+      "true",
+      "synthetic blur/mouseleave on disabled button must not clear hover suppression",
+    );
+
+    // Once the async pause finishes and the button re-enables, suppression still holds.
+    assert.ok(deferred.resolve);
+    deferred.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(modeCapsule.disabled, false);
+    assert.equal(modeCapsule.dataset.hoverSuppressed, "true");
+
+    // Genuine pointer exit on the always-enabled wrapper clears suppression.
+    modeCapsuleWrap.dispatchEvent(new dom.window.MouseEvent("mouseleave", { bubbles: false }) as unknown as Event);
+    assert.equal(modeCapsule.dataset.hoverSuppressed, undefined);
+
+    panel.dispose();
+  } finally {
+    dom.restore();
+  }
+});
+
+test("Brain Orb Standby click stays in Standby and warns when all local agents are disabled", async () => {
+  vi.useFakeTimers();
   const dom = installRichDom();
   setLanguage("zh");
   try {
@@ -664,17 +887,31 @@ test("1-click top-bar mode switch stays in Standby and warns when all local agen
       ),
     );
     const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
-    const modeToggle = root.querySelector<HTMLButtonElement>("[data-side-topbar-left] [data-session-mode]")!;
+    const brainPower = root.querySelector<HTMLElement>("[data-brain-power]")!;
+    const modeCapsule = root.querySelector<HTMLButtonElement>("[data-side-footer-center] [data-session-mode]")!;
     const toast = root.querySelector<HTMLElement>("[data-side-toast]")!;
-    modeToggle.click();
-    await flush();
+    brainBtn.click();
+    await vi.advanceTimersByTimeAsync(0);
     assert.deepEqual(modeCalls, [], "must not call setSessionOrchestrationMode when 0 available agents are enabled");
     assert.equal(brainBtn.getAttribute("data-orchestration"), "standby");
-    assert.equal(modeToggle.getAttribute("aria-checked"), "false");
+    assert.equal(brainPower.hidden, false);
+    assert.equal(modeCapsule.hidden, false);
+    assert.equal(modeCapsule.dataset.sessionMode, "standby");
+    assert.equal(modeCapsule.classList.contains("is-standby"), true);
     assert.equal(toast.hidden, false);
     assert.match(toast.textContent ?? "", /启用至少一个/);
 
-    // Case 2: Backend rejects with no_enabled_agents -> rolls back to Standby & warns.
+    // Clicking the Standby bottom capsule directly hits the same no-enabled-agent toast guard.
+    toast.textContent = "";
+    toast.hidden = true;
+    modeCapsule.click();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.deepEqual(modeCalls, [], "Standby capsule click must also block locally when 0 agents are enabled");
+    assert.equal(modeCapsule.classList.contains("is-standby"), true);
+    assert.equal(toast.hidden, false);
+    assert.match(toast.textContent ?? "", /启用至少一个/);
+
+    // Case 2: Backend rejects with no_enabled_agents -> rolls back to Standby, cancels reveal timer, & warns.
     toast.textContent = "";
     toast.hidden = true;
     panel.update(
@@ -687,17 +924,24 @@ test("1-click top-bar mode switch stays in Standby and warns when all local agen
         }),
       ),
     );
-    modeToggle.click();
-    await flush();
+    brainBtn.click();
+    await vi.advanceTimersByTimeAsync(Math.round(BRAIN_BOOT_DURATION_SEC * 1000) + 50);
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
     assert.equal(brainBtn.getAttribute("data-orchestration"), "standby");
-    assert.equal(modeToggle.getAttribute("aria-checked"), "false");
+    assert.equal(brainPower.hidden, false);
+    assert.equal(modeCapsule.hidden, false);
+    assert.equal(modeCapsule.dataset.sessionMode, "standby");
+    assert.equal(modeCapsule.classList.contains("is-standby"), true, "rollback must cancel delayed Active capsule ignition");
+    assert.equal(modeCapsule.classList.contains("is-active"), false);
+    assert.equal(modeCapsule.dataset.revealState, "visible");
+    assert.equal(modeCapsule.disabled, false);
     assert.equal(toast.hidden, false);
     assert.match(toast.textContent ?? "", /启用至少一个/);
 
     panel.dispose();
   } finally {
     dom.restore();
+    vi.useRealTimers();
   }
 });
 
@@ -1317,22 +1561,26 @@ test("SidePanel renders quiet top-bar update pill + inline panel for normal upda
       }),
     );
 
-    const topbar = root.querySelector<HTMLElement>("[data-side-topbar]")!;
+    const footer = root.querySelector<HTMLElement>("[data-side-footer]")!;
     const body = root.querySelector<HTMLElement>("[data-side-body]")!;
     const pill = root.querySelector<HTMLElement>("[data-update-pill]")!;
-    assert.ok(topbar.contains(pill), "update pill must live in the top bar");
+    assert.ok(footer.contains(pill), "update pill must live in the bottom footer");
     assert.equal(pill.hidden, false);
     assert.equal(pill.textContent, "v0.2.1 ↑");
     assert.equal(root.querySelector<HTMLElement>("[data-update-critical-banner]"), null);
     assert.equal(root.querySelector<HTMLElement>("[data-marketplace-migration]"), null);
 
-    // Clicking pill opens compact inline panel right below topbar (above body) with upgrade/copy/skip actions.
+    // Clicking pill opens compact inline panel upward directly above the bottom footer.
     pill.click();
     const inlinePanel = root.querySelector<HTMLElement>("[data-update-panel]")!;
     assert.equal(inlinePanel.hidden, false);
     assert.ok(
-      Boolean(inlinePanel.compareDocumentPosition(body) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING),
-      "inline update panel must drop down above the scrollable body",
+      Boolean(body.compareDocumentPosition(inlinePanel) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING),
+      "inline update panel must sit below the scrollable body",
+    );
+    assert.ok(
+      Boolean(inlinePanel.compareDocumentPosition(footer) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING),
+      "inline update panel must open upward above the bottom footer",
     );
     assert.ok(inlinePanel.querySelector<HTMLElement>("[data-update-upgrade]"));
     assert.ok(inlinePanel.querySelector<HTMLElement>("[data-update-copy]"));

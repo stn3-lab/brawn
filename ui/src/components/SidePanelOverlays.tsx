@@ -4,7 +4,7 @@
  * - Critical update banner & Marketplace migration card (`SidePanelUpdateBanners`)
  * - Inline normal-update panel (`SidePanelUpdatePanel`)
  * - Boot/tool error banner with Retry action (`SidePanelErrorBanner`)
- * - Top-bar-left orchestration switch & reconnect button (`SidePanelTopbarLeft`)
+ * - Footer centered session mode capsule (`SidePanelSessionModeToggle`) & reconnect button (`SidePanelReconnectButton`)
  */
 
 import type { VNode } from "preact";
@@ -309,6 +309,13 @@ export interface SidePanelSessionModeToggleProps {
   visible: boolean;
   enabled: boolean;
   busy: boolean;
+  /** True while waiting for Brain Orb boot to finish before lighting up the Active capsule. */
+  revealPending?: boolean;
+  /** True once a post-boot choreographed reveal triggers its in-place ignition transition. */
+  revealing?: boolean;
+  /** Suppress Standby hover glow right after pausing via the capsule until pointer/focus leaves. */
+  suppressStandbyHover?: boolean;
+  onClearStandbyHoverSuppress?: () => void;
   onToggle?: () => void;
 }
 
@@ -316,35 +323,102 @@ export function SidePanelSessionModeToggle({
   visible,
   enabled,
   busy,
+  revealPending = false,
+  revealing = false,
+  suppressStandbyHover = false,
+  onClearStandbyHoverSuppress,
   onToggle,
 }: SidePanelSessionModeToggleProps): VNode {
-  const label = enabled ? t("session.mode.active") : t("session.mode.standby");
-  const tip = enabled
+  const isVisualActive = enabled && !revealPending;
+  const isDisabled = busy || revealPending;
+  const hoverSuppressed = !isVisualActive && suppressStandbyHover;
+  const label = isVisualActive
+    ? t("session.mode.active")
+    : t("session.mode.standby");
+  const tip = isVisualActive
     ? t("session.mode.activeHint")
     : t("session.mode.standbyHint");
+  const revealState = !visible
+    ? "hidden"
+    : revealPending
+      ? "pending"
+      : isVisualActive && revealing
+        ? "revealing"
+        : "visible";
 
   return (
-    <button
-      class={`side-mode-toggle${enabled ? " is-active" : " is-standby"}`}
-      type="button"
-      role="switch"
-      aria-checked={enabled ? "true" : "false"}
-      data-session-mode={enabled ? "active" : "standby"}
+    <span
+      class="side-mode-capsule-wrap"
       hidden={!visible}
-      disabled={busy}
-      title={visible ? tip : undefined}
-      aria-label={visible ? tip : undefined}
-      onClick={(event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        onToggle?.();
+      onMouseLeave={() => {
+        if (hoverSuppressed) onClearStandbyHoverSuppress?.();
+      }}
+      onPointerLeave={() => {
+        if (hoverSuppressed) onClearStandbyHoverSuppress?.();
       }}
     >
-      <span class="side-mode-track" aria-hidden="true">
-        <span class="side-mode-thumb" />
-      </span>
-      <span class="side-mode-label">{label}</span>
-    </button>
+      <button
+        class={`side-mode-capsule${isVisualActive ? " is-active" : " is-standby"}${isVisualActive && revealing ? " is-revealing" : ""}`}
+        type="button"
+        role="switch"
+        aria-checked={enabled ? "true" : "false"}
+        data-session-mode={enabled ? "active" : "standby"}
+        data-reveal-state={revealState}
+        data-hover-suppressed={hoverSuppressed ? "true" : undefined}
+        hidden={!visible}
+        disabled={isDisabled}
+        title={visible ? tip : undefined}
+        aria-label={visible ? tip : undefined}
+        onClick={(event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          if (isDisabled) return;
+          onToggle?.();
+        }}
+        onBlur={() => {
+          if (isDisabled) return;
+          if (hoverSuppressed) onClearStandbyHoverSuppress?.();
+        }}
+      >
+        <span class="side-mode-indicator" aria-hidden="true">
+          {isVisualActive ? (
+            <>
+              <span class="side-mode-dot" />
+              <svg
+                class="side-mode-pause-icon"
+                viewBox="0 0 12 12"
+                width="10"
+                height="10"
+                fill="currentColor"
+                aria-hidden="true"
+                focusable="false"
+              >
+                <rect x="2.5" y="2" width="2.4" height="8" rx="0.8" />
+                <rect x="7.1" y="2" width="2.4" height="8" rx="0.8" />
+              </svg>
+            </>
+          ) : (
+            <svg
+              class="side-mode-power-icon"
+              viewBox="0 0 24 24"
+              width="11"
+              height="11"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path d="M12 3v8" />
+              <path d="M6.34 6.64a8 8 0 1 0 11.32 0" />
+            </svg>
+          )}
+        </span>
+        <span class="side-mode-label">{label}</span>
+      </button>
+    </span>
   );
 }
 
@@ -385,35 +459,4 @@ export function SidePanelReconnectButton({
   );
 }
 
-export interface SidePanelTopbarLeftProps {
-  modeVisible: boolean;
-  modeEnabled: boolean;
-  modeBusy: boolean;
-  onToggleMode?: () => void;
-  connectionStatus: EventStreamStatus;
-  onReconnect?: () => void;
-}
 
-export function SidePanelTopbarLeft({
-  modeVisible,
-  modeEnabled,
-  modeBusy,
-  onToggleMode,
-  connectionStatus,
-  onReconnect,
-}: SidePanelTopbarLeftProps): VNode {
-  return (
-    <>
-      <SidePanelSessionModeToggle
-        visible={modeVisible}
-        enabled={modeEnabled}
-        busy={modeBusy}
-        onToggle={onToggleMode}
-      />
-      <SidePanelReconnectButton
-        status={connectionStatus}
-        onReconnect={onReconnect}
-      />
-    </>
-  );
-}

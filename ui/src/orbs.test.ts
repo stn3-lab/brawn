@@ -5,6 +5,7 @@ import {
   BRAIN_BOOT_DURATION_SEC,
   BRAIN_SHUTDOWN_DURATION_SEC,
   computeOrchestrationVisual,
+  drawOrbFamily,
 } from "./orbFamily";
 import { renderOrb, updateOrb } from "./orbs";
 
@@ -105,4 +106,75 @@ test("computeOrchestrationVisual implements Standby, Boot-Up, Shut-Down, and red
   assert.equal(reduced.dustSwirlRad, 0);
   assert.equal(reduced.ignitionRingAlpha, 0);
   assert.ok(reduced.dustAlpha > 0 && reduced.dustAlpha < 1);
+});
+
+test("drawOrbFamily fades the core model logo out in dormant Standby and renders it when Active", () => {
+  const makeMockCtx = () => {
+    const textCalls: string[] = [];
+    const grad = { addColorStop: () => {} };
+    const ctx = {
+      clearRect: () => {},
+      save: () => {},
+      restore: () => {},
+      translate: () => {},
+      scale: () => {},
+      beginPath: () => {},
+      arc: () => {},
+      fill: () => {},
+      stroke: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      drawImage: () => {},
+      createRadialGradient: () => grad,
+      createLinearGradient: () => grad,
+      fillText: (text: string) => {
+        textCalls.push(text);
+      },
+      globalCompositeOperation: "source-over",
+      globalAlpha: 1,
+      fillStyle: "",
+      strokeStyle: "",
+      lineWidth: 1,
+      lineCap: "butt",
+      font: "",
+      textAlign: "center",
+      textBaseline: "middle",
+    } as unknown as CanvasRenderingContext2D;
+    return { ctx, textCalls };
+  };
+
+  // In Node (no document/Path2D), drawModelLogo uses fillText with model short code.
+  const dormant = makeMockCtx();
+  drawOrbFamily(
+    dormant.ctx,
+    58,
+    {
+      harness: "agy",
+      model: "google",
+      lifecycle: "queued",
+      health: "normal",
+      orchestrationActive: false,
+      transition: null,
+    },
+    0,
+    1,
+  );
+  assert.deepEqual(dormant.textCalls, [], "dormant Standby must fade model logo to 0 opacity");
+
+  const active = makeMockCtx();
+  drawOrbFamily(
+    active.ctx,
+    58,
+    {
+      harness: "agy",
+      model: "google",
+      lifecycle: "queued",
+      health: "normal",
+      orchestrationActive: true,
+      transition: null,
+    },
+    0,
+    1,
+  );
+  assert.deepEqual(active.textCalls, ["G"], "active Brain Orb must render the model logo");
 });

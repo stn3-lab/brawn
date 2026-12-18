@@ -61,6 +61,8 @@ export interface CockpitControllerOptions {
   onSettingsVisibilityChange?: (open: boolean) => void;
   /** Open Settings from inner widgets (such as the Star Map onboarding card). */
   onOpenSettings?: () => void;
+  /** Activate session orchestration from Standby when the Brain Orb is clicked. */
+  onActivateOrchestration?: () => void;
   /** Focus a recent session (or null to return to the unbound picker). */
   onSelectConversation?: (
     conversationId: string | null,
@@ -498,6 +500,7 @@ export class CockpitController {
         this.options.onOpenSettings
           ? this.options.onOpenSettings()
           : this.toggleSettings(true),
+      onActivateOrchestration: this.options.onActivateOrchestration,
     });
     this.graph = new GitGraphView(this.graphHost, {
       adapter: this.adapter,

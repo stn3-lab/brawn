@@ -45,8 +45,12 @@ export function currentAttempt(node: CockpitNode): { node: CockpitNode; index: n
 export function mountContextPopover(
   container: HTMLElement,
   context: CockpitContext,
+  standbyActivatable = false,
 ): () => void {
-  return mountComponent(h(ContextPopover, { context }), container);
+  return mountComponent(
+    h(ContextPopover, { context, standbyActivatable }),
+    container,
+  );
 }
 
 export function mountNodePopover(

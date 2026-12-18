@@ -18,6 +18,7 @@ import { modelDisplayName } from "../../orbFamily";
 
 export interface ContextPopoverProps {
   context: CockpitContext;
+  standbyActivatable?: boolean;
 }
 
 export interface NodePopoverProps {
@@ -59,7 +60,10 @@ function FailureBanner({ node }: { node: CockpitNode }): VNode | null {
   );
 }
 
-export function ContextPopover({ context }: ContextPopoverProps): VNode {
+export function ContextPopover({
+  context,
+  standbyActivatable = false,
+}: ContextPopoverProps): VNode {
   const used = context.totalUsedTokens || context.tokens;
   const pct = Math.max(0, Math.min(100, Math.round(context.usedPct)));
   const tone =
@@ -111,6 +115,11 @@ export function ContextPopover({ context }: ContextPopoverProps): VNode {
           {pct >= context.criticalPct
             ? t("context.compactCritical")
             : t("context.compact")}
+        </div>
+      ) : null}
+      {standbyActivatable ? (
+        <div class="gi-pop-standby-hint" data-brain-standby-hint={true}>
+          {t("brain.standbyPopoverHint")}
         </div>
       ) : null}
     </>

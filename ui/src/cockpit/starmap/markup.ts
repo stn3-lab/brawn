@@ -175,6 +175,8 @@ export interface MiniTopoOptions {
   onHoldPending?: (ids: readonly string[]) => Promise<void> | void;
   /** Open the Settings slide-over (e.g. from the first-run onboarding card). */
   onOpenSettings?: () => void;
+  /** Activate session orchestration from Standby when the Brain Orb is clicked. */
+  onActivateOrchestration?: () => void;
 }
 
 export function esc(value: string): string {
@@ -350,6 +352,12 @@ export function brainButtonMarkup(): string {
           <circle class="gi-context-arc" data-brain-arc cx="34" cy="34" r="31"></circle>
         </svg>
         <canvas class="gi-star-brain-canvas" width="58" height="58" data-orb data-brain-orb data-orb-state="queued" data-orb-vendor="agy" data-orb-brain-state="idle" data-orb-size="58"></canvas>
+        <span class="gi-star-brain-power" data-brain-power aria-hidden="true" hidden>
+          <svg class="gi-star-brain-power-icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+            <path d="M12 3v8"/>
+            <path d="M6.34 6.64a8 8 0 1 0 11.32 0"/>
+          </svg>
+        </span>
       </span>
       <span class="gi-context-badge mono" data-context-badge>0% · 0</span>`;
 }

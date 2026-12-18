@@ -647,6 +647,15 @@
   color: #e47a7a;
 }
 
+.gi-pop-standby-hint {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid var(--gi-p3-border-soft);
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-xs);
+  line-height: 1.35;
+}
+
 .gi-graph-file {
   display: flex;
   width: 100%;

@@ -12,7 +12,6 @@ import type {
 import { EN, ZH, setLanguage } from "../i18n";
 import {
   SidePanelErrorBanner,
-  SidePanelTopbarLeft,
   SidePanelReconnectButton,
   SidePanelSessionModeToggle,
   SidePanelUpdateBanners,
@@ -261,60 +260,108 @@ test("SidePanelOverlays mounts banners, inline panel, error banner, and reconcil
     unmountReconnect();
     assert.equal(host.childNodes.length, 0);
 
-    // Session mode toggle + topbar-left layout reconciles in place with zero emojis.
+    // Centered session capsule stays anchored & clickable in Standby, holds Standby look while revealPending,
+    // and lights up in place to Active when revealed.
     let modeToggles = 0;
-    const unmountTopbarLeft = mountComponent(
-      h(SidePanelTopbarLeft, {
-        modeVisible: true,
-        modeEnabled: false,
-        modeBusy: false,
-        onToggleMode: () => {
+    const unmountMode = mountComponent(
+      h(SidePanelSessionModeToggle, {
+        visible: true,
+        enabled: false,
+        busy: false,
+        onToggle: () => {
           modeToggles += 1;
         },
-        connectionStatus: "connected",
       }),
       host,
     );
     const modeBtn = host.querySelector<HTMLButtonElement>("[data-session-mode]")!;
     assert.ok(modeBtn);
-    assert.equal(modeBtn.hidden, false);
+    assert.equal(modeBtn.hidden, false, "Standby must keep the session capsule anchored and visible");
     assert.equal(modeBtn.getAttribute("role"), "switch");
     assert.equal(modeBtn.getAttribute("aria-checked"), "false");
     assert.equal(modeBtn.dataset.sessionMode, "standby");
+    assert.equal(modeBtn.dataset.revealState, "visible");
     assert.equal(modeBtn.classList.contains("is-standby"), true);
+    assert.equal(modeBtn.classList.contains("is-active"), false);
+    assert.equal(modeBtn.disabled, false);
     assert.equal(modeBtn.textContent, "Standby");
+    assert.ok(modeBtn.querySelector(".side-mode-power-icon"));
+    assert.equal(modeBtn.querySelector(".side-mode-dot"), null);
     modeBtn.click();
-    assert.equal(modeToggles, 1);
+    assert.equal(modeToggles, 1, "Clicking Standby capsule must fire onToggle");
 
+    // Pending post-boot reveal keeps capsule visible in Standby look and disabled until boot completes.
     mountComponent(
-      h(SidePanelTopbarLeft, {
-        modeVisible: true,
-        modeEnabled: true,
-        modeBusy: false,
-        onToggleMode: () => {
+      h(SidePanelSessionModeToggle, {
+        visible: true,
+        enabled: true,
+        busy: false,
+        revealPending: true,
+        revealing: false,
+        onToggle: () => {
           modeToggles += 1;
         },
-        connectionStatus: "disconnected",
       }),
       host,
     );
     assert.equal(host.querySelector("[data-session-mode]"), modeBtn);
+    assert.equal(modeBtn.hidden, false);
+    assert.equal(modeBtn.getAttribute("role"), "switch");
     assert.equal(modeBtn.getAttribute("aria-checked"), "true");
     assert.equal(modeBtn.dataset.sessionMode, "active");
+    assert.equal(modeBtn.dataset.revealState, "pending");
+    assert.equal(modeBtn.classList.contains("is-standby"), true);
+    assert.equal(modeBtn.classList.contains("is-active"), false);
+    assert.equal(modeBtn.classList.contains("is-revealing"), false);
+    assert.equal(modeBtn.disabled, true);
+    assert.equal(modeBtn.textContent, "Standby");
+    assert.ok(modeBtn.querySelector(".side-mode-power-icon"));
+    modeBtn.click();
+    assert.equal(modeToggles, 1, "Mid-boot revealPending must block accidental double-click toggle");
+
+    // Once revealed, the same button transitions in place to luminous Active and stays interactive to pause.
+    mountComponent(
+      h(SidePanelSessionModeToggle, {
+        visible: true,
+        enabled: true,
+        busy: false,
+        revealPending: false,
+        revealing: true,
+        onToggle: () => {
+          modeToggles += 1;
+        },
+      }),
+      host,
+    );
+    assert.equal(host.querySelector("[data-session-mode]"), modeBtn);
+    assert.equal(modeBtn.hidden, false);
+    assert.equal(modeBtn.getAttribute("role"), "switch");
+    assert.equal(modeBtn.getAttribute("aria-checked"), "true");
+    assert.equal(modeBtn.dataset.sessionMode, "active");
+    assert.equal(modeBtn.dataset.revealState, "revealing");
     assert.equal(modeBtn.classList.contains("is-active"), true);
+    assert.equal(modeBtn.classList.contains("is-standby"), false);
+    assert.equal(modeBtn.classList.contains("is-revealing"), true);
+    assert.equal(modeBtn.disabled, false);
     assert.equal(modeBtn.textContent, "Active");
-    assert.equal(host.querySelector<HTMLButtonElement>("[data-side-reconnect]")!.hidden, false);
+    assert.ok(modeBtn.querySelector(".side-mode-dot"));
+    assert.ok(modeBtn.querySelector(".side-mode-pause-icon"));
+    assert.equal(modeBtn.querySelector(".side-mode-power-icon"), null);
+    modeBtn.click();
+    assert.equal(modeToggles, 2);
 
     mountComponent(
       h(SidePanelSessionModeToggle, {
         visible: false,
-        enabled: false,
+        enabled: true,
         busy: false,
       }),
       host,
     );
-    assert.equal(host.querySelector<HTMLButtonElement>("[data-session-mode]")!.hidden, true);
-    unmountTopbarLeft();
+    const hiddenBtn = host.querySelector<HTMLButtonElement>("[data-session-mode]")!;
+    assert.equal(hiddenBtn.hidden, true);
+    assert.equal(hiddenBtn.dataset.revealState, "hidden");
+    unmountMode();
     assert.equal(host.childNodes.length, 0);
   } finally {
     await cleanup();
@@ -432,7 +479,17 @@ test("ContextPopover and NodePopover mount live with failure diagnostics and saf
     assert.match(host.textContent ?? "", /75%/);
     assert.match(host.textContent ?? "", /150k \/ 200k/);
     assert.ok(host.querySelector(".gi-pop-recommend.is-warn"));
+    assert.equal(host.querySelector("[data-brain-standby-hint]"), null);
     assert.equal(host.querySelector("img"), null);
+
+    // Standby activatable Brain Orb includes click-to-activate hint alongside context telemetry.
+    mountComponent(
+      h(ContextPopover, { context, standbyActivatable: true }),
+      host,
+    );
+    const hintEl = host.querySelector<HTMLElement>("[data-brain-standby-hint]");
+    assert.ok(hintEl);
+    assert.match(hintEl.textContent ?? "", /click the Brain Orb/i);
     unmountContext();
 
     const node = makeNode({

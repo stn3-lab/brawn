@@ -90,6 +90,7 @@ export class MiniTopology {
     | ((ids: readonly string[]) => Promise<void> | void)
     | undefined;
   private readonly onOpenSettings: (() => void) | undefined;
+  private readonly onActivateOrchestration: (() => void) | undefined;
   private readonly onNotify: ((message: string) => void) | undefined;
   private readonly pendingCompletionsOption:
     | readonly CockpitPendingCompletion[]
@@ -106,6 +107,7 @@ export class MiniTopology {
   private readonly brainButton: HTMLButtonElement;
   private readonly brainCanvas: HTMLCanvasElement;
   private readonly brainArc: SVGCircleElement;
+  private readonly brainPower: HTMLElement;
   private readonly brainBadge: HTMLElement;
   private readonly popover: HTMLElement;
 
@@ -183,6 +185,7 @@ export class MiniTopology {
     this.onDismissPending = options.onDismissPending;
     this.onHoldPending = options.onHoldPending;
     this.onOpenSettings = options.onOpenSettings;
+    this.onActivateOrchestration = options.onActivateOrchestration;
     this.onNotify = options.onNotify;
     this.pendingCompletionsOption = options.pendingCompletions;
     root.classList.add("gi-star-map");
@@ -213,6 +216,7 @@ export class MiniTopology {
     this.brainButton = brain;
     this.brainCanvas = brain.querySelector<HTMLCanvasElement>("[data-brain-orb]")!;
     this.brainArc = brain.querySelector<SVGCircleElement>("[data-brain-arc]")!;
+    this.brainPower = brain.querySelector<HTMLElement>("[data-brain-power]")!;
     this.brainBadge = brain.querySelector<HTMLElement>("[data-context-badge]")!;
 
     this.primaryEl.addEventListener("click", this.onStarClick);
@@ -465,6 +469,14 @@ export class MiniTopology {
 
   /* ------------------------ brain & context ----------------------- */
 
+  private canActivateBrain(): boolean {
+    const state = this.state;
+    if (!state || !this.onActivateOrchestration) return false;
+    const conversationId = state.session.conversationId?.trim() || "";
+    if (state.session.unbound === true || !conversationId) return false;
+    return state.session.orchestrationEnabled === false;
+  }
+
   private syncBrain(
     brain: CockpitNode,
     context: CockpitContext,
@@ -472,6 +484,7 @@ export class MiniTopology {
   ): void {
     const palette = brainOrbPalette(brainState);
     const orchestrationActive = this.state?.session.orchestrationEnabled !== false;
+    const canActivate = this.canActivateBrain();
     const orbState: OrbState =
       brainState === "working"
         ? brain.tone === "run"
@@ -484,6 +497,8 @@ export class MiniTopology {
             : "queued";
     this.brainButton.dataset.brainState = palette.state;
     this.brainButton.dataset.orchestration = orchestrationActive ? "active" : "standby";
+    this.brainButton.dataset.brainActivatable = canActivate ? "true" : "false";
+    this.brainPower.hidden = !canActivate;
     this.canvasEl.dataset.brainOrchestration = orchestrationActive ? "active" : "standby";
     this.brainButton.style.setProperty("--brain-hue", palette.hue);
     this.brainButton.style.setProperty("--brain-accent", palette.accent);
@@ -502,7 +517,8 @@ export class MiniTopology {
     const tone =
       pct >= context.criticalPct ? "critical" : pct >= context.warnPct ? "warn" : "calm";
     this.brainButton.dataset.contextTone = tone;
-    const label = `${t("context.arc")} · ${Math.round(pct)}%`;
+    const baseLabel = `${t("context.arc")} · ${Math.round(pct)}%`;
+    const label = canActivate ? `${baseLabel} · ${t("brain.standbyActivateHint")}` : baseLabel;
     this.brainButton.title = label;
     this.brainButton.setAttribute("aria-label", label);
     this.brainButton.dataset.starNode = "brain";
@@ -1192,7 +1208,10 @@ export class MiniTopology {
     event.stopPropagation();
     this.closePopover();
     if (target.id === "brain") {
-      // Pure status + context progress display; toggling lives in the top-left bar.
+      // One-way Standby -> Active activation on Brain Orb click; Active stays read-only.
+      if (this.canActivateBrain()) {
+        this.onActivateOrchestration?.();
+      }
       return;
     }
     // Subagent orbs and settled micro-gems open the inline graph and reveal
@@ -1285,7 +1304,11 @@ export class MiniTopology {
     const state = this.state;
     if (!state) return;
     if (id === "brain") {
-      this.unmountPopover = mountContextPopover(this.popover, state.context);
+      this.unmountPopover = mountContextPopover(
+        this.popover,
+        state.context,
+        this.canActivateBrain(),
+      );
     } else {
       const base = this.nodeById(id);
       if (!base) {
@@ -1369,7 +1392,16 @@ export class MiniTopology {
         ? document.activeElement.closest<HTMLElement>("[data-star-node]")
         : null;
     const id = focused?.dataset.starNode ?? this.hoverId ?? [...this.nodeRefs.keys()][0];
-    if (!id || id === "brain") return false;
+    if (!id) return false;
+    if (id === "brain") {
+      if (focused?.dataset.starNode === "brain" && this.canActivateBrain()) {
+        event.preventDefault();
+        this.closePopover();
+        this.onActivateOrchestration?.();
+        return true;
+      }
+      return false;
+    }
     event.preventDefault();
     this.closePopover();
     this.onOpenFull?.(id);

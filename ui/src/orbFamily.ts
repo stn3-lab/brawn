@@ -1250,7 +1250,7 @@ function drawCore(
   health: OrbHealth,
   t: number,
   paletteHue?: Rgb,
-  options?: { coreScale?: number; staticPulse?: boolean },
+  options?: { coreScale?: number; staticPulse?: boolean; dormantMix?: number },
 ): void {
   if (size < 22) return;
   const cx = size / 2;
@@ -1324,11 +1324,12 @@ function drawCore(
   ctx.stroke();
   ctx.globalCompositeOperation = "source-over";
 
+  const logoFade = clamp(1 - (options?.dormantMix ?? 0), 0, 1);
   if (size >= 36 && model) {
     const half = Rc * CORE_LOGO_SCALE[model] * (size >= 120 ? 1 : 0.94);
-    drawModelLogo(ctx, model, cx, cy, half, 0.6 * st.core * pulse * coreLamp, health, paletteHue);
-  } else {
-    ctx.fillStyle = mixWhite(hue, 0.38, 0.78 * st.core);
+    drawModelLogo(ctx, model, cx, cy, half, 0.6 * st.core * pulse * coreLamp * logoFade, health, paletteHue);
+  } else if (logoFade > 0.02) {
+    ctx.fillStyle = mixWhite(hue, 0.38, 0.78 * st.core * logoFade);
     ctx.beginPath();
     ctx.arc(cx, cy, Math.max(1.2, Rc * 0.22), 0, TAU);
     ctx.fill();
@@ -1434,6 +1435,7 @@ export function drawOrbFamily(
     {
       coreScale: orch.coreScale,
       staticPulse: orch.dormantMix >= 0.99,
+      dormantMix: orch.dormantMix,
     },
   );
 }

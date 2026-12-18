@@ -19,6 +19,73 @@
   cursor: default;
 }
 
+.gi-star-brain[data-brain-activatable="true"] {
+  cursor: pointer;
+}
+
+.gi-star-brain-power {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: inline-flex;
+  width: 22px;
+  height: 22px;
+  margin: auto;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 1px solid rgba(203, 218, 236, 0.34);
+  background: rgba(12, 16, 24, 0.52);
+  box-shadow: 0 0 8px rgba(176, 190, 208, 0.22);
+  color: rgba(232, 240, 250, 0.9);
+  pointer-events: none;
+  animation: gi-power-in 180ms var(--gi-ease) both;
+  transition:
+    transform 160ms var(--gi-ease),
+    border-color 160ms var(--gi-ease),
+    background 160ms var(--gi-ease),
+    color 160ms var(--gi-ease),
+    box-shadow 160ms var(--gi-ease);
+}
+
+.gi-star-brain-power-icon {
+  display: block;
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.gi-star-brain[data-brain-activatable="true"]:hover::before,
+.gi-star-brain[data-brain-activatable="true"]:focus-visible::before {
+  opacity: 0.48;
+}
+
+.gi-star-brain[data-brain-activatable="true"]:hover .gi-star-brain-canvas,
+.gi-star-brain[data-brain-activatable="true"]:focus-visible .gi-star-brain-canvas {
+  opacity: 0.84;
+  filter: saturate(0.68);
+}
+
+.gi-star-brain[data-brain-activatable="true"]:hover .gi-star-brain-power,
+.gi-star-brain[data-brain-activatable="true"]:focus-visible .gi-star-brain-power {
+  border-color: rgba(74, 222, 128, 0.76);
+  background: rgba(14, 34, 24, 0.72);
+  box-shadow: 0 0 12px rgba(34, 197, 94, 0.46);
+  color: #ffffff;
+  transform: scale(1.06);
+}
+
+@keyframes gi-power-in {
+  from {
+    opacity: 0;
+    transform: scale(0.84);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
 .gi-star-brain-ring {
   position: absolute;
   inset: 0;
