@@ -110,7 +110,7 @@ Brawn 按固定优先级自动探测本机已安装的 CLI（`dsh` -> `claude` -
 **安装或升级（macOS / Linux）**
 
 ```bash
-VERSION=v0.2.4-beta
+VERSION=v0.2.5-beta
 BASE="https://github.com/stn3-lab/brawn/releases/download/${VERSION}"
 ARCHIVE="brawn-${VERSION}.tar.gz"
 curl -fLO "${BASE}/${ARCHIVE}" && curl -fLO "${BASE}/SHA256SUMS.txt"
@@ -122,7 +122,7 @@ tar -xzf "${ARCHIVE}" -C ~/.gemini/config/plugins/brawn
 **安装或升级（Windows PowerShell）**
 
 ```powershell
-$Version = "v0.2.4-beta"
+$Version = "v0.2.5-beta"
 $Base = "https://github.com/stn3-lab/brawn/releases/download/$Version"
 $Archive = "brawn-$Version.zip"
 Invoke-WebRequest -Uri "$Base/$Archive" -OutFile $Archive

@@ -1,6 +1,6 @@
 {
   "name": "com.stn3.brawn",
-  "version": "0.2.4-beta",
+  "version": "0.2.5-beta",
   "private": true,
   "type": "module",
   "description": "Brawn (com.stn3.brawn) Antigravity MCP server and Node runtime.",

@@ -6,6 +6,26 @@ All notable changes to Brawn are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.5-beta] - 2026-12-18
+
+### Added
+
+- Brain Orb Standby power-icon wake (`⏻`) with smooth crossfade and restored bottom footer with an
+  always-anchored centered session capsule (quiet gray Standby with green hover wake, post-boot
+  in-place ignition, and Chromium disabled-blur hover suppression fix).
+- `agy` command extraction (silent on pass, failure tail only on non-zero exit), deterministic
+  `verification.receipt`, source-first inline diff ordering, MCP payload deduplication, and
+  adversarial `reviewer` / 3-tier verification gate.
+
+### Fixed
+
+- Restored `depends_on` in hook briefs, preserved session rollups across retention pruning, and
+  auto-resolved intentionally canceled active tasks so they never leave unresolved red sidebar
+  alerts.
+- Resolved Ubuntu and Windows CI/CD failures: worktree symlink exclude handling, Windows NTFS
+  junction/symlink worktree cleanup, 8.3 short-path canonicalization, CRLF test isolation, and
+  Windows `agentapi` / `SIGTERM` expectations.
+
 ## [0.2.4-beta] - 2026-12-17
 
 ### Added

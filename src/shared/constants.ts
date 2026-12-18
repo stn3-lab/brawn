@@ -14,7 +14,7 @@ export const PACKAGE_ID = "com.stn3.brawn";
 export const PLUGIN_ID = "brawn";
 export const DISPLAY_NAME = "Brawn";
 export const SERVER_NAME = "brawn";
-export const SERVER_VERSION = "0.2.4-beta";
+export const SERVER_VERSION = "0.2.5-beta";
 
 /**
  * Resolve the plugin root without assuming a fixed directory depth.
