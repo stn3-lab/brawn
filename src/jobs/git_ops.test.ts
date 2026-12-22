@@ -1,4 +1,4 @@
-import { test } from "vitest";
+import { test, vi } from "vitest";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -14,6 +14,7 @@ import {
   getTreeRangeDiffSummary,
   invalidateDiffCache,
   removeWorktree,
+  runGit,
 } from "./git_ops";
 import { JobManager } from "./jobs";
 
@@ -71,6 +72,84 @@ test("git_ops creates a worktree with subdirectory offset and cleans it up", asy
       spawnSync("git", ["worktree", "prune"], { cwd: repoRoot });
     }
     cleanup(repo, worktreeParent);
+  }
+});
+
+test("runGit merges partial caller env over process.env without stripping inherited vars", async () => {
+  const repo = initRepo();
+  const previousCount = process.env.GIT_CONFIG_COUNT;
+  const previousKey0 = process.env.GIT_CONFIG_KEY_0;
+  const previousValue0 = process.env.GIT_CONFIG_VALUE_0;
+  try {
+    process.env.GIT_CONFIG_COUNT = "1";
+    process.env.GIT_CONFIG_KEY_0 = "brawn.inherited";
+    process.env.GIT_CONFIG_VALUE_0 = "yes";
+    const partialEnv: NodeJS.ProcessEnv = {
+      GIT_CONFIG_COUNT: "2",
+      GIT_CONFIG_KEY_1: "brawn.partial",
+      GIT_CONFIG_VALUE_1: "call-only",
+    };
+
+    const inherited = await runGit(repo, ["config", "--get", "brawn.inherited"], 10_000, partialEnv);
+    assert.equal(inherited.returncode, 0, inherited.stderr);
+    assert.equal(inherited.stdout.trim(), "yes");
+
+    const partial = await runGit(repo, ["config", "--get", "brawn.partial"], 10_000, partialEnv);
+    assert.equal(partial.returncode, 0, partial.stderr);
+    assert.equal(partial.stdout.trim(), "call-only");
+  } finally {
+    if (previousCount === undefined) delete process.env.GIT_CONFIG_COUNT;
+    else process.env.GIT_CONFIG_COUNT = previousCount;
+    if (previousKey0 === undefined) delete process.env.GIT_CONFIG_KEY_0;
+    else process.env.GIT_CONFIG_KEY_0 = previousKey0;
+    if (previousValue0 === undefined) delete process.env.GIT_CONFIG_VALUE_0;
+    else process.env.GIT_CONFIG_VALUE_0 = previousValue0;
+    cleanup(repo);
+  }
+});
+
+test("background runGit unrefs its child process and stdio streams", async () => {
+  const unrefCalls: string[] = [];
+  vi.resetModules();
+  vi.doMock("node:child_process", async () => {
+    const { EventEmitter } = await import("node:events");
+    return {
+      spawn: () => {
+        const stdout = Object.assign(new EventEmitter(), {
+          unref: () => unrefCalls.push("stdout"),
+        });
+        const stderr = Object.assign(new EventEmitter(), {
+          unref: () => unrefCalls.push("stderr"),
+        });
+        const child = Object.assign(new EventEmitter(), {
+          stdout,
+          stderr,
+          stdin: null,
+          pid: 4_242,
+          kill: () => {},
+          unref: () => unrefCalls.push("child"),
+        });
+        setImmediate(() => child.emit("close", 0));
+        return child;
+      },
+      execFile: () => {
+        throw new Error("background runGit must not use execFile");
+      },
+      spawnSync: () => {
+        throw new Error("background runGit must not use spawnSync");
+      },
+    };
+  });
+  try {
+    const freshGitOps = await import("./git_ops");
+    const res = await freshGitOps.runGit("/tmp", ["status"], 1_000, undefined, {
+      background: true,
+    });
+    assert.equal(res.returncode, 0);
+    assert.deepEqual(unrefCalls, ["child", "stdout", "stderr"]);
+  } finally {
+    vi.doUnmock("node:child_process");
+    vi.resetModules();
   }
 });
 

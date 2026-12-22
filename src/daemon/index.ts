@@ -28,7 +28,7 @@ import {
   checkForUpdate,
   isTestEnvironment,
 } from "../shared/updater";
-import type { DaemonUpdaterHooks } from "./routes";
+import { buildUpdaterOptions, type DaemonUpdaterHooks } from "./routes/shared";
 import {
   DAEMON_DATA_DIR_ENV,
   DAEMON_MODE_ENV,
@@ -388,8 +388,14 @@ export async function startDaemon(
   if (registry.get(adapter.name) !== adapter) {
     registry.register(adapter, { active: true });
   }
+  const hostDataDir = adapter.resolveDataDir?.({ env }) ?? null;
   const manager =
-    options.manager ?? new JobManager(ensuredStateDir, { env });
+    options.manager ??
+    new JobManager(ensuredStateDir, {
+      env,
+      hostAdapter: adapter,
+      ...(hostDataDir ? { appDataDir: hostDataDir } : {}),
+    });
   const diagnosticsLog = openDiagnosticsLog({
     stateDir: manager.stateDir,
     pid: process.pid,
@@ -397,11 +403,14 @@ export async function startDaemon(
     mode,
     ...options.diagnosticsLog,
   });
+  manager.setDiagnosticsLog(diagnosticsLog);
   const monitor =
     options.monitor ??
     new ContextMonitor({
       stateDir: manager.stateDir,
       jobManager: manager,
+      hostAdapter: adapter,
+      ...(hostDataDir && !options.manager ? { antigravityDir: hostDataDir } : {}),
       supportsContextTelemetry: getHostCapabilities(adapter).supportsContextTelemetry,
     });
   manager.setCockpitStateBuilder((cockpitOptions) =>
@@ -444,26 +453,9 @@ export async function startDaemon(
     stopBridge?.();
     stopBridge = null;
     await server.stop();
-    manager.stopRetentionSweeper();
+    manager.dispose();
     try {
-      const states = conversationTitleStates(manager.loadAllMetas(), {
-        stateDir: manager.stateDir,
-      });
-      const currentSettings = manager.getSettings();
-      if (currentSettings.sidebar_title_status !== false) {
-        for (const [conversationId, bucket] of states) {
-          await adapter.updateSidebarTitle(conversationId, {
-            runningCount: bucket.running,
-            failedCount: bucket.failed,
-            failedJobIds: bucket.failedJobIds,
-            pendingCount: bucket.pending,
-            needsAttention: bucket.failed > 0,
-          });
-        }
-        await adapter.flushSidebarTitles?.();
-      } else {
-        await adapter.clearSidebarTitles?.([...states.keys()]);
-      }
+      await syncConversationTitles(manager, adapter, { gapMs: 0, flush: true });
     } catch {
       // Sidebar decoration is cosmetic; shutdown must still complete.
     }
@@ -486,12 +478,15 @@ export async function startDaemon(
       normalizeBooleanSetting(env.BRAWN_NOTIFIER_DISABLE) === true;
     if (!deferred && !notifierDisabled) {
       const userNotifierLog = options.notifier?.log;
+      const notifierDataDir = options.manager
+        ? manager.appDataDir
+        : (hostDataDir ?? manager.appDataDir);
       notifier = startNotifier({
         adapter,
         stateDir: dataDir,
-        appDataDir: manager.appDataDir,
-        daemonDir: path.join(manager.appDataDir, "daemon"),
-        presenceDir: path.join(manager.appDataDir, "presence"),
+        appDataDir: notifierDataDir,
+        daemonDir: path.join(notifierDataDir, "daemon"),
+        presenceDir: path.join(notifierDataDir, "presence"),
         env,
         pluginRoot: manager.pluginRoot,
         ...options.notifier,
@@ -513,16 +508,13 @@ export async function startDaemon(
         if (closed || updateInFlight) return;
         updateInFlight = true;
         void checkForUpdate({
-          stateDir: manager.stateDir,
-          pluginRoot: options.updater?.pluginRoot ?? manager.pluginRoot,
-          currentVersion: options.updater?.currentVersion ?? SERVER_VERSION,
-          platform: options.updater?.platform,
-          homeDir: options.updater?.homeDir ?? env.HOME ?? env.USERPROFILE ?? undefined,
-          configPath: options.updater?.configPath,
-          now: options.updater?.now,
-          fetchImpl: options.updater?.fetchImpl,
-          releaseApiUrl: options.updater?.releaseApiUrl,
-          env,
+          ...buildUpdaterOptions(
+            manager.stateDir,
+            manager.pluginRoot,
+            SERVER_VERSION,
+            options.updater,
+            env,
+          ),
           force: false,
         })
           .then((update) => {

@@ -13,6 +13,7 @@ import { resolvePluginRoot } from "../../shared/constants";
 import {
   PRIVATE_FILE_MODE,
   applyPrivateFileMode,
+  isRecord,
   resolveSpawnCommand,
 } from "../../shared/utils";
 import type {
@@ -52,10 +53,6 @@ const FAILURE_STOP_REASONS = new Set([
   "error",
   "failed",
 ]);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function isExecutablePath(candidate: string, platform: NodeJS.Platform = process.platform): boolean {
   try {

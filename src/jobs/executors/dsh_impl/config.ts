@@ -5,7 +5,7 @@ import * as path from "node:path";
 
 import { lookupWindowsEnv } from "../../../shared/executable";
 import { normalizeDshReasoningEffort } from "../../../shared/settings";
-import { PRIVATE_FILE_MODE, applyPrivateFileMode } from "../../../shared/utils";
+import { PRIVATE_FILE_MODE, applyPrivateFileMode, readBoundedFile } from "../../../shared/utils";
 import {
   resolveDshHomeDirs,
   resolveDshPatch,
@@ -222,36 +222,8 @@ export function parseDshAgentDefaultModelConfig(
 }
 
 export function readBoundedDshProfileFile(filePath: string): string | null {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(filePath, "r");
-    const stat = fs.fstatSync(fd);
-    if (
-      !stat.isFile() ||
-      stat.size === 0 ||
-      stat.size > DSH_PROFILE_CONFIG_MAX_BYTES
-    ) {
-      return null;
-    }
-    const buffer = Buffer.alloc(stat.size);
-    let offset = 0;
-    while (offset < stat.size) {
-      const read = fs.readSync(fd, buffer, offset, stat.size - offset, offset);
-      if (read <= 0) break;
-      offset += read;
-    }
-    return buffer.subarray(0, offset).toString("utf8");
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
-  }
+  const text = readBoundedFile(filePath, DSH_PROFILE_CONFIG_MAX_BYTES);
+  return text && text.length > 0 ? text : null;
 }
 
 /**

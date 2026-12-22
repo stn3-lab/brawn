@@ -127,27 +127,36 @@ export type FailureCode =
 const FAILURE_DETAIL_MAX = 240;
 
 /** First meaningful, non-stack line of an error string (clipped safely). */
-export function conciseFailureDetail(value: unknown): string | null {
-  if (typeof value !== "string" || !value.trim()) {
-    return null;
-  }
-  for (const line of value.replace(/\r/g, "").split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    if (/^(at\s|traceback\b|file\s+"|caused by:)/i.test(trimmed)) continue;
-    return clipText(trimmed.replace(/\s+/g, " "), FAILURE_DETAIL_MAX);
-  }
-  return null;
+export function conciseFailureDetail(value: unknown, cockpit = false): string | null {
+  const raw =
+    typeof value === "string"
+      ? value
+      : cockpit && (typeof value === "number" || typeof value === "boolean")
+        ? String(value)
+        : "";
+  const line = raw
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((entry) => entry.trim())
+    .find(
+      (entry) =>
+        Boolean(entry) &&
+        !/^(at\s|traceback\b|file\s+"|caused by:)/i.test(entry),
+    );
+  if (!line) return null;
+  const flattened = line.replace(/\s+/g, " ");
+  return cockpit
+    ? flattened.length > FAILURE_DETAIL_MAX
+      ? `${flattened.slice(0, FAILURE_DETAIL_MAX - 1)}…`
+      : flattened
+    : clipText(flattened, FAILURE_DETAIL_MAX);
 }
 
-export function failureCodeFor(
-  status: string,
-  meta: Dict,
-  loopHealth: string | null | undefined,
+export function classifyFailureCode(
+  statusText: string,
+  timeoutReason: string,
+  loop: string,
 ): FailureCode {
-  const statusText = String(status ?? "").trim().toLowerCase().replace(/-/g, "_");
-  const timeoutReason = String(meta.timeout_reason ?? "").trim().toLowerCase();
-  const loop = String(loopHealth ?? meta.loop_health ?? "").trim().toLowerCase();
   if (
     statusText === "loop_guard" ||
     loop === "tripped" ||
@@ -168,6 +177,18 @@ export function failureCodeFor(
     return "failed";
   }
   return null;
+}
+
+export function failureCodeFor(
+  status: string,
+  meta: Dict,
+  loopHealth: string | null | undefined,
+): FailureCode {
+  return classifyFailureCode(
+    String(status ?? "").trim().toLowerCase().replace(/-/g, "_"),
+    String(meta.timeout_reason ?? "").trim().toLowerCase(),
+    String(loopHealth ?? meta.loop_health ?? "").trim().toLowerCase(),
+  );
 }
 
 export function conciseTitleFromPrompt(prompt: string): string {

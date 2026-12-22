@@ -15,6 +15,7 @@ import {
   withLiveWindowsPath,
 } from "../../../shared/executable";
 import { expandHomePath, safeRealpath, stripWindowsExtendedPrefix } from "../../../shared/utils";
+import { runGit } from "../../git_ops";
 
 export interface DshResolveOptions {
   env?: Record<string, string | undefined>;
@@ -220,22 +221,6 @@ export function resolveDshPatch(
   return trimmedEnv(env, "BRAWN_DSH_PATCH");
 }
 
-/** True when `env` explicitly supplies a home or DSH home location. */
-export function hasDshHomeEnv(
-  env: Record<string, string | undefined>,
-): boolean {
-  return Boolean(
-    lookupWindowsEnv(
-      env,
-      "DSH_HOME",
-      "HOME",
-      "USERPROFILE",
-      "APPDATA",
-      "LOCALAPPDATA",
-    ).trim(),
-  );
-}
-
 /** Resolve candidate `dsh` home directories in precedence order. */
 export function resolveDshHomeDirs(
   options: DshProfileReadOptions = {},
@@ -324,11 +309,56 @@ function isInside(parent: string, child: string): boolean {
   return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative));
 }
 
+function evaluateGitCommonDir(
+  effective: string,
+  rawCommon: string,
+  rawTopLevel: string,
+): string | null {
+  const trimmed = rawCommon.trim();
+  if (!trimmed) return null;
+  const common = physicalPath(
+    path.isAbsolute(trimmed) ? trimmed : path.join(effective, trimmed),
+  );
+  const topLevel = rawTopLevel.trim() ? physicalPath(rawTopLevel.trim()) : "";
+  let gitPointer = false;
+  if (topLevel) {
+    try {
+      gitPointer = fs.lstatSync(path.join(topLevel, ".git")).isFile();
+    } catch {
+      gitPointer = false;
+    }
+  }
+  return gitPointer || !isInside(effective, common) ? common : null;
+}
+
 /**
- * Resolve the shared `.git` directory for a worktree/subdirectory.
- *
- * Returns null for ordinary repositories whose `.git` lives directly under
- * the effective cwd, and for directories that are not Git repositories.
+ * Resolve the shared `.git` directory asynchronously for a worktree/subdirectory.
+ * When `topLevelHint` is `null` (already known non-Git), spawns zero subprocesses.
+ */
+export async function resolveGitCommonDirAsync(
+  cwd: string,
+  env: Record<string, string | undefined> = process.env,
+  topLevelHint?: string | null,
+): Promise<string | null> {
+  if (topLevelHint === null) return null;
+  const effective = physicalPath(cwd);
+  const gitEnv = withLiveWindowsPath(env) as NodeJS.ProcessEnv;
+  const commonPromise = runGit(effective, ["rev-parse", "--git-common-dir"], 10_000, gitEnv);
+  const topPromise =
+    topLevelHint !== undefined
+      ? Promise.resolve({ returncode: 0, stdout: topLevelHint, stderr: "" })
+      : runGit(effective, ["rev-parse", "--show-toplevel"], 10_000, gitEnv);
+  const [commonRes, topRes] = await Promise.all([commonPromise, topPromise]);
+  if (commonRes.returncode !== 0) return null;
+  return evaluateGitCommonDir(
+    effective,
+    commonRes.stdout,
+    topRes.returncode === 0 ? topRes.stdout : "",
+  );
+}
+
+/**
+ * Resolve the shared `.git` directory for a worktree/subdirectory (sync fallback).
  */
 export function resolveGitCommonDir(
   cwd: string,
@@ -337,59 +367,22 @@ export function resolveGitCommonDir(
   const effective = physicalPath(cwd);
   const gitEnv = withLiveWindowsPath(env);
   const gitBin = findExecutableInPath("git", gitEnv) || "git";
-  let result: ReturnType<typeof spawnSync>;
-  try {
-    result = spawnSync(gitBin, ["rev-parse", "--git-common-dir"], {
-      cwd: effective,
-      env: gitEnv as NodeJS.ProcessEnv,
-      encoding: "utf8",
-      timeout: 10_000,
-      windowsHide: true,
-    });
-  } catch {
-    return null;
-  }
-  if (result.status !== 0) {
-    return null;
-  }
-  const raw = String(result.stdout ?? "").trim();
-  if (!raw) {
-    return null;
-  }
-  const common = physicalPath(
-    path.isAbsolute(raw) ? raw : path.join(effective, raw),
-  );
-
-  let topLevel = "";
-  try {
-    const top = spawnSync(gitBin, ["rev-parse", "--show-toplevel"], {
-      cwd: effective,
-      env: gitEnv as NodeJS.ProcessEnv,
-      encoding: "utf8",
-      timeout: 10_000,
-      windowsHide: true,
-    });
-    if (top.status === 0) {
-      topLevel = physicalPath(String(top.stdout ?? "").trim());
-    }
-  } catch {
-    topLevel = "";
-  }
-
-  let gitPointer = false;
-  if (topLevel) {
+  const run = (args: string[]): string | null => {
     try {
-      const dotGit = path.join(topLevel, ".git");
-      const stat = fs.lstatSync(dotGit);
-      gitPointer = stat.isFile();
+      const res = spawnSync(gitBin, args, {
+        cwd: effective,
+        env: gitEnv as NodeJS.ProcessEnv,
+        encoding: "utf8",
+        timeout: 10_000,
+        windowsHide: true,
+      });
+      return res.status === 0 ? String(res.stdout ?? "") : null;
     } catch {
-      gitPointer = false;
+      return null;
     }
-  }
-
-  const commonOutside = !isInside(effective, common);
-  if (!gitPointer && !commonOutside) {
-    return null;
-  }
-  return common;
+  };
+  const rawCommon = run(["rev-parse", "--git-common-dir"]);
+  if (rawCommon === null) return null;
+  const rawTop = run(["rev-parse", "--show-toplevel"]) ?? "";
+  return evaluateGitCommonDir(effective, rawCommon, rawTop);
 }

@@ -41,7 +41,7 @@ export interface CapabilityProbeOptions {
   cache?: Map<string, { at: number; value: EnvironmentCapabilities }>;
   ttlMs?: number;
   now?: () => number;
-  /** Ignore the 30 s cache and re-run every CLI probe. */
+  /** Ignore the 5 min cache and re-run the CLI probe. */
   forceRefresh?: boolean;
   /** State root used to resolve the persisted default executor. */
   stateDir?: string;

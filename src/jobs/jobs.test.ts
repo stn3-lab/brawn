@@ -1046,4 +1046,161 @@ test("saveMeta writes atomically without meta.json.tmp and loadMeta deep-clones 
     cleanup(stateDir, projectDir);
   }
 });
+
+test("write-through saveMeta populates index, detects external disk edits, and reconciles only activeJobIds", () => {
+  const stateDir = tmp("brawn-index-");
+  const projectDir = tmp("brawn-index-proj-");
+  try {
+    const manager = new jobs.JobManager(stateDir);
+    const termId = "codex-terminal-1";
+    const runId = "codex-running-1";
+    manager.saveMeta({
+      job_id: termId,
+      executor: "codex",
+      role: "implementer",
+      mode: "workspace_write",
+      status: "completed",
+      created_at: 1_700_000_001,
+      original_cwd: projectDir,
+      effective_cwd: projectDir,
+    });
+    manager.saveMeta({
+      job_id: runId,
+      executor: "codex",
+      role: "implementer",
+      mode: "workspace_write",
+      status: "running",
+      pid: process.pid,
+      created_at: 1_700_000_002,
+      original_cwd: projectDir,
+      effective_cwd: projectDir,
+    });
+
+    // Write-through: index and activeJobIds updated immediately without re-scanning.
+    assert.equal(manager.metaIndex.entries.has(termId), true);
+    assert.equal(manager.metaIndex.entries.has(runId), true);
+    assert.equal(manager.activeJobIds.has(runId), true);
+    assert.equal(manager.activeJobIds.has(termId), false);
+
+    // reconcileLiveness is invoked ONLY for activeJobIds, never for terminal jobs.
+    const reconciled: string[] = [];
+    const origReconcile = manager.reconcileLiveness.bind(manager);
+    manager.reconcileLiveness = (meta) => {
+      reconciled.push(String(meta.job_id));
+      return origReconcile(meta);
+    };
+    const firstAll = manager.loadAllMetas();
+    assert.equal(firstAll.length, 2);
+    assert.deepEqual(reconciled, [runId]);
+
+    // External in-place overwrite on disk is detected on next read/scan.
+    const termMetaFile = path.join(manager.jobsDir, termId, "meta.json");
+    const edited = JSON.parse(fs.readFileSync(termMetaFile, "utf8"));
+    edited.task_title = "externally-updated-title";
+    edited.status = "failed";
+    fs.writeFileSync(termMetaFile, JSON.stringify(edited, null, 2), "utf8");
+
+    // External new job directory creation on disk is detected on next scan.
+    const extId = "dsh-external-1";
+    const extDir = path.join(manager.jobsDir, extId);
+    fs.mkdirSync(extDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(extDir, "meta.json"),
+      JSON.stringify({
+        job_id: extId,
+        executor: "dsh",
+        role: "explorer",
+        mode: "read_only",
+        status: "completed",
+        created_at: 1_700_000_003,
+        original_cwd: projectDir,
+        effective_cwd: projectDir,
+      }),
+      "utf8",
+    );
+
+    const afterExternal = manager.loadAllMetas();
+    assert.equal(afterExternal.length, 3);
+    assert.equal(afterExternal.find((m) => m.job_id === termId)?.task_title, "externally-updated-title");
+    assert.equal(afterExternal.find((m) => m.job_id === termId)?.status, "failed");
+    assert.ok(afterExternal.some((m) => m.job_id === extId));
+
+    // External deletion is reflected immediately as well.
+    fs.rmSync(extDir, { recursive: true, force: true });
+    assert.equal(manager.loadAllMetas().some((m) => m.job_id === extId), false);
+    manager.dispose();
+  } finally {
+    cleanup(stateDir, projectDir);
+  }
+});
+
+test("job index picks up meta.json created later inside a pre-existing empty job directory", () => {
+  const stateDir = tmp("brawn-pending-dir-");
+  const projectDir = tmp("brawn-pending-proj-");
+  try {
+    const manager = new jobs.JobManager(stateDir);
+    const pendingId = "dsh-preexisting-empty";
+    const pendingDir = path.join(manager.jobsDir, pendingId);
+    fs.mkdirSync(pendingDir, { recursive: true });
+
+    // Initial scan sees the empty directory and tracks it in pendingDirs.
+    assert.equal(manager.loadAllMetas().length, 0);
+    assert.equal(manager.metaIndex.pendingDirs.has(pendingId), true);
+
+    // Another process later writes meta.json inside the pre-existing directory
+    // (jobsDir's own stat signature does not change).
+    fs.writeFileSync(
+      path.join(pendingDir, "meta.json"),
+      JSON.stringify({
+        job_id: pendingId,
+        executor: "dsh",
+        role: "explorer",
+        mode: "read_only",
+        status: "completed",
+        created_at: 1_700_000_010,
+        original_cwd: projectDir,
+        effective_cwd: projectDir,
+      }),
+      "utf8",
+    );
+
+    const metas = manager.loadAllMetas();
+    assert.equal(metas.length, 1);
+    assert.equal(metas[0]?.job_id, pendingId);
+    assert.equal(manager.metaIndex.pendingDirs.has(pendingId), false);
+    manager.dispose();
+  } finally {
+    cleanup(stateDir, projectDir);
+  }
+});
+
+test("jobsDir watcher recovers from error and is never recreated after dispose", () => {
+  const stateDir = tmp("brawn-watcher-lifecycle-");
+  try {
+    const manager = new jobs.JobManager(stateDir, { watchJobsDir: true });
+    manager.loadAllMetas();
+    const firstWatcher = manager.metaIndex.watcher;
+    assert.ok(firstWatcher !== null, "expected watcher to attach when watchJobsDir is true");
+
+    // Emitting an error closes and clears the dead watcher so the next scan recreates it.
+    firstWatcher.emit("error", new Error("simulated watcher failure"));
+    assert.equal(manager.metaIndex.watcher, null);
+    assert.equal(manager.metaIndex.dirty, true);
+
+    manager.loadAllMetas();
+    const secondWatcher = manager.metaIndex.watcher;
+    assert.ok(secondWatcher !== null && secondWatcher !== firstWatcher);
+
+    // Disposing marks the index disposed so post-dispose reads (e.g. shutdown title sync)
+    // never recreate fs.watch(jobsDir).
+    manager.dispose();
+    assert.equal(manager.metaIndex.disposed, true);
+    assert.equal(manager.metaIndex.watcher, null);
+
+    manager.loadAllMetas();
+    assert.equal(manager.metaIndex.watcher, null);
+  } finally {
+    cleanup(stateDir);
+  }
+});
 })();

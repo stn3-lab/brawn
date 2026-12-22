@@ -118,11 +118,6 @@ export function attentionRoot(job: Dict, byId: ReadonlyMap<string, Dict>): strin
   return id ? chainRootId(job, byId) : "";
 }
 
-export function dependsOnAny(job: Dict, ids: ReadonlySet<string>): boolean {
-  const deps = Array.isArray(job.depends_on) ? job.depends_on : [];
-  return deps.some((value) => ids.has(asString(value)));
-}
-
 export function resolvedByRetryAttention(
   earlier: Dict,
   latest: Dict,

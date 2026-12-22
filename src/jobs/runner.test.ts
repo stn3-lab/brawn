@@ -1,0 +1,315 @@
+import { test, vi } from "vitest";
+import assert from "node:assert/strict";
+import * as os from "node:os";
+import * as path from "node:path";
+
+const fsReads = vi.hoisted(() => ({
+  opens: new Map<string, number>(),
+  readFiles: new Map<string, number>(),
+  plainStats: new Map<string, number>(),
+}));
+
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  const bump = (counts: Map<string, number>, target: string): void => {
+    counts.set(target, (counts.get(target) ?? 0) + 1);
+  };
+  const openSync: typeof actual.openSync = ((target: unknown, flags: unknown, ...rest: unknown[]) => {
+    const flag = typeof flags === "string" ? flags : "";
+    if (typeof target === "string" && (flag === "r" || flag === "rs" || flag === "sr")) {
+      bump(fsReads.opens, target);
+    }
+    return (actual.openSync as (...args: unknown[]) => unknown)(target, flags, ...rest);
+  }) as typeof actual.openSync;
+  const readFileSync: typeof actual.readFileSync = ((target: unknown, ...rest: unknown[]) => {
+    if (typeof target === "string") bump(fsReads.readFiles, target);
+    return (actual.readFileSync as (...args: unknown[]) => unknown)(target, ...rest);
+  }) as typeof actual.readFileSync;
+  const statSync: typeof actual.statSync = ((target: unknown, options?: unknown) => {
+    if (typeof target === "string" && (options === undefined || options === null)) {
+      bump(fsReads.plainStats, target);
+    }
+    return (actual.statSync as (...args: unknown[]) => unknown)(target, options);
+  }) as typeof actual.statSync;
+  const wrapped = { ...actual, openSync, readFileSync, statSync };
+  return { ...wrapped, default: wrapped };
+});
+
+import * as fs from "node:fs";
+import { JobManager } from "./jobs";
+
+async function waitForTerminal(
+  manager: JobManager,
+  jobId: string,
+  timeoutMs = 5_000,
+): Promise<Record<string, any>> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline && manager.loadMeta(jobId).status === "running") {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return manager.loadMeta(jobId);
+}
+
+test("runner finalize reads stdout once for codex result, model, and telemetry", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-finalize-"));
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    const homeDir = path.join(root, "home");
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.mkdirSync(homeDir, { recursive: true });
+    const script = [
+      "const lines = [",
+      '  { type: "thread.started", thread_id: "sess-singlepass", model: "gpt-5-codex" },',
+      '  { type: "turn.started" },',
+      '  { type: "item.completed", item: { id: "m1", type: "agent_message", text: "finished" } },',
+      '  { type: "turn.completed", usage: { input_tokens: 12, cached_input_tokens: 2, output_tokens: 4 } },',
+      "];",
+      "for (const line of lines) console.log(JSON.stringify(line));",
+    ].join("\n");
+    const manager = new JobManager(stateDir, {
+      env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir },
+      buildCliCommand: () => [[process.execPath, "-e", script], null],
+    });
+    const job = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "run",
+      cwd: projectDir,
+      useWorktree: false,
+      maxConsecutiveErrors: 0,
+      maxTurns: 0,
+    });
+    const jobId = String(job.job_id);
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && manager.loadMeta(jobId).status === "running") {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    const meta = manager.loadMeta(jobId);
+    assert.equal(meta.status, "completed");
+    assert.equal(meta.session_id, "sess-singlepass");
+    assert.equal(meta.resolved_model, "gpt-5-codex");
+    assert.equal(meta.telemetry?.has_data, true);
+    const stdoutPath = path.join(manager.jobsDir, jobId, "stdout.log");
+    assert.equal(
+      (fsReads.opens.get(stdoutPath) ?? 0) + (fsReads.readFiles.get(stdoutPath) ?? 0),
+      1,
+      JSON.stringify({
+        opens: fsReads.opens.get(stdoutPath) ?? 0,
+        readFiles: fsReads.readFiles.get(stdoutPath) ?? 0,
+      }),
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runner does not run a redundant monitor iteration on job start", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-wake-"));
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const manager = new JobManager(stateDir, {
+      env: { ...process.env },
+      buildCliCommand: () => [[process.execPath, "-e", "setTimeout(() => {}, 300)"], null],
+    });
+    const job = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "sleep briefly",
+      cwd: projectDir,
+      useWorktree: false,
+      maxConsecutiveErrors: 0,
+      maxTurns: 0,
+    });
+    const jobId = String(job.job_id);
+    const meta = await waitForTerminal(manager, jobId);
+    assert.equal(meta.status, "completed");
+    const stdoutPath = path.join(manager.jobsDir, jobId, "stdout.log");
+    assert.equal(
+      fsReads.plainStats.get(stdoutPath) ?? 0,
+      2,
+      "one monitor iteration should stat stdout once and stderr once before waiting",
+    );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runner fallback timer honors sub-2s wall timeout", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-timeout-"));
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const manager = new JobManager(stateDir, { env: { ...process.env } });
+    const jobId = "codex-fast-timeout";
+    const jobDir = path.join(manager.jobsDir, jobId);
+    fs.mkdirSync(jobDir, { recursive: true });
+    const stdoutPath = path.join(jobDir, "stdout.log");
+    const stderrPath = path.join(jobDir, "stderr.log");
+    manager.saveMeta({
+      job_id: jobId,
+      executor: "codex",
+      role: "implementer",
+      mode: "workspace_write",
+      status: "running",
+      created_at: Date.now() / 1000,
+      finished_at: null,
+      exit_code: null,
+      session_id: null,
+      original_cwd: projectDir,
+      effective_cwd: projectDir,
+      worktree: null,
+      worktree_status: "none",
+      stdout_path: stdoutPath,
+      stderr_path: stderrPath,
+      last_msg_path: path.join(jobDir, "last_message.md"),
+    });
+
+    const startedAt = Date.now();
+    await manager.spawnWorker(
+      jobId,
+      "codex",
+      [process.execPath, "-e", "setTimeout(() => {}, 5000)"],
+      null,
+      projectDir,
+      stdoutPath,
+      stderrPath,
+      path.join(jobDir, "last_message.md"),
+      0.2,
+      null,
+      0,
+      0,
+    );
+    const elapsedMs = Date.now() - startedAt;
+    const meta = manager.loadMeta(jobId);
+    assert.equal(meta.status, "timed_out");
+    assert.equal(meta.timeout_reason, "wall_clock");
+    assert.ok(elapsedMs < 1_500, `sub-2s wall timeout took ${elapsedMs}ms`);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runner fallback timer honors sub-2s loop check intervals", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-loop-"));
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const script = [
+      'console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } }));',
+      "setTimeout(() => {}, 30000);",
+    ].join("\n");
+    const manager = new JobManager(stateDir, {
+      env: { ...process.env },
+      buildCliCommand: () => [[process.execPath, "-e", script], null],
+      loopCheckIntervalSec: 0.6,
+    });
+    const startedAt = Date.now();
+    const job = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "one silent turn",
+      cwd: projectDir,
+      useWorktree: false,
+      maxConsecutiveErrors: 0,
+      maxTurns: 1,
+      timeoutSec: 60,
+      idleTimeoutSec: 0,
+    });
+    const meta = await waitForTerminal(manager, String(job.job_id));
+    const elapsedMs = Date.now() - startedAt;
+    assert.equal(meta.timeout_reason, "loop_guard");
+    assert.ok(elapsedMs < 1_500, `sub-2s loop check took ${elapsedMs}ms`);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runner uses single-pass stdoutSnapshot for dsh and logs sanitized abnormal-exit records to diagnosticsLog", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-dsh-diag-"));
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const diagEntries: Array<{ category: string; message: string }> = [];
+
+    // 1. Clean dsh completion: reads stdout.log once and emits no abnormal-exit log.
+    const okScript = [
+      'console.log(JSON.stringify({ type: "session", sessionId: "dsh-singlepass-1" }));',
+      'console.log(JSON.stringify({ type: "status", phase: "step_end", turn: 1, step: 1, usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30, cacheReadTokens: 5 } }));',
+      'console.log(JSON.stringify({ type: "final", sessionId: "dsh-singlepass-1", reason: { kind: "completed" }, text: "ok" }));',
+    ].join("\n");
+    const manager = new JobManager(stateDir, {
+      env: { ...process.env },
+      buildCliCommand: () => [[process.execPath, "-e", okScript], null],
+      diagnosticsLog: { log: (category, message) => diagEntries.push({ category, message }) },
+    });
+    const okJob = await manager.dispatchTask({
+      executor: "dsh",
+      prompt: "run ok",
+      cwd: projectDir,
+      useWorktree: false,
+      maxConsecutiveErrors: 0,
+      maxTurns: 0,
+    });
+    const okMeta = await waitForTerminal(manager, String(okJob.job_id));
+    assert.equal(okMeta.status, "completed");
+    assert.equal(okMeta.session_id, "dsh-singlepass-1");
+    assert.equal(okMeta.telemetry?.has_data, true);
+    const okStdout = path.join(manager.jobsDir, String(okJob.job_id), "stdout.log");
+    assert.equal((fsReads.opens.get(okStdout) ?? 0) + (fsReads.readFiles.get(okStdout) ?? 0), 1);
+    assert.equal(diagEntries.length, 0);
+
+    // 2. Abnormal exit: logs compact, sanitized record with redacted secret token.
+    const failScript = [
+      'console.error("fatal auth error Bearer sk-supersecret1234567890");',
+      "process.exit(2);",
+    ].join("\n");
+    const failManager = new JobManager(stateDir, {
+      env: { ...process.env },
+      buildCliCommand: () => [[process.execPath, "-e", failScript], null],
+      diagnosticsLog: { log: (category, message) => diagEntries.push({ category, message }) },
+    });
+    const failJob = await failManager.dispatchTask({
+      executor: "dsh",
+      prompt: "run fail",
+      cwd: projectDir,
+      useWorktree: false,
+      maxConsecutiveErrors: 0,
+      maxTurns: 0,
+    });
+    const failMeta = await waitForTerminal(failManager, String(failJob.job_id));
+    assert.equal(failMeta.status, "failed");
+    assert.equal(failMeta.exit_code, 2);
+    assert.equal(diagEntries.length, 1);
+    assert.equal(diagEntries[0]!.category, "job_abnormal_exit");
+    const record = JSON.parse(diagEntries[0]!.message);
+    assert.equal(record.job_id, failJob.job_id);
+    assert.equal(record.executor, "dsh");
+    assert.equal(record.status, "failed");
+    assert.equal(record.exit_code, 2);
+    assert.ok(String(record.stderr_tail).includes("<redacted>"));
+    assert.equal(String(record.stderr_tail).includes("sk-supersecret1234567890"), false);
+
+    // 3. Throwing diagnosticsLog never disrupts finalization.
+    const throwingManager = new JobManager(stateDir, {
+      env: { ...process.env },
+      buildCliCommand: () => [[process.execPath, "-e", "process.exit(3)"], null],
+      diagnosticsLog: { log: () => { throw new Error("disk full"); } },
+    });
+    const safeJob = await throwingManager.dispatchTask({
+      executor: "dsh",
+      prompt: "run throwing diag",
+      cwd: projectDir,
+      useWorktree: false,
+      maxConsecutiveErrors: 0,
+      maxTurns: 0,
+    });
+    const safeMeta = await waitForTerminal(throwingManager, String(safeJob.job_id));
+    assert.equal(safeMeta.status, "failed");
+    assert.equal(safeMeta.exit_code, 3);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

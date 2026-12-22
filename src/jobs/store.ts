@@ -11,167 +11,341 @@ import * as path from "node:path";
 
 import * as git_ops from "./git_ops";
 import * as telemetry from "../telemetry/telemetry";
-import { atomicWriteJson, fileStatSig } from "../shared/utils";
+import { atomicWriteJson } from "../shared/utils";
 import {
   ALL_PROJECTS_NAME,
   ALL_PROJECTS_ROOT,
   type Dict,
   type JobManagerHost,
-  type MetaCacheEntry,
+  type JobMetaIndex,
+  type JobMetaIndexEntry,
 } from "./types";
-import { isDict, parseTimestamp, resolveProjectIdentity } from "./helpers";
+import { isDict, resolveProjectIdentity } from "./helpers";
 
-// ---------------------------------------------------------------------------
-// Atomic meta.json IO
-// ---------------------------------------------------------------------------
+interface FileSig { size: number; mtimeNs: bigint; ctimeNs: bigint; ino: bigint }
+interface DirSig { mtimeNs: bigint; ctimeNs: bigint; nlink: bigint; size: bigint }
+
+export function createJobMetaIndex(): JobMetaIndex {
+  return {
+    entries: new Map(),
+    activeJobIds: new Set(),
+    pendingDirs: new Set(),
+    dirSig: null,
+    seeded: false,
+    includesLegacy: false,
+    dirty: false,
+    disposed: false,
+    watcher: null,
+  };
+}
+
+function statFileSig(filePath: string): FileSig | null {
+  try {
+    const s = fs.statSync(filePath, { bigint: true });
+    return s.isFile() ? { size: Number(s.size), mtimeNs: s.mtimeNs, ctimeNs: s.ctimeNs, ino: s.ino } : null;
+  } catch {
+    return null;
+  }
+}
+
+function statDirSig(dirPath: string): DirSig | null {
+  try {
+    const s = fs.statSync(dirPath, { bigint: true });
+    return s.isDirectory() ? { mtimeNs: s.mtimeNs, ctimeNs: s.ctimeNs, nlink: s.nlink, size: s.size } : null;
+  } catch {
+    return null;
+  }
+}
+
+const sameFileSig = (a: FileSig, b: FileSig): boolean =>
+  a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.ino === b.ino;
+
+const sameDirSig = (a: DirSig | null, b: DirSig | null): boolean =>
+  a !== null && b !== null && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs && a.nlink === b.nlink && a.size === b.size;
+
+const isRunningStatus = (value: unknown): boolean =>
+  String(value ?? "").trim().toLowerCase() === "running";
+
+function ensureJobsDirWatcher(host: JobManagerHost): void {
+  const index = host.metaIndex;
+  const watchAllowed =
+    host.watchJobsDir ||
+    host.env.BRAWN_WATCH_JOBS_DIR === "1" ||
+    !(host.env.VITEST || process.env.VITEST);
+  if (index.disposed || index.watcher !== null || !watchAllowed) return;
+  try {
+    const watcher = fs.watch(host.jobsDir, { persistent: false }, () => { index.dirty = true; });
+    watcher.unref?.();
+    watcher.on("error", () => {
+      index.dirty = true;
+      if (index.watcher === watcher) index.watcher = null;
+      try { watcher.close(); } catch { /* ignore */ }
+    });
+    index.watcher = watcher;
+  } catch {
+    // Missing or unwatchable jobsDir falls back cleanly to stat-mtime freshness checks.
+  }
+}
+
+export function disposeJobMetaIndex(host: JobManagerHost): void {
+  host.metaIndex.disposed = true;
+  const watcher = host.metaIndex.watcher;
+  if (watcher === null) return;
+  host.metaIndex.watcher = null;
+  try { watcher.close(); } catch { /* ignore */ }
+}
+
+function upsertIndexEntry(
+  host: JobManagerHost,
+  jobName: string,
+  jobDir: string,
+  source: string,
+  primary: boolean,
+  sig: FileSig,
+  value: Dict,
+): void {
+  const entry: JobMetaIndexEntry = { jobDir, jobName, source, primary, ...sig, value };
+  host.metaIndex.entries.set(jobName, entry);
+  host.metaIndex.pendingDirs.delete(jobName);
+  host.metaCache.set(source, { size: sig.size, mtimeNs: sig.mtimeNs, value });
+  if (primary && isRunningStatus(value.status)) host.metaIndex.activeJobIds.add(jobName);
+  else host.metaIndex.activeJobIds.delete(jobName);
+}
+
+export function evictJobIndexEntries(host: JobManagerHost, dirNames: readonly string[]): void {
+  const index = host.metaIndex;
+  for (const name of dirNames) {
+    const existing = index.entries.get(name);
+    if (existing) {
+      host.metaCache.delete(existing.source);
+      index.entries.delete(name);
+    }
+    host.metaCache.delete(path.join(host.jobsDir, name, "meta.json"));
+    index.activeJobIds.delete(name);
+    index.pendingDirs.delete(name);
+  }
+  if (index.seeded) index.dirSig = statDirSig(host.jobsDir);
+}
+
+function parseJsonDict(source: string): Dict | null {
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(source, "utf8"));
+    return isDict(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
 
 export function metaPath(host: JobManagerHost, jobId: string): string {
   return path.join(host.jobsDir, jobId, "meta.json");
 }
 
-/**
- * Parse a meta.json without re-parsing unchanged files.
- *
- * The dashboard re-reads every job on each poll; meta.json is only written
- * by this process or the executor's own writer, both of which replace the
- * file atomically, so (size, mtime) is a safe freshness key.
- */
-export function readMetaFile(host: JobManagerHost, source: string): Dict | null {
-  const signature = fileStatSig(source);
-  if (!signature) {
-    host.metaCache.delete(source);
-    return null;
-  }
-  const cached = host.metaCache.get(source);
-  if (cached && cached.size === signature.size && cached.mtimeNs === signature.mtimeNs) {
-    // Deep clone: callers enrich metas (including nested worktree/verification
-    // blocks) in place, and those edits must never corrupt the cache entry.
-    return structuredClone(cached.value);
-  }
-  let raw: unknown;
-  try {
-    raw = JSON.parse(fs.readFileSync(source, "utf8"));
-  } catch {
-    host.metaCache.delete(source);
-    return null;
-  }
-  if (!isDict(raw)) {
-    host.metaCache.delete(source);
-    return null;
-  }
-  const entry: MetaCacheEntry = {
-    size: signature.size,
-    mtimeNs: signature.mtimeNs,
-    value: raw,
-  };
-  host.metaCache.set(source, entry);
-  return structuredClone(raw);
-}
-
-/** Return meta paths from this manager's state dir, newest names last. */
 export function metaSources(host: JobManagerHost): string[] {
-  const sources: string[] = [];
-  try {
-    for (const name of fs.readdirSync(host.jobsDir).sort()) {
-      const candidate = path.join(host.jobsDir, name, "meta.json");
-      if (fs.existsSync(candidate)) {
-        sources.push(candidate);
-      }
-    }
-  } catch {
-    // ignore
-  }
-  return sources;
+  syncJobIndex(host, false);
+  return [...host.metaIndex.entries.values()]
+    .filter((entry) => entry.primary)
+    .map((entry) => entry.source)
+    .sort();
 }
 
 export function saveMeta(host: JobManagerHost, meta: Dict): void {
-  if (host.readOnly) {
-    throw new Error("JobManager is in read-only mode.");
-  }
+  if (host.readOnly) throw new Error("JobManager is in read-only mode.");
   const withIdentity = ensureProjectIdentity(meta);
-  const target = metaPath(host, String(withIdentity.job_id));
+  const jobId = String(withIdentity.job_id);
+  const target = metaPath(host, jobId);
   atomicWriteJson(target, withIdentity);
-  host.metaCache.delete(target);
+  const sig = statFileSig(target);
+  if (!sig) {
+    evictJobIndexEntries(host, [jobId]);
+    return;
+  }
+  upsertIndexEntry(host, jobId, path.dirname(target), target, true, sig, structuredClone(withIdentity));
+  if (host.metaIndex.seeded) host.metaIndex.dirSig = statDirSig(host.jobsDir);
 }
 
 export function loadMeta(host: JobManagerHost, jobId: string): Dict {
   const target = metaPath(host, jobId);
-  if (!fs.existsSync(target)) {
+  const sig = statFileSig(target);
+  if (!sig) {
+    evictJobIndexEntries(host, [jobId]);
     throw new Error(`Unknown job_id: ${jobId}`);
   }
-  const meta = readMetaFile(host, target);
-  if (meta === null) {
+  const cached = host.metaIndex.entries.get(jobId);
+  if (cached && cached.source === target && sameFileSig(cached, sig)) {
+    return structuredClone(cached.value);
+  }
+  const raw = parseJsonDict(target);
+  if (raw === null) {
+    evictJobIndexEntries(host, [jobId]);
     throw new Error(`Invalid meta for job_id: ${jobId}`);
   }
-  return ensureProjectIdentity(meta);
+  const normalized = ensureProjectIdentity(raw);
+  upsertIndexEntry(host, jobId, path.dirname(target), target, true, sig, normalized);
+  return structuredClone(normalized);
 }
 
-/**
- * Fill in missing `project_root` / `project_name` from cwd/worktree metadata.
- * Mutates and returns the same object.
- */
 export function ensureProjectIdentity(meta: Dict): Dict {
-  if (!isDict(meta)) {
-    return meta;
-  }
-  const root = meta.project_root;
-  const name = meta.project_name;
-  if (typeof root === "string" && root.trim()) {
-    if (typeof name !== "string" || !name.trim()) {
-      meta.project_name = path.basename(root) || root;
+  if (!isDict(meta)) return meta;
+  if (typeof meta.project_root === "string" && meta.project_root.trim()) {
+    if (typeof meta.project_name !== "string" || !meta.project_name.trim()) {
+      meta.project_name = path.basename(meta.project_root) || meta.project_root;
     }
     return meta;
   }
-
-  const cwdValue = meta.original_cwd || meta.effective_cwd || "";
-  const worktree = isDict(meta.worktree) ? meta.worktree : {};
-  const fallbackWorktree: Dict = { ...worktree };
+  const fallbackWorktree: Dict = { ...(isDict(meta.worktree) ? meta.worktree : {}) };
   for (const key of ["repo_root", "repository_root", "original_cwd"]) {
-    if (meta[key]) {
-      if (fallbackWorktree[key] === undefined) {
-        fallbackWorktree[key] = meta[key];
-      }
-    }
+    if (meta[key] && fallbackWorktree[key] === undefined) fallbackWorktree[key] = meta[key];
   }
-  const [projectRoot, projectName] = resolveProjectIdentity(cwdValue, fallbackWorktree);
+  const [projectRoot, projectName] = resolveProjectIdentity(
+    meta.original_cwd || meta.effective_cwd || "",
+    fallbackWorktree,
+  );
   meta.project_root = projectRoot;
   meta.project_name = projectName;
   return meta;
 }
 
-// ---------------------------------------------------------------------------
-// Index scan
-// ---------------------------------------------------------------------------
-
-export function loadAllMetas(host: JobManagerHost): Dict[] {
-  const metas: Dict[] = [];
-  const seen = new Set<string>();
-  for (const source of metaSources(host)) {
-    const raw = readMetaFile(host, source);
-    if (raw === null) {
-      continue;
-    }
-    if (!raw.job_id) {
-      continue;
-    }
-    const jobId = String(raw.job_id);
-    if (seen.has(jobId)) {
-      continue;
-    }
-    seen.add(jobId);
+function normalizeAndIndexDiskEntry(
+  host: JobManagerHost,
+  jobName: string,
+  jobDir: string,
+  source: string,
+  primary: boolean,
+  sig: FileSig,
+): void {
+  const raw = parseJsonDict(source);
+  if (raw === null || Object.keys(raw).length === 0) {
+    evictJobIndexEntries(host, [jobName]);
+    if (statDirSig(jobDir) !== null) host.metaIndex.pendingDirs.add(jobName);
+    return;
+  }
+  if (primary && raw.job_id) {
     const hadIdentity = typeof raw.project_root === "string" && Boolean(raw.project_root);
-    const meta = ensureProjectIdentity(raw);
+    ensureProjectIdentity(raw);
     if (!hadIdentity && !host.readOnly) {
-      try {
-        host.saveMeta(meta);
-      } catch {
-        // ignore
+      try { host.saveMeta(raw); return; } catch { /* fall through */ }
+    }
+  }
+  upsertIndexEntry(host, jobName, jobDir, source, primary, sig, raw);
+}
+
+function probeJobDirEntry(host: JobManagerHost, jobName: string, includeLegacy: boolean): void {
+  const index = host.metaIndex;
+  const jobDir = path.join(host.jobsDir, jobName);
+  const primaryPath = path.join(jobDir, "meta.json");
+  let sig = statFileSig(primaryPath);
+  const primary = sig !== null;
+  let source = primary ? primaryPath : "";
+  if (!primary && includeLegacy) {
+    const legacyPath = path.join(jobDir, "job.json");
+    sig = statFileSig(legacyPath);
+    if (sig) source = legacyPath;
+  }
+  if (!source || !sig) {
+    evictJobIndexEntries(host, [jobName]);
+    if (statDirSig(jobDir) !== null) index.pendingDirs.add(jobName);
+    return;
+  }
+  const existing = index.entries.get(jobName);
+  if (existing && existing.source === source && sameFileSig(existing, sig)) {
+    index.pendingDirs.delete(jobName);
+    return;
+  }
+  normalizeAndIndexDiskEntry(host, jobName, jobDir, source, primary, sig);
+}
+
+function syncJobIndex(host: JobManagerHost, includeLegacy: boolean): void {
+  ensureJobsDirWatcher(host);
+  const index = host.metaIndex;
+  const currentDirSig = statDirSig(host.jobsDir);
+  if (!currentDirSig) {
+    index.entries.clear();
+    index.activeJobIds.clear();
+    index.pendingDirs.clear();
+    host.metaCache.clear();
+    index.dirSig = null;
+    index.seeded = index.includesLegacy = index.dirty = false;
+    return;
+  }
+  const needsFullScan =
+    !index.seeded ||
+    index.dirty ||
+    (includeLegacy && !index.includesLegacy) ||
+    !sameDirSig(index.dirSig, currentDirSig);
+  if (!needsFullScan) {
+    for (const [jobName, entry] of [...index.entries.entries()]) {
+      const sig = statFileSig(entry.source);
+      if (!sig) {
+        evictJobIndexEntries(host, [jobName]);
+        if (statDirSig(entry.jobDir) !== null) index.pendingDirs.add(jobName);
+      } else if (!sameFileSig(entry, sig)) {
+        normalizeAndIndexDiskEntry(host, jobName, entry.jobDir, entry.source, entry.primary, sig);
       }
     }
-    metas.push(host.reconcileLiveness(meta));
+    for (const jobName of [...index.pendingDirs]) {
+      probeJobDirEntry(host, jobName, includeLegacy);
+    }
+    return;
   }
-  metas.sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0));
-  return metas;
+  let names: string[];
+  try { names = fs.readdirSync(host.jobsDir).sort(); } catch { return; }
+  const present = new Set(names);
+  for (const jobName of [...index.entries.keys()]) {
+    if (!present.has(jobName)) evictJobIndexEntries(host, [jobName]);
+  }
+  for (const jobName of [...index.pendingDirs]) {
+    if (!present.has(jobName)) index.pendingDirs.delete(jobName);
+  }
+  for (const jobName of names) {
+    probeJobDirEntry(host, jobName, includeLegacy);
+  }
+  index.dirSig = statDirSig(host.jobsDir) ?? currentDirSig;
+  index.seeded = true;
+  index.dirty = false;
+  index.includesLegacy = index.includesLegacy || includeLegacy;
+}
+
+function collectDashboardMetas(host: JobManagerHost): Dict[] {
+  const metas: Dict[] = [];
+  const seen = new Set<string>();
+  const active = host.metaIndex.activeJobIds;
+  for (const entry of host.metaIndex.entries.values()) {
+    if (!entry.primary || !entry.value.job_id) continue;
+    const jobId = String(entry.value.job_id);
+    if (seen.has(jobId)) continue;
+    seen.add(jobId);
+    let meta = structuredClone(entry.value);
+    if (active.has(entry.jobName)) meta = host.reconcileLiveness(meta);
+    metas.push(meta);
+  }
+  return metas.sort((a, b) => Number(b.created_at || 0) - Number(a.created_at || 0));
+}
+
+export function loadAllMetas(host: JobManagerHost): Dict[] {
+  syncJobIndex(host, false);
+  return collectDashboardMetas(host);
+}
+
+export function loadCockpitMetaSnapshot(host: JobManagerHost): {
+  dashboardMetas: Dict[];
+  monitorMetas: Array<{ meta: Dict; jobDir: string; jobName: string }>;
+} {
+  syncJobIndex(host, true);
+  const dashboardMetas = collectDashboardMetas(host);
+  const byId = new Map(dashboardMetas.map((meta) => [String(meta.job_id), meta]));
+  const entries = [...host.metaIndex.entries.values()].sort((a, b) =>
+    a.jobName < b.jobName ? -1 : a.jobName > b.jobName ? 1 : 0,
+  );
+  return {
+    dashboardMetas,
+    monitorMetas: entries.map((entry) => ({
+      meta: entry.primary
+        ? byId.get(String(entry.value.job_id)) ?? structuredClone(entry.value)
+        : structuredClone(entry.value),
+      jobDir: entry.jobDir,
+      jobName: entry.jobName,
+    })),
+  };
 }
 
 /** Compute retry-chain root/attempt metadata for a set of jobs. */
@@ -380,12 +554,8 @@ function worktreeBaseCommit(meta: Dict): string | null {
 }
 
 export function normalizeFinalDiffSummary(value: unknown): Dict | null {
-  if (!isDict(value)) {
-    return null;
-  }
-  const changedFiles = Array.isArray(value.changed_files)
-    ? value.changed_files.map((item: unknown) => String(item))
-    : [];
+  if (!isDict(value)) return null;
+  const changedFiles = Array.isArray(value.changed_files) ? value.changed_files.map(String) : [];
   const stats = Array.isArray(value.changed_file_stats)
     ? value.changed_file_stats
         .filter(isDict)
@@ -396,13 +566,11 @@ export function normalizeFinalDiffSummary(value: unknown): Dict | null {
         }))
         .filter((item) => item.path)
     : [];
+  const total = Number(value.changed_files_total);
   return {
     is_git_repo: true,
     changed_files: changedFiles,
-    changed_files_total:
-      Number.isFinite(Number(value.changed_files_total)) && Number(value.changed_files_total) >= 0
-        ? Math.trunc(Number(value.changed_files_total))
-        : changedFiles.length,
+    changed_files_total: Number.isFinite(total) && total >= 0 ? Math.trunc(total) : changedFiles.length,
     changed_file_stats: stats,
     insertions: Math.max(0, Math.trunc(Number(value.insertions) || 0)),
     deletions: Math.max(0, Math.trunc(Number(value.deletions) || 0)),
@@ -413,45 +581,21 @@ export function normalizeFinalDiffSummary(value: unknown): Dict | null {
   };
 }
 
-/**
- * Pure synchronous diff lookup for dashboard projections (never spawns git).
- *
- * Returns the persisted `final_diff_summary` for terminal jobs, or a warm
- * in-memory diff cache hit when available.
- */
-export function cachedDiffSummaryForMeta(
-  meta: Dict,
-  status: string,
-  cacheTtlMs = 0,
-): Dict | null {
-  const terminal = status !== "" && status !== "running";
-  if (terminal) {
+export function cachedDiffSummaryForMeta(meta: Dict, status: string, cacheTtlMs = 0): Dict | null {
+  if (status !== "" && status !== "running") {
     const frozen = normalizeFinalDiffSummary(meta.final_diff_summary);
-    if (frozen !== null) {
-      return frozen;
-    }
+    if (frozen !== null) return frozen;
   }
   const cwd = String(meta.effective_cwd ?? "");
   if (!cwd) return null;
   const baseline = workspaceBaselineTree(meta);
   if (baseline !== null) {
     const incremental = git_ops.getCachedIncrementalDiffSummary(cwd, baseline, cacheTtlMs);
-    if (incremental !== null) {
-      return incremental as Dict;
-    }
+    if (incremental !== null) return incremental as Dict;
   }
-  const cached = git_ops.getCachedDiffSummary(cwd, cacheTtlMs, worktreeBaseCommit(meta));
-  return cached as Dict | null;
+  return git_ops.getCachedDiffSummary(cwd, cacheTtlMs, worktreeBaseCommit(meta)) as Dict | null;
 }
 
-/**
- * Resolve the diff shown for a job asynchronously via `git_ops`.
- *
- * Priority:
- *   1. the frozen `final_diff_summary` persisted at finalize time;
- *   2. a live incremental diff against the job's own workspace baseline;
- *   3. the `git diff HEAD` summary for jobs without a workspace baseline.
- */
 export async function diffSummaryForMeta(
   meta: Dict,
   status: string,
@@ -459,39 +603,19 @@ export async function diffSummaryForMeta(
   maxLines = 250,
   cacheTtlMs = 0,
 ): Promise<Dict> {
-  const terminal = status !== "" && status !== "running";
-  if (terminal) {
+  if (status !== "" && status !== "running") {
     const frozen = normalizeFinalDiffSummary(meta.final_diff_summary);
     if (frozen !== null) {
       if (includeDiff) {
         const cwd = String(meta.effective_cwd ?? "");
-        const baseline =
-          (typeof frozen.baseline_tree === "string" && frozen.baseline_tree) ||
-          workspaceBaselineTree(meta);
-        const frozenEndTree =
-          typeof frozen.end_tree === "string" && frozen.end_tree ? frozen.end_tree : null;
-        let incremental: Dict | null = null;
-        if (baseline && frozenEndTree && fs.existsSync(cwd)) {
-          // Both trees were frozen at finalize time. Diffing the live workspace
-          // here would show post-completion user edits and silently change the
-          // task's terminal report on every poll.
-          incremental = (await git_ops.getTreeRangeDiffSummary(
-            cwd,
-            baseline,
-            frozenEndTree,
-            true,
-            maxLines,
-          )) as Dict | null;
-        } else if (baseline && fs.existsSync(cwd)) {
-          // Frozen summary without an end tree: best-effort fallback.
-          incremental = (await git_ops.getIncrementalDiffSummary(
-            cwd,
-            baseline,
-            true,
-            maxLines,
-            0,
-          )) as Dict | null;
-        }
+        const baseline = (typeof frozen.baseline_tree === "string" && frozen.baseline_tree) || workspaceBaselineTree(meta);
+        const endTree = typeof frozen.end_tree === "string" && frozen.end_tree ? frozen.end_tree : null;
+        const incremental =
+          baseline && fs.existsSync(cwd)
+            ? ((endTree
+                ? await git_ops.getTreeRangeDiffSummary(cwd, baseline, endTree, true, maxLines)
+                : await git_ops.getIncrementalDiffSummary(cwd, baseline, true, maxLines, 0)) as Dict | null)
+            : null;
         if (incremental !== null) {
           frozen.diff = incremental.diff;
           frozen.diff_truncated = incremental.diff_truncated;
@@ -504,71 +628,8 @@ export async function diffSummaryForMeta(
   const cwd = String(meta.effective_cwd ?? "");
   const baseline = workspaceBaselineTree(meta);
   if (baseline !== null && fs.existsSync(cwd)) {
-    const incremental = await git_ops.getIncrementalDiffSummary(
-      cwd,
-      baseline,
-      includeDiff,
-      maxLines,
-      cacheTtlMs,
-    );
-    if (incremental !== null) {
-      return incremental as Dict;
-    }
+    const incremental = await git_ops.getIncrementalDiffSummary(cwd, baseline, includeDiff, maxLines, cacheTtlMs);
+    if (incremental !== null) return incremental as Dict;
   }
   return safeDiffSummary(cwd, includeDiff, maxLines, cacheTtlMs, worktreeBaseCommit(meta));
-}
-
-// ---------------------------------------------------------------------------
-// Context-monitor listing
-// ---------------------------------------------------------------------------
-
-/** Lightweight job rows for the context monitor, deduplicated by job_id. */
-export function listJobsForMonitor(host: JobManagerHost): Dict[] {
-  const jobs: Dict[] = [];
-  const seen = new Set<string>();
-  for (const source of host.metaSources()) {
-    let meta: Dict;
-    try {
-      meta = JSON.parse(fs.readFileSync(source, "utf8"));
-    } catch {
-      continue;
-    }
-    if (!isDict(meta)) {
-      continue;
-    }
-    const jobDir = path.dirname(source);
-    const jobId =
-      typeof meta.job_id === "string" && meta.job_id ? meta.job_id : path.basename(jobDir);
-    if (seen.has(jobId)) {
-      continue;
-    }
-    seen.add(jobId);
-
-    let executor =
-      typeof meta.executor === "string" && meta.executor
-        ? meta.executor
-        : jobId.split("-")[0];
-    let telemetryData: Dict = {};
-    try {
-      const stdoutPath =
-        typeof meta.stdout_path === "string" && meta.stdout_path
-          ? meta.stdout_path
-          : path.join(jobDir, "stdout.log");
-      telemetryData = telemetry.analyzeStdout(stdoutPath, executor || null).telemetry;
-    } catch {
-      telemetryData = {};
-    }
-    const created = parseTimestamp(meta.created_at);
-    const started = parseTimestamp(meta.started_at);
-    jobs.push({
-      job_id: jobId,
-      executor,
-      project_root: typeof meta.project_root === "string" && meta.project_root ? meta.project_root : null,
-      project_name: typeof meta.project_name === "string" ? meta.project_name : "",
-      status: typeof meta.status === "string" ? meta.status : "",
-      start_epoch: started ?? created,
-      telemetry: telemetryData,
-    });
-  }
-  return jobs;
 }

@@ -14,11 +14,15 @@ import * as telemetry from "../telemetry/telemetry";
 import {
   PRIVATE_FILE_MODE,
   isPidAlive,
+  readBoundedTail,
   resolveSpawnCommand,
   terminateProcessGroup as terminatePidGroup,
 } from "../shared/utils";
 import {
-  IDLE_POLL_INTERVAL_SEC,
+  appendDiagnosticRecord,
+  scrubDiagnosticLine,
+} from "../daemon/diagnostics_log";
+import {
   LOOP_CHECK_INTERVAL_SEC,
   ORPHAN_LOG_SETTLE_SEC,
   OUTPUT_HEARTBEAT_INTERVAL_SEC,
@@ -46,6 +50,78 @@ export function completeDone(host: JobManagerHost, jobId: string): void {
   if (event && !event.done) {
     event.done = true;
     event.resolve();
+  }
+}
+
+interface StdoutSnapshot {
+  telemetryText: string;
+  modelHead: string;
+  modelTail: string | null;
+  fullText: string | null;
+  size: number;
+  mtimeNs: bigint;
+}
+
+function readAll(fd: number, buffer: Buffer, position: number): number {
+  let offset = 0;
+  while (offset < buffer.length) {
+    const read = fs.readSync(fd, buffer, offset, buffer.length - offset, position + offset);
+    if (read <= 0) break;
+    offset += read;
+  }
+  return offset;
+}
+
+function readStdoutSnapshot(stdoutPath: string, executor: string): StdoutSnapshot | null {
+  let fd: number | undefined;
+  try {
+    const stat = fs.statSync(stdoutPath, { bigint: true });
+    if (!stat.isFile()) return null;
+    const size = Number(stat.size);
+    const scanTail = executor === "agy" || executor === "dsh";
+    if (size === 0) {
+      return { telemetryText: "", modelHead: "", modelTail: null, fullText: "", size: 0, mtimeNs: stat.mtimeNs };
+    }
+    fd = fs.openSync(stdoutPath, "r");
+    if (size <= telemetry.MAX_SCAN_BYTES) {
+      const buffer = Buffer.allocUnsafe(size);
+      const read = readAll(fd, buffer, 0);
+      const bytes = buffer.subarray(0, read);
+      const text = bytes.toString("utf8");
+      return {
+        telemetryText: text,
+        modelHead: bytes.subarray(0, Math.min(read, stream_parser.MODEL_SCAN_BYTES)).toString("utf8"),
+        modelTail:
+          scanTail && read > stream_parser.MODEL_SCAN_BYTES
+            ? bytes.subarray(read - stream_parser.MODEL_SCAN_BYTES).toString("utf8")
+            : null,
+        fullText: text,
+        size,
+        mtimeNs: stat.mtimeNs,
+      };
+    }
+    const headBuffer = Buffer.allocUnsafe(Math.min(stream_parser.MODEL_SCAN_BYTES, size));
+    const headRead = readAll(fd, headBuffer, 0);
+    const tailStart = Math.max(0, size - telemetry.MAX_SCAN_BYTES);
+    const tailBuffer = Buffer.allocUnsafe(size - tailStart);
+    const tailRead = readAll(fd, tailBuffer, tailStart);
+    const tailBytes = tailBuffer.subarray(0, tailRead);
+    return {
+      telemetryText: tailBytes.toString("utf8"),
+      modelHead: headBuffer.subarray(0, headRead).toString("utf8"),
+      modelTail: scanTail
+        ? tailBytes.subarray(Math.max(0, tailRead - stream_parser.MODEL_SCAN_BYTES)).toString("utf8")
+        : null,
+      fullText: null,
+      size,
+      mtimeNs: stat.mtimeNs,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
   }
 }
 
@@ -199,6 +275,7 @@ export async function spawnWorker(
   let loopWarningReason: string | null = null;
   let preflightFailureReason: string | null = null;
   let child: ChildProcess | null = null;
+  let closeOutputWatchers: (() => void) | null = null;
 
   try {
     const spawnEnv = adapter ? adapter.buildEnvironment(host.childEnv()) : host.childEnv();
@@ -318,17 +395,31 @@ export async function spawnWorker(
       }
 
       let exitInfo: { code: number | null; signal: string | null } | null = null;
-      let resolveExit!: () => void;
-      const exitPromise = new Promise<void>((resolve) => {
-        resolveExit = resolve;
-      });
+      let resolveWake: (() => void) | null = null;
+      let wakeRequested = false;
+      const notify = (): void => {
+        wakeRequested = true;
+        const resolve = resolveWake;
+        if (resolve) {
+          resolveWake = null;
+          resolve();
+        }
+      };
+      const waitForWake = (): Promise<void> =>
+        new Promise((resolve) => {
+          if (wakeRequested) {
+            wakeRequested = false;
+            resolve();
+          } else {
+            resolveWake = resolve;
+          }
+        });
       child.once("exit", (code, signal) => {
         exitInfo = { code, signal };
-        resolveExit();
+        notify();
       });
       if (child.exitCode !== null || child.signalCode !== null) {
         exitInfo = { code: child.exitCode, signal: child.signalCode };
-        resolveExit();
       }
 
       const startedAt = host.clock();
@@ -344,10 +435,41 @@ export async function spawnWorker(
         host.loopCheckIntervalSec > 0
           ? host.loopCheckIntervalSec
           : LOOP_CHECK_INTERVAL_SEC;
-      const pollIntervalMs = Math.max(
-        10,
-        Math.round(Math.min(IDLE_POLL_INTERVAL_SEC, loopCheckIntervalSec) * 1000),
+      const watchers: fs.FSWatcher[] = [];
+      const watchLog = (logPath: string): void => {
+        try {
+          const watcher = fs.watch(logPath, { persistent: false }, () => notify());
+          watcher.on("error", () => {
+            // The fallback safety timer keeps liveness checks running.
+          });
+          watchers.push(watcher);
+        } catch {
+          // Missing/unwatchable logs rely on the fallback timer.
+        }
+      };
+      watchLog(stdoutPath);
+      watchLog(stderrPath);
+      const fallbackIntervalMs = Math.min(
+        2_000,
+        Math.max(
+          10,
+          Math.round(
+            Math.min(loopCheckIntervalSec, timeoutSec, idleTimeoutSec ?? Infinity) * 1000,
+          ),
+        ),
       );
+      const fallbackTimer = setInterval(notify, fallbackIntervalMs);
+      fallbackTimer.unref?.();
+      closeOutputWatchers = () => {
+        clearInterval(fallbackTimer);
+        for (const watcher of watchers) {
+          try {
+            watcher.close();
+          } catch {
+            // ignore
+          }
+        }
+      };
 
       while (true) {
         if (exitInfo) {
@@ -417,9 +539,11 @@ export async function spawnWorker(
           }
         }
 
-        await Promise.race([delayMs(pollIntervalMs), exitPromise]);
+        await waitForWake();
       }
 
+      closeOutputWatchers?.();
+      closeOutputWatchers = null;
       if (timedOut) {
         await terminateProcessGroup(child);
         exitCode = await waitForExit(child, 5000);
@@ -434,6 +558,7 @@ export async function spawnWorker(
     }
     exitCode = 1;
   } finally {
+    closeOutputWatchers?.();
     try {
       fs.closeSync(outFd);
     } catch {
@@ -448,22 +573,6 @@ export async function spawnWorker(
 
   host.finalizing.add(jobId);
 
-  let parsedSessionId: string | null = null;
-  let adapterFailed = false;
-  let adapterFailureReason: string | null = null;
-  try {
-    if (fs.existsSync(stdoutPath)) {
-      if (adapter !== null) {
-        const result = adapter.extractResult(stdoutPath, lastMsgPath);
-        parsedSessionId = result.sessionId;
-        adapterFailed = result.failed === true;
-        adapterFailureReason = result.failureReason ?? null;
-      }
-    }
-  } catch {
-    parsedSessionId = null;
-  }
-
   let meta: Dict | null;
   try {
     meta = host.loadMeta(jobId);
@@ -475,6 +584,69 @@ export async function spawnWorker(
     host.finalizing.delete(jobId);
     completeDone(host, jobId);
     return;
+  }
+
+  // The job just left "running"; any diff cached while it was live is stale.
+  try {
+    const effectiveCwdValue =
+      typeof meta.effective_cwd === "string" ? meta.effective_cwd : "";
+    if (effectiveCwdValue) {
+      git_ops.invalidateDiffCache(effectiveCwdValue);
+    }
+    const originalCwdValue =
+      typeof meta.original_cwd === "string" ? meta.original_cwd : "";
+    if (originalCwdValue && originalCwdValue !== effectiveCwdValue) {
+      git_ops.invalidateDiffCache(originalCwdValue);
+    }
+  } catch {
+    // Cache invalidation is best effort; never block finalization.
+  }
+
+  // Freeze the real task-only diff against the pre-dispatch baseline while
+  // log analysis runs in parallel. This keeps every later poll on the same
+  // numbers even if the user keeps editing the workspace.
+  const baselineTree = workspaceBaselineTree(meta);
+  const effectiveCwdForDiff =
+    typeof meta.effective_cwd === "string" ? meta.effective_cwd : "";
+  const finalDiffPromise: Promise<git_ops.IncrementalDiffSummary | null> =
+    baselineTree !== null && effectiveCwdForDiff
+      ? git_ops
+          .getIncrementalDiffSummary(effectiveCwdForDiff, baselineTree)
+          .catch(() => null)
+      : Promise.resolve(null);
+
+  const stdoutSnapshot = fs.existsSync(stdoutPath)
+    ? readStdoutSnapshot(stdoutPath, executor)
+    : null;
+  let parsedSessionId: string | null = null;
+  let adapterFailed = false;
+  let adapterFailureReason: string | null = null;
+  try {
+    if (fs.existsSync(stdoutPath)) {
+      if (adapter !== null) {
+        if (stdoutSnapshot !== null && stdoutSnapshot.fullText !== null) {
+          stream_parser.seedSnapshotCache(
+            stdoutPath,
+            stdoutSnapshot.fullText,
+            {
+              size: stdoutSnapshot.size,
+              mtimeNs: stdoutSnapshot.mtimeNs,
+            },
+            executor,
+          );
+        }
+        const result = adapter.extractResult(
+          stdoutPath,
+          lastMsgPath,
+          stdoutSnapshot?.fullText ?? undefined,
+        );
+        parsedSessionId = result.sessionId;
+        adapterFailed = result.failed === true;
+        adapterFailureReason = result.failureReason ?? null;
+      }
+    }
+  } catch {
+    parsedSessionId = null;
   }
 
   const finishedAt = host.clock();
@@ -513,22 +685,6 @@ export async function spawnWorker(
     }
   }
 
-  // The job just left "running"; any diff cached while it was live is stale.
-  try {
-    const effectiveCwdValue =
-      typeof meta.effective_cwd === "string" ? meta.effective_cwd : "";
-    if (effectiveCwdValue) {
-      git_ops.invalidateDiffCache(effectiveCwdValue);
-    }
-    const originalCwdValue =
-      typeof meta.original_cwd === "string" ? meta.original_cwd : "";
-    if (originalCwdValue && originalCwdValue !== effectiveCwdValue) {
-      git_ops.invalidateDiffCache(originalCwdValue);
-    }
-  } catch {
-    // Cache invalidation is best effort; never block finalization.
-  }
-
   if (parsedSessionId) {
     meta.session_id = parsedSessionId;
   }
@@ -536,7 +692,17 @@ export async function spawnWorker(
   if (!meta.resolved_model) {
     let discoveredModel =
       stream_parser.normalizeModelName(meta.model ?? null) ??
-      stream_parser.extractModel(stdoutPath, executor);
+      stream_parser.extractModel(
+        stdoutPath,
+        executor,
+        stdoutSnapshot === null
+          ? undefined
+          : {
+              head: stdoutSnapshot.modelHead,
+              tail: stdoutSnapshot.modelTail,
+              fileSize: stdoutSnapshot.size,
+            },
+      );
     if (!discoveredModel && executor === "agy") {
       discoveredModel = stream_parser.extractAgyTranscriptModel(
         typeof meta.session_id === "string" ? meta.session_id : null,
@@ -557,7 +723,10 @@ export async function spawnWorker(
     }
   }
 
-  const analysis = telemetry.analyzeStdout(stdoutPath, executor);
+  const analysis =
+    stdoutSnapshot === null
+      ? telemetry.analyzeStdout(stdoutPath, executor)
+      : telemetry.analyzeStdout(stdoutPath, executor, stdoutSnapshot.telemetryText);
   const tele = analysis.telemetry;
   meta.telemetry = tele;
   if (meta.loop_health !== "tripped") {
@@ -572,34 +741,20 @@ export async function spawnWorker(
     meta.loop_warning_reason = loopWarningReason;
   }
 
-  // Freeze the real task-only diff against the pre-dispatch baseline. Doing
-  // it before the final meta write means every later poll reads the same
-  // numbers even if the user keeps editing the workspace.
-  const baselineTree = workspaceBaselineTree(meta);
-  if (baselineTree !== null) {
-    try {
-      const effectiveCwdValue =
-        typeof meta.effective_cwd === "string" ? meta.effective_cwd : "";
-      const finalDiff = effectiveCwdValue
-        ? await git_ops.getIncrementalDiffSummary(effectiveCwdValue, baselineTree)
-        : null;
-      if (finalDiff !== null) {
-        meta.final_diff_summary = {
-          is_git_repo: true,
-          baseline_tree: finalDiff.baseline_tree,
-          end_tree: finalDiff.end_tree,
-          changed_files: finalDiff.changed_files,
-          changed_files_total: finalDiff.changed_files_total,
-          changed_file_stats: finalDiff.changed_file_stats,
-          insertions: finalDiff.insertions,
-          deletions: finalDiff.deletions,
-          diff_stat: finalDiff.diff_stat,
-          captured_at: finishedAt,
-        };
-      }
-    } catch {
-      // A diff snapshot failure must never prevent the job from finalizing.
-    }
+  const finalDiff = await finalDiffPromise;
+  if (finalDiff !== null) {
+    meta.final_diff_summary = {
+      is_git_repo: true,
+      baseline_tree: finalDiff.baseline_tree,
+      end_tree: finalDiff.end_tree,
+      changed_files: finalDiff.changed_files,
+      changed_files_total: finalDiff.changed_files_total,
+      changed_file_stats: finalDiff.changed_file_stats,
+      insertions: finalDiff.insertions,
+      deletions: finalDiff.deletions,
+      diff_stat: finalDiff.diff_stat,
+      captured_at: finishedAt,
+    };
   }
 
   try {
@@ -607,7 +762,39 @@ export async function spawnWorker(
   } catch {
     // best effort
   }
+  logAbnormalTerminalExit(host, jobId, executor, meta, stderrPath);
   host.procs.delete(jobId);
   host.finalizing.delete(jobId);
   completeDone(host, jobId);
+}
+
+const ABNORMAL_TERMINAL_STATUSES = new Set(["failed", "timed_out", "idle_timeout", "loop_guard"]);
+
+function logAbnormalTerminalExit(
+  host: JobManagerHost,
+  jobId: string,
+  executor: string,
+  meta: Dict,
+  stderrPath: string,
+): void {
+  try {
+    const rawStatus = String(meta.status ?? "").trim().toLowerCase();
+    if (!ABNORMAL_TERMINAL_STATUSES.has(rawStatus)) return;
+    const status =
+      meta.timeout_reason === "idle" ? "idle_timeout" : meta.timeout_reason === "loop_guard" ? "loop_guard" : rawStatus;
+    const rawReason = String(meta.failure_reason ?? meta.loop_warning_reason ?? meta.timeout_reason ?? "").trim();
+    const rawStderr = readBoundedTail(stderrPath, 1024).trim();
+    const payload = JSON.stringify({
+      job_id: jobId,
+      executor,
+      status,
+      exit_code: meta.exit_code ?? null,
+      failure_reason: rawReason ? scrubDiagnosticLine(rawReason).slice(0, 240) : null,
+      stderr_tail: rawStderr ? scrubDiagnosticLine(rawStderr).slice(0, 400) : null,
+    });
+    if (host.diagnosticsLog) host.diagnosticsLog.log("job_abnormal_exit", payload);
+    else appendDiagnosticRecord(host.stateDir, "job_abnormal_exit", payload);
+  } catch {
+    // Fail-safe: diagnostics must never disrupt worker finalization.
+  }
 }

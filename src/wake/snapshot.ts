@@ -7,8 +7,9 @@ import * as path from "node:path";
 import {
   ABNORMAL_FAILURE_STATUSES,
   ACTIVE_TASK_STATUSES,
-  TERMINAL_FAILURE_STATUSES,
+  TERMINAL_JOB_STATUSES,
 } from "../jobs/status";
+import { isDict, readBoundedTail } from "../shared/utils";
 import type { OriginLs } from "../adapters/agy/ls_hub";
 import type { WakeAnchor } from "../adapters/agy/wake_anchor";
 import type { WakeDeliveryAudit } from "./delivery_state";
@@ -17,10 +18,7 @@ export { resolveStateDir } from "../shared/constants";
 
 type Dict = Record<string, any>;
 
-export const TERMINAL_STATUSES = new Set([
-  "completed",
-  ...TERMINAL_FAILURE_STATUSES,
-]);
+export const TERMINAL_STATUSES = TERMINAL_JOB_STATUSES;
 export const RUNNING_STATUSES = ACTIVE_TASK_STATUSES;
 
 /**
@@ -34,10 +32,6 @@ const ABNORMAL_TERMINAL_STATUSES = ABNORMAL_FAILURE_STATUSES;
 export const SUMMARY_MAX_CHARS = 900;
 export const LOG_TAIL_MAX_CHARS = 400;
 export const DEFAULT_MAX_MESSAGE_CHARS = 1600;
-
-function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 export function clip(text: string, max: number): string {
   const flat = text.replace(/\r/g, "").trim();
@@ -299,23 +293,9 @@ export function readSummary(jobDir: string, max = SUMMARY_MAX_CHARS): string | n
  */
 export function alreadyAcknowledged(transcriptPath: string | null, jobId: string): boolean {
   if (!transcriptPath) return false;
-  try {
-    const size = fs.statSync(transcriptPath).size;
-    const start = Math.max(0, size - 96 * 1024);
-    const fd = fs.openSync(transcriptPath, "r");
-    try {
-      const buffer = Buffer.alloc(size - start);
-      fs.readSync(fd, buffer, 0, buffer.length, start);
-      return buffer
-        .toString("utf8")
-        .split("\n")
-        .some((line) => line.includes("[Brawn]") && line.includes(jobId));
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return false;
-  }
+  return readBoundedTail(transcriptPath, 96 * 1024)
+    .split("\n")
+    .some((line) => line.includes("[Brawn]") && line.includes(jobId));
 }
 
 export function listJobDirs(stateDir: string): string[] {

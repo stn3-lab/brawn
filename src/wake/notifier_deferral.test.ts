@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import * as notifier from "./notifier";
+import { checkQuietIdleDebounce, confirmedIdleSinceSec } from "./notification_builder";
 import * as pending from "./pending_completions";
 import { clearWakeAnchorCache } from "../adapters/agy/wake_anchor";
 
@@ -348,6 +349,202 @@ test("an unreadable wake anchor fails safe instead of delivering mid-turn", asyn
     assert.ok(
       result.skipped.some((item) => /wake anchor unavailable/.test(item.reason)),
     );
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(appDataDir, { recursive: true, force: true });
+  }
+});
+
+test("already-idle brain past debounce threshold wakes immediately while respecting env overrides and busy brain", async () => {
+  const stateDir = tmpRoot();
+  const appDataDir = tmpRoot();
+  try {
+    const now = 1_700_001_200;
+    const transcript = writeTranscript(appDataDir, CONVERSATION, [now - 60, now - 30]);
+    fs.utimesSync(transcript, now - 20, now - 20);
+    // Brain finished answering the interjection 20s ago (>= 5s debounce).
+    writeIdleState(stateDir, CONVERSATION, true, now - 20);
+
+    // 1) A newer running hook in brain_state.json still defers safely.
+    fs.writeFileSync(
+      path.join(stateDir, "brain_state.json"),
+      JSON.stringify({
+        version: 1,
+        conversations: {
+          [CONVERSATION]: {
+            conversation_id: CONVERSATION,
+            status: "running",
+            updated_at: now - 2,
+          },
+        },
+      }),
+      "utf8",
+    );
+    writeJob(stateDir, {
+      jobId: "already-idle-job",
+      wakeAnchor: { user_turns: 1, last_user_ts: now - 60, step_count: 1, captured_at: now - 60 },
+    });
+    const sends: string[] = [];
+    const busy = await tick(stateDir, appDataDir, now, sends, { idleGraceSec: 8 });
+    assert.equal(sends.length, 0);
+    assert.ok(busy.skipped.some((item) => /conversation busy/.test(item.reason)));
+
+    // Remove the running hook: brain has been confirmed idle for 20s.
+    fs.rmSync(path.join(stateDir, "brain_state.json"));
+
+    // 2) An explicit env override longer than 20s (e.g. 30s) still holds for remaining 10s.
+    const envHeld = await notifier.runNotifierTick({
+      stateDir,
+      appDataDir,
+      now: () => now,
+      env: { BRAWN_WAKE_IDLE_DEBOUNCE_MS: "30000" },
+      verifyDelivery: false,
+      resolveTarget: testTarget,
+      deliver: async (_to, message) => {
+        sends.push(message);
+        return { ok: true, detail: "" };
+      },
+    });
+    assert.equal(sends.length, 0);
+    assert.ok(envHeld.skipped.some((item) => /quiet-idle debounce/.test(item.reason)));
+
+    // 3) Under default 5s debounce, an already-idle brain (20s >= 5s) delivers
+    // immediately on the very first tick with no fresh 5s wait.
+    writeJob(stateDir, {
+      jobId: "already-idle-instant",
+      wakeAnchor: { user_turns: 1, last_user_ts: now - 60, step_count: 1, captured_at: now - 60 },
+    });
+    const instant = await tick(stateDir, appDataDir, now, sends, {
+      idleGraceSec: 8,
+      idleDebounceSec: 5,
+    });
+    assert.equal(instant.sent.length, 1);
+    assert.ok(instant.sent[0].job_ids.includes("already-idle-instant"));
+    assert.match(sends[0], /聊过别的话题/);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(appDataDir, { recursive: true, force: true });
+  }
+});
+
+test("confirmedIdleSinceSec fails closed on missing last_user_ts, stat failure, or future mtime", async () => {
+  const stateDir = tmpRoot();
+  const appDataDir = tmpRoot();
+  try {
+    const now = 1_700_001_500;
+    const transcript = notifier.conversationTranscriptPath(CONVERSATION, appDataDir);
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    // Transcript rows with NO created_at -> readWakeAnchor yields last_user_ts: null.
+    fs.writeFileSync(
+      transcript,
+      [
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "first" }),
+        JSON.stringify({ step_index: 1, type: "USER_INPUT", content: "second" }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    fs.utimesSync(transcript, now - 20, now - 20);
+    clearWakeAnchorCache();
+    writeIdleState(stateDir, CONVERSATION, true, now - 20);
+
+    // 1) Direct helper fails closed when latestUserTs is null, transcript missing, or mtime is future-dated.
+    assert.equal(confirmedIdleSinceSec(CONVERSATION, transcript, now, stateDir, null), null);
+    assert.equal(
+      confirmedIdleSinceSec(CONVERSATION, path.join(appDataDir, "missing.jsonl"), now, stateDir, now - 30),
+      null,
+    );
+    fs.utimesSync(transcript, now + 60, now + 60);
+    assert.equal(confirmedIdleSinceSec(CONVERSATION, transcript, now, stateDir, now - 30), null);
+
+    // 2) End-to-end tick: when currentAnchor.last_user_ts is null, fallback to job watermark
+    // (finished_at = now - 2 > stop.at = now - 20) prevents skipping quiet-idle debounce.
+    fs.utimesSync(transcript, now - 20, now - 20);
+    const jobDir = writeJob(stateDir, {
+      jobId: "missing-user-ts-job",
+      wakeAnchor: { user_turns: 1, last_user_ts: null, step_count: 1, captured_at: now - 60 },
+    });
+    const metaPath = path.join(jobDir, "meta.json");
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    meta.created_at = now - 60;
+    meta.finished_at = now - 2;
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
+
+    const sends: string[] = [];
+    const held = await tick(stateDir, appDataDir, now, sends, {
+      idleGraceSec: 8,
+      idleDebounceSec: 5,
+    });
+    assert.equal(sends.length, 0, "missing last_user_ts must not skip quiet-idle debounce");
+    assert.ok(held.skipped.some((item) => /quiet-idle debounce started/.test(item.reason)));
+    assert.equal(readMeta(jobDir).wake_idle_since, now);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(appDataDir, { recursive: true, force: true });
+  }
+});
+
+test("stale pre-job last_user_ts and pre-dispatch idle proof never skip quiet-idle debounce", async () => {
+  const stateDir = tmpRoot();
+  const appDataDir = tmpRoot();
+  try {
+    const now = 1_700_001_800;
+    const transcript = notifier.conversationTranscriptPath(CONVERSATION, appDataDir);
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    // Turn 1 had an old timestamp; turn 2 omitted created_at so currentAnchor.last_user_ts
+    // stays stuck at the pre-job timestamp while user_turns advanced from 1 -> 2.
+    fs.writeFileSync(
+      transcript,
+      [
+        JSON.stringify({ step_index: 0, type: "USER_INPUT", created_at: now - 100, content: "first" }),
+        JSON.stringify({ step_index: 1, type: "USER_INPUT", content: "second without ts" }),
+      ].join("\n") + "\n",
+      "utf8",
+    );
+    fs.utimesSync(transcript, now - 20, now - 20);
+    clearWakeAnchorCache();
+    writeIdleState(stateDir, CONVERSATION, true, now - 20);
+
+    const jobDir = writeJob(stateDir, {
+      jobId: "stale-user-ts-job",
+      wakeAnchor: { user_turns: 1, last_user_ts: now - 100, step_count: 1, captured_at: now - 60 },
+    });
+    const metaPath = path.join(jobDir, "meta.json");
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    meta.created_at = now - 60;
+    meta.finished_at = now - 2;
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
+
+    const sends: string[] = [];
+    const held = await tick(stateDir, appDataDir, now, sends, {
+      idleGraceSec: 8,
+      idleDebounceSec: 5,
+    });
+    assert.equal(sends.length, 0, "stale non-advancing last_user_ts must not skip quiet-idle debounce");
+    assert.ok(held.skipped.some((item) => /quiet-idle debounce started/.test(item.reason)));
+    assert.equal(readMeta(jobDir).wake_idle_since, now);
+
+    // Direct guard on checkQuietIdleDebounce: an idle proof predating job creation/completion
+    // without an advancing post-interjection user timestamp must still start debounce.
+    const directDir = writeJob(stateDir, {
+      jobId: "direct-stale-idle-proof",
+      wakeAnchor: { user_turns: 1, last_user_ts: now - 100, step_count: 1, captured_at: now - 60 },
+    });
+    const directMetaPath = path.join(directDir, "meta.json");
+    const directMeta = JSON.parse(fs.readFileSync(directMetaPath, "utf8"));
+    directMeta.created_at = now - 60;
+    directMeta.finished_at = now - 2;
+    fs.writeFileSync(directMetaPath, JSON.stringify(directMeta, null, 2), "utf8");
+    const directSnapshot = notifier.readJobSnapshot(directDir)!;
+    const directReason = checkQuietIdleDebounce(
+      directDir,
+      directSnapshot,
+      { user_turns: 2, last_user_ts: now - 100, step_count: 2, captured_at: now },
+      now,
+      5,
+      now - 20,
+    );
+    assert.match(String(directReason ?? ""), /quiet-idle debounce started/);
+    assert.equal(readMeta(directDir).wake_idle_since, now);
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
     fs.rmSync(appDataDir, { recursive: true, force: true });

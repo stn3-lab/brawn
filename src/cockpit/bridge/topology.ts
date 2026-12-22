@@ -7,6 +7,7 @@ import {
   nullableTimestamp,
   reviewInfo,
 } from "./jobs_view";
+import { clipCompactText, compactDiffStat } from "../../jobs/projection";
 import { asInt, asNumber, asString, chainRootId, statusText } from "./shared";
 import type {
   CockpitAttention,
@@ -43,29 +44,6 @@ const EMPTY_DIFF_SCOPE = {
   deletions: 0,
   outside_allowed_paths: [] as string[],
 };
-
-function clipExcerpt(value: unknown, maxChars: number): string {
-  const raw = asString(value).trim();
-  if (!raw || raw.length <= maxChars) return raw;
-  return `${raw.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-}
-
-function compactDiffStat(value: unknown): string {
-  const raw = asString(value).trim();
-  if (!raw) return "";
-  const lines = raw
-    .replace(/\r/g, "")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return "";
-  const summary =
-    lines.length === 1
-      ? lines[0]
-      : [...lines].reverse().find((line) => /\d+\s+files?\s+changed/.test(line)) ??
-        lines[lines.length - 1];
-  return clipExcerpt(summary, TOPOLOGY_DIFF_STAT_MAX_CHARS);
-}
 
 function unstatedChangedFiles(
   rawFiles: unknown,
@@ -106,8 +84,12 @@ export function attemptFromJob(
     orb_state: asString(job.orb_state, "queued"),
     activity: omitDuplicates ? "" : asString(job.activity_label) || asString(job.stage),
     diff_scope: omitDuplicates ? { ...EMPTY_DIFF_SCOPE, outside_allowed_paths: [] } : diffScopeFor(job),
-    diff_stat: omitDuplicates ? "" : compactDiffStat(job.diff_stat),
-    summary_excerpt: omitDuplicates ? "" : clipExcerpt(job.summary_preview, TOPOLOGY_ATTEMPT_SUMMARY_MAX_CHARS),
+    diff_stat: omitDuplicates
+      ? ""
+      : compactDiffStat(job.diff_stat, TOPOLOGY_DIFF_STAT_MAX_CHARS, true),
+    summary_excerpt: omitDuplicates
+      ? ""
+      : clipCompactText(job.summary_preview, TOPOLOGY_ATTEMPT_SUMMARY_MAX_CHARS, true),
     elapsed_sec: asNumber(job.elapsed_sec),
     created_at: (() => {
       const value = asNumber(job.created_at, Number.NaN);
@@ -164,8 +146,8 @@ export function nodeFromJob(
     review: reviewInfo(job),
     changed_files: unstatedChangedFiles(job.changed_files, stats, TOPOLOGY_NODE_FILES_MAX),
     changed_file_stats: stats,
-    diff_stat: compactDiffStat(job.diff_stat),
-    summary_excerpt: clipExcerpt(job.summary_preview, TOPOLOGY_SUMMARY_MAX_CHARS),
+    diff_stat: compactDiffStat(job.diff_stat, TOPOLOGY_DIFF_STAT_MAX_CHARS, true),
+    summary_excerpt: clipCompactText(job.summary_preview, TOPOLOGY_SUMMARY_MAX_CHARS, true),
     elapsed_sec: asNumber(job.elapsed_sec),
     session_id: asString(job.session_id) || null,
     ...failureDiagnosticsFor(job),

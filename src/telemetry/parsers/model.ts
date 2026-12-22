@@ -7,9 +7,14 @@ import {
   parseDshAgentDefaultModelConfig,
   readBoundedDshProfileFile,
 } from "../../jobs/executors/dsh_impl/config";
+import {
+  resolveAntigravityBrainDir,
+  resolveAntigravityCliDataDir,
+  transcriptPathInBrainDir,
+} from "../../adapters/agy/platform_discovery";
 import { lookupWindowsEnv } from "../../shared/executable";
-import { expandHomePath } from "../../shared/utils";
-import { type Dict, firstTruthy, isDict, toStr } from "./helpers";
+import { expandHomePath, readBoundedTail, readHeadBytes } from "../../shared/utils";
+import { type Dict, firstTruthy, isDict, iterJsonEvents, toStr } from "./helpers";
 
 export const MODEL_SCAN_BYTES = 64 * 1024;
 const MODEL_PREFIXES = ["auto/", "group/"];
@@ -27,6 +32,12 @@ export interface AgyModelLookupOptions {
   antigravityDirs?: readonly string[];
   homeDir?: string | null;
   env?: Record<string, string | undefined>;
+}
+
+export interface PreloadedModelText {
+  head: string;
+  tail?: string | null;
+  fileSize?: number;
 }
 
 export function normalizeModelName(value: unknown): string | null {
@@ -131,77 +142,57 @@ function eventModel(event: Dict): unknown {
   return null;
 }
 
-function readPrefix(filePath: string, maxBytes: number): { text: string; fileSize: number } | null {
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(filePath, "r");
-    const stat = fs.fstatSync(fd);
-    const toRead = Math.min(maxBytes, stat.size);
-    const buffer = Buffer.alloc(toRead);
-    const read = toRead > 0 ? fs.readSync(fd, buffer, 0, toRead, 0) : 0;
-    return { text: buffer.subarray(0, read).toString("utf8"), fileSize: stat.size };
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
-  }
-}
-
-function readSuffix(filePath: string, maxBytes: number, fileSize: number): string | null {
-  let fd: number | undefined;
-  try {
-    const start = Math.max(0, fileSize - maxBytes);
-    const length = Math.max(0, fileSize - start);
-    if (length === 0) return null;
-    fd = fs.openSync(filePath, "r");
-    const buffer = Buffer.alloc(length);
-    const read = fs.readSync(fd, buffer, 0, length, start);
-    return buffer.subarray(0, read).toString("utf8");
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
-  }
-}
-
 function scanChunkForModel(raw: string): string | null {
-  for (const rawLine of raw.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line.startsWith("{")) {
-      continue;
-    }
-    let event: unknown;
-    try {
-      event = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!isDict(event)) {
-      continue;
-    }
+  for (const event of iterJsonEvents(raw)) {
     const model = normalizeModelName(eventModel(event));
-    if (model) {
-      return model;
+    if (model) return model;
+  }
+  return null;
+}
+
+/** Extract the running model name from a preloaded stdout snapshot. */
+export function extractModelFromSnapshot(
+  preloaded: PreloadedModelText | string,
+  executor?: string | null,
+): string | null {
+  let head: { text: string; fileSize: number };
+  let tail: string | null = null;
+  if (typeof preloaded === "string") {
+    const buffer = Buffer.from(preloaded, "utf8");
+    head = {
+      text: buffer.subarray(0, MODEL_SCAN_BYTES).toString("utf8"),
+      fileSize: buffer.length,
+    };
+    if (buffer.length > MODEL_SCAN_BYTES) {
+      tail = buffer.subarray(buffer.length - MODEL_SCAN_BYTES).toString("utf8");
     }
+  } else {
+    head = {
+      text: preloaded.head,
+      fileSize: preloaded.fileSize ?? Buffer.byteLength(preloaded.head, "utf8"),
+    };
+    tail = preloaded.tail ?? null;
+  }
+  const fromHead = scanChunkForModel(head.text);
+  if (fromHead) return fromHead;
+  const normalizedExecutor = typeof executor === "string" ? executor.trim().toLowerCase() : "";
+  const scanTail = normalizedExecutor === "agy" || normalizedExecutor === "dsh";
+  if (scanTail && head.fileSize > MODEL_SCAN_BYTES && tail !== null) {
+    return scanChunkForModel(tail);
   }
   return null;
 }
 
 /** Read the first 64 KB of a stdout log (plus tail 64 KB for `agy`/`dsh`) and return the running model name. */
-export function extractModel(stdoutPath: string, executor?: string | null): string | null {
-  const head = readPrefix(stdoutPath, MODEL_SCAN_BYTES);
+export function extractModel(
+  stdoutPath: string,
+  executor?: string | null,
+  preloaded?: PreloadedModelText | string,
+): string | null {
+  if (preloaded !== undefined) {
+    return extractModelFromSnapshot(preloaded, executor);
+  }
+  const head = readHeadBytes(stdoutPath, MODEL_SCAN_BYTES);
   if (head === null) {
     return null;
   }
@@ -212,8 +203,8 @@ export function extractModel(stdoutPath: string, executor?: string | null): stri
   const normalizedExecutor = typeof executor === "string" ? executor.trim().toLowerCase() : "";
   const scanTail = normalizedExecutor === "agy" || normalizedExecutor === "dsh";
   if (scanTail && head.fileSize > MODEL_SCAN_BYTES) {
-    const tail = readSuffix(stdoutPath, MODEL_SCAN_BYTES, head.fileSize);
-    if (tail !== null) {
+    const tail = readBoundedTail(stdoutPath, MODEL_SCAN_BYTES);
+    if (tail) {
       return scanChunkForModel(tail);
     }
   }
@@ -296,26 +287,15 @@ export function extractDshProfileModel(options: DshModelLookupOptions = {}): str
 }
 
 function extractModelFromTranscriptFile(transcriptPath: string): string | null {
-  const head = readPrefix(transcriptPath, MODEL_SCAN_BYTES);
+  const head = readHeadBytes(transcriptPath, MODEL_SCAN_BYTES);
   if (head === null) return null;
   const scanTranscript = (raw: string): string | null => {
     let fallback: string | null = null;
-    for (const rawLine of raw.split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line.startsWith("{")) continue;
-      let entry: unknown;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!isDict(entry)) continue;
+    for (const entry of iterJsonEvents(raw)) {
       const model = normalizeModelName(entry.model ?? entry.model_id ?? entry.modelId);
       if (!model) continue;
       const entryType = typeof entry.type === "string" ? entry.type.trim().toUpperCase() : "";
-      if (entryType === "PLANNER_RESPONSE") {
-        return model;
-      }
+      if (entryType === "PLANNER_RESPONSE") return model;
       if (!fallback) fallback = model;
     }
     return fallback;
@@ -323,8 +303,8 @@ function extractModelFromTranscriptFile(transcriptPath: string): string | null {
   const fromHead = scanTranscript(head.text);
   if (fromHead) return fromHead;
   if (head.fileSize > MODEL_SCAN_BYTES) {
-    const tail = readSuffix(transcriptPath, MODEL_SCAN_BYTES, head.fileSize);
-    if (tail !== null) {
+    const tail = readBoundedTail(transcriptPath, MODEL_SCAN_BYTES);
+    if (tail) {
       return scanTranscript(tail);
     }
   }
@@ -333,7 +313,7 @@ function extractModelFromTranscriptFile(transcriptPath: string): string | null {
 
 function readAgyConfiguredDefaultModel(homeDir: string): string | null {
   const candidates = [
-    path.join(homeDir, ".gemini", "antigravity-cli", "settings.json"),
+    path.join(resolveAntigravityCliDataDir({ homedir: homeDir }), "settings.json"),
     path.join(homeDir, ".gemini", "config", "config.json"),
   ];
   for (const target of candidates) {
@@ -401,18 +381,12 @@ export function extractAgyTranscriptModel(
       pushUnique(path.join(envAppData, "brain"));
     }
     if (homeDir) {
-      pushUnique(path.join(homeDir, ".gemini", "antigravity-cli", "brain"));
-      pushUnique(path.join(homeDir, ".gemini", "antigravity", "brain"));
+      pushUnique(path.join(resolveAntigravityCliDataDir({ homedir: homeDir }), "brain"));
+      pushUnique(resolveAntigravityBrainDir({ homedir: homeDir }));
     }
 
     for (const brainDir of brainDirs) {
-      const transcriptPath = path.join(
-        brainDir,
-        cleanSessionId,
-        ".system_generated",
-        "logs",
-        "transcript.jsonl",
-      );
+      const transcriptPath = transcriptPathInBrainDir(brainDir, cleanSessionId);
       const model = extractModelFromTranscriptFile(transcriptPath);
       if (model) {
         return model;

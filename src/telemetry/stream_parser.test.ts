@@ -5,8 +5,11 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { inferOutcomeFromLog } from "./outcome";
+import { analyzeStdout, clearCache, readTelemetry } from "./telemetry";
+import { fileStatSig } from "../shared/utils";
 import {
   MODEL_SCAN_BYTES,
+  clearSnapshotCache,
   extractAgyTranscriptModel,
   extractDshProfileModel,
   extractExecutedCommands,
@@ -17,6 +20,7 @@ import {
   orbStatusText,
   parseStdout,
   parseText,
+  seedSnapshotCache,
   summarizeActivity,
   unwrapCommand,
   vendor,
@@ -1023,6 +1027,45 @@ test("extractExecutedCommands extracts agy run_command steps with silent-on-pass
         output_tail: "src/foo.ts(10,5): error TS2322 | Found 1 error.",
       },
     ]);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("seedSnapshotCache populates both snapshot and telemetry for single-pass reuse without disk reparse", () => {
+  clearCache();
+  clearSnapshotCache();
+  const dir = tmpDir();
+  try {
+    const logPath = path.join(dir, "stdout.log");
+    const first = jsonl(
+      { type: "thread.started", thread_id: "codex-seed-1" },
+      { type: "turn.started" },
+      { type: "item.completed", item: { id: "c1", type: "command_execution", command: "npm test", exit_code: 0 } },
+      { type: "turn.completed", usage: { input_tokens: 400, cached_input_tokens: 300, output_tokens: 80 } },
+    );
+    // Same byte length + identical mtimeNs: proves neither parseStdout nor readTelemetry reparses from disk.
+    const tampered = first.replace('"input_tokens":400', '"input_tokens":999');
+    assert.equal(first.length, tampered.length);
+
+    fs.writeFileSync(logPath, first, "utf8");
+    fs.utimesSync(logPath, 1_700_000_000, 1_700_000_000);
+    const sig = fileStatSig(logPath)!;
+    seedSnapshotCache(logPath, first, sig);
+
+    fs.writeFileSync(logPath, tampered, "utf8");
+    fs.utimesSync(logPath, 1_700_000_000, 1_700_000_000);
+
+    const snapshot = parseStdout(logPath, "codex");
+    assert.equal(snapshot.session_id, "codex-seed-1");
+    assert.equal(snapshot.steps_total, 3);
+
+    const tele = readTelemetry(logPath, "codex");
+    assert.equal(tele.input_tokens, 400, "readTelemetry must reuse single-pass seeded cache");
+    assert.equal(tele.cached_input_tokens, 300);
+    assert.equal(tele.output_tokens, 80);
+    assert.equal(tele.tool_calls, 1);
+    assert.equal(analyzeStdout(logPath, "codex").telemetry.input_tokens, 400);
   } finally {
     cleanup(dir);
   }

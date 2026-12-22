@@ -7,9 +7,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { atomicWriteJson, withFileLock } from "../shared/utils";
-
-type Dict = Record<string, unknown>;
+import { asString, atomicWriteJson, isDict, withFileLock } from "../shared/utils";
 
 export interface DismissedAttentionRecord {
   node_id: string;
@@ -25,14 +23,6 @@ export interface AttentionDismissedStore {
 
 export function attentionDismissedPath(stateDir: string): string {
   return path.join(stateDir, "attention_dismissed.json");
-}
-
-function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
 }
 
 function asNumber(value: unknown): number | null {

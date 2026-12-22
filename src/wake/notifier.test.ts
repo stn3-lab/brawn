@@ -681,7 +681,7 @@ test("a mid-turn kill is never mistaken for a completed run", async () => {
   assert.equal(readMeta(jobDir).status, "interrupted");
 });
 
-test("staggered completions share one wake-up window", async () => {
+test("staggered completions coalesce while siblings run, then wake immediately when solo", async () => {
   const stateDir = tmpRoot();
   const conversation = "6819f072-f163-4ab9-bdf7-cf18edf3ec6b";
   const appDataDir = tmpRoot();
@@ -699,9 +699,43 @@ test("staggered completions share one wake-up window", async () => {
   });
   assert.equal(sends, 1);
 
-  // A job finishing 10s later must not trigger a second full-context replay.
+  // While another sibling in the same conversation is still running, coalesce.
   const later = writeJob(stateDir, { jobId: "claude-010217-bbbb", conversation });
-  const result = await notifier.runNotifierTick({
+  const runningDir = writeJob(stateDir, {
+    jobId: "codex-010218-cccc",
+    status: "running",
+    conversation,
+  });
+  const runningMetaPath = path.join(runningDir, "meta.json");
+  const runningMeta = JSON.parse(fs.readFileSync(runningMetaPath, "utf8"));
+  runningMeta.pid = process.pid;
+  // Even a long-running sibling older than batchSettleMaxSec (900s) is still
+  // active and must NOT disable coalescing.
+  runningMeta.created_at = Date.now() / 1000 - 1_200;
+  fs.writeFileSync(runningMetaPath, JSON.stringify(runningMeta, null, 2));
+
+  const coalesced = await notifier.runNotifierTick({
+    verifyDelivery: false,
+    resolveTarget: testTarget,
+    stateDir,
+    appDataDir,
+    wakeCoalesceSec: 45,
+    batchSettleMaxSec: 900,
+    deliver: async () => {
+      sends += 1;
+      return { ok: true, detail: "" };
+    },
+  });
+  assert.equal(sends, 1, "active sibling (even >900s old) -> hold inside coalesce window");
+  assert.equal(readMeta(later).notified_at, null);
+  assert.ok(coalesced.skipped.some((item) => item.reason.includes("coalescing")));
+
+  // Once the running sibling finishes, NO active siblings remain: wake both
+  // immediately without sitting through the remaining 45s coalesce window.
+  runningMeta.status = "completed";
+  runningMeta.exit_code = 0;
+  fs.writeFileSync(runningMetaPath, JSON.stringify(runningMeta, null, 2));
+  const flushed = await notifier.runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -712,9 +746,199 @@ test("staggered completions share one wake-up window", async () => {
       return { ok: true, detail: "" };
     },
   });
-  assert.equal(sends, 1, "the burst is held for the next tick");
-  assert.equal(readMeta(later).notified_at, null);
-  assert.ok(result.skipped.some((item) => item.reason.includes("coalescing")));
+  assert.equal(sends, 2, "no active sibling left -> deliver immediately");
+  assert.equal(flushed.sent.length, 1);
+  assert.deepEqual(
+    flushed.sent[0].job_ids.sort(),
+    ["claude-010217-bbbb", "codex-010218-cccc"],
+  );
+  assert.equal(typeof readMeta(later).notified_at, "number");
+});
+
+test("queued or pending siblings do not hold completed wakes in the coalesce window", async () => {
+  const stateDir = tmpRoot();
+  const conversation = "7920a183-a274-4bc0-cef8-df29f0a4fd7c";
+  const appDataDir = tmpRoot();
+  writeJob(stateDir, { jobId: "codex-020101-aaaa", conversation });
+  let sends = 0;
+  await notifier.runNotifierTick({
+    verifyDelivery: false,
+    resolveTarget: testTarget,
+    stateDir,
+    appDataDir,
+    deliver: async () => {
+      sends += 1;
+      return { ok: true, detail: "" };
+    },
+  });
+  assert.equal(sends, 1);
+
+  const doneDir = writeJob(stateDir, { jobId: "claude-020102-bbbb", conversation });
+  for (const [id, status] of [
+    ["codex-020103-queued", "queued"],
+    ["codex-020104-pending", "pending"],
+  ] as const) {
+    const dir = writeJob(stateDir, { jobId: id, status, conversation });
+    const metaPath = path.join(dir, "meta.json");
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    meta.pid = process.pid;
+    meta.created_at = Date.now() / 1000;
+    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+  }
+
+  const res = await notifier.runNotifierTick({
+    verifyDelivery: false,
+    resolveTarget: testTarget,
+    stateDir,
+    appDataDir,
+    wakeCoalesceSec: 45,
+    deliver: async () => {
+      sends += 1;
+      return { ok: true, detail: "" };
+    },
+  });
+  assert.equal(sends, 2, "unstarted queued/pending siblings must not trigger wake coalescing");
+  assert.equal(res.sent.length, 1);
+  assert.deepEqual(res.sent[0].job_ids, ["claude-020102-bbbb"]);
+  assert.equal(typeof readMeta(doneDir).notified_at, "number");
+});
+
+test("conversationIdle preserves transcript fallback for hook-idle and rejects future-dated timestamps", () => {
+  const stateDir = tmpRoot();
+  const appDataDir = tmpRoot();
+  const conversation = "11223344-5555-4666-8777-888899990000";
+  const nowSec = 1_700_005_000;
+  const transcript = notifier.conversationTranscriptPath(conversation, appDataDir);
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, "{}\n", "utf8");
+  // Fresh transcript activity (1s ago < 8s grace).
+  fs.utimesSync(transcript, nowSec - 1, nowSec - 1);
+
+  // 1) brain_state.json reporting `idle` without a Stop hook must NOT override fresh transcript activity.
+  fs.writeFileSync(
+    path.join(stateDir, "brain_state.json"),
+    JSON.stringify({
+      version: 1,
+      conversations: {
+        [conversation]: {
+          conversation_id: conversation,
+          status: "idle",
+          updated_at: nowSec - 5,
+        },
+      },
+    }),
+    "utf8",
+  );
+  assert.equal(
+    notifier.conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
+    false,
+    "hook-idle must not bypass fresh transcript activity",
+  );
+
+  // Once the transcript settles past grace, fallback allows idle.
+  fs.utimesSync(transcript, nowSec - 12, nowSec - 12);
+  assert.equal(
+    notifier.conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
+    true,
+  );
+
+  // 2) Future-dated hook or Stop timestamps (age < 0) are rejected and fall back to transcript.
+  fs.utimesSync(transcript, nowSec - 1, nowSec - 1);
+  const stopPath = path.join(stateDir, "conversation_state", `${conversation}.json`);
+  fs.mkdirSync(path.dirname(stopPath), { recursive: true });
+  fs.writeFileSync(
+    stopPath,
+    JSON.stringify({ conversation_id: conversation, fully_idle: true, at: nowSec + 30 }),
+    "utf8",
+  );
+  assert.equal(
+    notifier.conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
+    false,
+    "future-dated Stop stamp must be rejected",
+  );
+
+  // Future-dated running hook must not falsely suppress an otherwise quiet transcript when Stop is absent.
+  fs.rmSync(stopPath);
+  fs.utimesSync(transcript, nowSec - 20, nowSec - 20);
+  fs.writeFileSync(
+    path.join(stateDir, "brain_state.json"),
+    JSON.stringify({
+      version: 1,
+      conversations: {
+        [conversation]: {
+          conversation_id: conversation,
+          status: "running",
+          updated_at: nowSec + 30,
+        },
+      },
+    }),
+    "utf8",
+  );
+  assert.equal(
+    notifier.conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
+    true,
+    "future-dated hook stamp (age < 0) must be ignored in favor of transcript fallback",
+  );
+});
+
+test("verifyWakeDelivery uses progressive 50->100->250ms polling and settles fast wakes under 200ms", async () => {
+  const baseline = {
+    conversationId: "conv-verify-backoff",
+    db: {
+      path: "",
+      state: "absent" as const,
+      reader: null,
+      available: false,
+      stepCount: 0,
+      maxStepIndex: -1,
+      activityAt: 0,
+      error: null,
+    },
+    transcript: { path: "", available: false, size: 0, mtime: 0 },
+    authoritative: false,
+  };
+
+  // Deterministic progressive backoff schedule verification (50 -> 100 -> 250 -> 250)
+  const sleepCalls: number[] = [];
+  let markerChecks = 0;
+  const scheduled = await notifier.verifyWakeDelivery({
+    conversationId: baseline.conversationId,
+    wakeToken: "brw-backoff",
+    baseline,
+    agyDataDir: tmpRoot(),
+    timeoutMs: 9_000,
+    readStepHead: () => baseline,
+    readMarker: () => {
+      markerChecks += 1;
+      return markerChecks >= 5;
+    },
+    sleep: async (ms) => {
+      sleepCalls.push(ms);
+    },
+  });
+  assert.equal(scheduled.verified, true);
+  assert.deepEqual(sleepCalls, [50, 100, 250, 250]);
+
+  // Real-clock fast wake settles in <200ms instead of waiting a flat 250ms poll.
+  let seen = false;
+  setTimeout(() => {
+    seen = true;
+  }, 30);
+  const fast = await notifier.verifyWakeDelivery({
+    conversationId: baseline.conversationId,
+    wakeToken: "brw-fast",
+    baseline,
+    agyDataDir: tmpRoot(),
+    timeoutMs: 2_000,
+    readStepHead: () => baseline,
+    readMarker: () => seen,
+  });
+  assert.equal(fast.verified, true);
+  assert.equal(fast.reason, "marker_observed");
+  assert.ok(
+    fast.waited_ms < 200,
+    `expected fast wake verification under 200ms, got ${fast.waited_ms}ms`,
+  );
 });
 
 test("a restarted server keeps a detached running job supervised", async () => {

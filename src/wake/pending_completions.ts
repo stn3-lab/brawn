@@ -1,16 +1,15 @@
 // Persistent inbox for deferred completion reports.
 //
-// When the notifier decides the user has moved on to a new topic, injecting a
-// system wake-up would make Antigravity fold both into one turn. Instead the
-// summary is stored here and surfaced by the cockpit. Plan A returns it
-// automatically after a quiet grace window; the user can hold auto-return, or
-// report/dismiss the entry explicitly at any time.
+// When the notifier decides the user has moved on to a new topic, summaries are
+// stored here and surfaced by the cockpit. Plan A returns them automatically
+// after a quiet grace window; the user can hold auto-return or report/dismiss
+// entries explicitly at any time.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { randomBytes } from "node:crypto";
 
 import { DEFAULT_STATE_DIR, pendingCompletionsPath } from "../shared/constants";
+import { atomicWriteJson, isDict as isRecord, withFileLock } from "../shared/utils";
 
 export type PendingHoldReason =
   | "user_held"
@@ -42,32 +41,30 @@ export interface PendingCompletion {
   wake_deferred_reason: string;
   confirmed_at: number | null;
   confirmed_by: "reported" | "dismissed" | null;
-  /** True when auto-return is paused for this item (manual confirmation). */
   hold_manual?: boolean;
-  /** Why the item is held; null while auto-return is still eligible. */
   hold_reason?: PendingHoldReason;
-  /** Epoch milliseconds when the quiet countdown expires (null = waiting idle). */
   auto_return_at?: number | null;
-  /** Epoch milliseconds before which a failed auto delivery must not retry. */
   auto_return_retry_after?: number | null;
-  /** Anchor snapshot captured when the completion was deferred. */
   last_user_turn_count?: number | null;
   last_user_ts?: number | null;
-  /** Bounded auto-return delivery attempts (never resets on retry). */
   auto_return_attempts?: number;
 }
 
-interface PendingInboxFile {
-  version: 1;
-  items: PendingCompletion[];
-}
-
-function isRecord(value: unknown): value is Record<string, any> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+const VALID_HOLD_REASONS = new Set<string>([
+  "user_held",
+  "topic_switched",
+  "manual_mode",
+  "orchestration_paused",
+]);
+const PENDING_LOCK_WAIT_MS = 5_000;
 
 function asString(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
+}
+
+function posNumOrNull(value: unknown): number | null {
+  const n = Number(value);
+  return Number.isFinite(n) && n > 0 ? n : null;
 }
 
 function normalizeItem(raw: unknown): PendingCompletion | null {
@@ -77,11 +74,8 @@ function normalizeItem(raw: unknown): PendingCompletion | null {
   if (!jobId || !conversationId) return null;
   const created = Number(raw.created_at);
   const deferred = Number(raw.wake_deferred_at);
-  const autoReturnAt = Number(raw.auto_return_at);
-  const autoReturnRetryAfter = Number(raw.auto_return_retry_after);
   const lastUserTurns = Number(raw.last_user_turn_count);
-  const lastUserTs = Number(raw.last_user_ts);
-  const autoReturnAttempts = Number(raw.auto_return_attempts);
+  const attempts = Number(raw.auto_return_attempts);
   return {
     id: asString(raw.id) || jobId,
     job_id: jobId,
@@ -102,40 +96,23 @@ function normalizeItem(raw: unknown): PendingCompletion | null {
       raw.confirmed_by === "reported" || raw.confirmed_by === "dismissed"
         ? raw.confirmed_by
         : null,
-    hold_manual:
-      raw.hold_manual === true ? true : raw.hold_manual === false ? false : undefined,
+    hold_manual: typeof raw.hold_manual === "boolean" ? raw.hold_manual : undefined,
     hold_reason:
-      raw.hold_reason === "user_held" ||
-      raw.hold_reason === "topic_switched" ||
-      raw.hold_reason === "manual_mode" ||
-      raw.hold_reason === "orchestration_paused"
-        ? raw.hold_reason
+      typeof raw.hold_reason === "string" && VALID_HOLD_REASONS.has(raw.hold_reason)
+        ? (raw.hold_reason as PendingHoldReason)
         : null,
-    auto_return_at:
-      Number.isFinite(autoReturnAt) && autoReturnAt > 0 ? autoReturnAt : null,
-    auto_return_retry_after:
-      Number.isFinite(autoReturnRetryAfter) && autoReturnRetryAfter > 0
-        ? autoReturnRetryAfter
-        : null,
+    auto_return_at: posNumOrNull(raw.auto_return_at),
+    auto_return_retry_after: posNumOrNull(raw.auto_return_retry_after),
     last_user_turn_count:
-      Number.isFinite(lastUserTurns) && lastUserTurns >= 0
-        ? Math.trunc(lastUserTurns)
-        : null,
-    last_user_ts:
-      Number.isFinite(lastUserTs) && lastUserTs > 0 ? lastUserTs : null,
-    auto_return_attempts:
-      Number.isFinite(autoReturnAttempts) && autoReturnAttempts > 0
-        ? Math.trunc(autoReturnAttempts)
-        : 0,
+      Number.isFinite(lastUserTurns) && lastUserTurns >= 0 ? Math.trunc(lastUserTurns) : null,
+    last_user_ts: posNumOrNull(raw.last_user_ts),
+    auto_return_attempts: Number.isFinite(attempts) && attempts > 0 ? Math.trunc(attempts) : 0,
   };
 }
 
 /** Status the Side Panel capsule renders for one pending completion. */
 export function pendingAutoReturnStatus(
-  item: Pick<
-    PendingCompletion,
-    "hold_manual" | "hold_reason" | "auto_return_at"
-  >,
+  item: Pick<PendingCompletion, "hold_manual" | "hold_reason" | "auto_return_at">,
   mode: "auto_after_grace" | "manual" = "auto_after_grace",
 ): PendingAutoReturnStatus {
   if (mode === "manual") return "manual_mode";
@@ -145,9 +122,7 @@ export function pendingAutoReturnStatus(
     if (item.hold_reason === "orchestration_paused") return "manual_paused";
     return "manual_held";
   }
-  return item.auto_return_at !== null && item.auto_return_at !== undefined
-    ? "counting_down"
-    : "waiting_idle";
+  return item.auto_return_at != null ? "counting_down" : "waiting_idle";
 }
 
 /** Read all inbox entries. Missing/corrupt files degrade to an empty inbox. */
@@ -168,151 +143,17 @@ export function readPendingCompletions(stateDir: string = DEFAULT_STATE_DIR): Pe
 }
 
 /** Atomically replace the inbox (temp file + rename, mode 0600). */
-export function writePendingCompletions(
-  stateDir: string,
-  items: PendingCompletion[],
-): void {
-  const target = pendingCompletionsPath(stateDir);
-  const payload: PendingInboxFile = { version: 1, items };
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const tmp = `${target}.${process.pid}.${randomBytes(4).toString("hex")}.tmp`;
-  try {
-    fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-    fs.renameSync(tmp, target);
-  } catch (error) {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      // best-effort cleanup
-    }
-    throw error;
-  }
+export function writePendingCompletions(stateDir: string, items: PendingCompletion[]): void {
+  atomicWriteJson(pendingCompletionsPath(stateDir), { version: 1, items });
 }
-
-// ---------------------------------------------------------------------------
-// Cross-process read-modify-write lock
-// ---------------------------------------------------------------------------
-
-const PENDING_LOCK_STALE_MS = 10 * 60 * 1000;
-const PENDING_LOCK_WAIT_MS = 5_000;
-const PENDING_LOCK_RETRY_MS = 20;
-const LOCK_SLEEP = new Int32Array(new SharedArrayBuffer(4));
 
 /** Path of the `O_EXCL` lock guarding the inbox read-modify-write cycle. */
 export function pendingCompletionsLockPath(stateDir: string = DEFAULT_STATE_DIR): string {
   return `${pendingCompletionsPath(stateDir)}.lock`;
 }
 
-function releasePendingLock(lockPath: string): void {
-  try {
-    fs.rmSync(lockPath, { force: true });
-  } catch {
-    // best effort
-  }
-}
-
-/**
- * Acquire the inbox lock with `O_EXCL` (`wx`), mirroring the notifier's
- * per-job lock. A lock older than the stale window is atomically renamed away
- * before removal so two waiters can never delete each other's fresh lock.
- */
-function acquirePendingLock(
-  stateDir: string,
-  waitMs: number = PENDING_LOCK_WAIT_MS,
-): string | null {
-  const lockPath = pendingCompletionsLockPath(stateDir);
-  fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-  const deadline = Date.now() + Math.max(0, waitMs);
-  for (;;) {
-    try {
-      fs.writeFileSync(lockPath, `${process.pid}\n`, {
-        encoding: "utf8",
-        mode: 0o600,
-        flag: "wx",
-      });
-      return lockPath;
-    } catch {
-      let stale = false;
-      try {
-        stale = Date.now() - fs.statSync(lockPath).mtimeMs > PENDING_LOCK_STALE_MS;
-      } catch {
-        // The holder released it between our open and stat; retry immediately.
-      }
-      if (stale) {
-        // Serialize stale takeover through a second O_EXCL claim. Without it,
-        // two waiters could rename each other's freshly-created lock and both
-        // proceed with a read-modify-write.
-        const claimPath = `${lockPath}.stale-claim`;
-        let claimed = false;
-        try {
-          fs.writeFileSync(claimPath, `${process.pid}\n`, {
-            encoding: "utf8",
-            mode: 0o600,
-            flag: "wx",
-          });
-          claimed = true;
-        } catch {
-          // The claim itself may be left over by a crashed process.
-          try {
-            if (Date.now() - fs.statSync(claimPath).mtimeMs > PENDING_LOCK_STALE_MS) {
-              fs.rmSync(claimPath, { force: true });
-            }
-          } catch {
-            // another waiter owns the claim
-          }
-        }
-        if (claimed) {
-          try {
-            let stillStale = false;
-            try {
-              stillStale =
-                Date.now() - fs.statSync(lockPath).mtimeMs > PENDING_LOCK_STALE_MS;
-            } catch {
-              // Already gone: just retry the normal acquire.
-            }
-            if (stillStale) {
-              const tomb = `${lockPath}.stale.${process.pid}.${randomBytes(4).toString("hex")}`;
-              try {
-                fs.renameSync(lockPath, tomb);
-                fs.rmSync(tomb, { force: true });
-              } catch {
-                // Another actor changed the lock between the check and rename.
-              }
-            }
-          } finally {
-            try {
-              fs.rmSync(claimPath, { force: true });
-            } catch {
-              // best effort
-            }
-          }
-        }
-        if (Date.now() >= deadline) {
-          return null;
-        }
-        Atomics.wait(LOCK_SLEEP, 0, 0, PENDING_LOCK_RETRY_MS);
-        continue;
-      }
-      if (Date.now() >= deadline) {
-        return null;
-      }
-      // Synchronous backoff keeps the whole read-modify-write atomic without
-      // turning every caller into an async API.
-      Atomics.wait(LOCK_SLEEP, 0, 0, PENDING_LOCK_RETRY_MS);
-    }
-  }
-}
-
 function withPendingLock<T>(stateDir: string, fn: () => T): T {
-  const lock = acquirePendingLock(stateDir);
-  if (lock === null) {
-    throw new Error("Timed out waiting for the pending completions lock");
-  }
-  try {
-    return fn();
-  } finally {
-    releasePendingLock(lock);
-  }
+  return withFileLock(pendingCompletionsPath(stateDir), fn, { maxWaitMs: PENDING_LOCK_WAIT_MS });
 }
 
 /** Add a completion once; an existing unconfirmed entry is refreshed in place. */
@@ -320,20 +161,13 @@ export function addPendingCompletion(
   stateDir: string,
   item: PendingCompletion,
 ): PendingCompletion {
-  const result = withPendingLock(stateDir, (): { stored: PendingCompletion; changed: boolean } => {
+  return withPendingLock(stateDir, () => {
     const items = readPendingCompletions(stateDir);
-    const index = items.findIndex(
-      (entry) => entry.id === item.id || entry.job_id === item.job_id,
-    );
+    const index = items.findIndex((entry) => entry.id === item.id || entry.job_id === item.job_id);
     if (index >= 0) {
       const existing = items[index];
       // Never resurrect an entry the user already acknowledged.
-      if (existing.confirmed_at !== null) {
-        return { stored: existing, changed: false };
-      }
-      // A duplicate deferral must not clear a user hold or restart a live
-      // countdown. Preserve every state-machine field from the existing entry
-      // and only fill gaps from the incoming refresh.
+      if (existing.confirmed_at !== null) return existing;
       const existingHeld = existing.hold_manual === true;
       items[index] = {
         ...item,
@@ -348,8 +182,7 @@ export function addPendingCompletion(
           existing.auto_return_attempts ?? 0,
           item.auto_return_attempts ?? 0,
         ),
-        last_user_turn_count:
-          existing.last_user_turn_count ?? item.last_user_turn_count ?? null,
+        last_user_turn_count: existing.last_user_turn_count ?? item.last_user_turn_count ?? null,
         last_user_ts: existing.last_user_ts ?? item.last_user_ts ?? null,
         confirmed_at: null,
         confirmed_by: null,
@@ -358,12 +191,8 @@ export function addPendingCompletion(
       items.push({ ...item, confirmed_at: null, confirmed_by: null });
     }
     writePendingCompletions(stateDir, items);
-    return {
-      stored: items.find((entry) => entry.id === item.id || entry.job_id === item.job_id) ?? item,
-      changed: true,
-    };
+    return items.find((entry) => entry.id === item.id || entry.job_id === item.job_id) ?? item;
   });
-  return result.stored;
 }
 
 /** Unconfirmed entries for one conversation, newest first. */
@@ -371,7 +200,7 @@ export function listPendingCompletions(
   stateDir: string,
   conversationId: string | null | undefined,
 ): PendingCompletion[] {
-  const id = typeof conversationId === "string" ? conversationId.trim() : "";
+  const id = asString(conversationId).trim();
   if (!id) return [];
   return readPendingCompletions(stateDir)
     .filter((item) => item.confirmed_at === null && item.conversation_id === id)
@@ -405,17 +234,15 @@ export function readConversationJobs(
   for (const name of names) {
     try {
       const raw = JSON.parse(fs.readFileSync(path.join(jobsDir, name, "meta.json"), "utf8"));
-      if (!isRecord(raw)) continue;
-      if (asString(raw.origin_conversation_id).trim() !== id) continue;
-      const created = Number(raw.created_at);
-      if (!Number.isFinite(created) || created <= 0) continue;
-      const finished = Number(raw.finished_at);
+      if (!isRecord(raw) || asString(raw.origin_conversation_id).trim() !== id) continue;
+      const created = posNumOrNull(raw.created_at);
+      if (created === null) continue;
       metas.push({
         job_id: asString(raw.job_id) || name,
         conversation_id: id,
         batch_id: asString(raw.batch_id).trim() || null,
         created_at: created,
-        finished_at: Number.isFinite(finished) && finished > 0 ? finished : null,
+        finished_at: posNumOrNull(raw.finished_at),
       });
     } catch {
       // Half-written job dirs are retried on the next refresh.
@@ -437,14 +264,7 @@ export function latestConversationFinishedMs(
   return latest;
 }
 
-/**
- * True when a *newer unrelated* batch was dispatched in this conversation.
- *
- * Sibling jobs in the same `batch_id` are part of the same delegated wave and
- * must never count as a topic switch. A job only counts when it was created
- * after both this job and the user's interjection watermark (`last_user_ts`,
- * falling back to the deferral only when no user timestamp exists).
- */
+/** True when a *newer unrelated* batch was dispatched in this conversation. */
 export function conversationTopicSwitched(
   jobs: readonly ConversationJobMeta[],
   item: Pick<
@@ -455,8 +275,7 @@ export function conversationTopicSwitched(
 ): boolean {
   const self = jobs.find((job) => job.job_id === item.job_id) ?? null;
   const baseMs =
-    options.itemDispatchedAtMs ??
-    (self ? self.created_at * 1000 : item.created_at * 1000);
+    options.itemDispatchedAtMs ?? (self ? self.created_at * 1000 : item.created_at * 1000);
   const explicitSince =
     typeof options.sinceMs === "number" && Number.isFinite(options.sinceMs)
       ? options.sinceMs
@@ -475,31 +294,12 @@ export function conversationTopicSwitched(
     if (job.job_id === item.job_id) continue;
     const createdMs = job.created_at * 1000;
     if (!(createdMs > baseMs) || createdMs < cutoff) continue;
-    // Same-batch siblings are the same topic, never a switch.
     const otherBatch = job.batch_id ?? "";
     if (itemBatch && otherBatch === itemBatch) continue;
-    // Without batch lineage on either side there is no reliable evidence of a
-    // new topic; treating a parallel unbatched dispatch as a switch is a
-    // false positive.
     if (!itemBatch && !otherBatch) continue;
     return true;
   }
   return false;
-}
-
-/** Earliest `created_at` for every known batched job in one conversation. */
-function earliestBatchTimes(
-  jobs: readonly ConversationJobMeta[],
-): Map<string, number> {
-  const earliest = new Map<string, number>();
-  for (const job of jobs) {
-    if (!job.batch_id) continue;
-    const previous = earliest.get(job.batch_id);
-    if (previous === undefined || job.created_at < previous) {
-      earliest.set(job.batch_id, job.created_at);
-    }
-  }
-  return earliest;
 }
 
 export interface PendingPruneOptions {
@@ -509,23 +309,9 @@ export interface PendingPruneOptions {
 }
 
 /**
- * Remove zombie pending completions superseded by a strictly newer batch.
- *
- * Rule: a pending item is stale when the conversation has a *different*
- * `batch_id` whose earliest `created_at` is strictly later than the item's
- * `wake_deferred_at` (falling back to `created_at` only when the deferral
- * timestamp is missing/non-positive). Using the deferral time is deliberate: a
- * concurrent batch that started before the item was deferred may still belong
- * to the same wave, so it must not prune prematurely. Same-batch siblings
- * finishing never prune each other, so a batch's own deferred completions
- * remain visible until the user reports/dismisses them.
- *
- * Unbatched pending items (`batch_id === null` or blank) are never pruned:
- * they have no batch lineage, so an unrelated later batch says nothing about
- * whether they are still actionable.
- *
- * Safe to call lazily from cockpit/sidebar/title refreshes: it only removes
- * entries that already have a newer batch on disk.
+ * Remove zombie pending completions superseded by a strictly newer batch
+ * whose earliest `created_at` is strictly later than the item's deferral
+ * watermark. Unbatched, manually held, or counting-down items are never pruned.
  */
 export function pruneStalePendingCompletions(
   stateDir: string,
@@ -533,17 +319,13 @@ export function pruneStalePendingCompletions(
   maybeOptions: PendingPruneOptions = {},
 ): PendingCompletion[] {
   const options: PendingPruneOptions =
-    conversationIdOrOptions !== null &&
-    typeof conversationIdOrOptions === "object"
+    conversationIdOrOptions !== null && typeof conversationIdOrOptions === "object"
       ? conversationIdOrOptions
       : maybeOptions;
   const conversationId =
     typeof conversationIdOrOptions === "string"
       ? conversationIdOrOptions.trim()
       : asString(options.conversationId).trim();
-  // An explicitly empty conversation (dispatch without an origin, unbound
-  // panel) must never sweep another conversation's inbox. Omitting the second
-  // argument entirely is the only global mode.
   if (conversationIdOrOptions !== undefined && !conversationId) return [];
   const items = conversationId
     ? listPendingCompletions(stateDir, conversationId)
@@ -552,81 +334,57 @@ export function pruneStalePendingCompletions(
 
   const groups = new Map<string, PendingCompletion[]>();
   for (const item of items) {
-    const key = item.conversation_id;
-    if (!key) continue;
-    const list = groups.get(key) ?? [];
+    if (!item.conversation_id) continue;
+    const list = groups.get(item.conversation_id) ?? [];
     list.push(item);
-    groups.set(key, list);
+    groups.set(item.conversation_id, list);
   }
 
   const pruned: PendingCompletion[] = [];
   for (const [id, group] of groups) {
-    const provided = Array.isArray(options.jobs) ? options.jobs : null;
-    const source = provided ?? readConversationJobs(stateDir, id);
-    const jobs: ConversationJobMeta[] = [];
+    const source = Array.isArray(options.jobs) ? options.jobs : readConversationJobs(stateDir, id);
+    const batches = new Map<string, number>();
     for (const raw of source) {
       if (!isRecord(raw)) continue;
-      const batch = asString(raw.batch_id).trim() || null;
+      const batch = asString(raw.batch_id).trim();
       const created = Number(raw.created_at);
       const origin = asString(raw.origin_conversation_id).trim();
       if (!batch || !Number.isFinite(created) || (origin && origin !== id)) continue;
-      const finished = Number(raw.finished_at);
-      jobs.push({
-        job_id: asString(raw.job_id),
-        conversation_id: id,
-        batch_id: batch,
-        created_at: created,
-        finished_at: Number.isFinite(finished) && finished > 0 ? finished : null,
-      });
+      const prev = batches.get(batch);
+      if (prev === undefined || created < prev) batches.set(batch, created);
     }
-    if (jobs.length === 0) continue;
-    const batches = earliestBatchTimes(jobs);
+    if (batches.size === 0) continue;
+
     const staleIds: string[] = [];
     for (const item of group) {
       const itemBatch = asString(item.batch_id).trim();
-      // Unbatched completions have no lineage: a later unrelated batch cannot
-      // prove they were superseded, so they stay until explicitly acted on.
-      if (!itemBatch) continue;
-      // Never sweep a manually held completion (user_held / manual_mode /
-      // topic_switched) or one that is actively counting down: the user must
-      // still see and act on it.
-      if (item.hold_manual === true || item.auto_return_at != null) {
-        continue;
-      }
-      // `wake_deferred_at` is the authoritative "this item existed" point: a
-      // batch that started before it may still be part of the same wave. Only
-      // fall back to `created_at` when the deferral stamp is absent/invalid.
+      if (!itemBatch || item.hold_manual === true || item.auto_return_at != null) continue;
       const watermark =
         Number.isFinite(item.wake_deferred_at) && item.wake_deferred_at > 0
           ? item.wake_deferred_at
           : item.created_at;
       if (!Number.isFinite(watermark) || watermark <= 0) continue;
       for (const [batch, earliest] of batches) {
-        if (batch === itemBatch) continue;
-        if (earliest > watermark) {
+        if (batch !== itemBatch && earliest > watermark) {
           staleIds.push(item.id);
           break;
         }
       }
     }
-    if (staleIds.length === 0) continue;
-    pruned.push(
-      ...confirmPendingCompletions(stateDir, {
-        conversationId: id,
-        ids: staleIds,
-        confirmedBy: "dismissed",
-      }),
-    );
+    if (staleIds.length > 0) {
+      pruned.push(
+        ...confirmPendingCompletions(stateDir, {
+          conversationId: id,
+          ids: staleIds,
+          confirmedBy: "dismissed",
+        }),
+      );
+    }
   }
   return pruned;
 }
 
-/**
- * Auto-confirm the pending completion for one job. Used by `inspect_task`
- * and `resume_task`: once the user/brain inspects or resumes that job, the
- * inbox entry is no longer actionable and must not linger as a zombie or keep
- * the sidebar's 🔔 prefix alive.
- */
+/** Auto-confirm the pending completion for one job (`inspect_task` / `resume_task`). */
 export function autoConfirmPendingForJob(
   stateDir: string,
   jobId: string | null | undefined,
@@ -635,15 +393,9 @@ export function autoConfirmPendingForJob(
   const id = asString(jobId).trim();
   if (!id) return [];
   const present = readPendingCompletions(stateDir).some(
-    (item) =>
-      item.confirmed_at === null && (item.id === id || item.job_id === id),
+    (item) => item.confirmed_at === null && (item.id === id || item.job_id === id),
   );
-  if (!present) return [];
-  return confirmPendingCompletions(stateDir, {
-    id,
-    jobId: id,
-    confirmedBy,
-  });
+  return present ? confirmPendingCompletions(stateDir, { id, jobId: id, confirmedBy }) : [];
 }
 
 export interface PendingCompletionSelector {
@@ -653,28 +405,36 @@ export interface PendingCompletionSelector {
   conversationId?: string | null;
 }
 
-/** Apply a metadata patch to unconfirmed inbox entries under a locked RMW. */
-export function patchPendingCompletions(
-  stateDir: string,
+type PendingPatch = Partial<
+  Pick<
+    PendingCompletion,
+    | "hold_manual"
+    | "hold_reason"
+    | "auto_return_at"
+    | "auto_return_retry_after"
+    | "last_user_turn_count"
+    | "last_user_ts"
+    | "auto_return_attempts"
+  >
+>;
+
+interface NormalizedSelector {
+  id: string | null;
+  jobId: string | null;
+  ids: Set<string>;
+  hasExplicitIds: boolean;
+  conversationId: string | null;
+}
+
+function normalizeSelector(
   selector: PendingCompletionSelector,
-  patch: Partial<
-    Pick<
-      PendingCompletion,
-      | "hold_manual"
-      | "hold_reason"
-      | "auto_return_at"
-      | "auto_return_retry_after"
-      | "last_user_turn_count"
-      | "last_user_ts"
-      | "auto_return_attempts"
-    >
-  >,
-): PendingCompletion[] {
+  action: "patch" | "clear",
+): NormalizedSelector {
   const id = typeof selector.id === "string" && selector.id ? selector.id : null;
-  const jobId =
-    typeof selector.jobId === "string" && selector.jobId ? selector.jobId : null;
+  const jobId = typeof selector.jobId === "string" && selector.jobId ? selector.jobId : null;
+  const hasExplicitIds = Array.isArray(selector.ids);
   const ids = new Set(
-    (Array.isArray(selector.ids) ? selector.ids : [])
+    (hasExplicitIds ? selector.ids! : [])
       .map((value) => String(value ?? "").trim())
       .filter(Boolean),
   );
@@ -684,38 +444,66 @@ export function patchPendingCompletions(
       : null;
   if (!id && !jobId && ids.size === 0 && !conversationId) {
     throw new Error(
-      "Refusing to patch the pending-completions inbox without a conversation or explicit id/ids",
+      `Refusing to ${action} the pending-completions inbox without a conversation or explicit id/ids`,
     );
   }
-  const updated = withPendingLock(stateDir, () => {
-    const items = readPendingCompletions(stateDir);
-    const changed: PendingCompletion[] = [];
-    let mutated = false;
-    for (const item of items) {
-      if (item.confirmed_at !== null) continue;
-      if (conversationId && item.conversation_id !== conversationId) continue;
-      if (id || jobId || ids.size > 0) {
-        const matchesId = id !== null && (item.id === id || item.job_id === id);
-        const matchesJob = jobId !== null && item.job_id === jobId;
-        const matchesIds = ids.has(item.id) || ids.has(item.job_id);
-        if (!matchesId && !matchesJob && !matchesIds) continue;
-      }
-      Object.assign(item, patch);
-      changed.push({ ...item });
-      mutated = true;
-    }
-    if (mutated) writePendingCompletions(stateDir, items);
-    return changed;
-  });
-  return updated;
+  return { id, jobId, ids, hasExplicitIds, conversationId };
 }
 
-/**
- * Pause auto-return for the targeted entries.
- *
- * Held entries become regular manual-confirm items: the user can still click
- * Report or Dismiss later. `report_pending` deliberately bypasses this flag.
- */
+function matchesSelector(item: PendingCompletion, sel: NormalizedSelector): boolean {
+  if (sel.conversationId && item.conversation_id !== sel.conversationId) return false;
+  if (!sel.id && !sel.jobId && !sel.hasExplicitIds) return true;
+  return (
+    (sel.id !== null && (item.id === sel.id || item.job_id === sel.id)) ||
+    (sel.jobId !== null && item.job_id === sel.jobId) ||
+    sel.ids.has(item.id) ||
+    sel.ids.has(item.job_id)
+  );
+}
+
+/** Shared locked RMW for patching or confirming unconfirmed inbox entries. */
+function mutatePendingCompletions(
+  stateDir: string,
+  selector: PendingCompletionSelector,
+  action: "patch" | "clear",
+  onMatch: (item: PendingCompletion) => boolean,
+): PendingCompletion[] {
+  const sel = normalizeSelector(selector, action);
+  return withPendingLock(stateDir, () => {
+    const items = readPendingCompletions(stateDir);
+    const affected: PendingCompletion[] = [];
+    const remaining: PendingCompletion[] = [];
+    for (const item of items) {
+      if (item.confirmed_at !== null) {
+        if (action === "patch") remaining.push(item);
+        continue;
+      }
+      if (!matchesSelector(item, sel)) {
+        remaining.push(item);
+        continue;
+      }
+      const keep = onMatch(item);
+      affected.push({ ...item });
+      if (keep) remaining.push(item);
+    }
+    if (affected.length > 0) writePendingCompletions(stateDir, remaining);
+    return affected;
+  });
+}
+
+/** Apply a metadata patch to unconfirmed inbox entries under a locked RMW. */
+export function patchPendingCompletions(
+  stateDir: string,
+  selector: PendingCompletionSelector,
+  patch: PendingPatch,
+): PendingCompletion[] {
+  return mutatePendingCompletions(stateDir, selector, "patch", (item) => {
+    Object.assign(item, patch);
+    return true;
+  });
+}
+
+/** Pause auto-return for the targeted entries (manual confirm still available). */
 export function holdPendingCompletions(
   stateDir: string,
   selector: PendingCompletionSelector,
@@ -728,82 +516,26 @@ export function holdPendingCompletions(
   });
 }
 
-/**
- * Confirm entries, either reported (woken) or dismissed (silently read).
- * Filters by `id`/`ids` when supplied; otherwise every unconfirmed entry in the
- * supplied conversation. Clearing the whole inbox requires an explicit id list:
- * an empty conversation with no ids is rejected so no caller can wipe every
- * conversation's inbox by accident.
- */
+/** Confirm entries as reported (woken) or dismissed (silently read) and remove them. */
 export function confirmPendingCompletions(
   stateDir: string,
-  options: {
-    id?: string | null;
-    /** Exact ids (usually job ids) to confirm. */
-    ids?: readonly string[] | null;
-    jobId?: string | null;
-    conversationId?: string | null;
+  options: PendingCompletionSelector & {
     confirmedBy: "reported" | "dismissed";
     nowSec?: number;
   },
 ): PendingCompletion[] {
-  const id = typeof options.id === "string" && options.id ? options.id : null;
-  const jobId = typeof options.jobId === "string" && options.jobId ? options.jobId : null;
-  const ids = new Set(
-    (Array.isArray(options.ids) ? options.ids : [])
-      .map((value) => String(value ?? "").trim())
-      .filter(Boolean),
-  );
-  const conversationId =
-    typeof options.conversationId === "string" && options.conversationId.trim()
-      ? options.conversationId.trim()
-      : null;
-  if (!id && !jobId && ids.size === 0 && !conversationId) {
-    throw new Error(
-      "Refusing to clear the pending-completions inbox without a conversation or explicit id/ids",
-    );
-  }
   const nowSec = options.nowSec ?? Date.now() / 1000;
-  const confirmed = withPendingLock(stateDir, () => {
-    const items = readPendingCompletions(stateDir);
-    const cleared: PendingCompletion[] = [];
-    const remaining: PendingCompletion[] = [];
-    for (const item of items) {
-      if (item.confirmed_at !== null) continue;
-      if (conversationId && item.conversation_id !== conversationId) {
-        remaining.push(item);
-        continue;
-      }
-      if (id || jobId || ids.size > 0) {
-        const matchesId = id !== null && (item.id === id || item.job_id === id);
-        const matchesJob = jobId !== null && item.job_id === jobId;
-        const matchesIds = ids.has(item.id) || ids.has(item.job_id);
-        if (!matchesId && !matchesJob && !matchesIds) {
-          remaining.push(item);
-          continue;
-        }
-      }
-      item.confirmed_at = nowSec;
-      item.confirmed_by = options.confirmedBy;
-      cleared.push({ ...item });
-    }
-    if (cleared.length > 0) {
-      // Acknowledged entries leave the inbox entirely; only unconfirmed work is
-      // ever surfaced again by the cockpit.
-      writePendingCompletions(stateDir, remaining);
-    }
-    return cleared;
+  return mutatePendingCompletions(stateDir, options, "clear", (item) => {
+    item.confirmed_at = nowSec;
+    item.confirmed_by = options.confirmedBy;
+    return false;
   });
-  return confirmed;
 }
 
 /** Small wire-safe summary for tool results and dashboards. */
 export function pendingCompletionSummary(
   items: PendingCompletion[],
-  options: {
-    mode?: "auto_after_grace" | "manual";
-    graceSec?: number;
-  } = {},
+  options: { mode?: "auto_after_grace" | "manual"; graceSec?: number } = {},
 ): Array<Record<string, any>> {
   const mode = options.mode ?? "auto_after_grace";
   const graceSec =

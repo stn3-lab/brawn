@@ -12,7 +12,6 @@ import { randomBytes } from "node:crypto";
 import * as git_ops from "./git_ops";
 import { pruneStalePendingCompletions } from "../wake/pending_completions";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
-import { readWakeAnchor, type WakeAnchor } from "../adapters/agy/wake_anchor";
 import {
   PRIVATE_DIR_MODE,
   PRIVATE_FILE_MODE,
@@ -20,7 +19,8 @@ import {
   applyPrivateFileMode,
   safeRealpath,
 } from "../shared/utils";
-import { captureOriginLs, type OriginLs } from "../adapters/agy/ls_hub";
+import type { OriginLs } from "../adapters/agy/ls_hub";
+import { resolveGitCommonDirAsync } from "./executors/dsh_impl/bin";
 import {
   normalizeAllowedPaths,
   normalizeMaxConsecutiveErrors,
@@ -47,6 +47,7 @@ import {
   resolveDshReasoningEffort,
   type ExecutorName,
 } from "../shared/settings";
+import { probeEnvironmentCapabilities, probeSingleExecutor } from "./capabilities";
 import type { EnvironmentCapabilities } from "./capability_types";
 import { composeExecutionPrompt } from "./execution_hints";
 import {
@@ -87,18 +88,26 @@ interface AvailableExecutorsSnapshot {
 /** Executors whose adapter reports them as installed in this environment. */
 async function availableExecutors(
   host: JobManagerHost,
-  options: { forceRefresh?: boolean } = {},
+  options: { forceRefresh?: boolean; executor?: ExecutorName } = {},
 ): Promise<AvailableExecutorsSnapshot> {
-  const capabilities =
-    options.forceRefresh === true && typeof host.capabilityProbe === "function"
-      ? await host.capabilityProbe({
-          env: host.env,
-          stateDir: host.stateDir,
-          pluginRoot: host.pluginRoot,
-          defaultExecutor: resolveDefaultExecutorSafe(host.pluginRoot, host.stateDir, host.env),
-          forceRefresh: true,
-        })
-      : await host.capabilities();
+  const probeOptions = {
+    env: host.env,
+    stateDir: host.stateDir,
+    pluginRoot: host.pluginRoot,
+    defaultExecutor: resolveDefaultExecutorSafe(host.pluginRoot, host.stateDir, host.env),
+    ...(options.forceRefresh === true ? { forceRefresh: true } : {}),
+  };
+  let capabilities: EnvironmentCapabilities;
+  if (
+    options.executor !== undefined &&
+    host.capabilityProbe === probeEnvironmentCapabilities
+  ) {
+    capabilities = await probeSingleExecutor(options.executor, probeOptions);
+  } else if (options.forceRefresh === true && typeof host.capabilityProbe === "function") {
+    capabilities = await host.capabilityProbe({ ...probeOptions, forceRefresh: true });
+  } else {
+    capabilities = await host.capabilities();
+  }
   const available = new Set<string>();
   for (const name of EXECUTOR_NAMES) {
     const adapter = getExecutorAdapter(name);
@@ -362,7 +371,16 @@ async function prepareDispatch(
       ? "acp"
       : requestedExecutor ?? resolveDefaultExecutor(host.pluginRoot, host.stateDir, host.env);
   let executorFallback: { requested: string; selected: string } | null = null;
-  let probeSnapshot = host.usesDefaultCliBuilder ? await availableExecutors(host) : null;
+  const explicitExecutor =
+    callerExecutor !== undefined && (EXECUTOR_NAMES as readonly string[]).includes(callerExecutor)
+      ? (callerExecutor as ExecutorName)
+      : undefined;
+  let probeSnapshot = host.usesDefaultCliBuilder
+    ? await availableExecutors(
+        host,
+        explicitExecutor === undefined ? {} : { executor: explicitExecutor },
+      )
+    : null;
   let available = probeSnapshot ? probeSnapshot.available : null;
   let capabilities = probeSnapshot ? probeSnapshot.capabilities : null;
   let refreshedAvailability = false;
@@ -371,7 +389,10 @@ async function prepareDispatch(
       return;
     }
     refreshedAvailability = true;
-    probeSnapshot = await availableExecutors(host, { forceRefresh: true });
+    probeSnapshot = await availableExecutors(host, {
+      forceRefresh: true,
+      ...(explicitExecutor === undefined ? {} : { executor: explicitExecutor }),
+    });
     available = probeSnapshot.available;
     capabilities = probeSnapshot.capabilities;
   };
@@ -522,12 +543,34 @@ async function prepareDispatch(
   };
 }
 
+function captureHostOrigin(
+  host: JobManagerHost,
+  conversationId: string | null,
+  projectRoot: string,
+): OriginLs | null {
+  return (
+    (host.hostAdapter.captureOriginContext?.({
+      env: host.env,
+      conversationId,
+      projectRoot,
+      ...(host.appDataDir
+        ? {
+            daemonDir: path.join(host.appDataDir, "daemon"),
+            agyDataDir: host.appDataDir,
+          }
+        : {}),
+      now: () => host.clock(),
+    }) as OriginLs | null | undefined) ?? null
+  );
+}
+
 function buildDispatchCommandAndFiles(
   host: JobManagerHost,
   prep: PreparedDispatch,
   worktreeInfo: Dict | null,
   effectiveCwd: string,
   isGit: boolean,
+  gitCommonDir?: string | null,
 ): BuiltDispatch {
   const {
     opts,
@@ -560,19 +603,12 @@ function buildDispatchCommandAndFiles(
   } else {
     [resolvedRoot, resolvedName] = resolveProjectIdentity(baseCwd, worktreeInfo);
   }
-  // Record which LS/window dispatched this job. The CSRF token is deliberately
-  // never written: wake-time delivery re-reads it from the live hub file.
+  // Record which host/window dispatched this job. Secrets (e.g. CSRF tokens)
+  // are never persisted: wake-time delivery re-reads them live.
   const originLs: OriginLs | null =
     opts.originLs ??
     opts.origin_ls ??
-    captureOriginLs({
-      env: host.env,
-      conversationId: originConversationId,
-      projectRoot: resolvedRoot,
-      daemonDir: path.join(host.appDataDir, "daemon"),
-      agyDataDir: host.appDataDir,
-      now: () => host.clock(),
-    });
+    captureHostOrigin(host, originConversationId, resolvedRoot);
   const promptWithProfile =
     resolvedProfile !== null && !resumeSessionId
       ? formatProfilePrompt(resolvedProfile, prompt)
@@ -609,52 +645,30 @@ function buildDispatchCommandAndFiles(
     explicitReasoningEffort ??
     (executor === "dsh" ? resolveDshReasoningEffort(role, host.env) : "inherit");
 
-  const [cmd, stdinText] =
-    acpAdapter !== null && host.usesDefaultCliBuilder
-      ? resumeSessionId
-        ? acpAdapter.buildResumeCommand(
-            {
-              prompt: fullPrompt,
-              effectiveCwd,
-              mode: resolvedMode,
-              lastMsgPath,
-              model: explicitModel,
-              isGit,
-              worktreePath: worktreeInfo ? String(worktreeInfo.worktree_root) : null,
-              env: host.env,
-              role,
-              reasoningEffort: effectiveReasoningEffort,
-            },
-            resumeSessionId,
-          )
-        : acpAdapter.buildCommand({
-            prompt: fullPrompt,
-            effectiveCwd,
-            mode: resolvedMode,
-            lastMsgPath,
-            model: explicitModel,
-            isGit,
-            worktreePath: worktreeInfo ? String(worktreeInfo.worktree_root) : null,
-            env: host.env,
-            role,
-            reasoningEffort: effectiveReasoningEffort,
-          })
-      : host.cliBuilder(
-          executor,
-          fullPrompt,
-          effectiveCwd,
-          resolvedMode,
-          lastMsgPath,
-          explicitModel,
-          resumeSessionId,
-          isGit,
-          worktreeInfo ? String(worktreeInfo.worktree_root) : null,
-          host.env,
-          {
-            role,
-            reasoningEffort: effectiveReasoningEffort,
-          },
-        );
+  const [cmd, stdinText] = (() => {
+    const wtPath = worktreeInfo ? String(worktreeInfo.worktree_root) : null;
+    if (acpAdapter !== null && host.usesDefaultCliBuilder) {
+      const cmdOpts = {
+        prompt: fullPrompt,
+        effectiveCwd,
+        mode: resolvedMode,
+        lastMsgPath,
+        model: explicitModel,
+        isGit,
+        worktreePath: wtPath,
+        env: host.env,
+        role,
+        reasoningEffort: effectiveReasoningEffort,
+        gitCommonDir,
+      };
+      return resumeSessionId ? acpAdapter.buildResumeCommand(cmdOpts, resumeSessionId) : acpAdapter.buildCommand(cmdOpts);
+    }
+    return host.cliBuilder(
+      executor, fullPrompt, effectiveCwd, resolvedMode, lastMsgPath, explicitModel,
+      resumeSessionId, isGit, wtPath, host.env,
+      { role, reasoningEffort: effectiveReasoningEffort, gitCommonDir },
+    );
+  })();
 
   return {
     jobDir,
@@ -718,11 +732,11 @@ function commitAndSpawnDispatch(
     stdinText,
   } = built;
 
-  const wakeAnchor: WakeAnchor | null = originConversationId
-    ? readWakeAnchor(originConversationId, {
+  const wakeAnchor = originConversationId
+    ? (host.hostAdapter.readWakeAnchor?.(originConversationId, {
         nowSec: host.clock(),
-        appDataDir: host.appDataDir,
-      })
+        ...(host.appDataDir ? { dataDir: host.appDataDir } : {}),
+      }) ?? null)
     : null;
 
   const meta: Dict = {
@@ -871,10 +885,26 @@ export async function dispatchTask(
     )) as Dict;
     effectiveCwd = String(worktreeInfo.effective_cwd);
   }
-  const isGit = worktreeInfo
-    ? true
-    : (await git_ops.getRepoRoot(effectiveCwd)) !== null;
-  const built = buildDispatchCommandAndFiles(host, prep, worktreeInfo, effectiveCwd, isGit);
+  const repoRoot = worktreeInfo
+    ? String(worktreeInfo.worktree_root)
+    : await git_ops.getRepoRoot(effectiveCwd);
+  const isGit = repoRoot !== null;
+  const gitCommonDir =
+    prep.resolvedMode === "workspace_write"
+      ? !isGit
+        ? null
+        : prep.executor === "dsh"
+          ? await resolveGitCommonDirAsync(effectiveCwd, host.env, repoRoot)
+          : undefined
+      : undefined;
+  const built = buildDispatchCommandAndFiles(
+    host,
+    prep,
+    worktreeInfo,
+    effectiveCwd,
+    isGit,
+    gitCommonDir,
+  );
 
   // Capture the pre-task workspace exactly once. A resume inherits the chain
   // root's baseline so the whole retry chain diffs against "before the first
@@ -940,38 +970,16 @@ function prepareResume(
     throw new Error(`Job working directory no longer exists: ${effCwd}`);
   }
 
-  const batchId =
-    (opts.batchId ?? opts.batch_id) != null
-      ? (opts.batchId ?? opts.batch_id)
-      : prev.batch_id ?? null;
-  const taskTitle =
-    (opts.taskTitle ?? opts.task_title) != null
-      ? (opts.taskTitle ?? opts.task_title)
-      : prev.task_title ?? null;
-  const phase =
-    (opts.phase ?? null) != null ? opts.phase : prev.phase ?? null;
-  const maxConsecutiveErrors =
-    (opts.maxConsecutiveErrors ?? opts.max_consecutive_errors) != null
-      ? (opts.maxConsecutiveErrors ?? opts.max_consecutive_errors)
-      : prev.max_consecutive_errors ?? null;
-  const maxTurns =
-    (opts.maxTurns ?? opts.max_turns) != null
-      ? (opts.maxTurns ?? opts.max_turns)
-      : prev.max_turns ?? null;
-  const allowedPaths =
-    (opts.allowedPaths ?? opts.allowed_paths) != null
-      ? (opts.allowedPaths ?? opts.allowed_paths)
-      : prev.allowed_paths ?? null;
-  // A resumed attempt represents the same logical task, so its downstream
-  // dependency edges must survive the chain instead of becoming root nodes.
+  const pickOpt = <T,>(camel: T | undefined, snake: T | undefined, fallback: T): T =>
+    camel != null ? camel : snake != null ? snake : fallback;
+  const batchId = pickOpt(opts.batchId, opts.batch_id, prev.batch_id ?? null);
+  const taskTitle = pickOpt(opts.taskTitle, opts.task_title, prev.task_title ?? null);
+  const phase = opts.phase != null ? opts.phase : prev.phase ?? null;
+  const maxConsecutiveErrors = pickOpt(opts.maxConsecutiveErrors, opts.max_consecutive_errors, prev.max_consecutive_errors ?? null);
+  const maxTurns = pickOpt(opts.maxTurns, opts.max_turns, prev.max_turns ?? null);
+  const allowedPaths = pickOpt(opts.allowedPaths, opts.allowed_paths, prev.allowed_paths ?? null);
   const dependsOn = Array.isArray(prev.depends_on)
-    ? [
-        ...new Set(
-          prev.depends_on
-            .map((item) => String(item).trim())
-            .filter((item) => item.length > 0),
-        ),
-      ]
+    ? [...new Set(prev.depends_on.map((item) => String(item).trim()).filter(Boolean))]
     : [];
 
   // A retry chain measures the whole chain against the first attempt's
@@ -1015,14 +1023,7 @@ function prepareResume(
     // A resume inherits the parent job's LS origin unless the caller supplied
     // an explicit conversation id for this follow-up.
     originLs:
-      captureOriginLs({
-        env: host.env,
-        conversationId: resumeOrigin,
-        projectRoot: prev.project_root ?? effCwd,
-        daemonDir: path.join(host.appDataDir, "daemon"),
-        agyDataDir: host.appDataDir,
-        now: () => host.clock(),
-      }) ??
+      captureHostOrigin(host, resumeOrigin, prev.project_root ?? effCwd) ??
       (prev.origin_ls as OriginLs | null) ??
       null,
     workspaceBaseline: inheritedBaseline,

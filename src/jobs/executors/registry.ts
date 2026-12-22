@@ -26,11 +26,6 @@ export function getExecutorAdapter(name: string | null | undefined): ExecutorAda
   return BY_NAME.get(name) ?? null;
 }
 
-/** Every registered adapter, in stable display order. */
-export function listExecutorAdapters(): readonly ExecutorAdapter[] {
-  return ADAPTERS;
-}
-
 /**
  * Construct the CLI command array and optional stdin payload for an executor.
  *
@@ -65,6 +60,7 @@ export function buildCliCommand(
     env,
     role: extras?.role,
     reasoningEffort: extras?.reasoningEffort,
+    gitCommonDir: extras?.gitCommonDir,
   };
   if (resumeSessionId) {
     return adapter.buildResumeCommand(options, resumeSessionId);
@@ -88,14 +84,4 @@ export function missingAnyExecutorsMessage(): string {
     "npm install -g @anthropic-ai/claude-code, npm install -g @openai/codex, or Antigravity CLI (`agy`). " +
     "Brawn's Context & Usage monitor and dashboard still work standalone without external CLIs."
   );
-}
-
-/** Parse an executor log through its adapter. */
-export function extractExecutorResult(
-  executor: string,
-  stdoutPath: string,
-  lastMsgPath: string,
-): ExecutorResult | null {
-  const adapter = getExecutorAdapter(executor);
-  return adapter === null ? null : adapter.extractResult(stdoutPath, lastMsgPath);
 }

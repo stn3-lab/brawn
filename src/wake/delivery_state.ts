@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 
 import type { WakeAnchor } from "../adapters/agy/wake_anchor";
+import { atomicWriteJson, isDict } from "../shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -27,31 +28,42 @@ export interface WakeDeliveryAudit {
 
 export const WAKE_VERIFY_TIMEOUT_MS = 9_000;
 export const WAKE_VERIFY_POLL_MS = 250;
+/** Progressive verification polling intervals (ms) before steady-state polling. */
+export const WAKE_VERIFY_POLL_SCHEDULE_MS = [50, 100, WAKE_VERIFY_POLL_MS] as const;
 export const WAKE_RETRY_BASE_SEC = 35;
 export const WAKE_RETRY_MAX_SEC = 300;
 export const MAX_WAKE_ATTEMPTS = 8;
 
 export const DEFAULT_IDLE_GRACE_SEC = 8;
-// A Stop-hook verdict older than this is treated as stale (app crash, sleep),
-// so the transcript-mtime fallback takes over again.
 export const DEFAULT_STOP_MAX_AGE_SEC = 600;
-// A negative verdict ("still running") only holds for a short window: if AGY
-// never sends another Stop hook we must not block the wake-up indefinitely.
 export const DEFAULT_STOP_BUSY_MAX_AGE_SEC = 120;
-// Staggered completions must not each pay for a full context replay. If this
-// conversation was woken very recently, hold the remaining jobs for the next
-// tick so they land in one message instead of three.
 export const DEFAULT_WAKE_COALESCE_SEC = 45;
-// After the brain returns to IDLE, wait this long with no new user turn before
-// delivering a completion the user chatted past. Short, configurable, and
-// never a permanent suppression.
 export const DEFAULT_WAKE_IDLE_DEBOUNCE_SEC = 5;
-// A stuck queued/pending/running sibling must not block a finished sibling's
-// wake forever. After this bounded settle window, wake the finished work.
 export const DEFAULT_BATCH_SETTLE_MAX_SEC = 900;
 
-function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+/** Atomically read-modify-write `<jobDir>/meta.json`, returning `null` on I/O or parse failure. */
+function updateJobMeta<T>(
+  jobDir: string,
+  mutate: (meta: Dict) => { patch?: Dict; result: T },
+): T | null {
+  const metaPath = path.join(jobDir, "meta.json");
+  let meta: Dict;
+  try {
+    const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    if (!isDict(raw)) return null;
+    meta = raw;
+  } catch {
+    return null;
+  }
+  const { patch, result } = mutate(meta);
+  if (patch) {
+    try {
+      atomicWriteJson(metaPath, { ...meta, ...patch });
+    } catch {
+      return null;
+    }
+  }
+  return result;
 }
 
 /** Short, unique wake correlation token embedded in the injected message. */
@@ -64,56 +76,31 @@ export function recordWakeDelivery(
   jobDir: string,
   audit: Partial<WakeDeliveryAudit> & { attempts?: number } = {},
 ): WakeDeliveryAudit | null {
-  const metaPath = path.join(jobDir, "meta.json");
-  let meta: Dict;
-  try {
-    const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    if (!isDict(raw)) return null;
-    meta = raw;
-  } catch {
-    return null;
-  }
-  const previous: Dict = isDict(meta.wake_delivery) ? meta.wake_delivery : {};
-  const attempts = Math.max(
-    1,
-    Number(audit.attempts ?? previous.attempts ?? 0) + (audit.attempts === undefined ? 1 : 0),
-  );
-  const next: WakeDeliveryAudit = {
-    at: audit.at ?? Date.now() / 1000,
-    target_hub: audit.target_hub ?? null,
-    resolution_reason: audit.resolution_reason ?? null,
-    verified: audit.verified === true,
-    verification: audit.verification ?? "unknown",
-    attempts,
-    last_error: audit.last_error ?? null,
-    next_retry_at: audit.next_retry_at ?? null,
-    ...(audit.wake_token ? { wake_token: audit.wake_token } : {}),
-    ...(audit.last_wake_nonce
-      ? { last_wake_nonce: audit.last_wake_nonce }
-      : previous.last_wake_nonce
-        ? { last_wake_nonce: String(previous.last_wake_nonce) }
-        : {}),
-    ...(audit.exhausted === true || previous.exhausted === true
-      ? { exhausted: true }
-      : {}),
-  };
-  const tmp = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.writeFileSync(
-      tmp,
-      `${JSON.stringify({ ...meta, wake_delivery: next }, null, 2)}\n`,
-      "utf8",
+  return updateJobMeta(jobDir, (meta) => {
+    const previous: Dict = isDict(meta.wake_delivery) ? meta.wake_delivery : {};
+    const attempts = Math.max(
+      1,
+      Number(audit.attempts ?? previous.attempts ?? 0) + (audit.attempts === undefined ? 1 : 0),
     );
-    fs.renameSync(tmp, metaPath);
-    return next;
-  } catch {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      // best effort
-    }
-    return null;
-  }
+    const next: WakeDeliveryAudit = {
+      at: audit.at ?? Date.now() / 1000,
+      target_hub: audit.target_hub ?? null,
+      resolution_reason: audit.resolution_reason ?? null,
+      verified: audit.verified === true,
+      verification: audit.verification ?? "unknown",
+      attempts,
+      last_error: audit.last_error ?? null,
+      next_retry_at: audit.next_retry_at ?? null,
+      ...(audit.wake_token ? { wake_token: audit.wake_token } : {}),
+      ...(audit.last_wake_nonce
+        ? { last_wake_nonce: audit.last_wake_nonce }
+        : previous.last_wake_nonce
+          ? { last_wake_nonce: String(previous.last_wake_nonce) }
+          : {}),
+      ...(audit.exhausted === true || previous.exhausted === true ? { exhausted: true } : {}),
+    };
+    return { patch: { wake_delivery: next }, result: next };
+  });
 }
 
 /** Bounded exponential backoff for an unverified/pending wake. */
@@ -124,111 +111,39 @@ export function wakeRetryDelaySec(attempts: number): number {
 
 /** Stamp `notified_at` so a job is announced exactly once, even across restarts. */
 export function markNotified(jobDir: string, nowSec: number): boolean {
-  const metaPath = path.join(jobDir, "meta.json");
-  let meta: Dict;
-  try {
-    const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    if (!isDict(raw)) return false;
-    meta = raw;
-  } catch {
-    return false;
-  }
-  if (typeof meta.notified_at === "number") {
-    return true;
-  }
-  const tmp = `${metaPath}.${process.pid}.tmp`;
-  try {
-    fs.writeFileSync(tmp, `${JSON.stringify({ ...meta, notified_at: nowSec }, null, 2)}\n`, "utf8");
-    fs.renameSync(tmp, metaPath);
-    return true;
-  } catch {
-    try {
-      fs.unlinkSync(tmp);
-    } catch {
-      // best-effort cleanup
-    }
-    return false;
-  }
+  return (
+    updateJobMeta(jobDir, (meta) =>
+      typeof meta.notified_at === "number"
+        ? { result: true }
+        : { patch: { notified_at: nowSec }, result: true },
+    ) === true
+  );
 }
 
-/**
- * Record why a job's wake was deferred without changing its terminal outcome.
- *
- * Used by the soft-drain path when session orchestration is paused: the
- * completion is parked in the pending inbox and the job carries the reason so
- * the cockpit can explain why nothing was injected.
- */
-export function markWakeDeferred(
-  jobDir: string,
-  nowSec: number,
-  reason: string,
-): boolean {
-  const metaPath = path.join(jobDir, "meta.json");
-  let meta: Dict;
-  try {
-    const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    if (!isDict(raw)) return false;
-    meta = raw;
-  } catch {
-    return false;
-  }
-  const next = {
-    ...meta,
-    wake_deferred_at: nowSec,
-    wake_deferred_reason: reason,
-  };
-  const tmp = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-    fs.renameSync(tmp, metaPath);
-    return true;
-  } catch {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      // best-effort cleanup
-    }
-    return false;
-  }
+/** Record why a job's wake was deferred without changing its terminal outcome. */
+export function markWakeDeferred(jobDir: string, nowSec: number, reason: string): boolean {
+  return (
+    updateJobMeta(jobDir, () => ({
+      patch: { wake_deferred_at: nowSec, wake_deferred_reason: reason },
+      result: true,
+    })) === true
+  );
 }
 
-/**
- * Record the first post-idle observation of a job whose conversation moved on.
- *
- * The timestamp is the debounce anchor: later ticks compare it with the
- * conversation's current wake anchor and only deliver after a quiet window.
- */
+/** Record the first post-idle observation of a job whose conversation moved on. */
 export function markWakeIdleDebounce(
   jobDir: string,
   nowSec: number,
   anchor: WakeAnchor | null,
 ): boolean {
-  const metaPath = path.join(jobDir, "meta.json");
-  let meta: Dict;
-  try {
-    const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    if (!isDict(raw)) return false;
-    meta = raw;
-  } catch {
-    return false;
-  }
-  const next = {
-    ...meta,
-    wake_idle_since: nowSec,
-    wake_idle_user_turns: anchor?.user_turns ?? null,
-    wake_idle_last_user_ts: anchor?.last_user_ts ?? null,
-  };
-  const tmp = `${metaPath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-    fs.renameSync(tmp, metaPath);
-    return true;
-  } catch {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      // best-effort cleanup
-    }
-    return false;
-  }
+  return (
+    updateJobMeta(jobDir, () => ({
+      patch: {
+        wake_idle_since: nowSec,
+        wake_idle_user_turns: anchor?.user_turns ?? null,
+        wake_idle_last_user_ts: anchor?.last_user_ts ?? null,
+      },
+      result: true,
+    })) === true
+  );
 }

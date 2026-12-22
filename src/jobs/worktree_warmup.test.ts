@@ -1,11 +1,18 @@
 import { describe, test } from "vitest";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { createWorktree, removeWorktree } from "./git_ops";
+import {
+  clearWarmWorktreePool,
+  createWorktree,
+  isWarmWorktreePoolEnabled,
+  removeWorktree,
+  waitForWarmPoolIdle,
+  WARM_POOL_DIR_PREFIX,
+} from "./git_ops";
 import {
   DEFAULT_WARMUP_DEP_DIRS,
   warmupWorktree,
@@ -283,6 +290,285 @@ describe("worktree_warmup", () => {
       assert.equal(fs.readFileSync(sentinel, "utf8"), "module.exports = 'main-repo';\n");
 
       await removeWorktree(repo, wtSafe, "brawn/safe-1");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("batches git check-ignore across env files and dependency dirs", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-warmup-batch-"));
+    const repo = path.join(root, "repo");
+    const wt = path.join(root, "wt", "job-batch");
+    const tracePath = path.join(root, "git-trace.log");
+    const previousTrace = process.env.GIT_TRACE;
+    try {
+      initTestRepo(repo);
+      fs.appendFileSync(path.join(repo, ".gitignore"), ".venv/\n");
+      execFileSync("git", ["add", ".gitignore"], { cwd: repo });
+      execFileSync("git", ["commit", "-q", "-m", "ignore venv"], { cwd: repo });
+      fs.writeFileSync(path.join(repo, ".env"), "A=1\n");
+      fs.writeFileSync(path.join(repo, ".env.local"), "B=2\n");
+      fs.mkdirSync(path.join(repo, "node_modules", "pkg"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "node_modules", "pkg", "index.js"), "module.exports = 1;\n");
+      fs.mkdirSync(path.join(repo, ".venv", "bin"), { recursive: true });
+      fs.writeFileSync(path.join(repo, ".venv", "bin", "python"), "#!/bin/sh\n");
+      execFileSync("git", ["worktree", "add", "-q", "-b", "brawn/batch", wt, "HEAD"], {
+        cwd: repo,
+      });
+
+      process.env.GIT_TRACE = tracePath;
+      const report = await warmupWorktree(repo, wt, {
+        env: {},
+        envFiles: [".env", ".env.local"],
+        depDirs: ["node_modules", ".venv"],
+      });
+      assert.deepEqual(report.copied_env_files, [".env", ".env.local"]);
+
+      const trace = fs.readFileSync(tracePath, "utf8");
+      const checkIgnoreCalls = trace
+        .split(/\r?\n/)
+        .filter((line) => line.includes("check-ignore"));
+      assert.equal(checkIgnoreCalls.length, 1, trace);
+      assert.match(checkIgnoreCalls[0], /--stdin/);
+      assert.match(checkIgnoreCalls[0], /(?:^|\s)-z(?:\s|$)/);
+    } finally {
+      if (previousTrace === undefined) {
+        delete process.env.GIT_TRACE;
+      } else {
+        process.env.GIT_TRACE = previousTrace;
+      }
+      await removeWorktree(repo, wt, "brawn/batch").catch(() => {});
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("warm pool claims a clean slot, preserves warm files, and replenishes one background slot", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-warm-pool-claim-"));
+    const repo = path.join(root, "repo");
+    const parent = path.join(root, "wt");
+    const wt1 = path.join(parent, "job-1");
+    const wt2 = path.join(parent, "job-2");
+    let created1: Awaited<ReturnType<typeof createWorktree>> | null = null;
+    let created2: Awaited<ReturnType<typeof createWorktree>> | null = null;
+    try {
+      initTestRepo(repo);
+      fs.writeFileSync(path.join(repo, ".env"), "POOL=1\n");
+      fs.mkdirSync(path.join(repo, "node_modules", "pkg"), { recursive: true });
+      fs.writeFileSync(path.join(repo, "node_modules", "pkg", "index.js"), "module.exports = 2;\n");
+      const env = {
+        BRAWN_WORKTREE_WARM_POOL: "1",
+        BRAWN_WORKTREE_WARMUP_ALLOW_SYMLINK: "1",
+      };
+      created1 = await createWorktree(repo, wt1, "brawn/pool-1", env);
+      await waitForWarmPoolIdle(created1.repo_root);
+      const firstWarmNames = fs
+        .readdirSync(parent)
+        .filter((name) => name.startsWith(WARM_POOL_DIR_PREFIX));
+      assert.equal(firstWarmNames.length, 1);
+      const warmDir = path.join(parent, firstWarmNames[0]);
+      assert.equal(fs.readFileSync(path.join(warmDir, ".env"), "utf8"), "POOL=1\n");
+      assert.equal(
+        execFileSync("git", ["status", "--porcelain"], { cwd: warmDir, encoding: "utf8" }).trim(),
+        "",
+      );
+      assert.notEqual(
+        spawnSync("git", ["symbolic-ref", "--quiet", "HEAD"], { cwd: warmDir }).status,
+        0,
+      );
+
+      // Prove the next createWorktree actually claims this pre-warmed slot:
+      // changing the source .env and planting a gitignored marker inside the
+      // warm checkout would both be lost if it fell back to a fresh worktree.
+      fs.writeFileSync(path.join(repo, ".env"), "POOL=2\n");
+      fs.writeFileSync(
+        path.join(warmDir, "node_modules", "pkg", "warm-marker.txt"),
+        "prewarmed\n",
+      );
+
+      fs.appendFileSync(path.join(repo, "index.ts"), "// source dirty is fine\n");
+      created2 = await createWorktree(repo, wt2, "brawn/pool-2", env);
+      assert.equal(created2.source_had_uncommitted_changes, true);
+      assert.equal(fs.existsSync(warmDir), false);
+      assert.equal(fs.readFileSync(path.join(created2.effective_cwd, ".env"), "utf8"), "POOL=1\n");
+      assert.equal(
+        fs.readFileSync(path.join(created2.effective_cwd, "node_modules", "pkg", "index.js"), "utf8"),
+        "module.exports = 2;\n",
+      );
+      assert.equal(
+        fs.readFileSync(
+          path.join(created2.effective_cwd, "node_modules", "pkg", "warm-marker.txt"),
+          "utf8",
+        ),
+        "prewarmed\n",
+      );
+      assert.equal(
+        execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], {
+          cwd: created2.worktree_root,
+          encoding: "utf8",
+        }).trim(),
+        "brawn/pool-2",
+      );
+      assert.equal(
+        execFileSync("git", ["status", "--porcelain"], {
+          cwd: created2.worktree_root,
+          encoding: "utf8",
+        }).trim(),
+        "",
+      );
+
+      await waitForWarmPoolIdle(created1.repo_root);
+      const secondWarmNames = fs
+        .readdirSync(parent)
+        .filter((name) => name.startsWith(WARM_POOL_DIR_PREFIX));
+      assert.equal(secondWarmNames.length, 1);
+      assert.notEqual(secondWarmNames[0], firstWarmNames[0]);
+    } finally {
+      await clearWarmWorktreePool();
+      if (created2) {
+        await removeWorktree(created2.repo_root, created2.worktree_root, created2.branch);
+      }
+      if (created1) {
+        await removeWorktree(created1.repo_root, created1.worktree_root, created1.branch);
+      }
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("warm pool discards dirty slots, falls back to a fresh worktree, and replenishes clean", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-warm-pool-fallback-"));
+    const repo = path.join(root, "repo");
+    const parent = path.join(root, "wt");
+    const wt1 = path.join(parent, "job-1");
+    const wt2 = path.join(parent, "job-2");
+    let created1: Awaited<ReturnType<typeof createWorktree>> | null = null;
+    let created2: Awaited<ReturnType<typeof createWorktree>> | null = null;
+    try {
+      initTestRepo(repo);
+      fs.writeFileSync(path.join(repo, ".env"), "FALLBACK=1\n");
+      const env = { BRAWN_WORKTREE_WARM_POOL: "1" };
+      created1 = await createWorktree(repo, wt1, "brawn/fallback-1", env);
+      await waitForWarmPoolIdle(created1.repo_root);
+      const warmName = fs
+        .readdirSync(parent)
+        .find((name) => name.startsWith(WARM_POOL_DIR_PREFIX));
+      assert.ok(warmName);
+      const warmDir = path.join(parent, warmName);
+      fs.writeFileSync(path.join(warmDir, "leaked.txt"), "dirty\n");
+
+      created2 = await createWorktree(repo, wt2, "brawn/fallback-2", env);
+      assert.equal(fs.existsSync(path.join(created2.worktree_root, "leaked.txt")), false);
+      assert.equal(fs.existsSync(warmDir), false);
+      assert.equal(fs.readFileSync(path.join(created2.worktree_root, ".env"), "utf8"), "FALLBACK=1\n");
+      assert.equal(
+        execFileSync("git", ["status", "--porcelain"], {
+          cwd: created2.worktree_root,
+          encoding: "utf8",
+        }).trim(),
+        "",
+      );
+
+      await waitForWarmPoolIdle(created1.repo_root);
+      const replenished = fs
+        .readdirSync(parent)
+        .find((name) => name.startsWith(WARM_POOL_DIR_PREFIX));
+      assert.ok(replenished);
+      const replenishedDir = path.join(parent, replenished);
+      assert.equal(fs.existsSync(path.join(replenishedDir, "leaked.txt")), false);
+      assert.equal(
+        execFileSync("git", ["status", "--porcelain"], {
+          cwd: replenishedDir,
+          encoding: "utf8",
+        }).trim(),
+        "",
+      );
+    } finally {
+      await clearWarmWorktreePool();
+      if (created2) {
+        await removeWorktree(created2.repo_root, created2.worktree_root, created2.branch);
+      }
+      if (created1) {
+        await removeWorktree(created1.repo_root, created1.worktree_root, created1.branch);
+      }
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("warm pool never claims a slot warmed with different warmup settings", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-warm-pool-config-"));
+    const repo = path.join(root, "repo");
+    const parent = path.join(root, "wt");
+    const wt1 = path.join(parent, "job-1");
+    const wt2 = path.join(parent, "job-2");
+    let created1: Awaited<ReturnType<typeof createWorktree>> | null = null;
+    let created2: Awaited<ReturnType<typeof createWorktree>> | null = null;
+    try {
+      initTestRepo(repo);
+      fs.writeFileSync(path.join(repo, ".env"), "CONFIG=1\n");
+      const envA = {
+        BRAWN_WORKTREE_WARM_POOL: "1",
+        BRAWN_WORKTREE_WARMUP_ALLOW_SYMLINK: "1",
+      };
+      created1 = await createWorktree(repo, wt1, "brawn/cfg-1", envA);
+      await waitForWarmPoolIdle(created1.repo_root);
+      const warmName = fs
+        .readdirSync(parent)
+        .find((name) => name.startsWith(WARM_POOL_DIR_PREFIX));
+      assert.ok(warmName);
+      const oldWarmDir = path.join(parent, warmName);
+      assert.equal(fs.readFileSync(path.join(oldWarmDir, ".env"), "utf8"), "CONFIG=1\n");
+
+      const envB = { BRAWN_WORKTREE_WARM_POOL: "1", BRAWN_WORKTREE_WARMUP: "0" };
+      created2 = await createWorktree(repo, wt2, "brawn/cfg-2", envB);
+      assert.equal(created2.warmup?.enabled, false);
+      assert.deepEqual(created2.warmup?.copied_env_files ?? [], []);
+      assert.equal(fs.existsSync(path.join(created2.worktree_root, ".env")), false);
+      assert.equal(fs.existsSync(oldWarmDir), false, "mismatched warm slot must be discarded");
+
+      await waitForWarmPoolIdle(created1.repo_root);
+      const replenishedNames = fs
+        .readdirSync(parent)
+        .filter((name) => name.startsWith(WARM_POOL_DIR_PREFIX));
+      assert.equal(replenishedNames.length, 1);
+      assert.equal(
+        fs.existsSync(path.join(parent, replenishedNames[0], ".env")),
+        false,
+        "replacement warm slot must use the current warmup settings",
+      );
+    } finally {
+      await clearWarmWorktreePool();
+      if (created2) {
+        await removeWorktree(created2.repo_root, created2.worktree_root, created2.branch);
+      }
+      if (created1) {
+        await removeWorktree(created1.repo_root, created1.worktree_root, created1.branch);
+      }
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("warm pool is opt-outable and disabled automatically under VITEST", async () => {
+    assert.equal(isWarmWorktreePoolEnabled({ BRAWN_WORKTREE_WARM_POOL: "0" }), false);
+    assert.equal(
+      isWarmWorktreePoolEnabled({ BRAWN_WORKTREE_WARM_POOL: "1", VITEST: "1" }),
+      true,
+    );
+    if (process.env.VITEST) {
+      assert.equal(isWarmWorktreePoolEnabled({}), false);
+    }
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-warm-pool-off-"));
+    const repo = path.join(root, "repo");
+    const parent = path.join(root, "wt");
+    try {
+      initTestRepo(repo);
+      const created = await createWorktree(repo, path.join(parent, "job-off"), "brawn/off", {
+        BRAWN_WORKTREE_WARM_POOL: "0",
+        BRAWN_WORKTREE_WARMUP: "0",
+      });
+      assert.deepEqual(
+        fs.readdirSync(parent).filter((name) => name.startsWith(WARM_POOL_DIR_PREFIX)),
+        [],
+      );
+      await removeWorktree(created.repo_root, created.worktree_root, created.branch);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

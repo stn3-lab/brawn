@@ -1070,27 +1070,3 @@ test("clean completed job is not a hotspot", () => {
   assert.equal(summary.hotspot_job_id, null);
   assert.equal(summary.hotspot_reason, null);
 });
-
-// ---------------------------------------------------------------------------
-// Dual-surface tools (deferred)
-// ---------------------------------------------------------------------------
-
-
-
-
-test("app job action echoes surface", async () => {
-  const stateDir = tmpDir();
-  try {
-    const manager = new jobs.JobManager(stateDir);
-    writeJobWithMeta(manager, { job_id: "s-2" });
-    const result = await manager.appJobAction({
-      action: "get_details",
-      jobId: "s-2",
-      surface: "side_panel",
-    });
-    assert.equal(result._structured.surface, "side_panel");
-    assert.equal(result._content.surface, "side_panel");
-  } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-  }
-});

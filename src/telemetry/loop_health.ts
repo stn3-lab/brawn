@@ -1,8 +1,10 @@
 // Loop-health evaluation, warning thresholds, and batch/project health rollups.
 
 import { isTaskResolved, resumedParentIdsOf } from "../jobs/resolution";
+import { CORE_FAILED_STATUSES, normalizedStatusText } from "../jobs/status";
 import { roundHalfEven } from "../shared/utils";
-import { emptyTelemetry, isDict, toInt } from "./usage_parsers";
+import { isDict, toInt } from "./parsers/helpers";
+import { emptyTelemetry } from "./parsers/tracker";
 
 type Dict = Record<string, any>;
 
@@ -10,8 +12,7 @@ export const WARN_CONSECUTIVE_ERRORS = 5;
 export const WARN_TURNS = 60;
 export const WARN_TOTAL_TOKENS = 15_000_000;
 
-const FAILED_STATUSES = new Set(["failed", "timed_out", "interrupted", "canceled", "cancelled"]);
-const TERMINAL_STATUSES = new Set([...FAILED_STATUSES, "completed"]);
+const TERMINAL_STATUSES = new Set([...CORE_FAILED_STATUSES, "completed"]);
 
 export interface LoopHealthOptions {
   status?: string | null;
@@ -29,7 +30,7 @@ export function evaluateLoopHealth(
   }
 
   const tele = telemetry || {};
-  const normalized = String(options.status ?? "").trim().toLowerCase().replace(/-/g, "_");
+  const normalized = normalizedStatusText(options.status);
   const consecutive = toInt(tele.consecutive_errors);
   const turns = toInt(tele.turns);
   const totalTokens = toInt(tele.total_tokens);

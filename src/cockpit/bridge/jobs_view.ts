@@ -1,6 +1,10 @@
 // Job-level derivations: lifecycle, warnings, pulse and failure diagnostics.
 import { roundHalfEven } from "../../shared/utils";
 import {
+  classifyFailureCode,
+  conciseFailureDetail as formatFailureDetail,
+} from "../../jobs/text";
+import {
   asInt,
   asNumber,
   asString,
@@ -255,24 +259,8 @@ const FAILURE_CODES = new Set<CockpitFailureCode>([
   "failed",
   "cancelled",
 ]);
-const FAILURE_DETAIL_MAX = 240;
-
-/** Keep only the first meaningful, non-stack line of an error string. */
 export function conciseFailureDetail(value: unknown): string | null {
-  const raw = asString(value);
-  if (!raw.trim()) {
-    return null;
-  }
-  for (const line of raw.replace(/\r/g, "").split("\n")) {
-    const trimmed = line.trim();
-    if (!trimmed) continue;
-    if (/^(at\s|traceback\b|file\s+"|caused by:)/i.test(trimmed)) continue;
-    const flattened = trimmed.replace(/\s+/g, " ");
-    return flattened.length > FAILURE_DETAIL_MAX
-      ? `${flattened.slice(0, FAILURE_DETAIL_MAX - 1)}…`
-      : flattened;
-  }
-  return null;
+  return formatFailureDetail(value, true);
 }
 
 export function normalizeFailureCode(value: unknown): CockpitFailureCode {
@@ -283,29 +271,11 @@ export function normalizeFailureCode(value: unknown): CockpitFailureCode {
 }
 
 export function derivedFailureCode(job: Dict): CockpitFailureCode {
-  const status = statusText(job.status);
-  const timeoutReason = statusText(job.timeout_reason);
-  const loopHealth = statusText(job.loop_health);
-  if (
-    status === "loop_guard" ||
-    loopHealth === "tripped" ||
-    timeoutReason === "loop_guard"
-  ) {
-    return "loop_guard";
-  }
-  if (status === "idle_timeout" || timeoutReason === "idle_timeout") {
-    return "idle_timeout";
-  }
-  if (status === "timed_out" || status === "timeout") {
-    return timeoutReason === "idle" ? "idle_timeout" : "timed_out";
-  }
-  if (status === "cancelled" || status === "canceled") {
-    return "cancelled";
-  }
-  if (["failed", "interrupted", "error"].includes(status)) {
-    return "failed";
-  }
-  return null;
+  return classifyFailureCode(
+    statusText(job.status),
+    statusText(job.timeout_reason),
+    statusText(job.loop_health),
+  );
 }
 
 /**

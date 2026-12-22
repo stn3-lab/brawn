@@ -24,12 +24,16 @@ import {
   asInt,
   isRecord,
   iso,
-  normPath,
   rate,
   sessionUsageFromSteps,
   windowLimitFor,
 } from "./helpers";
-import { ContextMonitorOptions, ContextMonitorState, SnapshotOptions } from "./state";
+import {
+  ContextMonitorOptions,
+  ContextMonitorState,
+  PreloadedJobMetaEntry,
+  SnapshotOptions,
+} from "./state";
 import { JobTelemetryMonitor } from "./jobs_reader";
 import { TranscriptMonitor } from "./transcript_reader";
 import { ContextMonitorCache } from "./cache";
@@ -38,6 +42,29 @@ import { ContextBuilderMonitor } from "./context_builder";
 import { UsageMonitor, executorUsage, inWindow } from "./usage_windows";
 import { selectActive } from "./conversation_select";
 import { beginTiming, finishTiming, measureTiming } from "./timing";
+
+export interface SnapshotRuntimeOptions {
+  /** JobManager-loaded metas; when present, skip the jobs/ directory scan. */
+  preloadedMetas?: Array<Dict | PreloadedJobMetaEntry> | null;
+  /** Cockpit polls do not render timeline/daily charts; skip building them. */
+  skipUsageHistory?: boolean;
+}
+
+export interface SnapshotWindowSummary {
+  total_tokens: number;
+  input_tokens: number;
+  output_tokens: number;
+  cache_hit_rate: number;
+  cold_start_count: number;
+  local_tokens: number;
+  local_cost_usd: number;
+  total_jobs: number;
+}
+
+export interface SnapshotWithWindows {
+  primary: ContextMonitorPayload;
+  windows: Record<string, SnapshotWindowSummary>;
+}
 
 /**
  * Context monitor facade: settings, session usage and the public snapshot API.
@@ -156,8 +183,9 @@ export class ContextMonitor {
     start: Date,
     end: Date,
     windowKey: UsageWindow,
+    includeHistory: boolean = true,
   ): Dict {
-    return this._usage.buildUsage(conversations, jobs, start, end, windowKey);
+    return this._usage.buildUsage(conversations, jobs, start, end, windowKey, includeHistory);
   }
 
   protected _selectActive(
@@ -230,14 +258,16 @@ export class ContextMonitor {
     }
     const id = typeof conversationId === "string" ? conversationId.trim() : "";
     if (id) {
-      const target = path.join(
-        this.antigravityDir,
-        "brain",
-        id,
-        ".system_generated",
-        "logs",
-        "transcript.jsonl",
-      );
+      const target =
+        this.state.hostAdapter.getTranscriptPath?.(id, this.antigravityDir) ??
+        path.join(
+          this.antigravityDir,
+          "brain",
+          id,
+          ".system_generated",
+          "logs",
+          "transcript.jsonl",
+        );
       return sessionUsageFromSteps(this._loadTranscript(target));
     }
     const now = this.state._clock();
@@ -293,6 +323,7 @@ export class ContextMonitor {
     window: string | null = null,
     projectRoot: string | null = null,
     supportsContextTelemetry: boolean = this.supportsContextTelemetry,
+    runtime?: SnapshotRuntimeOptions,
   ): ContextMonitorPayload {
     const timing = beginTiming("snapshot");
     try {
@@ -301,24 +332,28 @@ export class ContextMonitor {
         window,
         projectRoot,
         supportsContextTelemetry,
+        runtime,
       );
     } finally {
       finishTiming(timing);
     }
   }
 
-  private _snapshot(
+  private _collectSnapshot(
     conversationId: string | null | PanelConversationScope | SnapshotOptions = null,
     window: string | null = null,
     projectRoot: string | null = null,
     supportsContextTelemetry: boolean = this.supportsContextTelemetry,
-  ): ContextMonitorPayload {
+    runtime?: SnapshotRuntimeOptions,
+  ) {
     let conversationScope: string | PanelConversationScope | null;
+    let embedded: SnapshotOptions | null = null;
     if (conversationId !== null && typeof conversationId === "object") {
       if ("mode" in conversationId) {
         conversationScope = conversationId;
       } else {
         const options = conversationId;
+        embedded = options;
         conversationScope = options.conversationScope
           ? options.conversationScope
           : options.unbound === true
@@ -330,20 +365,18 @@ export class ContextMonitor {
     } else {
       conversationScope = conversationId;
     }
+    const preloadedMetas =
+      runtime?.preloadedMetas ?? embedded?.preloadedMetas ?? null;
+    const skipUsageHistory =
+      runtime?.skipUsageHistory ?? embedded?.skipUsageHistory ?? false;
     const settings = measureTiming("settings", () => this.loadSettings());
     const now = this.state._clock();
-    const jobs = measureTiming("scan_jobs", () => this._scanJobs());
-    const jobRoots: string[] = [];
-    const seenRoots = new Set<string>();
-    for (const job of jobs) {
-      if (job.project_root) {
-        const normalized = normPath(job.project_root);
-        if (normalized && !seenRoots.has(normalized)) {
-          seenRoots.add(normalized);
-          jobRoots.push(normalized);
-        }
-      }
-    }
+    const jobs = measureTiming("scan_jobs", () =>
+      Array.isArray(preloadedMetas)
+        ? this._jobs.scanMetas(preloadedMetas)
+        : this._scanJobs(),
+    );
+    const jobRoots = this._jobRoots(jobs);
 
     const conversations = supportsContextTelemetry
       ? measureTiming("scan_conversations", () =>
@@ -367,141 +400,16 @@ export class ContextMonitor {
       now,
     );
     const usage = measureTiming("build_usage", () =>
-      this._buildUsage(conversations, jobs, windowStart, now, windowKey),
-    );
-
-    return {
-      surface: SURFACE,
-      generated_at: iso(now)!,
-      window: windowKey,
-      window_label: windowLabel,
-      window_start_iso: iso(windowStart)!,
-      active_conversation_id: active ? active.id : null,
-      conversations: measureTiming("conversation_summaries", () =>
-        this._conversationSummaries(conversations, settings, context),
+      this._buildUsage(
+        conversations,
+        jobs,
+        windowStart,
+        now,
+        windowKey,
+        !skipUsageHistory,
       ),
-      context,
-      alerts,
-      usage,
-      settings: { ...settings },
-    } as unknown as ContextMonitorPayload;
-  }
+    );
 
-  /**
-   * Single-scan variant used by the unified cockpit: avoids repeating the
-   * transcript/job directory scan across every usage window preset.
-   */
-  snapshotWithWindows(
-    conversationId: string | null | PanelConversationScope | SnapshotOptions = null,
-    window: string | null = null,
-    projectRoot: string | null = null,
-    supportsContextTelemetry: boolean = this.supportsContextTelemetry,
-  ): {
-    primary: ContextMonitorPayload;
-    windows: Record<
-      string,
-      {
-        total_tokens: number;
-        input_tokens: number;
-        output_tokens: number;
-        cache_hit_rate: number;
-        cold_start_count: number;
-        local_tokens: number;
-        local_cost_usd: number;
-        total_jobs: number;
-      }
-    >;
-  } {
-    const timing = beginTiming("snapshot_with_windows");
-    try {
-      return this._snapshotWithWindows(
-        conversationId,
-        window,
-        projectRoot,
-        supportsContextTelemetry,
-      );
-    } finally {
-      finishTiming(timing);
-    }
-  }
-
-  private _snapshotWithWindows(
-    conversationId: string | null | PanelConversationScope | SnapshotOptions = null,
-    window: string | null = null,
-    projectRoot: string | null = null,
-    supportsContextTelemetry: boolean = this.supportsContextTelemetry,
-  ): {
-    primary: ContextMonitorPayload;
-    windows: Record<
-      string,
-      {
-        total_tokens: number;
-        input_tokens: number;
-        output_tokens: number;
-        cache_hit_rate: number;
-        cold_start_count: number;
-        local_tokens: number;
-        local_cost_usd: number;
-        total_jobs: number;
-      }
-    >;
-  } {
-    let conversationScope: string | PanelConversationScope | null;
-    if (conversationId !== null && typeof conversationId === "object") {
-      if ("mode" in conversationId) {
-        conversationScope = conversationId;
-      } else {
-        const options = conversationId;
-        conversationScope = options.conversationScope
-          ? options.conversationScope
-          : options.unbound === true
-            ? { mode: "unbound" }
-            : options.conversationId ?? options.conversation_id ?? null;
-        window = options.window ?? null;
-        projectRoot = options.projectRoot ?? options.project_root ?? null;
-      }
-    } else {
-      conversationScope = conversationId;
-    }
-    const settings = measureTiming("settings", () => this.loadSettings());
-    const now = this.state._clock();
-    const jobs = measureTiming("scan_jobs", () => this._scanJobs());
-    const jobRoots: string[] = [];
-    const seenRoots = new Set<string>();
-    for (const job of jobs) {
-      if (job.project_root) {
-        const normalized = normPath(job.project_root);
-        if (normalized && !seenRoots.has(normalized)) {
-          seenRoots.add(normalized);
-          jobRoots.push(normalized);
-        }
-      }
-    }
-
-    const conversations = supportsContextTelemetry
-      ? measureTiming("scan_conversations", () =>
-          this._scanConversations(jobRoots, jobs),
-        )
-      : [];
-    const active = measureTiming("select_active", () =>
-      this._selectActive(conversations, conversationScope, projectRoot, now),
-    );
-    const context = measureTiming("build_context", () =>
-      this._buildContext(active, settings, now),
-    );
-    const alerts = measureTiming("build_alerts", () =>
-      this._buildAlerts(active, context, settings, now),
-    );
-    const [windowKey, windowStart, windowLabel] = this._resolveWindow(
-      window,
-      settings,
-      conversations,
-      jobs,
-      now,
-    );
-    const usage = measureTiming("build_usage", () =>
-      this._buildUsage(conversations, jobs, windowStart, now, windowKey),
-    );
     const primary = {
       surface: SURFACE,
       generated_at: iso(now)!,
@@ -517,20 +425,68 @@ export class ContextMonitor {
       usage,
       settings: { ...settings },
     } as unknown as ContextMonitorPayload;
+    return { primary, settings, now, jobs, conversations, windowKey };
+  }
 
-    const windows: Record<
-      string,
-      {
-        total_tokens: number;
-        input_tokens: number;
-        output_tokens: number;
-        cache_hit_rate: number;
-        cold_start_count: number;
-        local_tokens: number;
-        local_cost_usd: number;
-        total_jobs: number;
-      }
-    > = {};
+  private _snapshot(
+    conversationId: string | null | PanelConversationScope | SnapshotOptions = null,
+    window: string | null = null,
+    projectRoot: string | null = null,
+    supportsContextTelemetry: boolean = this.supportsContextTelemetry,
+    runtime?: SnapshotRuntimeOptions,
+  ): ContextMonitorPayload {
+    return this._collectSnapshot(
+      conversationId,
+      window,
+      projectRoot,
+      supportsContextTelemetry,
+      runtime,
+    ).primary;
+  }
+
+  /**
+   * Single-scan variant used by the unified cockpit: avoids repeating the
+   * transcript/job directory scan across every usage window preset.
+   */
+  snapshotWithWindows(
+    conversationId: string | null | PanelConversationScope | SnapshotOptions = null,
+    window: string | null = null,
+    projectRoot: string | null = null,
+    supportsContextTelemetry: boolean = this.supportsContextTelemetry,
+    runtime?: SnapshotRuntimeOptions,
+  ): SnapshotWithWindows {
+    const timing = beginTiming("snapshot_with_windows");
+    try {
+      return this._snapshotWithWindows(
+        conversationId,
+        window,
+        projectRoot,
+        supportsContextTelemetry,
+        runtime,
+      );
+    } finally {
+      finishTiming(timing);
+    }
+  }
+
+  private _snapshotWithWindows(
+    conversationId: string | null | PanelConversationScope | SnapshotOptions = null,
+    window: string | null = null,
+    projectRoot: string | null = null,
+    supportsContextTelemetry: boolean = this.supportsContextTelemetry,
+    runtime?: SnapshotRuntimeOptions,
+  ): SnapshotWithWindows {
+    const { primary, settings, now, jobs, conversations, windowKey } =
+      this._collectSnapshot(
+        conversationId,
+        window,
+        projectRoot,
+        supportsContextTelemetry,
+        runtime,
+      );
+    const usage = primary.usage as Dict;
+
+    const windows: Record<string, SnapshotWindowSummary> = {};
     const summarizeWindow = (u: Dict) => {
       const gem = isRecord(u.gemini) ? u.gemini : {};
       const exec = isRecord(u.executors) ? u.executors : {};

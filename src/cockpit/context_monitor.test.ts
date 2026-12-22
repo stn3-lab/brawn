@@ -29,6 +29,7 @@ import {
 } from "./cockpit_bridge";
 import { dismissAttention } from "../wake/attention";
 import { JobManager } from "../jobs/jobs";
+import { JobTelemetryMonitor } from "./context/jobs_reader";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,
@@ -1236,6 +1237,131 @@ test("snapshotWithWindows matches per-window snapshot totals in one scan", () =>
       assert.equal(batch.windows[window].output_tokens, single.usage.gemini.output_tokens);
       assert.equal(batch.windows[window].cold_start_count, single.usage.gemini.cold_start_count);
     }
+  });
+});
+
+test("snapshotWithWindows skipUsageHistory drops only timeline and daily history", () => {
+  withTemp((base) => {
+    const monitor = usageFixture(base);
+    const full = monitor.snapshotWithWindows(null, "5h", null);
+    const fast = monitor.snapshotWithWindows(null, "5h", null, true, {
+      skipUsageHistory: true,
+    });
+    const fullUsage = (full.primary as Dict).usage;
+    const fastUsage = (fast.primary as Dict).usage;
+    const fullGemini = fullUsage.gemini;
+    const fastGemini = fastUsage.gemini;
+    assert.ok(fullGemini.timeline.length > 0);
+    assert.ok(fullGemini.daily.length > 0);
+    assert.deepEqual(fastGemini.timeline, []);
+    assert.deepEqual(fastGemini.daily, []);
+    assert.deepEqual(
+      { ...fastGemini, timeline: fullGemini.timeline, daily: fullGemini.daily },
+      fullGemini,
+    );
+    assert.deepEqual(fastUsage.executors, fullUsage.executors);
+    assert.deepEqual(fast.windows, full.windows);
+
+    const standalone = monitor.snapshot(null, "5h", null) as Dict;
+    assert.ok(standalone.usage.gemini.timeline.length > 0);
+    assert.ok(standalone.usage.gemini.daily.length > 0);
+  });
+});
+
+test("loadCockpitMetaSnapshot monitor metas match directory scan after normalization", () => {
+  withTemp((base) => {
+    const { antigravity, plugins, state } = setupDirs(base);
+    const projectDir = path.join(base, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const jobNow = Math.floor(NOW.getTime() / 1000);
+    const expectedRoot = fs.realpathSync.native(projectDir);
+    const manager = new JobManager(state, {
+      pluginRoot: plugins,
+      now: () => jobNow,
+      env: {},
+    });
+
+    const backfillDir = path.join(manager.jobsDir, "backfill-job");
+    fs.mkdirSync(backfillDir, { recursive: true });
+    const backfillStdout = path.join(backfillDir, "stdout.log");
+    fs.writeFileSync(backfillStdout, "", "utf8");
+    fs.writeFileSync(
+      path.join(backfillDir, "meta.json"),
+      JSON.stringify({
+        job_id: "backfill-job",
+        executor: "dsh",
+        status: "completed",
+        created_at: jobNow - 300,
+        effective_cwd: projectDir,
+        original_cwd: projectDir,
+        stdout_path: backfillStdout,
+      }),
+      "utf8",
+    );
+
+    const deadDir = path.join(manager.jobsDir, "dead-job");
+    fs.mkdirSync(deadDir, { recursive: true });
+    const deadStdout = path.join(deadDir, "stdout.log");
+    fs.writeFileSync(deadStdout, "", "utf8");
+    const quietStamp = jobNow - 60;
+    fs.utimesSync(deadStdout, quietStamp, quietStamp);
+    fs.writeFileSync(
+      path.join(deadDir, "meta.json"),
+      JSON.stringify({
+        job_id: "dead-job",
+        executor: "codex",
+        status: "running",
+        pid: 99_999_999,
+        created_at: jobNow - 120,
+        project_root: expectedRoot,
+        project_name: "project",
+        stdout_path: deadStdout,
+      }),
+      "utf8",
+    );
+
+    const legacyDir = path.join(manager.jobsDir, "legacy-job");
+    fs.mkdirSync(legacyDir, { recursive: true });
+    const legacyStdout = path.join(legacyDir, "stdout.log");
+    fs.writeFileSync(legacyStdout, "", "utf8");
+    fs.writeFileSync(
+      path.join(legacyDir, "job.json"),
+      JSON.stringify({
+        job_id: "legacy-job",
+        executor: "codex",
+        status: "completed",
+        created_at: jobNow - 500,
+        stdout_path: legacyStdout,
+      }),
+      "utf8",
+    );
+
+    const snapshot = manager.loadCockpitMetaSnapshot();
+    const dashboardById = new Map(
+      snapshot.dashboardMetas.map((meta) => [String(meta.job_id), meta]),
+    );
+    const monitorById = new Map(
+      snapshot.monitorMetas.map((entry) => [String(entry.meta.job_id), entry.meta]),
+    );
+    assert.equal(dashboardById.has("legacy-job"), false);
+    assert.equal(dashboardById.get("backfill-job")?.project_root, expectedRoot);
+    assert.equal(dashboardById.get("dead-job")?.status, "interrupted");
+    assert.equal(dashboardById.get("dead-job")?.finished_at, jobNow);
+    assert.equal(monitorById.get("backfill-job")?.project_root, expectedRoot);
+    assert.equal(monitorById.get("dead-job")?.status, "interrupted");
+    assert.equal(monitorById.get("legacy-job")?.project_root, undefined);
+
+    const monitor = makeMonitor(
+      antigravity,
+      plugins,
+      state,
+      () => new Date(jobNow * 1000),
+    );
+    const jobs = new JobTelemetryMonitor(monitor.state);
+    assert.deepEqual(
+      jobs.scanMetas(snapshot.monitorMetas),
+      jobs.scanJobsDir(path.join(state, "jobs")),
+    );
   });
 });
 

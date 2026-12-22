@@ -558,4 +558,43 @@ test("M4 pending inbox lock serializes across processes and reclaims stale locks
     cleanup(stateDir);
   }
 });
+
+test("explicit empty ids: [] selector matches nothing instead of the entire conversation", async () => {
+  const stateDir = tmp();
+  try {
+    pending.addPendingCompletion(stateDir, pendingItem("keep-a", CONV, NOW - 10));
+    pending.addPendingCompletion(stateDir, pendingItem("keep-b", CONV, NOW - 5));
+
+    assert.deepEqual(
+      pending.patchPendingCompletions(stateDir, { conversationId: CONV, ids: [] }, { hold_manual: true }),
+      [],
+    );
+    assert.deepEqual(pending.holdPendingCompletions(stateDir, { conversationId: CONV, ids: [] }), []);
+    assert.deepEqual(
+      pending.confirmPendingCompletions(stateDir, {
+        conversationId: CONV,
+        ids: [],
+        confirmedBy: "dismissed",
+      }),
+      [],
+    );
+    const report = await notifier.reportPendingCompletions({
+      stateDir,
+      conversationId: CONV,
+      ids: [],
+    });
+    assert.equal(report.ok, true);
+    assert.deepEqual(report.reported, []);
+
+    const remaining = pending.listPendingCompletions(stateDir, CONV);
+    assert.deepEqual(
+      remaining.map((entry) => entry.id).sort(),
+      ["keep-a", "keep-b"],
+      "explicit ids: [] must leave all unconfirmed conversation items untouched",
+    );
+    assert.ok(remaining.every((entry) => entry.hold_manual !== true));
+  } finally {
+    cleanup(stateDir);
+  }
+});
 })();

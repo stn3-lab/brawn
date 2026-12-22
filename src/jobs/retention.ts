@@ -8,12 +8,19 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { removeWorktree, runGit } from "./git_ops";
+import {
+  WARM_POOL_DIR_PREFIX,
+  isActiveWarmWorktreeDir,
+  removeWorktree,
+  runGit,
+} from "./git_ops";
 import { isTaskResolved, resumedParentIdsOf } from "./resolution";
+import { TERMINAL_JOB_STATUSES, statusText } from "./status";
 import { normalizeConversationId } from "../shared/conversation_id";
 import {
   atomicWriteJson,
   fileStatSig,
+  isDict,
   isPidAlive,
   roundHalfEven,
   withFileLock,
@@ -56,21 +63,61 @@ export interface PrunedConversationRollup {
   by_executor?: Partial<Record<CanonicalExecutor, PrunedExecutorTotals>>;
 }
 
+/** Unresolved failed/canceled counts after allocated persisted resolutions. */
+export function prunedRollupStatusCounts(
+  rollup: PrunedConversationRollup | null | undefined,
+) {
+  const failed = Math.max(0, rollup?.failed_count ?? 0);
+  const canceled = Math.max(0, rollup?.canceled_count ?? 0);
+  const resolved = Math.max(0, rollup?.resolved_failed_count ?? 0);
+  const failedResolved = Math.min(failed, resolved);
+  return {
+    failed: failed - failedResolved,
+    canceled: canceled - Math.min(canceled, Math.max(0, resolved - failedResolved)),
+  };
+}
+
+/** Merge persisted pruned-job token totals into a live aggregate. */
+export function mergeRollupTokens(
+  base: {
+    input_tokens: number;
+    cached_input_tokens: number;
+    net_new_input_tokens: number;
+    output_tokens: number;
+    total_tokens: number;
+  },
+  rollup: PrunedConversationRollup | null | undefined,
+) {
+  const extraInput = rollup?.input_tokens ?? 0;
+  const extraOutput = rollup?.output_tokens ?? 0;
+  const inputTokens = Number(base.input_tokens || 0) + extraInput;
+  const cachedInputTokens = Number(base.cached_input_tokens || 0) + (rollup?.cached_input_tokens ?? 0);
+  return {
+    input_tokens: inputTokens,
+    cached_input_tokens: cachedInputTokens,
+    net_new_input_tokens: Number(base.net_new_input_tokens || 0) + (rollup?.net_new_input_tokens ?? 0),
+    output_tokens: Number(base.output_tokens || 0) + extraOutput,
+    total_tokens: Number(base.total_tokens || 0) + extraInput + extraOutput,
+    cache_hit_rate: inputTokens > 0 ? roundHalfEven(cachedInputTokens / inputTokens, 4) : null,
+  };
+}
+
+export function rollupExecutorTotals(
+  rollup: PrunedConversationRollup | null | undefined,
+) {
+  return Object.fromEntries(
+    CANONICAL_EXECUTORS.map((name) => {
+      const extra = rollup?.by_executor?.[name];
+      return [name, { tasks: extra?.tasks ?? 0, tokens: extra?.tokens ?? 0 }];
+    }),
+  ) as Record<CanonicalExecutor, PrunedExecutorTotals>;
+}
+
 export interface RetentionRollupStore {
   version: 1;
   conversations: Record<string, PrunedConversationRollup>;
   pruned_job_ids: string[];
 }
-
-const TERMINAL_JOB_STATUSES = new Set([
-  "completed",
-  "failed",
-  "cancelled",
-  "canceled",
-  "timed_out",
-  "timeout",
-  "interrupted",
-]);
 
 const REMOVABLE_WORKTREE_STATUSES = new Set(["merged", "cleaned", "discarded"]);
 const MAX_SCAN_ENTRIES = 20_000;
@@ -132,15 +179,14 @@ interface OrphanInspection {
 }
 
 function isTerminalJobStatus(value: unknown): boolean {
-  return TERMINAL_JOB_STATUSES.has(String(value ?? "").trim().toLowerCase());
+  return TERMINAL_JOB_STATUSES.has(statusText(value));
 }
 
 function positiveInt(value: unknown, fallback: number, maximum: number): number {
   const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed <= 0) {
-    return fallback;
-  }
-  return Math.min(maximum, Math.max(1, Math.trunc(parsed)));
+  return Number.isFinite(parsed) && parsed > 0
+    ? Math.min(maximum, Math.max(1, Math.trunc(parsed)))
+    : fallback;
 }
 
 /** Resolve the retention policy from settings and explicit env overrides. */
@@ -148,28 +194,23 @@ export function resolveRetentionPolicy(
   settings: { retention_max_jobs?: unknown; retention_max_days?: unknown } | null | undefined,
   env: Record<string, string | undefined> = {},
 ): RetentionPolicy {
-  const maxJobs = positiveInt(
-    env.BRAWN_RETENTION_MAX_JOBS,
-    positiveInt(settings?.retention_max_jobs, DEFAULT_RETENTION_MAX_JOBS, 10_000),
-    10_000,
-  );
-  const maxDays = positiveInt(
-    env.BRAWN_RETENTION_MAX_DAYS,
-    positiveInt(settings?.retention_max_days, DEFAULT_RETENTION_MAX_DAYS, 3_650),
-    3_650,
-  );
-  return { maxJobs, maxDays, orphanGraceSec: DEFAULT_ORPHAN_GRACE_SEC };
+  return {
+    maxJobs: positiveInt(
+      env.BRAWN_RETENTION_MAX_JOBS,
+      positiveInt(settings?.retention_max_jobs, DEFAULT_RETENTION_MAX_JOBS, 10_000),
+      10_000,
+    ),
+    maxDays: positiveInt(
+      env.BRAWN_RETENTION_MAX_DAYS,
+      positiveInt(settings?.retention_max_days, DEFAULT_RETENTION_MAX_DAYS, 3_650),
+      3_650,
+    ),
+    orphanGraceSec: DEFAULT_ORPHAN_GRACE_SEC,
+  };
 }
 
 function isSafeChildName(value: string): boolean {
-  return (
-    Boolean(value) &&
-    !value.includes("\0") &&
-    !value.includes("/") &&
-    !value.includes("\\") &&
-    value !== "." &&
-    value !== ".."
-  );
+  return Boolean(value) && !/[\0/\\]/.test(value) && value !== "." && value !== "..";
 }
 
 function pathInside(root: string, candidate: string): boolean {
@@ -178,53 +219,40 @@ function pathInside(root: string, candidate: string): boolean {
   return resolved === resolvedRoot || resolved.startsWith(`${resolvedRoot}${path.sep}`);
 }
 
-function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function nonNegInt(value: unknown): number {
+const nonNegInt = (value: unknown): number => {
   const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return Math.trunc(num);
-}
+  return Number.isFinite(num) && num > 0 ? Math.trunc(num) : 0;
+};
 
-function nonNegFloat(value: unknown): number {
+const nonNegFloat = (value: unknown): number => {
   const num = Number(value);
-  if (!Number.isFinite(num) || num <= 0) return 0;
-  return num;
-}
+  return Number.isFinite(num) && num > 0 ? num : 0;
+};
 
-function isUnsafeObjectKey(key: string): boolean {
-  return key === "__proto__" || key === "constructor" || key === "prototype";
-}
+const isUnsafeObjectKey = (key: string): boolean =>
+  key === "__proto__" || key === "constructor" || key === "prototype";
 
-function createEmptyConversationRollup(): PrunedConversationRollup {
-  return {
-    job_count: 0,
-    completed_count: 0,
-    failed_count: 0,
-    canceled_count: 0,
-    input_tokens: 0,
-    cached_input_tokens: 0,
-    net_new_input_tokens: 0,
-    output_tokens: 0,
-    tool_calls: 0,
-    cost_usd: 0,
-  };
-}
+const createEmptyConversationRollup = (): PrunedConversationRollup => ({
+  job_count: 0,
+  completed_count: 0,
+  failed_count: 0,
+  canceled_count: 0,
+  input_tokens: 0,
+  cached_input_tokens: 0,
+  net_new_input_tokens: 0,
+  output_tokens: 0,
+  tool_calls: 0,
+  cost_usd: 0,
+});
 
-function createEmptyRollupStore(): RetentionRollupStore {
-  return {
-    version: 1,
-    conversations: {},
-    pruned_job_ids: [],
-  };
-}
+const createEmptyRollupStore = (): RetentionRollupStore => ({
+  version: 1,
+  conversations: {},
+  pruned_job_ids: [],
+});
 
 function sanitizeConversationRollup(raw: unknown): PrunedConversationRollup {
-  if (!isDict(raw)) {
-    return createEmptyConversationRollup();
-  }
+  if (!isDict(raw)) return createEmptyConversationRollup();
   const rollup: PrunedConversationRollup = {
     job_count: nonNegInt(raw.job_count),
     completed_count: nonNegInt(raw.completed_count),
@@ -238,13 +266,9 @@ function sanitizeConversationRollup(raw: unknown): PrunedConversationRollup {
     cost_usd: roundHalfEven(nonNegFloat(raw.cost_usd), 6),
   };
   const wallMs = nonNegInt(raw.wall_ms);
-  if (wallMs > 0) {
-    rollup.wall_ms = wallMs;
-  }
+  if (wallMs > 0) rollup.wall_ms = wallMs;
   const resolvedFailed = nonNegInt(raw.resolved_failed_count);
-  if (resolvedFailed > 0) {
-    rollup.resolved_failed_count = resolvedFailed;
-  }
+  if (resolvedFailed > 0) rollup.resolved_failed_count = resolvedFailed;
   if (isDict(raw.by_executor)) {
     const byExecutor: Partial<Record<CanonicalExecutor, PrunedExecutorTotals>> = {};
     for (const exec of CANONICAL_EXECUTORS) {
@@ -252,38 +276,29 @@ function sanitizeConversationRollup(raw: unknown): PrunedConversationRollup {
       if (!isDict(entry)) continue;
       const tasks = nonNegInt(entry.tasks);
       const tokens = nonNegInt(entry.tokens);
-      if (tasks > 0 || tokens > 0) {
-        byExecutor[exec] = { tasks, tokens };
-      }
+      if (tasks > 0 || tokens > 0) byExecutor[exec] = { tasks, tokens };
     }
-    if (Object.keys(byExecutor).length > 0) {
-      rollup.by_executor = byExecutor;
-    }
+    if (Object.keys(byExecutor).length > 0) rollup.by_executor = byExecutor;
   }
   return rollup;
 }
 
 function sanitizeRollupStore(raw: unknown): RetentionRollupStore {
-  if (!isDict(raw)) {
-    return createEmptyRollupStore();
-  }
+  if (!isDict(raw)) return createEmptyRollupStore();
   const conversations: Record<string, PrunedConversationRollup> = {};
   if (isDict(raw.conversations)) {
     for (const [key, value] of Object.entries(raw.conversations)) {
       const trimmed = key.trim();
       if (!trimmed || isUnsafeObjectKey(trimmed)) continue;
       const sanitized = sanitizeConversationRollup(value);
-      if (sanitized.job_count > 0) {
-        conversations[trimmed] = sanitized;
-      }
+      if (sanitized.job_count > 0) conversations[trimmed] = sanitized;
     }
   }
   const seenIds = new Set<string>();
   const prunedJobIds: string[] = [];
   if (Array.isArray(raw.pruned_job_ids)) {
     for (const entry of raw.pruned_job_ids) {
-      if (typeof entry !== "string") continue;
-      const id = entry.trim();
+      const id = typeof entry === "string" ? entry.trim() : "";
       if (!id || seenIds.has(id)) continue;
       seenIds.add(id);
       prunedJobIds.push(id);
@@ -292,10 +307,7 @@ function sanitizeRollupStore(raw: unknown): RetentionRollupStore {
   return {
     version: 1,
     conversations,
-    pruned_job_ids:
-      prunedJobIds.length > MAX_TRACKED_PRUNED_IDS
-        ? prunedJobIds.slice(prunedJobIds.length - MAX_TRACKED_PRUNED_IDS)
-        : prunedJobIds,
+    pruned_job_ids: prunedJobIds.slice(-MAX_TRACKED_PRUNED_IDS),
   };
 }
 
@@ -534,7 +546,16 @@ function persistPrunedRollups(
     const { changed } = applyDeltasToStore(store, deltas);
     if (changed) {
       atomicWriteJson(target, store);
-      ROLLUP_CACHE.delete(target);
+      const sig = fileStatSig(target);
+      if (sig) {
+        ROLLUP_CACHE.set(target, {
+          size: sig.size,
+          mtimeNs: sig.mtimeNs,
+          store: structuredClone(store),
+        });
+      } else {
+        ROLLUP_CACHE.delete(target);
+      }
     }
   };
   try {
@@ -678,6 +699,31 @@ function isJobProcessAlive(meta: Dict): boolean {
   return Number.isInteger(pid) && pid > 0 && isPidAlive(pid);
 }
 
+function warmPoolDirPid(name: string): number | null {
+  if (!name.startsWith(WARM_POOL_DIR_PREFIX)) return null;
+  const rest = name.slice(WARM_POOL_DIR_PREFIX.length);
+  const dash = rest.indexOf("-");
+  if (dash <= 0) return null;
+  const raw = rest.slice(0, dash);
+  if (/^\d+$/.test(raw)) {
+    const pid = Number.parseInt(raw, 10);
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+  }
+  if (/^[0-9a-z]+$/i.test(raw)) {
+    const pid = Number.parseInt(raw, 36);
+    return Number.isSafeInteger(pid) && pid > 0 ? pid : null;
+  }
+  return null;
+}
+
+/** Warm-pool slots tracked in memory or owned by a live PID are never orphans. */
+function isProtectedWarmWorktree(name: string, dir: string): boolean {
+  if (!name.startsWith(WARM_POOL_DIR_PREFIX)) return false;
+  if (isActiveWarmWorktreeDir(dir)) return true;
+  const pid = warmPoolDirPid(name);
+  return pid !== null && isPidAlive(pid);
+}
+
 function repoRootForWorktree(dir: string, meta: Dict | null): string | null {
   const worktree = isDict(meta?.worktree) ? meta!.worktree : null;
   const recorded = worktree?.repo_root;
@@ -780,36 +826,8 @@ interface OrphanInspectionInput {
   nowSec: number;
   orphanGraceSec?: number;
   immediate?: boolean;
-}
-
-function createEmptyRetentionReport(): RetentionReport {
-  return {
-    removedJobs: 0,
-    removedWorktrees: 0,
-    reclaimedBytes: 0,
-    removedJobIds: [],
-    removedWorktreeIds: [],
-    skippedWorktrees: [],
-    errors: [],
-  };
-}
-
-function mergeRetentionPolicy(policy?: Partial<RetentionPolicy>): RetentionPolicy {
-  return {
-    ...DEFAULT_RETENTION_POLICY,
-    ...(policy ?? {}),
-  };
-}
-
-function appendSkippedWorktrees(
-  report: RetentionReport,
-  skipped: ReadonlyArray<{ jobId: string; reason: string }>,
-): void {
-  for (const item of skipped) {
-    if (!report.skippedWorktrees.includes(item.jobId)) {
-      report.skippedWorktrees.push(item.jobId);
-    }
-  }
+  /** Skip per-worktree Git audits and grace checks for fast non-blocking inspection. */
+  auditOrphans?: boolean;
 }
 
 function selectPrunableJobDirs(
@@ -819,37 +837,25 @@ function selectPrunableJobDirs(
   nowSec: number,
 ): Array<{ dirName: string; dir: string; meta: Dict }> {
   const terminal = entries
-    .filter((entry) => {
-      if (entry.meta === null) return false;
-      if (!isTerminalJobStatus(entry.meta.status)) return false;
-      if (isJobProcessAlive(entry.meta)) return false;
-      if (isProtectedWorktreeJob(entry.meta)) return false;
-      return true;
-    })
-    .sort((left, right) => {
-      const leftStamp = jobTimestamp(left.meta!) ?? 0;
-      const rightStamp = jobTimestamp(right.meta!) ?? 0;
-      return rightStamp - leftStamp;
-    });
+    .filter(
+      (entry) =>
+        entry.meta !== null &&
+        isTerminalJobStatus(entry.meta.status) &&
+        !isJobProcessAlive(entry.meta) &&
+        !isProtectedWorktreeJob(entry.meta),
+    )
+    .sort((left, right) => (jobTimestamp(right.meta!) ?? 0) - (jobTimestamp(left.meta!) ?? 0));
   const maxAgeSec = policy.maxDays * 24 * 60 * 60;
   const prunable: Array<{ dirName: string; dir: string; meta: Dict }> = [];
   terminal.forEach((entry, index) => {
     const meta = entry.meta!;
     const stamp = jobTimestamp(meta);
-    const ageSec = stamp === null ? null : Math.max(0, nowSec - stamp);
-    const tooOld = ageSec !== null && ageSec > maxAgeSec;
-    const excess = index >= policy.maxJobs;
-    if (!tooOld && !excess) {
-      return;
-    }
-    if (!isSafeChildName(entry.dirName)) {
-      return;
-    }
+    const tooOld = stamp !== null && Math.max(0, nowSec - stamp) > maxAgeSec;
+    if ((!tooOld && index < policy.maxJobs) || !isSafeChildName(entry.dirName)) return;
     const dir = path.join(jobsDir, entry.dirName);
-    if (!pathInside(jobsDir, dir) || !fs.existsSync(dir)) {
-      return;
+    if (pathInside(jobsDir, dir) && fs.existsSync(dir)) {
+      prunable.push({ dirName: entry.dirName, dir, meta });
     }
-    prunable.push({ dirName: entry.dirName, dir, meta });
   });
   return prunable;
 }
@@ -861,26 +867,18 @@ type OrphanPrecheck =
   | { action: "keep" };
 
 function precheckOrphanMeta(meta: Dict | null): OrphanPrecheck {
-  if (meta === null) {
-    return { action: "audit" };
-  }
-  if (isJobProcessAlive(meta)) {
-    return { action: "skip", reason: "job process still alive" };
-  }
-  if (!isTerminalJobStatus(meta.status)) {
-    return { action: "ignore" };
-  }
-  if (!isRemovableWorktreeStatus(meta)) {
-    return { action: "skip", reason: "unmerged isolated worktree" };
-  }
+  if (meta === null) return { action: "audit" };
+  if (isJobProcessAlive(meta)) return { action: "skip", reason: "job process still alive" };
+  if (!isTerminalJobStatus(meta.status)) return { action: "ignore" };
+  if (!isRemovableWorktreeStatus(meta)) return { action: "skip", reason: "unmerged isolated worktree" };
   return { action: "keep" };
 }
 
 /**
  * Classify worktree directories by the hard safety contract:
  *   - explicit merged/cleaned/discarded status, or
- *   - no job record plus a clean, fully merged Git checkout.
- * Everything else is preserved and reported as skipped.
+ *   - no job record plus a clean, fully merged Git checkout (when auditing).
+ * Active/live-PID warm-pool slots are always preserved.
  */
 async function inspectOrphanWorktrees(
   input: OrphanInspectionInput,
@@ -896,21 +894,21 @@ async function inspectOrphanWorktrees(
   const byDir = new Map(input.entries.map((entry) => [entry.dirName, entry.meta]));
   const grace = Math.max(0, Number(input.orphanGraceSec ?? DEFAULT_ORPHAN_GRACE_SEC) || 0);
   const immediate = input.immediate === true;
+  const auditOrphans = input.auditOrphans !== false;
   const candidates: OrphanWorktree[] = [];
   const skipped: Array<{ jobId: string; reason: string }> = [];
 
   for (const name of names) {
     const dir = path.join(input.worktreesDir, name);
+    if (isProtectedWarmWorktree(name, dir)) continue;
     const meta = byDir.get(name) ?? null;
     const precheck = precheckOrphanMeta(meta);
     if (precheck.action === "skip") {
       skipped.push({ jobId: name, reason: precheck.reason });
       continue;
     }
-    if (precheck.action === "ignore") {
-      continue;
-    }
-    if (precheck.action === "audit") {
+    if (precheck.action === "ignore") continue;
+    if (precheck.action === "audit" && auditOrphans) {
       const audit = await auditOrphanWorktree(dir);
       if (!audit.safe) {
         skipped.push({ jobId: name, reason: audit.reason });
@@ -922,9 +920,7 @@ async function inspectOrphanWorktrees(
       stamp === null
         ? await directoryAgeSec(dir, input.nowSec)
         : Math.max(0, input.nowSec - stamp);
-    if (!immediate && ageSec !== null && ageSec < grace) {
-      continue;
-    }
+    if (!immediate && ageSec !== null && ageSec < grace) continue;
     candidates.push({ jobId: name, dir, meta, ageSec });
   }
   return { candidates, skipped };
@@ -941,41 +937,15 @@ export async function inspectStorage(input: StorageInspectionInput): Promise<Dis
     entries.length > 0
       ? entries.filter((entry) => entry.meta !== null && isTerminalJobStatus(entry.meta.status)).length
       : (input.metas ?? []).filter((meta) => isTerminalJobStatus(meta.status)).length;
-
-  let orphanWorktreeCount = 0;
-  if (input.auditOrphans === false) {
-    let names: string[] = [];
-    try {
-      names = (await fs.promises.readdir(input.worktreesDir, { withFileTypes: true }))
-        .filter((entry) => entry.isDirectory() && isSafeChildName(entry.name))
-        .map((entry) => entry.name);
-    } catch {
-      names = [];
-    }
-    const byDir = new Map(entries.map((entry) => [entry.dirName, entry.meta]));
-    for (const name of names) {
-      const meta = byDir.get(name) ?? null;
-      if (meta === null) {
-        orphanWorktreeCount += 1;
-      } else if (
-        isTerminalJobStatus(meta.status) &&
-        !isJobProcessAlive(meta) &&
-        isRemovableWorktreeStatus(meta)
-      ) {
-        orphanWorktreeCount += 1;
-      }
-    }
-  } else {
-    orphanWorktreeCount = (
-      await inspectOrphanWorktrees({
-        worktreesDir: input.worktreesDir,
-        entries,
-        nowSec: input.nowSec,
-        orphanGraceSec: input.orphanGraceSec ?? DEFAULT_ORPHAN_GRACE_SEC,
-      })
-    ).candidates.length;
-  }
-
+  const orphanWorktreeCount = (
+    await inspectOrphanWorktrees({
+      worktreesDir: input.worktreesDir,
+      entries,
+      nowSec: input.nowSec,
+      orphanGraceSec: input.orphanGraceSec ?? DEFAULT_ORPHAN_GRACE_SEC,
+      auditOrphans: input.auditOrphans,
+    })
+  ).candidates.length;
   return {
     jobsDirBytes,
     worktreesDirBytes,
@@ -994,9 +964,17 @@ export async function inspectStorage(input: StorageInspectionInput): Promise<Dis
  * uses the actual directory entry name, never `meta.job_id`.
  */
 export async function runRetention(input: RetentionInput): Promise<RetentionReport> {
-  const policy = mergeRetentionPolicy(input.policy);
+  const policy: RetentionPolicy = { ...DEFAULT_RETENTION_POLICY, ...(input.policy ?? {}) };
   const entries = await readRetentionEntries(input.jobsDir);
-  const report = createEmptyRetentionReport();
+  const report: RetentionReport = {
+    removedJobs: 0,
+    removedWorktrees: 0,
+    reclaimedBytes: 0,
+    removedJobIds: [],
+    removedWorktreeIds: [],
+    skippedWorktrees: [],
+    errors: [],
+  };
   const inspection = await inspectOrphanWorktrees({
     worktreesDir: input.worktreesDir,
     entries,
@@ -1004,7 +982,9 @@ export async function runRetention(input: RetentionInput): Promise<RetentionRepo
     orphanGraceSec: policy.orphanGraceSec,
     immediate: input.immediate === true,
   });
-  appendSkippedWorktrees(report, inspection.skipped);
+  for (const item of inspection.skipped) {
+    if (!report.skippedWorktrees.includes(item.jobId)) report.skippedWorktrees.push(item.jobId);
+  }
   for (const orphan of inspection.candidates) {
     const bytes = await directoryBytes(orphan.dir);
     if (!pathInside(input.worktreesDir, orphan.dir)) {

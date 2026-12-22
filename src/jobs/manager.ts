@@ -20,8 +20,6 @@ import { withLiveWindowsPath } from "../shared/executable";
 import { PLUGIN_ROOT, conversationBindingPath } from "../shared/constants";
 import {
   EXECUTOR_NAMES,
-  normalizeExecutor as normalizeExecutorSetting,
-  readConfig,
   readUnifiedSettings,
   updateUnifiedSettings,
   type ExecutorName,
@@ -33,17 +31,15 @@ import {
   safeRealpath,
 } from "../shared/utils";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
-import { resolveAntigravityDataDir } from "../adapters/agy/platform_discovery";
+import { createHostAdapter, type HostAdapter } from "../adapters";
 import {
   readConversationBinding,
   resolveBindingScope,
 } from "../wake/conversation_binding";
-import { inspectPresenceLock, type LsIdentity } from "../adapters/agy/ls_hub";
+import type { LsIdentity } from "../adapters/agy/ls_hub";
 import { isKnownWindowScopeKey, scopeKeyPid } from "../wake/scope";
-import { normalizeConversationId } from "../shared/conversation_id";
 import {
   LOOP_CHECK_INTERVAL_SEC,
-  VALID_DELEGATION_GRANULARITIES,
   VALID_EXECUTORS,
   type AppJobActionOptions,
   type CliCommandBuilder,
@@ -53,6 +49,7 @@ import {
   type DoneEvent,
   type JobManagerHost,
   type JobManagerOptions,
+  type JobMetaIndex,
   type MetaCacheEntry,
   type ResumeTaskOptions,
   type TaskDetailsOptions,
@@ -62,30 +59,24 @@ import {
   UUID_RE,
   ensureStateDir,
   expandUser,
-  isDict,
-  normalizeDelegationGranularity,
   resolveDefaultExecutorSafe,
-  setDefaultExecutor as persistDefaultExecutor,
 } from "./helpers";
 import {
+  createJobMetaIndex,
+  disposeJobMetaIndex,
   ensureProjectIdentity,
+  evictJobIndexEntries,
   loadActiveContext,
   loadAllMetas,
+  loadCockpitMetaSnapshot,
   loadMeta,
   metaPath,
   metaSources,
-  readMetaFile,
-  saveActiveContext,
-  listJobsForMonitor as listMonitorJobs,
   saveMeta,
 } from "./store";
 import {
-  completeDone,
-  createDoneEvent,
-  persistOutputHeartbeat,
   reconcileLiveness,
   spawnWorker,
-  terminateProcessGroup,
 } from "./runner";
 import {
   dispatchTaskWithArgs,
@@ -123,6 +114,8 @@ export class JobManager implements JobManagerHost {
   readonly conversationBindingPath: string;
   readonly pluginRoot: string;
   readonly appDataDir: string;
+  readonly hostAdapter: HostAdapter;
+  readonly watchJobsDir: boolean;
   readonly lsIdentityOverride: Partial<LsIdentity> | null;
   readonly hostConversationId: string | null;
   private readonly presenceLockInspector:
@@ -152,8 +145,13 @@ export class JobManager implements JobManagerHost {
   readonly procs = new Map<string, ChildProcess>();
   readonly doneEvents = new Map<string, DoneEvent>();
   readonly finalizing = new Set<string>();
-  /** meta.json parsed values keyed by path, invalidated by (size, mtime). */
+  /** meta.json parsed values keyed by path, backed by the write-through job index. */
   readonly metaCache = new Map<string, MetaCacheEntry>();
+  readonly metaIndex: JobMetaIndex = createJobMetaIndex();
+  get activeJobIds(): Set<string> {
+    return this.metaIndex.activeJobIds;
+  }
+  diagnosticsLog: { log(category: string, message: string): void } | null;
   cockpitStateBuilder: ((options: Dict) => Dict) | null = null;
   private lastRetentionSweepAt = 0;
   private retentionSweepTimer: NodeJS.Timeout | null = null;
@@ -165,8 +163,20 @@ export class JobManager implements JobManagerHost {
     this.activeContextPath = path.join(this.stateDir, "active_context.json");
     this.conversationBindingPath = conversationBindingPath(this.stateDir);
     this.pluginRoot = options.pluginRoot ?? options.plugin_root ?? PLUGIN_ROOT;
+    this.env = options.env ?? (process.env as Record<string, string | undefined>);
+    this.hostAdapter =
+      options.hostAdapter ??
+      createHostAdapter({
+        env: this.env,
+        ...(this.env.BRAWN_HOST ? {} : { host: "agy" }),
+      });
+    this.watchJobsDir = options.watchJobsDir === true;
+    this.diagnosticsLog = options.diagnosticsLog ?? null;
     this.appDataDir =
-      options.appDataDir ?? options.app_data_dir ?? resolveAntigravityDataDir();
+      options.appDataDir ??
+      options.app_data_dir ??
+      this.hostAdapter.resolveDataDir?.({ env: this.env }) ??
+      "";
     this.lsIdentityOverride = options.lsIdentity ?? null;
     const configuredConversation = String(
       options.conversationId ??
@@ -182,7 +192,6 @@ export class JobManager implements JobManagerHost {
     this.usesDefaultCliBuilder = !(options.buildCliCommand ?? options.build_cli_command);
     this.usesCustomCapabilityProbe = typeof options.probeCapabilities === "function";
     this.capabilityProbe = options.probeCapabilities ?? probeEnvironmentCapabilities;
-    this.env = options.env ?? (process.env as Record<string, string | undefined>);
     this.readOnly = Boolean(options.readOnly);
     this.loopCheckIntervalSec =
       typeof options.loopCheckIntervalSec === "number" &&
@@ -204,19 +213,18 @@ export class JobManager implements JobManagerHost {
     return this.clock();
   }
 
-  /** Best-effort external CLI availability for the dashboard and dispatch. */
-  async capabilities(): Promise<EnvironmentCapabilities> {
-    const defaultExecutor: string | null = resolveDefaultExecutorSafe(
-      this.pluginRoot,
-      this.stateDir,
-      this.env,
-    );
-    const resolved = await this.capabilityProbe({
+  private capabilityProbeOptions(): CapabilityProbeOptions {
+    return {
       env: this.env,
       stateDir: this.stateDir,
       pluginRoot: this.pluginRoot,
-      defaultExecutor,
-    });
+      defaultExecutor: resolveDefaultExecutorSafe(this.pluginRoot, this.stateDir, this.env),
+    };
+  }
+
+  /** Best-effort external CLI availability for the dashboard and dispatch. */
+  async capabilities(): Promise<EnvironmentCapabilities> {
+    const resolved = await this.capabilityProbe(this.capabilityProbeOptions());
     this.lastCapabilities = resolved;
     return resolved;
   }
@@ -227,17 +235,7 @@ export class JobManager implements JobManagerHost {
    * test probes are honored directly.
    */
   cachedCapabilities(): EnvironmentCapabilities {
-    const defaultExecutor: string | null = resolveDefaultExecutorSafe(
-      this.pluginRoot,
-      this.stateDir,
-      this.env,
-    );
-    const probeOptions: CapabilityProbeOptions = {
-      env: this.env,
-      stateDir: this.stateDir,
-      pluginRoot: this.pluginRoot,
-      defaultExecutor,
-    };
+    const probeOptions = this.capabilityProbeOptions();
     if (this.usesCustomCapabilityProbe) {
       const maybeSync = this.capabilityProbe(probeOptions);
       if (
@@ -255,166 +253,53 @@ export class JobManager implements JobManagerHost {
   /**
    * Conversation that most recently invoked a Brawn tool.
    *
-   * Antigravity's MCP transport does not tell the server which conversation a
-   * `tools/call` came from. Precedence is deliberately fresh-first:
-   *   1. this window's freshest scoped binding (within the wake-delivery TTL),
-   *   2. the startup `ANTIGRAVITY_CONVERSATION_ID` only when no fresh scoped
-   *      signal exists at all.
-   *
-   * The static startup env value must never outrank a live same-window chat:
-   * it is captured once and stays frozen for the life of the MCP server.
+   * Precedence is fresh-first: this window's freshest scoped binding (within
+   * the wake-delivery TTL), falling back to startup `ANTIGRAVITY_CONVERSATION_ID`
+   * only when no scoped activity exists.
    */
-  currentConversationId(): string | null {
-    const windowScope = this.windowScope();
-    const scoped = this.freshestScopedWindowConversation();
-    if (scoped) {
-      // A stale binding from an abandoned session must not receive wake-ups.
-      // Returning null (rather than falling through to the frozen startup id)
-      // keeps a same-window chat switch from re-routing to the old chat.
-      return this.clock() - scoped.updatedAt > CONVERSATION_BINDING_TTL_SEC
-        ? null
-        : scoped.conversationId;
+  private inspectLock(conversationId: string): {
+    state: "absent" | "unheld" | "held" | "advisory" | "indeterminate";
+    aliveOwnerPids: number[];
+  } {
+    if (this.presenceLockInspector) {
+      return this.presenceLockInspector(conversationId);
     }
-    // No scoped activity at all: the startup host id is now the last resort.
-    const direct = this.hostConversationId;
-    if (
-      direct &&
-      UUID_RE.test(direct) &&
-      this.conversationOwnedByThisWindow(direct)
-    ) {
-      return direct;
-    }
-    if (!windowScope.known) {
-      const binding = this.readWindowBinding();
-      if (!binding || !UUID_RE.test(binding.conversation_id)) return null;
-      if (this.clock() - binding.at > CONVERSATION_BINDING_TTL_SEC) return null;
-      return binding.conversation_id;
-    }
-    return null;
-  }
-
-  /**
-   * Freshest scoped conversation for this window, ignoring the 2h wake TTL.
-   *
-   * Reads `active_conversation.by_scope[scopeKey]`. Used for job provenance
-   * (an idle-but-live session must still be tagged) and as the first candidate
-   * for `boundConversationBinding`.
-   */
-  private freshestScopedWindowConversation(): {
-    conversationId: string;
-    updatedAt: number;
-    projectRoot: string | null;
-  } | null {
-    const windowScope = this.windowScope();
-    if (!windowScope.known) return null;
-    const candidates: Array<{
-      conversationId: string;
-      updatedAt: number;
-      projectRoot: string | null;
-    }> = [];
-    try {
-      const binding = this.readWindowBinding();
-      if (binding && UUID_RE.test(binding.conversation_id)) {
-        candidates.push({
-          conversationId: binding.conversation_id,
-          updatedAt: Number.isFinite(binding.at) ? binding.at : 0,
-          projectRoot: binding.project_root ?? null,
-        });
-      }
-    } catch {
-      // A missing/corrupt binding is normal; the panel tracker may still know.
-    }
-    if (candidates.length === 0) return null;
-    return candidates.reduce((best, entry) =>
-      entry.updatedAt > best.updatedAt ? entry : best,
+    return (
+      this.hostAdapter.inspectPresenceLock?.(
+        conversationId,
+        this.appDataDir || undefined,
+      ) ?? { state: "absent", aliveOwnerPids: [] }
     );
   }
 
-  /**
-   * Resolve the provenance conversation for a new dispatch/resume.
-   *
-   * Priority is explicit and deterministic:
-   *   1. the `conversation_id` tool argument (or `_meta` from this exact call),
-   *   2. the freshest scoped window conversation, ignoring the wake TTL,
-   *   3. startup `ANTIGRAVITY_CONVERSATION_ID` only when nothing else exists.
-   */
-  resolveDispatchOriginConversationId(
-    explicitConversationId?: string | null,
-    perCallConversationId?: string | null,
-  ): string | null {
-    const explicit = normalizeConversationId(explicitConversationId);
-    if (explicit) return explicit;
-    const perCall = normalizeConversationId(perCallConversationId);
-    if (perCall && this.conversationOwnedByThisWindow(perCall)) {
-      return perCall;
+  currentConversationId(): string | null {
+    const windowScope = this.windowScope();
+    const binding = readConversationBinding(this.conversationBindingPath, {
+      scopeKey: windowScope.scopeKey,
+      positiveOwner: (id) => {
+        if (!windowScope.known || windowScope.lsPid === null) return false;
+        try {
+          const lock = this.inspectLock(id);
+          return lock.state === "held" && lock.aliveOwnerPids.includes(windowScope.lsPid);
+        } catch {
+          return false;
+        }
+      },
+    });
+    if (windowScope.known && binding && UUID_RE.test(binding.conversation_id)) {
+      const updatedAt = Number.isFinite(binding.at) ? binding.at : 0;
+      return this.clock() - updatedAt > CONVERSATION_BINDING_TTL_SEC
+        ? null
+        : binding.conversation_id;
     }
-    const scoped = this.freshestScopedWindowConversation();
-    if (scoped) return scoped.conversationId;
     const direct = this.hostConversationId;
-    if (
-      direct &&
-      UUID_RE.test(direct) &&
-      this.conversationOwnedByThisWindow(direct)
-    ) {
+    if (direct && UUID_RE.test(direct) && this.conversationOwnedByThisWindow(direct)) {
       return direct;
     }
-    return null;
-  }
-
-  /**
-   * Project this window last worked in.
-   *
-   * `active_context.json` is a single global file shared by every window, so
-   * it must never override host project metadata, this window's scoped
-   * binding, or the process workspace. It remains the last-resort fallback for
-   * hook-only launches that carry no project metadata.
-   */
-  private currentProjectRoot(): string | null {
-    const envProject = this.env.ANTIGRAVITY_PROJECT_ID;
-    if (typeof envProject === "string" && envProject.trim()) {
-      return envProject.trim();
-    }
-    // The scoped binding already records the project for this exact LS/ppid.
-    try {
-      const identity = resolveBindingScope({
-        env: this.env,
-        conversationId: this.hostConversationId,
-        projectRoot: null,
-        agyDataDir: this.appDataDir,
-        identity: this.lsIdentityOverride,
-      });
-      const binding = readConversationBinding(this.conversationBindingPath, {
-        scopeKey: identity.scopeKey,
-        positiveOwner: (conversationId) =>
-          this.conversationPositivelyOwnedByThisWindow(conversationId),
-      });
-      if (binding?.project_root) {
-        return binding.project_root;
-      }
-    } catch {
-      // A missing/scoped binding is normal before the first tool call.
-    }
-    try {
-      const cwd = process.cwd();
-      if (cwd && cwd !== this.stateDir && cwd !== path.dirname(this.stateDir)) {
-        return cwd;
-      }
-    } catch {
-      // process.cwd() can throw after the workspace was deleted.
-    }
-    try {
-      const raw = JSON.parse(fs.readFileSync(this.activeContextPath, "utf8"));
-      if (isDict(raw)) {
-        const candidate =
-          typeof raw.project_root === "string" && raw.project_root.trim()
-            ? raw.project_root.trim()
-            : typeof raw.projectRoot === "string" && raw.projectRoot.trim()
-              ? raw.projectRoot.trim()
-              : "";
-        return candidate || null;
-      }
-    } catch {
-      // A missing active context is normal before the first dispatch.
+    if (!windowScope.known && binding && UUID_RE.test(binding.conversation_id)) {
+      return this.clock() - binding.at > CONVERSATION_BINDING_TTL_SEC
+        ? null
+        : binding.conversation_id;
     }
     return null;
   }
@@ -447,29 +332,8 @@ export class JobManager implements JobManagerHost {
       lsPid: lsPid !== null && lsPid > 0 ? lsPid : null,
       known: isKnownWindowScopeKey(scopeKey),
     };
-    // Never cache `ls:unknown`: a hub descriptor may appear moments after the
-    // MCP server starts, and a stale unknown would permanently disable scope
-    // isolation for this window.
     if (resolved.known) this.windowScopeCache = resolved;
     return resolved;
-  }
-
-  /** Test/embedding seam: force the next `windowScope()` to re-resolve. */
-  resetWindowScopeCache(): void {
-    this.windowScopeCache = null;
-  }
-
-  /**
-   * Stable key identifying this MCP window's Language Server.
-   *
-   * A derived known scope always wins. Only a genuinely scopeless process may
-   * fall back to inference from its own host conversation / parent pid; a
-   * project root is never allowed to select another window's scope.
-   */
-  lsScopeKey(): string {
-    const windowScope = this.windowScope();
-    if (windowScope.known) return windowScope.scopeKey;
-    return windowScope.scopeKey;
   }
 
   /**
@@ -486,15 +350,10 @@ export class JobManager implements JobManagerHost {
     const windowScope = this.windowScope();
     if (!windowScope.known) return false;
     try {
-      const lock = this.presenceLockInspector
-        ? this.presenceLockInspector(id)
-        : inspectPresenceLock(id, { agyDataDir: this.appDataDir });
-      // An unobservable lock (Windows advisory) or a failed probe cannot prove
-      // ownership; fail closed instead of trusting an arbitrary host id.
+      const lock = this.inspectLock(id);
       if (lock.state === "advisory" || lock.state === "indeterminate") {
         return false;
       }
-      // Absent/unheld means no other live window holds the conversation.
       if (lock.state !== "held") return true;
       const alive = lock.aliveOwnerPids;
       if (alive.length === 0) return true;
@@ -503,103 +362,6 @@ export class JobManager implements JobManagerHost {
     } catch {
       return false;
     }
-  }
-
-  /**
-   * Positive presence-lock proof for a known window scope.
-   *
-   * Unlike `conversationOwnedByThisWindow` this never fails open: absent,
-   * unheld, indeterminate, or foreign-held all return false. Used only to
-   * decide whether an unscoped v1 record may be inherited after upgrade.
-   */
-  conversationPositivelyOwnedByThisWindow(
-    conversationId: string | null | undefined,
-  ): boolean {
-    const id = typeof conversationId === "string" ? conversationId.trim() : "";
-    if (!id) return false;
-    const windowScope = this.windowScope();
-    if (!windowScope.known || windowScope.lsPid === null) return false;
-    try {
-      const lock = this.presenceLockInspector
-        ? this.presenceLockInspector(id)
-        : inspectPresenceLock(id, { agyDataDir: this.appDataDir });
-      return lock.state === "held" && lock.aliveOwnerPids.includes(windowScope.lsPid);
-    } catch {
-      return false;
-    }
-  }
-
-  /** Read this window's scoped binding (never another window's). */
-  private readWindowBinding(): ReturnType<typeof readConversationBinding> {
-    return readConversationBinding(this.conversationBindingPath, {
-      scopeKey: this.lsScopeKey(),
-      positiveOwner: (conversationId) =>
-        this.conversationPositivelyOwnedByThisWindow(conversationId),
-    });
-  }
-
-  /**
-   * Conversation id from `active_conversation.json` without the wake TTL.
-   *
-   * The side panel wants to keep showing the session the user opened even if
-   * they paused long enough for auto-wake delivery to expire. `updatedAt` is
-   * the hook write time (epoch seconds) so session resolution can compare it
-   * with the hook-active tracker and transcript freshness.
-   */
-  boundConversationBinding(): {
-    conversationId: string;
-    updatedAt: number;
-    projectRoot?: string | null;
-    scoped?: boolean;
-  } | null {
-    // Live scoped activity always outranks the frozen startup host id: after a
-    // same-window chat switch the env value still points at the previous chat.
-    const candidates: Array<{
-      conversationId: string;
-      updatedAt: number;
-      projectRoot: string | null;
-      scoped: boolean;
-    }> = [];
-    const binding = this.readWindowBinding();
-    if (binding && UUID_RE.test(binding.conversation_id)) {
-      candidates.push({
-        conversationId: binding.conversation_id,
-        updatedAt:
-          typeof binding.at === "number" && Number.isFinite(binding.at)
-            ? binding.at
-            : 0,
-        projectRoot: binding.project_root ?? null,
-        scoped: binding.scoped === true,
-      });
-    }
-    if (candidates.length > 0) {
-      const best = candidates.reduce((current, entry) =>
-        entry.updatedAt > current.updatedAt ? entry : current,
-      );
-      return {
-        conversationId: best.conversationId,
-        updatedAt: best.updatedAt,
-        projectRoot: best.projectRoot,
-        scoped: best.scoped,
-      };
-    }
-    if (
-      this.hostConversationId &&
-      UUID_RE.test(this.hostConversationId) &&
-      this.conversationOwnedByThisWindow(this.hostConversationId)
-    ) {
-      return {
-        conversationId: this.hostConversationId,
-        updatedAt: this.clock(),
-        projectRoot: this.currentProjectRoot(),
-        scoped: true,
-      };
-    }
-    return null;
-  }
-
-  boundConversationId(): string | null {
-    return this.boundConversationBinding()?.conversationId ?? null;
   }
 
   childEnv(): NodeJS.ProcessEnv {
@@ -619,59 +381,16 @@ export class JobManager implements JobManagerHost {
     return withLiveWindowsPath(merged) as NodeJS.ProcessEnv;
   }
 
-  metaPath(jobId: string): string {
-    return metaPath(this, jobId);
-  }
-
-  readMetaFile(source: string): Dict | null {
-    return readMetaFile(this, source);
-  }
-
-  metaSources(): string[] {
-    return metaSources(this);
-  }
-
-  saveMeta(meta: Dict): void {
-    saveMeta(this, meta);
-  }
-
-  loadMeta(jobId: string): Dict {
-    return loadMeta(this, jobId);
-  }
-
-  ensureProjectIdentity(meta: Dict): Dict {
-    return ensureProjectIdentity(meta);
-  }
-
-  loadActiveContext(): Dict | null {
-    return loadActiveContext(this);
-  }
-
-  saveActiveContext(
-    projectRoot: string | null | undefined,
-    projectName?: string | null,
-    batchId?: string | null,
-  ): Dict | null {
-    return saveActiveContext(this, projectRoot, projectName, batchId);
-  }
-
-  /** Public environment used for read overrides and child processes. */
-  environment(): Record<string, string | undefined> {
-    return this.env;
-  }
-
-  /** Effective unified settings (env overrides applied, persisted choices clamped). */
+  metaPath(jobId: string): string { return metaPath(this, jobId); }
+  metaSources(): string[] { return metaSources(this); }
+  saveMeta(meta: Dict): void { saveMeta(this, meta); }
+  loadMeta(jobId: string): Dict { return loadMeta(this, jobId); }
+  ensureProjectIdentity(meta: Dict): Dict { return ensureProjectIdentity(meta); }
+  loadActiveContext(): Dict | null { return loadActiveContext(this); }
+  environment(): Record<string, string | undefined> { return this.env; }
   getSettings(): UnifiedSettings {
-    return readUnifiedSettings(this.stateDir, {
-      pluginRoot: this.pluginRoot,
-      env: this.env,
-    });
+    return readUnifiedSettings(this.stateDir, { pluginRoot: this.pluginRoot, env: this.env });
   }
-
-  /**
-   * Persist a partial settings patch into `<stateDir>/config.json` while
-   * preserving unrelated keys (`cockpit_api`, user annotations, …).
-   */
   updateSettings(patch: Dict): UnifiedSettings {
     let availableExecutors: ExecutorName[] | undefined;
     if ("disabled_executors" in patch) {
@@ -682,75 +401,27 @@ export class JobManager implements JobManagerHost {
         availableExecutors = undefined;
       }
     }
-    const updated = updateUnifiedSettings(this.stateDir, patch, {
+    return updateUnifiedSettings(this.stateDir, patch, {
       pluginRoot: this.pluginRoot,
       env: this.env,
       availableExecutors,
     });
-    return updated;
   }
-
-
-  /** Dedicated writer for the unified default executor. */
-  setDefaultExecutor(executor: string): (typeof VALID_EXECUTORS)[number] {
-    const normalized = normalizeExecutorSetting(executor);
-    if (normalized === null) {
-      throw new Error(
-        `Invalid default executor '${String(executor)}'. Expected one of ${JSON.stringify(
-          VALID_EXECUTORS,
-        )}.`,
-      );
-    }
-    persistDefaultExecutor(this.stateDir, normalized, {
-      pluginRoot: this.pluginRoot,
-      env: {},
-    });
-    return (
-      normalizeExecutorSetting(readConfig(this.stateDir).default_executor) ?? normalized
-    );
-  }
-
-  /** Read-only default executor; a malformed env typo never breaks a snapshot. */
   getDefaultExecutor(): (typeof VALID_EXECUTORS)[number] {
     return resolveDefaultExecutorSafe(this.pluginRoot, this.stateDir, this.env);
   }
-
-  /** Register the cockpit payload builder to avoid a jobs -> bridge import cycle. */
   setCockpitStateBuilder(builder: ((options: Dict) => Dict) | null): void {
     this.cockpitStateBuilder = builder;
   }
-
+  setDiagnosticsLog(logger: { log(category: string, message: string): void } | null): void {
+    this.diagnosticsLog = logger;
+  }
   buildCockpitState(options: Dict): Dict {
-    if (this.cockpitStateBuilder === null) {
-      throw new Error("Cockpit state builder is not configured.");
-    }
+    if (this.cockpitStateBuilder === null) throw new Error("Cockpit state builder is not configured.");
     return this.cockpitStateBuilder(options);
   }
+  reconcileLiveness(meta: Dict): Dict { return reconcileLiveness(this, meta); }
 
-  reconcileLiveness(meta: Dict): Dict {
-    return reconcileLiveness(this, meta);
-  }
-
-  createDoneEvent(jobId: string): DoneEvent {
-    return createDoneEvent(this, jobId);
-  }
-
-  completeDone(jobId: string): void {
-    completeDone(this, jobId);
-  }
-
-  persistOutputHeartbeat(jobId: string): void {
-    persistOutputHeartbeat(this, jobId);
-  }
-
-  terminateProcessGroup(child: ChildProcess): Promise<void> {
-    return terminateProcessGroup(child);
-  }
-
-  /**
-   * Internal runner entry point, kept on the manager for tests/embedding hosts
-   * that drive a worker directly. Prefer `dispatchTask` in production code.
-   */
   spawnWorker(
     jobId: string,
     executor: string,
@@ -766,23 +437,11 @@ export class JobManager implements JobManagerHost {
     maxTurns: number,
   ): Promise<void> {
     return spawnWorker(
-      this,
-      jobId,
-      executor,
-      cmd,
-      stdinText,
-      effectiveCwd,
-      stdoutPath,
-      stderrPath,
-      lastMsgPath,
-      timeoutSec,
-      idleTimeoutSec,
-      maxConsecutiveErrors,
-      maxTurns,
+      this, jobId, executor, cmd, stdinText, effectiveCwd,
+      stdoutPath, stderrPath, lastMsgPath, timeoutSec, idleTimeoutSec,
+      maxConsecutiveErrors, maxTurns,
     );
   }
-
-  // -- dispatch ------------------------------------------------------------
 
   dispatchTask(options: DispatchTaskOptions): Promise<Dict>;
   dispatchTask(
@@ -800,17 +459,9 @@ export class JobManager implements JobManagerHost {
     return dispatchTaskWithArgs(this, arg, promptArg, cwdArg, optionsArg);
   }
 
-  // -- polling -------------------------------------------------------------
-
-  waitOrPoll(
-    jobIds: string[],
-    waitSeconds = 20,
-    pollIntervalMs = 500,
-  ): Promise<Dict[]> {
+  waitOrPoll(jobIds: string[], waitSeconds = 20, pollIntervalMs = 500): Promise<Dict[]> {
     return waitOrPoll(this, jobIds, waitSeconds, pollIntervalMs);
   }
-
-  // -- resume --------------------------------------------------------------
 
   resumeTask(options: ResumeTaskOptions): Promise<Dict>;
   resumeTask(
@@ -826,13 +477,13 @@ export class JobManager implements JobManagerHost {
     return resumeTaskWithArgs(this, arg, promptArg, optionsArg);
   }
 
-  // -- meta loading / chain info ------------------------------------------
-
-  loadAllMetas(): Dict[] {
-    return loadAllMetas(this);
+  loadAllMetas(): Dict[] { return loadAllMetas(this); }
+  loadCockpitMetaSnapshot(): {
+    dashboardMetas: Dict[];
+    monitorMetas: Array<{ meta: Dict; jobDir: string; jobName: string }>;
+  } {
+    return loadCockpitMetaSnapshot(this);
   }
-
-  // -- dashboard job projection -------------------------------------------
 
   _dashboardJob(
     metaInput: Dict,
@@ -841,12 +492,11 @@ export class JobManager implements JobManagerHost {
       attemptIndex?: number | null;
       attemptCount?: number | null;
       peers?: Dict[] | null;
+      projectionLevel?: "full" | "compact" | "cockpit";
     } = {},
   ): Dict {
     return dashboardJob(this, metaInput, options);
   }
-
-  // -- dashboard -----------------------------------------------------------
 
   getDashboardState(
     options?: DashboardOptions | number,
@@ -857,31 +507,14 @@ export class JobManager implements JobManagerHost {
     return buildDashboardState(this, options, selectedJobIdArg, batchIdArg, projectRootArg);
   }
 
-  appJobAction(options: AppJobActionOptions): Promise<Dict> {
-    return runAppJobAction(this, options);
-  }
-
-  // -- details / merge / manage -------------------------------------------
-
-  private acknowledgePendingJob(jobId: string): void {
-    // Reading task details is an acknowledgement: drop any deferred completion
-    // entry for this job so it can never become a zombie pending item.
-    try {
-      autoConfirmPendingForJob(this.stateDir, jobId);
-    } catch {
-      // Best-effort inbox hygiene.
-    }
-  }
+  appJobAction(options: AppJobActionOptions): Promise<Dict> { return runAppJobAction(this, options); }
 
   getTaskDetails(jobId: string, options: TaskDetailsOptions = {}): Promise<Dict> {
-    this.acknowledgePendingJob(jobId);
+    try { autoConfirmPendingForJob(this.stateDir, jobId); } catch { /* best effort */ }
     return readTaskDetails(this, jobId, options);
   }
 
-  mergeWorktree(jobId: string, cleanup = false): Promise<Dict> {
-    return applyWorktreeMerge(this, jobId, cleanup);
-  }
-
+  mergeWorktree(jobId: string, cleanup = false): Promise<Dict> { return applyWorktreeMerge(this, jobId, cleanup); }
   manageJob(
     action: string,
     jobId?: string | null,
@@ -924,9 +557,7 @@ export class JobManager implements JobManagerHost {
       policy,
       immediate: options.immediate === true,
     });
-    for (const dirName of report.removedJobIds) {
-      this.metaCache.delete(path.join(this.jobsDir, dirName, "meta.json"));
-    }
+    evictJobIndexEntries(this, report.removedJobIds);
     return report;
   }
 
@@ -977,6 +608,11 @@ export class JobManager implements JobManagerHost {
       clearInterval(this.retentionSweepTimer);
       this.retentionSweepTimer = null;
     }
+    disposeJobMetaIndex(this);
+  }
+
+  dispose(): void {
+    this.stopRetentionSweeper();
   }
 
   /** Fast disk usage summary used by the environment doctor. */
@@ -987,11 +623,6 @@ export class JobManager implements JobManagerHost {
       metas: this.loadAllMetas(),
       nowSec: this.now(),
     });
-  }
-
-  /** Lightweight job rows for the context monitor, deduplicated by job_id. */
-  listJobsForMonitor(): Dict[] {
-    return listMonitorJobs(this);
   }
 
   /** Empirical Quality × Cost × Latency Pareto summary across persisted jobs. */

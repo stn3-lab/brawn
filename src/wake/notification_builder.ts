@@ -5,11 +5,13 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { conversationIdlePath } from "../shared/constants";
+import { atomicWriteText, isDict } from "../shared/utils";
 import {
   BRAIN_HOOK_FRESH_SEC,
   queryConversationRunState,
   readBrainHookState,
   readTranscriptTail,
+  type BrainHookState,
 } from "../cockpit/brain_state";
 import {
   clip,
@@ -17,7 +19,6 @@ import {
   isAbnormalTerminalJob,
   RUNNING_STATUSES,
   SUMMARY_MAX_CHARS,
-  TERMINAL_STATUSES,
   type JobSnapshot,
 } from "./snapshot";
 import {
@@ -30,121 +31,67 @@ import type { WakeAnchor } from "../adapters/agy/wake_anchor";
 
 type Dict = Record<string, any>;
 
-function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/**
- * Jobs that are finished, not yet announced, and traceable to a conversation.
- *
- * Jobs without an origin (dispatched before this feature existed, or from a
- * tool call whose hook never ran) are skipped rather than broadcast blindly.
- */
-export function pendingNotifications(
-  jobs: JobSnapshot[],
-  options: { conversationId?: string | null; batchId?: string | null } = {},
-): JobSnapshot[] {
-  const conversationId = options.conversationId ?? null;
-  const batchId = options.batchId ?? null;
-  return jobs.filter((job) => {
-    if (!TERMINAL_STATUSES.has(job.status)) return false;
-    if (job.notified_at !== null) return false;
-    if (!job.origin_conversation_id) return false;
-    if (conversationId && job.origin_conversation_id !== conversationId) return false;
-    if (batchId && job.batch_id !== batchId) return false;
-    return true;
-  });
-}
-
-function statusWord(status: string): string {
-  switch (status) {
-    case "completed":
-      return "完成";
-    case "failed":
-      return "失败";
-    case "timed_out":
-      return "超时";
-    case "canceled":
-      return "已取消";
-    case "cancelled":
-      return "已取消";
-    case "interrupted":
-      return "已中断";
-    default:
-      return status;
-  }
-}
+const STATUS_WORDS: Record<string, string> = {
+  completed: "完成",
+  failed: "失败",
+  timed_out: "超时",
+  canceled: "已取消",
+  cancelled: "已取消",
+  interrupted: "已中断",
+};
 
 function needsFailureClosure(job: JobSnapshot): boolean {
   if (isAbnormalTerminalJob(job)) return true;
-  const status = String(job.status ?? "").trim().toLowerCase();
-  if (status === "changes_requested") return true;
+  if (String(job.status ?? "").trim().toLowerCase() === "changes_requested") return true;
   const review = String(job.review_status ?? "").trim().toLowerCase().replace(/-/g, "_");
   return review === "changes_requested" || review === "rejected";
 }
 
+function formatJobTitleAndMeta(job: JobSnapshot): { title: string; meta: string } {
+  const showExit = job.exit_code !== null && !(job.status === "completed" && job.exit_code === 0);
+  const title = job.task_title ? `「${job.task_title}」` : job.job_id;
+  const meta = job.task_title
+    ? `（${job.job_id}${showExit ? `，exit ${job.exit_code}` : ""}）`
+    : showExit
+      ? `（exit ${job.exit_code}）`
+      : "";
+  return { title, meta };
+}
+
 /**
- * Build the wake-up message.
- *
- * Batch jobs that finished in the same window collapse into one message: the
- * cost of a wake-up is dominated by replaying the conversation, not by the
- * length of this text, so fewer messages beats shorter messages.
+ * Build the wake-up message. Batch jobs that finished in the same window
+ * collapse into one message to minimize conversation replay cost.
  */
 export function buildNotification(
   jobs: JobSnapshot[],
-  options: {
-    maxChars?: number;
-    wakeToken?: string | null;
-    /** The user chatted about another topic while these jobs ran. */
-    continuity?: boolean;
-  } = {},
+  options: { maxChars?: number; wakeToken?: string | null; continuity?: boolean } = {},
 ): string {
   const maxChars = options.maxChars ?? DEFAULT_MAX_MESSAGE_CHARS;
   const token = typeof options.wakeToken === "string" ? options.wakeToken.trim() : "";
+  const tokenSuffix = token ? ` [wake:${token}]` : "";
   const lines: string[] = [];
-  const shouldShowExit = (job: JobSnapshot): boolean =>
-    job.exit_code !== null && !(job.status === "completed" && job.exit_code === 0);
 
   if (jobs.length === 1) {
     const job = jobs[0];
-    const showExit = shouldShowExit(job);
-    const title = job.task_title ? `「${job.task_title}」` : job.job_id;
-    const meta = job.task_title
-      ? `（${job.job_id}${showExit ? `，exit ${job.exit_code}` : ""}）`
-      : showExit
-        ? `（exit ${job.exit_code}）`
-        : "";
-    lines.push(
-      `[Brawn] ${title} ${statusWord(job.status)}${meta}${token ? ` [wake:${token}]` : ""}`,
-    );
+    const { title, meta } = formatJobTitleAndMeta(job);
+    lines.push(`[Brawn] ${title} ${STATUS_WORDS[job.status] ?? job.status}${meta}${tokenSuffix}`);
   } else {
-    lines.push(`[Brawn] ${jobs.length} 个子任务已结束${token ? ` [wake:${token}]` : ""}：`);
+    lines.push(`[Brawn] ${jobs.length} 个子任务已结束${tokenSuffix}：`);
     for (const job of jobs) {
-      const showExit = shouldShowExit(job);
-      const title = job.task_title ? `「${job.task_title}」` : job.job_id;
-      const meta = job.task_title
-        ? `（${job.job_id}${showExit ? `，exit ${job.exit_code}` : ""}）`
-        : showExit
-          ? `（exit ${job.exit_code}）`
-          : "";
-      lines.push(`- ${title}：${statusWord(job.status)}${meta}`);
+      const { title, meta } = formatJobTitleAndMeta(job);
+      lines.push(`- ${title}：${STATUS_WORDS[job.status] ?? job.status}${meta}`);
     }
   }
   for (const job of jobs) {
     if (job.summary) {
-      const prefix = jobs.length === 1 ? "" : `${job.job_id}: `;
-      lines.push(`${prefix}${clip(job.summary, SUMMARY_MAX_CHARS)}`);
+      lines.push(`${jobs.length === 1 ? "" : `${job.job_id}: `}${clip(job.summary, SUMMARY_MAX_CHARS)}`);
     }
   }
-  const branches = jobs
-    .filter((job) => job.worktree_branch)
-    .map((job) => ({ job_id: job.job_id, branch: job.worktree_branch! }));
+  const branches = jobs.filter((job) => job.worktree_branch);
   if (branches.length === 1 && jobs.length === 1) {
-    lines.push(`worktree: ${branches[0].branch}`);
+    lines.push(`worktree: ${branches[0].worktree_branch}`);
   } else if (branches.length > 0) {
-    lines.push(
-      `worktree: ${branches.map((item) => `${item.job_id}=${item.branch}`).join(", ")}`,
-    );
+    lines.push(`worktree: ${branches.map((j) => `${j.job_id}=${j.worktree_branch}`).join(", ")}`);
   }
   if (options.continuity === true) {
     lines.push(
@@ -176,11 +123,8 @@ export function indexBatchSiblings(
 
 /**
  * True when a routine completion should wait for active siblings in its batch
- * to settle so they land in one consolidated wake-up.
- *
- * An abnormal terminal sibling breaks the barrier so failures surface promptly,
- * and siblings older than `batchSettleMaxSec` stop blocking so a stuck queue
- * cannot wedge wakes forever.
+ * to settle so they land in one consolidated wake-up. Abnormal siblings break
+ * the barrier immediately; siblings older than `batchSettleMaxSec` stop blocking.
  */
 export function isBlockedByBatchSiblings(
   job: JobSnapshot,
@@ -188,29 +132,23 @@ export function isBlockedByBatchSiblings(
   nowSec: number,
   batchSettleMaxSec: number,
 ): boolean {
-  const batchKey =
-    job.batch_id && job.origin_conversation_id
-      ? `${job.origin_conversation_id}\u0000${job.batch_id}`
-      : "";
-  const siblings = batchKey ? batchSiblings.get(batchKey) ?? [] : [];
-  const batchHasError = siblings.some(
-    (sibling) => sibling.job_id !== job.job_id && isAbnormalTerminalJob(sibling),
-  );
-  const blockingSibling = siblings.some((sibling) => {
-    if (sibling.job_id === job.job_id) return false;
-    if (!RUNNING_STATUSES.has(sibling.status)) return false;
+  if (job.status !== "completed" || !job.batch_id || !job.origin_conversation_id) return false;
+  const siblings = batchSiblings.get(`${job.origin_conversation_id}\u0000${job.batch_id}`) ?? [];
+  let hasActive = false;
+  for (const sibling of siblings) {
+    if (sibling.job_id === job.job_id) continue;
+    if (isAbnormalTerminalJob(sibling)) return false;
     const created = Number(sibling.created_at) || 0;
-    if (created <= 0) return false;
-    return nowSec - created < batchSettleMaxSec;
-  });
-  return job.status === "completed" && !batchHasError && blockingSibling;
+    if (RUNNING_STATUSES.has(sibling.status) && created > 0 && nowSec - created < batchSettleMaxSec) {
+      hasActive = true;
+    }
+  }
+  return hasActive;
 }
 
 /**
  * Evaluate the quiet-idle debounce window after a user chatted while a job ran.
- *
- * Returns a skip reason while waiting (stamping the debounce anchor on first
- * observation or new user turns), or `null` once the job is ready to wake.
+ * Returns a skip reason while waiting or `null` once ready to wake.
  */
 export function checkQuietIdleDebounce(
   jobDir: string,
@@ -218,141 +156,96 @@ export function checkQuietIdleDebounce(
   currentAnchor: WakeAnchor | null,
   nowSec: number,
   idleDebounceSec: number,
+  confirmedIdleSince: number | null = null,
 ): string | null {
-  if (idleDebounceSec <= 0) {
-    return null;
-  }
+  if (idleDebounceSec <= 0) return null;
   const since = job.wake_idle_since;
-  const storedTurns = job.wake_idle_user_turns;
-  const storedTs = job.wake_idle_last_user_ts;
   const currentTurns = currentAnchor?.user_turns ?? null;
   const currentTs = currentAnchor?.last_user_ts ?? null;
   const turnsChanged =
     since === null ||
-    (currentTurns !== null &&
-      (storedTurns === null ||
-        storedTurns === undefined ||
-        currentTurns > storedTurns));
+    (currentTurns !== null && (job.wake_idle_user_turns == null || currentTurns > job.wake_idle_user_turns));
   const tsChanged =
     since !== null &&
     currentTs !== null &&
-    storedTs !== null &&
-    storedTs !== undefined &&
-    currentTs > storedTs + 0.001;
+    job.wake_idle_last_user_ts != null &&
+    currentTs > job.wake_idle_last_user_ts + 0.001;
   if (turnsChanged || tsChanged) {
-    if (!markWakeIdleDebounce(jobDir, nowSec, currentAnchor)) {
+    const baselineUserTs =
+      typeof job.wake_anchor?.last_user_ts === "number" &&
+      Number.isFinite(job.wake_anchor.last_user_ts) &&
+      job.wake_anchor.last_user_ts > 0
+        ? job.wake_anchor.last_user_ts
+        : null;
+    const hasAdvancedUserTs =
+      currentTs !== null &&
+      Number.isFinite(currentTs) &&
+      currentTs > 0 &&
+      (baselineUserTs === null || currentTs > baselineUserTs + 0.001);
+    const minIdleFloor = Math.max(
+      since ?? 0,
+      typeof job.wake_anchor?.captured_at === "number" && Number.isFinite(job.wake_anchor.captured_at)
+        ? job.wake_anchor.captured_at
+        : 0,
+      hasAdvancedUserTs
+        ? 0
+        : Math.max(
+            0,
+            ...[job.wake_deferred_at, job.finished_at, job.created_at].map((v) =>
+              Number.isFinite(v) && (v ?? 0) > 0 ? (v as number) : 0,
+            ),
+          ),
+    );
+    const anchorSince =
+      typeof confirmedIdleSince === "number" &&
+      Number.isFinite(confirmedIdleSince) &&
+      confirmedIdleSince > 0 &&
+      confirmedIdleSince <= nowSec &&
+      confirmedIdleSince + 1 >= minIdleFloor
+        ? confirmedIdleSince
+        : nowSec;
+    if (nowSec - anchorSince >= idleDebounceSec) return null;
+    if (!markWakeIdleDebounce(jobDir, anchorSince, currentAnchor)) {
       return "idle debounce stamp failed; retrying next tick";
     }
     return `quiet-idle debounce started (${Math.round(idleDebounceSec)}s)`;
   }
   const elapsed = nowSec - (since as number);
-  if (elapsed < idleDebounceSec) {
-    return `quiet-idle debounce (${Math.ceil(idleDebounceSec - elapsed)}s left)`;
-  }
-  return null;
+  return elapsed < idleDebounceSec
+    ? `quiet-idle debounce (${Math.ceil(idleDebounceSec - elapsed)}s left)`
+    : null;
 }
 
 function wakeStampPath(stateDir: string): string {
   return path.join(stateDir, "wake_sent.json");
 }
 
-/** Last wake-up time per conversation, so bursts of completions cost one wake. */
-export function lastWakeAt(stateDir: string, conversationId: string): number | null {
+function readWakeStamps(stateDir: string): Dict {
   try {
     const raw = JSON.parse(fs.readFileSync(wakeStampPath(stateDir), "utf8"));
-    if (!isDict(raw)) return null;
-    const value = raw[conversationId];
-    return typeof value === "number" ? value : null;
+    return isDict(raw) ? raw : {};
   } catch {
-    return null;
+    return {};
   }
+}
+
+/** Last wake-up time per conversation, so bursts of completions cost one wake. */
+export function lastWakeAt(stateDir: string, conversationId: string): number | null {
+  const value = readWakeStamps(stateDir)[conversationId];
+  return typeof value === "number" ? value : null;
 }
 
 export function stampWake(stateDir: string, conversationId: string, nowSec: number): void {
-  let current: Dict = {};
-  try {
-    const raw = JSON.parse(fs.readFileSync(wakeStampPath(stateDir), "utf8"));
-    if (isDict(raw)) current = raw;
-  } catch {
-    // Missing or corrupt state simply starts a fresh map.
-  }
   const pruned: Dict = {};
-  for (const [key, value] of Object.entries(current)) {
-    if (typeof value === "number" && nowSec - value < 24 * 3600) {
-      pruned[key] = value;
-    }
+  for (const [key, value] of Object.entries(readWakeStamps(stateDir))) {
+    if (typeof value === "number" && nowSec - value < 24 * 3600) pruned[key] = value;
   }
   pruned[conversationId] = nowSec;
   try {
-    const target = wakeStampPath(stateDir);
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    const tmp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(pruned)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, target);
+    atomicWriteText(wakeStampPath(stateDir), `${JSON.stringify(pruned)}\n`);
   } catch {
     // Coalescing is an optimisation; failing to record it only costs tokens.
   }
-}
-
-/** True when the conversation's transcript has been quiet long enough to inject. */
-export function transcriptIdle(
-  transcriptPath: string | null | undefined,
-  nowSec: number,
-  graceSec = DEFAULT_IDLE_GRACE_SEC,
-): boolean {
-  if (graceSec <= 0) {
-    return true;
-  }
-  if (!transcriptPath) {
-    return true;
-  }
-  try {
-    const stat = fs.statSync(transcriptPath);
-    return nowSec - stat.mtimeMs / 1000 >= graceSec;
-  } catch (error) {
-    // A missing transcript means there is no pending turn to protect. Any
-    // other stat failure is transient/unreadable: fail safe and re-check next
-    // tick instead of injecting mid-turn.
-    return (error as NodeJS.ErrnoException).code === "ENOENT";
-  }
-}
-
-/**
- * Idle verdict for a conversation.
- *
- * Antigravity's `Stop` hook reports the authoritative `fullyIdle` flag; when it
- * has reported for this conversation we trust it (a stamp older than the grace
- * window is treated as stale so a killed app cannot wedge the notifier). Only
- * when no Stop hook has ever run do we fall back to transcript quiet time.
- */
-export function conversationIdle(
-  conversationId: string,
-  transcriptPath: string | null | undefined,
-  nowSec: number,
-  options: { stateDir: string; graceSec?: number; stopMaxAgeSec?: number; stopBusyMaxAgeSec?: number },
-): boolean {
-  const graceSec = options.graceSec ?? DEFAULT_IDLE_GRACE_SEC;
-  if (graceSec <= 0) {
-    return true;
-  }
-  try {
-    const raw = JSON.parse(
-      fs.readFileSync(conversationIdlePath(conversationId, options.stateDir), "utf8"),
-    );
-    if (isDict(raw) && typeof raw.at === "number") {
-      const age = nowSec - raw.at;
-      const idle = raw.fully_idle === true;
-      const maxAge = idle
-        ? options.stopMaxAgeSec ?? DEFAULT_STOP_MAX_AGE_SEC
-        : options.stopBusyMaxAgeSec ?? DEFAULT_STOP_BUSY_MAX_AGE_SEC;
-      if (age <= maxAge) {
-        return idle;
-      }
-    }
-  } catch {
-    // no Stop hook recorded yet; fall through
-  }
-  return transcriptIdle(transcriptPath, nowSec, graceSec);
 }
 
 export function stopVerdict(
@@ -360,11 +253,10 @@ export function stopVerdict(
   stateDir: string,
 ): { fullyIdle: boolean; at: number } | null {
   try {
-    const raw = JSON.parse(
-      fs.readFileSync(conversationIdlePath(conversationId, stateDir), "utf8"),
-    );
-    if (!isDict(raw) || typeof raw.at !== "number") return null;
-    return { fullyIdle: raw.fully_idle === true, at: raw.at };
+    const raw = JSON.parse(fs.readFileSync(conversationIdlePath(conversationId, stateDir), "utf8"));
+    return isDict(raw) && typeof raw.at === "number"
+      ? { fullyIdle: raw.fully_idle === true, at: raw.at }
+      : null;
   } catch {
     return null;
   }
@@ -379,6 +271,107 @@ export function transcriptActivityMs(transcriptPath: string | null | undefined):
   }
 }
 
+/** True when a fresh running brain hook supersedes an older idle proof. */
+function isRunningHookNewerThan(
+  hook: BrainHookState | null,
+  nowSec: number,
+  idleAtSec: number,
+  maxAgeSec: number,
+  requireNonNegativeAge = false,
+): boolean {
+  if (!hook || hook.status !== "running") return false;
+  const age = nowSec - hook.updated_at;
+  if (requireNonNegativeAge && age < 0) return false;
+  return age <= maxAgeSec && hook.updated_at > idleAtSec + 1;
+}
+
+/** True when the conversation's transcript has been quiet long enough to inject. */
+export function transcriptIdle(
+  transcriptPath: string | null | undefined,
+  nowSec: number,
+  graceSec = DEFAULT_IDLE_GRACE_SEC,
+): boolean {
+  if (graceSec <= 0 || !transcriptPath) return true;
+  try {
+    return nowSec - fs.statSync(transcriptPath).mtimeMs / 1000 >= graceSec;
+  } catch (error) {
+    // Missing transcript = nothing to protect; other stat errors fail closed.
+    return (error as NodeJS.ErrnoException).code === "ENOENT";
+  }
+}
+
+/** Idle verdict combining Stop-hook, brain-hook, and transcript quiet-time fallback. */
+export function conversationIdle(
+  conversationId: string,
+  transcriptPath: string | null | undefined,
+  nowSec: number,
+  options: { stateDir: string; graceSec?: number; stopMaxAgeSec?: number; stopBusyMaxAgeSec?: number },
+): boolean {
+  const graceSec = options.graceSec ?? DEFAULT_IDLE_GRACE_SEC;
+  if (graceSec <= 0) return true;
+  const stopMaxAge = options.stopMaxAgeSec ?? DEFAULT_STOP_MAX_AGE_SEC;
+  const busyMaxAge = options.stopBusyMaxAgeSec ?? DEFAULT_STOP_BUSY_MAX_AGE_SEC;
+  const stop = stopVerdict(conversationId, options.stateDir);
+  const hook = readBrainHookState(options.stateDir, conversationId);
+  if (stop !== null) {
+    const age = nowSec - stop.at;
+    if (age >= 0 && age <= (stop.fullyIdle ? stopMaxAge : busyMaxAge)) {
+      if (stop.fullyIdle && isRunningHookNewerThan(hook, nowSec, stop.at, busyMaxAge, true)) {
+        return false;
+      }
+      return stop.fullyIdle;
+    }
+  }
+  if (hook !== null) {
+    const age = nowSec - hook.updated_at;
+    if (age >= 0 && age <= (hook.status === "idle" ? stopMaxAge : busyMaxAge)) {
+      if (hook.status === "running") return false;
+      // Preserve transcript quiet-time fallback when no explicit Stop hook exists.
+      return transcriptIdle(transcriptPath, nowSec, graceSec);
+    }
+  }
+  return transcriptIdle(transcriptPath, nowSec, graceSec);
+}
+
+/**
+ * Epoch seconds since which the brain is confirmed idle after `latestUserTs`,
+ * or `null` when no reliable post-interjection idle proof exists (fails closed).
+ */
+export function confirmedIdleSinceSec(
+  conversationId: string,
+  transcriptPath: string | null | undefined,
+  nowSec: number,
+  stateDir: string,
+  latestUserTs: number | null = null,
+): number | null {
+  if (typeof latestUserTs !== "number" || !Number.isFinite(latestUserTs) || latestUserTs <= 0) {
+    return null;
+  }
+  const mtimeMs = transcriptActivityMs(transcriptPath);
+  const mtimeSec = mtimeMs / 1000;
+  if (!Number.isFinite(mtimeSec) || mtimeSec <= 0 || mtimeSec > nowSec + 5) return null;
+
+  const stop = stopVerdict(conversationId, stateDir);
+  const hook = readBrainHookState(stateDir, conversationId);
+  let idleAt: number | null = null;
+  if (stop !== null && stop.fullyIdle && stop.at <= nowSec && nowSec - stop.at <= DEFAULT_STOP_MAX_AGE_SEC) {
+    idleAt = stop.at;
+  } else if (
+    stop === null &&
+    hook !== null &&
+    hook.status === "idle" &&
+    hook.updated_at <= nowSec &&
+    nowSec - hook.updated_at <= DEFAULT_STOP_MAX_AGE_SEC
+  ) {
+    const tail = readTranscriptTail(transcriptPath as string, nowSec);
+    if (!tail || tail.pending) return null;
+    idleAt = hook.updated_at;
+  }
+  if (idleAt === null || idleAt + 1 < latestUserTs || mtimeSec > idleAt + 1) return null;
+  if (isRunningHookNewerThan(hook, nowSec, idleAt, BRAIN_HOOK_FRESH_SEC)) return null;
+  return idleAt;
+}
+
 export interface QuietVerdict {
   idle: boolean;
   /** Epoch ms of the post-interjection idle proof that anchors the grace. */
@@ -388,13 +381,7 @@ export interface QuietVerdict {
 
 /**
  * Decide whether the conversation is quiet *after* the user's interjection.
- *
- * A stale `fully_idle` Stop that predates the interjection proves nothing: the
- * brain was idle before the new turn, not after it. We therefore require a
- * post-interjection Stop (or an explicit RPC-idle + non-pending transcript
- * proof), and fail closed to `waiting_idle` otherwise. The returned
- * `idleAtMs` anchors the grace countdown so it can never start before the
- * interjection ended.
+ * Requires a post-interjection Stop or RPC-idle + settled transcript; fails closed otherwise.
  */
 export async function conversationQuietNow(
   conversationId: string,
@@ -412,16 +399,12 @@ export async function conversationQuietNow(
     ? Math.max(0, options.latestUserTurnMs)
     : 0;
   const hook = readBrainHookState(stateDir, conversationId);
-  const hookFresh =
-    hook !== null && nowSec - hook.updated_at <= BRAIN_HOOK_FRESH_SEC;
+  const hookFresh = hook !== null && nowSec - hook.updated_at <= BRAIN_HOOK_FRESH_SEC;
   const stop = stopVerdict(conversationId, stateDir);
-  const tail = transcriptPath
-    ? readTranscriptTail(transcriptPath, nowSec)
-    : null;
-  let rpcResult: boolean | null = null;
-  if (options.brainRpcResult !== undefined) {
-    rpcResult = options.brainRpcResult;
-  } else {
+  const tail = transcriptPath ? readTranscriptTail(transcriptPath, nowSec) : null;
+
+  let rpcResult: boolean | null = options.brainRpcResult ?? null;
+  if (options.brainRpcResult === undefined) {
     try {
       rpcResult = await queryConversationRunState(conversationId, {
         env: options.env ?? process.env,
@@ -432,30 +415,20 @@ export async function conversationQuietNow(
       rpcResult = null;
     }
   }
-  // RPC says the brain is running: fail closed, even if an older Stop says
-  // idle. The reverse (RPC idle) is only accepted with clean transcript proof.
-  if (rpcResult === true) {
-    return { idle: false, idleAtMs: 0, reason: "ls_rpc_running" };
-  }
+  if (rpcResult === true) return { idle: false, idleAtMs: 0, reason: "ls_rpc_running" };
 
   const stopMs = stop ? stop.at * 1000 : 0;
-  const stopIsPostInterjection =
+  if (
     stop !== null &&
     nowSec - stop.at <= DEFAULT_STOP_MAX_AGE_SEC &&
     nowSec >= stop.at - 5 &&
-    stopMs + 1000 >= latestUserTurnMs;
-  if (stopIsPostInterjection) {
-    if (!stop.fullyIdle) {
-      return { idle: false, idleAtMs: 0, reason: "stop_busy" };
-    }
-    if (
-      hookFresh &&
-      hook.status === "running" &&
-      hook.updated_at * 1000 > stopMs + 1000
-    ) {
+    stopMs + 1000 >= latestUserTurnMs
+  ) {
+    if (!stop.fullyIdle) return { idle: false, idleAtMs: 0, reason: "stop_busy" };
+    if (isRunningHookNewerThan(hook, nowSec, stop.at, BRAIN_HOOK_FRESH_SEC)) {
       return { idle: false, idleAtMs: 0, reason: "brain_hook_running" };
     }
-    if (tail && tail.pending && tail.mtime * 1000 > stopMs + 1000) {
+    if (tail?.pending && tail.mtime * 1000 > stopMs + 1000) {
       return { idle: false, idleAtMs: 0, reason: "transcript_pending_after_stop" };
     }
     return {
@@ -468,18 +441,9 @@ export async function conversationQuietNow(
   if (hookFresh && hook.status === "running") {
     return { idle: false, idleAtMs: 0, reason: "brain_hook_running" };
   }
-  // RPC-idle is authoritative when the transcript is no longer waiting on a
-  // model/tool result and has advanced past the interjection.
-  if (
-    rpcResult === false &&
-    tail !== null &&
-    !tail.pending &&
-    tail.mtime * 1000 >= latestUserTurnMs
-  ) {
+  if (rpcResult === false && tail !== null && !tail.pending && tail.mtime * 1000 >= latestUserTurnMs) {
     return {
       idle: true,
-      // The observation time is the only trustworthy post-interjection idle
-      // timestamp when no Stop hook exists; never anchor to an older mtime.
       idleAtMs: Math.max(nowSec * 1000, latestUserTurnMs),
       reason: "rpc_idle_transcript_settled",
     };
@@ -487,8 +451,6 @@ export async function conversationQuietNow(
   return {
     idle: false,
     idleAtMs: 0,
-    reason: stop
-      ? "no_post_interjection_idle_proof"
-      : "no_reliable_idle_proof",
+    reason: stop ? "no_post_interjection_idle_proof" : "no_reliable_idle_proof",
   };
 }

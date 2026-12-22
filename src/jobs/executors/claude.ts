@@ -71,18 +71,29 @@ function buildCommand(
 }
 
 /** Extract session id + summary from a Claude Code stream log, writing last_message.md. */
-export function extractClaudeResult(stdoutPath: string, lastMsgPath: string): [string | null, string] {
+export function extractClaudeResult(
+  stdoutPath: string,
+  lastMsgPath: string,
+  preloadedRaw?: string,
+): [string | null, string] {
   let raw = "";
-  try {
-    raw = fs.readFileSync(stdoutPath, "utf8").trim();
-  } catch {
-    raw = "";
+  if (preloadedRaw !== undefined) {
+    raw = preloadedRaw.trim();
+  } else {
+    try {
+      raw = fs.readFileSync(stdoutPath, "utf8").trim();
+    } catch {
+      raw = "";
+    }
   }
   if (!raw) {
     return [null, ""];
   }
 
-  const snapshot = stream_parser.parseText(raw);
+  const snapshot =
+    preloadedRaw !== undefined
+      ? stream_parser.parseStdout(stdoutPath, "claude")
+      : stream_parser.parseText(raw);
   let sessionId: string | null = snapshot.session_id ?? null;
   let summary: string = snapshot.last_text || "";
 
@@ -165,8 +176,12 @@ export const claudeAdapter: ExecutorAdapter = {
     return Boolean(capabilities.claude);
   },
 
-  extractResult(stdoutPath: string, lastMsgPath: string): ExecutorResult {
-    const [sessionId] = extractClaudeResult(stdoutPath, lastMsgPath);
+  extractResult(
+    stdoutPath: string,
+    lastMsgPath: string,
+    preloadedRaw?: string,
+  ): ExecutorResult {
+    const [sessionId] = extractClaudeResult(stdoutPath, lastMsgPath, preloadedRaw);
     return { sessionId };
   },
 

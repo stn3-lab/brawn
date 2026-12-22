@@ -12,6 +12,8 @@ import { safeRealpath } from "../../shared/utils";
 import { asInt, isDict } from "./shared";
 import type { CockpitRecentSession } from "./types";
 
+type Dict = Record<string, any>;
+
 export function timestampSeconds(value: unknown): number {
   if (typeof value === "number" && Number.isFinite(value)) {
     return value > 1e11 ? value / 1000 : value;
@@ -96,6 +98,7 @@ export function recentSessionsFor(
   options: {
     allProjects?: boolean;
     jobManager?: JobManager | null;
+    metas?: Dict[] | null;
   } = {},
 ): CockpitRecentSession[] {
   const allProjects =
@@ -142,7 +145,8 @@ export function recentSessionsFor(
 
   const jobManager = options.jobManager;
   if (jobManager) {
-    for (const job of jobManager.loadAllMetas()) {
+    const metas = Array.isArray(options.metas) ? options.metas : jobManager.loadAllMetas();
+    for (const job of metas) {
       const conversationId = normalizeConversationId(job.origin_conversation_id);
       if (!conversationId) continue;
       const root =
@@ -197,9 +201,12 @@ export function recentSessionsFor(
     }));
 }
 
-export function conversationJobCounts(jobManager: JobManager): Map<string, number> {
+export function conversationJobCounts(
+  jobManager: JobManager,
+  metas?: Dict[] | null,
+): Map<string, number> {
   const counts = new Map<string, number>();
-  for (const job of jobManager.loadAllMetas()) {
+  for (const job of Array.isArray(metas) ? metas : jobManager.loadAllMetas()) {
     const conversationId = normalizeConversationId(job.origin_conversation_id);
     if (!conversationId) continue;
     counts.set(conversationId, (counts.get(conversationId) ?? 0) + 1);
@@ -210,13 +217,14 @@ export function conversationJobCounts(jobManager: JobManager): Map<string, numbe
 export function projectRootForConversation(
   jobManager: JobManager,
   conversationId: string,
+  metas?: Dict[] | null,
 ): { root: string | null; name: string | null; updatedAt: number } {
   let best: { root: string | null; name: string | null; updatedAt: number } = {
     root: null,
     name: null,
     updatedAt: 0,
   };
-  for (const job of jobManager.loadAllMetas()) {
+  for (const job of Array.isArray(metas) ? metas : jobManager.loadAllMetas()) {
     if (normalizeConversationId(job.origin_conversation_id) !== conversationId) continue;
     const updated = timestampSeconds(
       job.finished_at ?? job.updated_at ?? job.created_at ?? 0,

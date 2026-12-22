@@ -17,37 +17,20 @@ import {
 } from "./types";
 import { getDelegationGranularity, resolveDefaultExecutorSafe } from "./helpers";
 import { jobChainInfo } from "./store";
-import { coerceProjectRoot, dashboardJob, normalizeProjectRoot } from "./projection";
+import {
+  cockpitDashboardJob,
+  coerceProjectRoot,
+  dashboardJob,
+  normalizeProjectRoot,
+} from "./projection";
 import { isTaskResolved, resumedParentIdsOf } from "./resolution";
-import { readConversationRollup, type PrunedConversationRollup } from "./retention";
-
-export const DASHBOARD_SUMMARY_MAX_CHARS = 240;
-export const DASHBOARD_DIFF_STAT_MAX_CHARS = 160;
-export const DASHBOARD_CHANGED_FILES_MAX = 30;
-
-function clipCompactText(value: unknown, maxChars: number): string {
-  const raw = typeof value === "string" ? value.trim() : "";
-  if (!raw || raw.length <= maxChars) return raw;
-  return `${raw.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
-}
-
-/** Collapse multi-line `git diff --stat` output to its compact summary line. */
-export function compactDiffStat(value: unknown, maxChars = DASHBOARD_DIFF_STAT_MAX_CHARS): string {
-  const raw = typeof value === "string" ? value.trim() : "";
-  if (!raw) return "";
-  const lines = raw
-    .replace(/\r/g, "")
-    .split("\n")
-    .map((line) => line.trim())
-    .filter(Boolean);
-  if (lines.length === 0) return "";
-  const summaryLine =
-    lines.length === 1
-      ? lines[0]
-      : [...lines].reverse().find((line) => /\d+\s+files?\s+changed/.test(line)) ??
-        lines[lines.length - 1];
-  return clipCompactText(summaryLine, maxChars);
-}
+import {
+  mergeRollupTokens,
+  prunedRollupStatusCounts,
+  readConversationRollup,
+  rollupExecutorTotals,
+  type PrunedConversationRollup,
+} from "./retention";
 
 /**
  * Strip heavy on-demand / internal fields (`steps`, `final_diff_summary`,
@@ -55,34 +38,13 @@ export function compactDiffStat(value: unknown, maxChars = DASHBOARD_DIFF_STAT_M
  * fields on a dashboard job row while preserving all UI-consumed metadata and
  * exact counts (`changed_files_count`, `verification.diff_scope`, `telemetry`).
  */
-export function compactDashboardJob(job: Dict): Dict {
-  const {
-    steps: _steps,
-    current_step: _currentStep,
-    final_diff_summary: _finalDiffSummary,
-    workspace_baseline: _workspaceBaseline,
-    stderr_tail: _stderrTail,
-    prompt: _prompt,
-    last_message: _lastMessage,
-    wake_anchor: _wakeAnchor,
-    wake_deferred_at: _wakeDeferredAt,
-    wake_deferred_reason: _wakeDeferredReason,
-    ...rest
-  } = job;
-  const changedFiles = Array.isArray(rest.changed_files)
-    ? rest.changed_files.slice(0, DASHBOARD_CHANGED_FILES_MAX)
-    : [];
-  const changedFileStats = Array.isArray(rest.changed_file_stats)
-    ? rest.changed_file_stats.slice(0, DASHBOARD_CHANGED_FILES_MAX)
-    : [];
-  return {
-    ...rest,
-    changed_files: changedFiles,
-    changed_file_stats: changedFileStats,
-    diff_stat: compactDiffStat(rest.diff_stat),
-    summary_preview: clipCompactText(rest.summary_preview, DASHBOARD_SUMMARY_MAX_CHARS),
-  };
-}
+export {
+  compactDashboardJob,
+  compactDiffStat,
+  DASHBOARD_CHANGED_FILES_MAX,
+  DASHBOARD_DIFF_STAT_MAX_CHARS,
+  DASHBOARD_SUMMARY_MAX_CHARS,
+} from "./projection";
 
 function projectsWithRunningJobs(metas: Dict[]): Map<string, Dict[]> {
   const grouped = new Map<string, Dict[]>();
@@ -336,14 +298,16 @@ function mergeRollupIntoHealthSummary(
   health: Dict,
   rollup: PrunedConversationRollup,
 ): Dict {
-  const inputTokens = Number(health.input_tokens || 0) + rollup.input_tokens;
-  const cachedInputTokens =
-    Number(health.cached_input_tokens || 0) + rollup.cached_input_tokens;
-  const netNewInputTokens =
-    Number(health.net_new_input_tokens || 0) + rollup.net_new_input_tokens;
-  const outputTokens = Number(health.output_tokens || 0) + rollup.output_tokens;
-  const totalTokens =
-    Number(health.total_tokens || 0) + rollup.input_tokens + rollup.output_tokens;
+  const tokens = mergeRollupTokens(
+    {
+      input_tokens: Number(health.input_tokens || 0),
+      cached_input_tokens: Number(health.cached_input_tokens || 0),
+      net_new_input_tokens: Number(health.net_new_input_tokens || 0),
+      output_tokens: Number(health.output_tokens || 0),
+      total_tokens: Number(health.total_tokens || 0),
+    },
+    rollup,
+  );
   const existingCost =
     typeof health.cost_usd === "number" && Number.isFinite(health.cost_usd)
       ? health.cost_usd
@@ -352,22 +316,18 @@ function mergeRollupIntoHealthSummary(
     rollup.cost_usd > 0
       ? roundHalfEven((existingCost ?? 0) + rollup.cost_usd, 6)
       : existingCost;
-  const unresolvedPrunedFailed = Math.max(
-    0,
-    rollup.failed_count - (rollup.resolved_failed_count ?? 0),
-  );
+  const status = prunedRollupStatusCounts(rollup);
   return {
     ...health,
     total_jobs: Number(health.total_jobs || 0) + rollup.job_count,
     completed_jobs: Number(health.completed_jobs || 0) + rollup.completed_count,
-    failed_jobs: Number(health.failed_jobs || 0) + unresolvedPrunedFailed,
-    input_tokens: inputTokens,
-    cached_input_tokens: cachedInputTokens,
-    net_new_input_tokens: netNewInputTokens,
-    output_tokens: outputTokens,
-    total_tokens: totalTokens,
-    cache_hit_rate:
-      inputTokens > 0 ? roundHalfEven(cachedInputTokens / inputTokens, 4) : null,
+    failed_jobs: Number(health.failed_jobs || 0) + status.failed,
+    input_tokens: tokens.input_tokens,
+    cached_input_tokens: tokens.cached_input_tokens,
+    net_new_input_tokens: tokens.net_new_input_tokens,
+    output_tokens: tokens.output_tokens,
+    total_tokens: tokens.total_tokens,
+    cache_hit_rate: tokens.cache_hit_rate,
     cost_usd: costUsd,
   };
 }
@@ -408,7 +368,8 @@ export function getDashboardState(
       conversationId = rawConversation.trim() || null;
     }
   }
-  const baseMetasAll = host.loadAllMetas();
+  const baseMetasAll =
+    optionsObj.preloadedMetas ?? optionsObj.metas ?? host.loadAllMetas();
   // An explicit `scope: "session"` (or unbound panel) is absolute: project/batch
   // hints must never silently narrow it back to a single batch. Only a project
   // scope (the default) filters by projectRoot/batchId.
@@ -484,13 +445,23 @@ export function getDashboardState(
 
   const chainInfo = jobChainInfo(baseMetas);
 
+  const requestedLevel = optionsObj.projectionLevel ?? "compact";
+  // Aggregate from fully-shaped rows; cockpit rows intentionally drop fields
+  // (`worktree_status`, `resolution`, `timeout_reason`, telemetry extras) that
+  // summary/health/batch grouping still need. Only the final wire arrays are
+  // projected to "cockpit".
+  const projectionLevel = requestedLevel === "cockpit" ? "compact" : requestedLevel;
   const buildJob = (meta: Dict): Dict => {
     const info = chainInfo[String(meta.job_id)] ?? {
       root_job_id: meta.job_id,
       attempt_index: 0,
       attempt_count: 1,
     };
-    return compactDashboardJob(dashboardJob(host, meta, { ...info, peers: baseMetas }));
+    return dashboardJob(host, meta, {
+      ...info,
+      peers: baseMetas,
+      projectionLevel,
+    });
   };
 
   const jobs = visibleMetas.map((meta) => buildJob(meta));
@@ -525,36 +496,28 @@ export function getDashboardState(
         String(job.status ?? "").toLowerCase() === status &&
         !isTaskResolved(job, allJobs, resumedParents),
     ).length;
-  const prunedResolved = prunedRollup?.resolved_failed_count ?? 0;
-  const prunedFailedResolved = Math.min(prunedRollup?.failed_count ?? 0, prunedResolved);
-  const prunedCanceledResolved = Math.min(
-    prunedRollup?.canceled_count ?? 0,
-    Math.max(0, prunedResolved - prunedFailedResolved),
-  );
+  const prunedStatus = prunedRollupStatusCounts(prunedRollup);
+  const prunedExecutors = rollupExecutorTotals(prunedRollup);
   const summary = {
     total: allJobs.length + (prunedRollup?.job_count ?? 0),
     running: statusCounts.get("running") ?? 0,
     completed: (statusCounts.get("completed") ?? 0) + (prunedRollup?.completed_count ?? 0),
-    failed:
-      unresolvedStatus("failed") +
-      Math.max(0, (prunedRollup?.failed_count ?? 0) - prunedFailedResolved),
+    failed: unresolvedStatus("failed") + prunedStatus.failed,
     timed_out: unresolvedStatus("timed_out"),
-    canceled:
-      unresolvedStatus("canceled") +
-      Math.max(0, (prunedRollup?.canceled_count ?? 0) - prunedCanceledResolved),
+    canceled: unresolvedStatus("canceled") + prunedStatus.canceled,
     interrupted: unresolvedStatus("interrupted"),
     claude_count:
       allJobs.filter((job) => job.executor === "claude").length +
-      (prunedRollup?.by_executor?.claude?.tasks ?? 0),
+      prunedExecutors.claude.tasks,
     codex_count:
       allJobs.filter((job) => job.executor === "codex").length +
-      (prunedRollup?.by_executor?.codex?.tasks ?? 0),
+      prunedExecutors.codex.tasks,
     dsh_count:
       allJobs.filter((job) => job.executor === "dsh").length +
-      (prunedRollup?.by_executor?.dsh?.tasks ?? 0),
+      prunedExecutors.dsh.tasks,
     agy_count:
       allJobs.filter((job) => job.executor === "agy").length +
-      (prunedRollup?.by_executor?.agy?.tasks ?? 0),
+      prunedExecutors.agy.tasks,
     active_worktrees: allJobs.filter((job) => job.worktree_status === "isolated").length,
   };
 
@@ -574,6 +537,8 @@ export function getDashboardState(
   if (batchScope === "batch" && !finalFocusBatchId && selectedMeta) {
     finalFocusBatchId = selectedMeta.batch_id ?? null;
   }
+  const finalJob = (job: Dict): Dict =>
+    requestedLevel === "cockpit" ? cockpitDashboardJob(job) : job;
   return {
     generated_at: host.clock(),
     capabilities: optionsObj.capabilities ?? host.cachedCapabilities(),
@@ -598,10 +563,10 @@ export function getDashboardState(
     health_summary: healthSummary,
     project_health_summary: projectHealthSummary,
     batches: dashboardBatches(batchJobs),
-    jobs,
+    jobs: jobs.map(finalJob),
     // Untruncated jobs for the active scope. The display list is capped by
     // `limit`, but scorecard/attention totals must cover the whole scope.
-    ...(allJobs !== jobs ? { all_jobs: allJobs } : {}),
+    ...(allJobs !== jobs ? { all_jobs: allJobs.map(finalJob) } : {}),
     selected_details: selectedDetails,
     selected_job_detail: selectedDetails,
   };

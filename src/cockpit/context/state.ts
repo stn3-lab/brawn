@@ -5,17 +5,23 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeStdout } from "../../telemetry/telemetry";
+import { safeRealpath } from "../../shared/utils";
 import { Dict, Signature } from "./types";
 import { expandUser, firstNonEmpty, nowLocal } from "./helpers";
-import { resolveAntigravityDataDir } from "../../adapters/agy/platform_discovery";
+import { createHostAdapter, type HostAdapter } from "../../adapters";
 import type { PanelConversationScope } from "../../shared/panel_session";
 
 /**
- * Minimal manager surface accepted by the monitor options. The monitor never
- * calls the manager: it scans `state_dir/jobs` directly.
+ * Minimal manager surface accepted by the monitor options. When available,
+ * `loadCockpitMetaSnapshot` lets the monitor reuse JobManager's write-through
+ * job index without duplicating `_jobMetaCache`.
  */
 export interface MonitorJobManagerLike {
   readonly stateDir: string | URL;
+  loadCockpitMetaSnapshot?(): {
+    dashboardMetas: Dict[];
+    monitorMetas: PreloadedJobMetaEntry[];
+  };
 }
 
 export interface ContextMonitorOptions {
@@ -23,7 +29,9 @@ export interface ContextMonitorOptions {
   pluginsDir?: string | URL;
   stateDir?: string | URL;
   jobManager?: MonitorJobManagerLike;
-  /** When false, never scan the AGY data root for transcripts/telemetry. */
+  /** Host adapter providing data/transcript/artifact paths (defaults to AGY). */
+  hostAdapter?: HostAdapter;
+  /** When false, never scan the host data root for transcripts/telemetry. */
   supportsContextTelemetry?: boolean;
   /** Injectable clock; defaults to local `new Date()`. */
   clock?: () => Date | number;
@@ -41,6 +49,17 @@ export interface SnapshotOptions {
   window?: string | null;
   projectRoot?: string | null;
   project_root?: string | null;
+  /** Preloaded JobManager metas; avoids scanning jobs/ a second time. */
+  preloadedMetas?: Array<Dict | PreloadedJobMetaEntry> | null;
+  /** Cockpit fast path: omit timeline/daily usage histories nobody reads. */
+  skipUsageHistory?: boolean;
+}
+
+/** JobManager monitor row: already-parsed meta plus its source directory. */
+export interface PreloadedJobMetaEntry {
+  meta: Dict;
+  jobDir: string;
+  jobName: string;
 }
 
 /** In-memory job metadata cache keyed by absolute JSON path. */
@@ -90,6 +109,8 @@ export class ContextMonitorState {
   readonly pluginsDir: string;
   readonly stateDir: string;
   readonly supportsContextTelemetry: boolean;
+  readonly hostAdapter: HostAdapter;
+  readonly jobManager: MonitorJobManagerLike | null;
 
   _clock: () => Date;
   readonly _analyzeStdout: typeof analyzeStdout;
@@ -118,21 +139,21 @@ export class ContextMonitorState {
       };
     }
     const home = os.homedir();
+    this.hostAdapter =
+      options.hostAdapter ?? createHostAdapter({ host: "agy", homeDir: home });
     this.supportsContextTelemetry =
       options.supportsContextTelemetry !== false;
     const managerState =
       options.jobManager?.stateDir instanceof URL
         ? fileURLToPath(options.jobManager.stateDir)
         : options.jobManager?.stateDir;
-    this.antigravityDir = path.resolve(
-      expandUser(
-        firstNonEmpty(
-          options.antigravityDir,
-          process.env.ANTIGRAVITY_DIR,
-          resolveAntigravityDataDir({ homedir: home }),
-        )!,
-      ),
-    );
+    const resolvedDataDir =
+      firstNonEmpty(
+        options.antigravityDir,
+        process.env.ANTIGRAVITY_DIR,
+        this.hostAdapter.resolveDataDir?.({ homeDir: home }) ?? undefined,
+      ) ?? path.join(home, ".gemini", "antigravity");
+    this.antigravityDir = path.resolve(expandUser(resolvedDataDir));
     this.pluginsDir = path.resolve(
       expandUser(
         firstNonEmpty(
@@ -154,6 +175,15 @@ export class ContextMonitorState {
         )!,
       ),
     );
+    const normalizedManagerState = managerState
+      ? safeRealpath(expandUser(managerState))
+      : null;
+    this.jobManager =
+      options.jobManager &&
+      typeof options.jobManager.loadCockpitMetaSnapshot === "function" &&
+      normalizedManagerState === safeRealpath(this.stateDir)
+        ? options.jobManager
+        : null;
     const clockFn = options.clock ?? options.now ?? nowLocal;
     this._clock = () => {
       const value = clockFn();

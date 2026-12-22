@@ -1,5 +1,7 @@
 // Built-in token pricing tables and deterministic USD cost estimation helpers.
 
+import { isDict as isRecord } from "../shared/utils";
+
 type Dict = Record<string, any>;
 
 export interface TokenPricingRates {
@@ -56,10 +58,6 @@ export const DEFAULT_EXECUTOR_PRICING: Readonly<Record<string, TokenPricingRates
     output_per_mtok: 4.0,
   },
 };
-
-function isRecord(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function finiteNonNeg(value: unknown): number | null {
   if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {

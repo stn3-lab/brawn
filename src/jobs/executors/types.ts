@@ -32,6 +32,8 @@ export interface ExecutorCommandOptions {
   role?: string;
   /** Resolved `dsh` reasoning effort; `inherit` emits no override. */
   reasoningEffort?: string;
+  /** Pre-resolved Git common dir (`null` means none needed), avoiding sync git spawns. */
+  gitCommonDir?: string | null;
 }
 
 /** Normalised result of parsing an executor's stream log. */
@@ -73,7 +75,11 @@ export interface ExecutorAdapter {
   /** Whether the probed environment can launch this executor. */
   isAvailable(capabilities: EnvironmentCapabilities): boolean;
   /** Parse session id / semantic verdict from the executor's stdout log. */
-  extractResult(stdoutPath: string, lastMsgPath: string): ExecutorResult;
+  extractResult(
+    stdoutPath: string,
+    lastMsgPath: string,
+    preloadedRaw?: string,
+  ): ExecutorResult;
   /** Actionable, product-facing error for a missing CLI. */
   missingMessage(): string;
 }

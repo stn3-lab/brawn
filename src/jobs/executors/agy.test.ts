@@ -12,6 +12,9 @@ import { JobManager } from "../manager";
 import { spawnWorker } from "../runner";
 import { agyAdapter, extractAgyResult } from "./agy";
 import {
+  DEFAULT_PREFLIGHT_CACHE_TTL_MS,
+  DEFAULT_SPAWN_STAGGER_MS,
+  invalidateAgyAuthCache,
   prepareAgySpawn,
   resetAgyPreflightState,
   type AgyAuthProbeResult,
@@ -388,6 +391,170 @@ describe("agy auth pre-flight & spawn stagger", () => {
     clockMs += 100_000;
     await prepareAgySpawn({ cmd: ["agy", "-p", "third"], env }, opts);
     assert.equal(probeCalls, 2);
+  });
+
+  it("uses a 5-min default cache TTL and invalidates cache on runtime auth failure", async () => {
+    assert.equal(DEFAULT_PREFLIGHT_CACHE_TTL_MS, 300_000);
+    assert.equal(DEFAULT_SPAWN_STAGGER_MS, 150);
+
+    let clockMs = 1_000;
+    let probeCalls = 0;
+    const probe = async (): Promise<AgyAuthProbeResult> => {
+      probeCalls += 1;
+      return { exitCode: 0, stdout: "Authenticated\n", stderr: "" };
+    };
+    const env = { HOME: "/tmp/home-5min" };
+    const opts = {
+      force: true,
+      probe,
+      now: () => clockMs,
+      sleep: async (ms: number) => {
+        clockMs += ms;
+      },
+      staggerMs: 0,
+    };
+
+    await prepareAgySpawn({ cmd: ["agy", "-p", "first"], env }, opts);
+    clockMs += 240_000; // 4 min later: still cached under 5-min TTL
+    await prepareAgySpawn({ cmd: ["agy", "-p", "second"], env }, opts);
+    assert.equal(probeCalls, 1);
+
+    // Non-auth failure does not invalidate the cache.
+    const dir = makeTempDir("brawn-agy-invalidate-");
+    const stdoutPath = path.join(dir, "stdout.log");
+    const lastMsgPath = path.join(dir, "last_message.md");
+    fs.writeFileSync(
+      stdoutPath,
+      `${JSON.stringify({ event: "result", result: { status: "ERROR", error: "Quota exceeded" } })}\n`,
+      "utf8",
+    );
+    extractAgyResult(stdoutPath, lastMsgPath);
+    await prepareAgySpawn({ cmd: ["agy", "-p", "third"], env }, opts);
+    assert.equal(probeCalls, 1);
+
+    // Runtime auth failure invalidates the cache immediately.
+    fs.writeFileSync(
+      stdoutPath,
+      `${JSON.stringify({
+        event: "result",
+        result: { status: "ERROR", error: "authentication failed or timed out" },
+      })}\n`,
+      "utf8",
+    );
+    extractAgyResult(stdoutPath, lastMsgPath);
+    await prepareAgySpawn({ cmd: ["agy", "-p", "fourth"], env }, opts);
+    assert.equal(probeCalls, 2);
+
+    // Direct invalidation helper clears only the targeted key when specified.
+    invalidateAgyAuthCache("agy", { HOME: "/tmp/other-home" });
+    await prepareAgySpawn({ cmd: ["agy", "-p", "fifth"], env }, opts);
+    assert.equal(probeCalls, 2);
+    invalidateAgyAuthCache("agy", env);
+    await prepareAgySpawn({ cmd: ["agy", "-p", "sixth"], env }, opts);
+    assert.equal(probeCalls, 3);
+
+    // Unified AGY_LOGGED_OUT_RE patterns also invalidate the 5-min auth cache.
+    for (const errMsg of [
+      "Request failed: unauthenticated",
+      "Error: no stored credentials found",
+      "missing oauth token",
+      "Please run `agy login` to continue",
+    ]) {
+      const before: number = probeCalls;
+      fs.writeFileSync(
+        stdoutPath,
+        `${JSON.stringify({ event: "result", result: { status: "ERROR", error: errMsg } })}\n`,
+        "utf8",
+      );
+      extractAgyResult(stdoutPath, lastMsgPath);
+      await prepareAgySpawn({ cmd: ["agy", "-p", "reprobe"], env }, opts);
+      assert.equal(probeCalls, before + 1, `expected cache invalidation for: ${errMsg}`);
+    }
+  });
+
+  it("prevents an in-flight probe started before invalidation from repopulating the cache", async () => {
+    let clockMs = 1_000;
+    let probeCalls = 0;
+    let releaseFirstProbe!: () => void;
+    const firstProbeGate = new Promise<void>((resolve) => {
+      releaseFirstProbe = resolve;
+    });
+
+    const probe = async (): Promise<AgyAuthProbeResult> => {
+      probeCalls += 1;
+      if (probeCalls === 1) {
+        await firstProbeGate;
+      }
+      return { exitCode: 0, stdout: "Signed in\n", stderr: "" };
+    };
+    const env = { HOME: "/tmp/home-inflight-epoch" };
+    const opts = {
+      force: true,
+      probe,
+      now: () => clockMs,
+      sleep: async (ms: number) => {
+        clockMs += ms;
+      },
+      staggerMs: 0,
+    };
+
+    const first = prepareAgySpawn({ cmd: ["agy", "-p", "first"], env }, opts);
+    // Let the first probe enter flight, then invalidate before it resolves.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(probeCalls, 1);
+    invalidateAgyAuthCache("agy", env);
+
+    // Resolving the stale pre-invalidation probe must NOT populate the cache.
+    releaseFirstProbe();
+    await first;
+
+    await prepareAgySpawn({ cmd: ["agy", "-p", "second"], env }, opts);
+    assert.equal(probeCalls, 2, "stale pre-invalidation probe must not repopulate cache");
+  });
+
+  it("scopes default 150ms spawn stagger per profile key and honors env overrides", async () => {
+    let clockMs = 1_000;
+    const sleepCalls: number[] = [];
+    const probe = async (): Promise<AgyAuthProbeResult> => ({
+      exitCode: 0,
+      stdout: "Signed in\n",
+      stderr: "",
+    });
+    const sleep = async (ms: number): Promise<void> => {
+      sleepCalls.push(ms);
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      clockMs += ms;
+    };
+
+    // Concurrent spawns on DIFFERENT HOME profiles must not stagger each other.
+    await Promise.all([
+      prepareAgySpawn(
+        { cmd: ["agy", "-p", "a"], env: { HOME: "/tmp/profile-a" } },
+        { force: true, probe, now: () => clockMs, sleep },
+      ),
+      prepareAgySpawn(
+        { cmd: ["agy", "-p", "b"], env: { HOME: "/tmp/profile-b" } },
+        { force: true, probe, now: () => clockMs, sleep },
+      ),
+    ]);
+    assert.deepEqual(sleepCalls, []);
+
+    // Second spawn on the SAME profile staggers by the reduced 150ms default.
+    await prepareAgySpawn(
+      { cmd: ["agy", "-p", "a2"], env: { HOME: "/tmp/profile-a" } },
+      { force: true, probe, now: () => clockMs, sleep },
+    );
+    assert.deepEqual(sleepCalls, [150]);
+
+    // Env override BRAWN_AGY_SPAWN_STAGGER_MS is honored deterministically.
+    await prepareAgySpawn(
+      {
+        cmd: ["agy", "-p", "a3"],
+        env: { HOME: "/tmp/profile-a", BRAWN_AGY_SPAWN_STAGGER_MS: "250" },
+      },
+      { force: true, probe, now: () => clockMs, sleep },
+    );
+    assert.deepEqual(sleepCalls, [150, 250]);
   });
 
   it("retries once after backoff on transient timeout and succeeds on 2nd attempt", async () => {

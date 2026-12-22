@@ -22,9 +22,14 @@ import {
   createHostAdapter,
   DEFAULT_HOST_CAPABILITIES,
   getHostCapabilities,
+  registerHostAdapterFactory,
 } from "./index";
 import type { HostAdapter } from "./types";
 import { readConversationState } from "../shared/conversation_state";
+import { JobManager } from "../jobs/jobs";
+import { ContextMonitor } from "../cockpit/context_monitor";
+import { checkEdit, setGuardHostAdapter } from "../guard/path_rules";
+import { setSessionOrchestrationMode } from "../shared/session_orchestration";
 
 interface RecordedExec {
   file: string;
@@ -994,5 +999,111 @@ test("clearSidebarTitles persists clean prefix and does not falsely ack unresolv
     await adapter1.dispose();
     if (adapter2) await adapter2.dispose();
     cleanup(stateDir);
+  }
+});
+
+test("HostAdapter injection decouples JobManager, dispatch, path_rules, and ContextMonitor, and createHostAdapter supports future hosts", async () => {
+  const root = tmp("brawn-host-adapter-decouple-");
+  const stateDir = path.join(root, "state");
+  const projectDir = path.join(root, "project");
+  const hostDataDir = path.join(root, "codex-host-data");
+  const customArtifactDir = path.join(hostDataDir, "artifacts");
+  fs.mkdirSync(projectDir, { recursive: true });
+  fs.mkdirSync(customArtifactDir, { recursive: true });
+
+  let originCalls = 0;
+  let transcriptCalls = 0;
+  const customAdapter: HostAdapter = {
+    name: "codex",
+    isAvailable: () => true,
+    resolveDataDir: () => hostDataDir,
+    getTranscriptPath: (conversationId, dataDir) => {
+      transcriptCalls += 1;
+      return path.join(dataDir ?? hostDataDir, "transcripts", `${conversationId}.jsonl`);
+    },
+    isHostArtifactPath: (candidatePath) =>
+      candidatePath.replace(/\\/g, "/").startsWith(customArtifactDir.replace(/\\/g, "/")),
+    resolveArtifactRoots: () => [customArtifactDir],
+    captureOriginContext: (opts) => {
+      originCalls += 1;
+      return {
+        pid: 4242,
+        http_port: 19999,
+        https_port: null,
+        hub_file: null,
+        ls_version: "codex-host",
+        project_id: String(opts?.projectRoot ?? ""),
+        workspace: String(opts?.projectRoot ?? ""),
+        captured_at: 123,
+      };
+    },
+    sendWakeMessage: async () => ({ ok: true, via: "codex" }),
+    updateSidebarTitle: async () => {},
+    getBrainState: async () => null,
+    handleHookEvent: async () => {},
+    dispose: () => {},
+  };
+
+  try {
+    // 1. Extensible createHostAdapter: unregistered future host falls back cleanly, registered host resolves.
+    assert.equal(createHostAdapter({ host: "unknown-future-host", env: {} }).name, "generic");
+    registerHostAdapterFactory("codex", () => customAdapter);
+    assert.equal(createHostAdapter({ host: "codex", env: {} }), customAdapter);
+
+    // 2. JobManager + dispatch route dataDir & origin capture through injected HostAdapter.
+    const manager = new JobManager(stateDir, {
+      hostAdapter: customAdapter,
+      env: { ...process.env },
+      buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
+    });
+    assert.equal(manager.appDataDir, hostDataDir);
+    const dispatched = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "noop",
+      cwd: projectDir,
+      useWorktree: false,
+    });
+    await manager.waitOrPoll([String(dispatched.job_id)], 5, 20);
+    const meta = manager.loadMeta(String(dispatched.job_id));
+    assert.equal(originCalls, 1);
+    assert.equal(meta.origin_ls?.ls_version, "codex-host");
+    assert.equal(meta.origin_ls?.pid, 4242);
+
+    // 3. ContextMonitor routes dataDir & transcript path through injected HostAdapter,
+    //    and reuses JobManager's index without populating _jobMetaCache.
+    const monitor = new ContextMonitor({
+      stateDir,
+      jobManager: manager,
+      hostAdapter: customAdapter,
+    });
+    assert.equal(monitor.antigravityDir, hostDataDir);
+    monitor.sessionUsage("conv-codex-1");
+    assert.equal(transcriptCalls, 1);
+    monitor.snapshot();
+    assert.equal(monitor.state._jobMetaCache.size, 0);
+
+    // 4. guard/path_rules routes artifact allowlist through injected HostAdapter.
+    setSessionOrchestrationMode("conv-guard-1", stateDir, true);
+    setGuardHostAdapter(customAdapter);
+    const guardEnv = { BRAWN_STATE_DIR: stateDir, BRAWN_STRICT_DELEGATE: "1" };
+    const allowedCustom = checkEdit(
+      { Path: path.join(customArtifactDir, "note.ts") },
+      { conversationId: "conv-guard-1" },
+      guardEnv,
+      "write_file",
+    );
+    assert.equal(allowedCustom, null);
+    const deniedAgyBrain = checkEdit(
+      { Path: "/home/tester/.gemini/antigravity/brain/abc/fix.ts" },
+      { conversationId: "conv-guard-1" },
+      guardEnv,
+      "write_file",
+    );
+    assert.equal(deniedAgyBrain?.decision, "deny");
+    manager.dispose();
+  } finally {
+    setGuardHostAdapter(null);
+    registerHostAdapterFactory("codex", () => new GenericHostAdapter());
+    cleanup(root);
   }
 });

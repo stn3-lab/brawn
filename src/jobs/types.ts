@@ -11,9 +11,11 @@ import type {
   CapabilityProbeOptions,
   EnvironmentCapabilities,
 } from "./capability_types";
+import type { HostAdapter } from "../adapters/types";
 import type { PanelConversationScope } from "../shared/panel_session";
 import type { UnifiedSettings } from "../shared/settings";
 import type { LsIdentity, OriginLs } from "../adapters/agy/ls_hub";
+import type * as fs from "node:fs";
 import { TERMINAL_FAILURE_STATUSES } from "./status";
 
 export interface DiskUsageSummary {
@@ -104,6 +106,8 @@ export const ROLE_PREAMBLES: Record<string, string> = {
 export interface CliBuildExtras {
   role?: string;
   reasoningEffort?: string;
+  /** Pre-resolved Git common dir (`null` means none needed), avoiding sync git spawns. */
+  gitCommonDir?: string | null;
 }
 
 /**
@@ -161,6 +165,12 @@ export interface JobManagerOptions {
   };
   /** Override loop-guard polling interval in seconds (default: LOOP_CHECK_INTERVAL_SEC = 10.0). */
   loopCheckIntervalSec?: number;
+  /** Host adapter used for data dir, origin capture, presence locks, and wake anchors. */
+  hostAdapter?: HostAdapter;
+  /** Optional structured diagnostics logger for abnormal job exits. */
+  diagnosticsLog?: { log(category: string, message: string): void } | null;
+  /** Explicitly opt into `fs.watch(jobsDir)` even under Vitest (always unref'd). */
+  watchJobsDir?: boolean;
 }
 
 export interface DispatchTaskOptions {
@@ -248,6 +258,10 @@ export interface ResumeTaskOptions {
 
 export interface DashboardOptions {
   limit?: number;
+  /** Preloaded job metas from the same poll to avoid a second directory scan. */
+  preloadedMetas?: Dict[];
+  /** Alias accepted by internal callers. */
+  metas?: Dict[];
   selectedJobId?: string | null;
   selected_job_id?: string | null;
   batchId?: string | null;
@@ -267,24 +281,16 @@ export interface DashboardOptions {
   conversation_title?: string | null;
   /** Pre-probed capabilities supplied by async callers (e.g. Daemon HTTP routes). */
   capabilities?: EnvironmentCapabilities | null;
+  projectionLevel?: "full" | "compact" | "cockpit";
 }
 
 export interface AppJobActionOptions {
   action: string;
   jobId?: string | null;
   job_id?: string | null;
-  granularity?: string | null;
-  includeDiff?: boolean;
-  include_diff?: boolean;
-  cleanup?: boolean;
   /** Required for destructive `cleanup_storage`; the Settings UI sets it. */
   confirmCleanup?: boolean;
   confirm_cleanup?: boolean;
-  diffMaxLines?: number;
-  diff_max_lines?: number;
-  logTailLines?: number;
-  log_tail_lines?: number;
-  surface?: string;
   projectRoot?: string | null;
   project_root?: string | null;
   batchId?: string | null;
@@ -296,11 +302,6 @@ export interface AppJobActionOptions {
   conversationId?: string | null;
   conversation_id?: string | null;
   scope?: "session" | "project" | null;
-  settings?: Dict | null;
-  nodeId?: string | null;
-  node_id?: string | null;
-  forceRefresh?: boolean;
-  force_refresh?: boolean;
 }
 
 export interface TaskDetailsOptions {
@@ -326,6 +327,30 @@ export interface MetaCacheEntry {
   value: Dict;
 }
 
+export interface JobMetaIndexEntry {
+  jobDir: string;
+  jobName: string;
+  source: string;
+  primary: boolean;
+  size: number;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  ino: bigint;
+  value: Dict;
+}
+
+export interface JobMetaIndex {
+  entries: Map<string, JobMetaIndexEntry>;
+  activeJobIds: Set<string>;
+  pendingDirs: Set<string>;
+  dirSig: { mtimeNs: bigint; ctimeNs: bigint; nlink: bigint; size: bigint } | null;
+  seeded: boolean;
+  includesLegacy: boolean;
+  dirty: boolean;
+  disposed: boolean;
+  watcher: fs.FSWatcher | null;
+}
+
 /**
  * Structural view of a `JobManager` used by the implementation modules. The
  * manager owns the mutable state; modules receive it explicitly so they stay
@@ -339,6 +364,8 @@ export interface JobManagerHost {
   readonly conversationBindingPath: string;
   readonly pluginRoot: string;
   readonly appDataDir: string;
+  readonly hostAdapter: HostAdapter;
+  readonly watchJobsDir: boolean;
 
   readonly clock: () => number;
   readonly cliBuilder: CliCommandBuilder;
@@ -353,32 +380,20 @@ export interface JobManagerHost {
   readonly doneEvents: Map<string, DoneEvent>;
   readonly finalizing: Set<string>;
   readonly metaCache: Map<string, MetaCacheEntry>;
+  readonly activeJobIds: Set<string>;
+  readonly metaIndex: JobMetaIndex;
+  diagnosticsLog: { log(category: string, message: string): void } | null;
   cockpitStateBuilder: ((options: Dict) => Dict) | null;
 
   now(): number;
   capabilities(): Promise<EnvironmentCapabilities>;
   cachedCapabilities(): EnvironmentCapabilities;
   currentConversationId(): string | null;
-  resolveDispatchOriginConversationId(
-    perCallConversationId?: string | null,
-  ): string | null;
   windowScope(): { scopeKey: string; lsPid: number | null; known: boolean };
-  lsScopeKey(): string;
   conversationOwnedByThisWindow(conversationId: string | null | undefined): boolean;
-  conversationPositivelyOwnedByThisWindow(
-    conversationId: string | null | undefined,
-  ): boolean;
-  boundConversationBinding(): {
-    conversationId: string;
-    updatedAt: number;
-    projectRoot?: string | null;
-    scoped?: boolean;
-  } | null;
-  boundConversationId(): string | null;
 
   childEnv(): NodeJS.ProcessEnv;
   metaPath(jobId: string): string;
-  readMetaFile(source: string): Dict | null;
   metaSources(): string[];
   saveMeta(meta: Dict): void;
   loadMeta(jobId: string): Dict;
@@ -386,24 +401,14 @@ export interface JobManagerHost {
   ensureProjectIdentity(meta: Dict): Dict;
 
   loadActiveContext(): Dict | null;
-  saveActiveContext(
-    projectRoot: string | null | undefined,
-    projectName?: string | null,
-    batchId?: string | null,
-  ): Dict | null;
   environment(): Record<string, string | undefined>;
   getSettings(): UnifiedSettings;
   updateSettings(patch: Dict): UnifiedSettings;
-  setDefaultExecutor(executor: string): (typeof VALID_EXECUTORS)[number];
   getDefaultExecutor(): (typeof VALID_EXECUTORS)[number];
   setCockpitStateBuilder(builder: ((options: Dict) => Dict) | null): void;
   buildCockpitState(options: Dict): Dict;
 
   reconcileLiveness(meta: Dict): Dict;
-  createDoneEvent(jobId: string): DoneEvent;
-  completeDone(jobId: string): void;
-  terminateProcessGroup(child: ChildProcess): Promise<void>;
-  persistOutputHeartbeat(jobId: string): void;
 
   dispatchTask(options: DispatchTaskOptions): Promise<Dict>;
   waitOrPoll(
@@ -426,7 +431,6 @@ export interface JobManagerHost {
     limit?: number,
     options?: { reason?: string | null },
   ): Promise<Dict>;
-  listJobsForMonitor(): Dict[];
 
   /** Run one retention/cleanup pass; `immediate` ignores the orphan grace. */
   runRetentionSweep?(options?: { immediate?: boolean }): Promise<RetentionReport>;

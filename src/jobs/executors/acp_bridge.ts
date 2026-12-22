@@ -9,6 +9,8 @@
 
 import { spawn } from "node:child_process";
 
+import { isRecord } from "../../shared/utils";
+
 interface AcpBridgeConfig {
   cli: string;
   args?: string[];
@@ -23,10 +25,6 @@ interface AcpBridgeConfig {
 
 interface JsonRpcRecord {
   [key: string]: unknown;
-}
-
-function isRecord(value: unknown): value is JsonRpcRecord {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function formatError(err: unknown): string {

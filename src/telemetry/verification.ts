@@ -1,6 +1,7 @@
 // Diff-scope measurement, verification facts, and cross-engine review linkage.
 
-import { isDict, readBounded } from "./usage_parsers";
+import { ACTIVE_TASK_STATUSES, CORE_FAILED_STATUSES, normalizedStatusText } from "../jobs/status";
+import { isDict, readBounded } from "./parsers/helpers";
 
 type Dict = Record<string, any>;
 
@@ -9,9 +10,6 @@ export const SUMMARY_SCAN_BYTES = 256 * 1024;
 const BLOCKING_REVIEW_RE =
   /(?:changes?\s+requested|request(?:ing)?\s+changes|blocking|rejected|cannot\s+approve|not\s+approved|不通过|需修改|无法通过|拒绝)/i;
 const NO_BLOCKING_RE = /\bno\s+(?:blocking|critical|major)\s+issues?\b|\bno\s+issues?\s+found\b/i;
-
-const RUNNING_STATUSES = new Set(["running", "queued", "pending", "starting", "in_progress"]);
-const FAILED_STATUSES = new Set(["failed", "timed_out", "interrupted", "canceled", "cancelled"]);
 
 export function notRequiredReview(): Dict {
   return {
@@ -248,17 +246,17 @@ export function computeReview(jobMeta: Dict, peers: Dict[] | null | undefined): 
     }
   }
   const reviewer = candidate.latest;
-  const reviewerStatus = String(reviewer.status ?? "").trim().toLowerCase().replace(/-/g, "_");
+  const reviewerStatus = normalizedStatusText(reviewer.status);
   const summary = peerSummary(reviewer);
   const exitCode = reviewer.exit_code;
   const exitedNonzero = typeof exitCode === "number" && Number.isInteger(exitCode) && exitCode !== 0;
 
   let status: string;
-  if (RUNNING_STATUSES.has(reviewerStatus)) {
+  if (ACTIVE_TASK_STATUSES.has(reviewerStatus)) {
     status = "pending";
   } else if (reviewerStatus === "completed") {
     status = exitedNonzero || reviewIsBlocking(summary) ? "changes_requested" : "approved";
-  } else if (FAILED_STATUSES.has(reviewerStatus)) {
+  } else if (CORE_FAILED_STATUSES.has(reviewerStatus)) {
     status = "changes_requested";
   } else {
     status = "pending";

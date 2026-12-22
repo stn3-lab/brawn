@@ -1,46 +1,20 @@
 // Notifier tick scan, daemon watcher loop, and wake orchestration exports.
 
-import * as os from "node:os";
-import * as path from "node:path";
-
-import {
-  resolveTargetHubsForConversation,
-  type HubTargetResolution,
-  type LsHubInfo,
-  type OriginLs,
-} from "../adapters/agy/ls_hub";
-import {
-  conversationTranscriptPath,
-  findWakeMarker,
-  readConversationStepHead,
-  type ConversationStepHead,
-} from "../adapters/agy/conversation_store";
+import type { HubTargetResolution, LsHubInfo, OriginLs } from "../adapters/agy/ls_hub";
+import { conversationTranscriptPath, findWakeMarker } from "../adapters/agy/conversation_store";
 import { addPendingCompletion } from "./pending_completions";
 import { readWakeAnchor, wakeAnchorAdvanced } from "../adapters/agy/wake_anchor";
-import {
-  beginWakeInflight,
-  cancelWakeInflight,
-} from "../shared/panel_session";
-import { readSessionOrchestrationState } from "../shared/session_orchestration";
 import { SILENT_TERMINAL_STATUSES } from "../jobs/status";
 import {
   alreadyAcknowledged,
   listJobDirs,
   readJobSnapshot,
   readSummary,
-  resolveStateDir,
   TERMINAL_STATUSES,
   type JobSnapshot,
 } from "./snapshot";
-import {
-  scrubWakeDetail,
-  sendWake,
-  type SendResult,
-} from "./agentapi";
-import {
-  reconcileOrphanedJob,
-  superviseRunningJob,
-} from "./reconcile";
+import { scrubWakeDetail, sendWake, type SendResult } from "./agentapi";
+import { reconcileOrphanedJob, superviseRunningJob } from "./reconcile";
 import {
   createWakeToken,
   DEFAULT_BATCH_SETTLE_MAX_SEC,
@@ -57,6 +31,7 @@ import {
 import {
   buildNotification,
   checkQuietIdleDebounce,
+  confirmedIdleSinceSec,
   conversationIdle,
   indexBatchSiblings,
   isBlockedByBatchSiblings,
@@ -64,33 +39,24 @@ import {
   stampWake,
 } from "./notification_builder";
 import {
+  deliverAndVerifyWake,
+  isOrchestrationPaused,
   normalizeTargetResolution,
   reportPendingCompletions,
+  resolveWakeRuntime,
+  resolveWakeTargetHub,
+  runBoundedConcurrency,
   verifyWakeDelivery,
+  WAKE_GROUP_CONCURRENCY,
   type NotifierOptions,
   type WakeTargetResolver,
   type WakeVerificationResult,
 } from "./report_pending";
-import {
-  runAutoReturnTick,
-  type AutoReturnTickResult,
-} from "./auto_return";
-import {
-  getHostCapabilities,
-  type HostAdapter,
-} from "../adapters/types";
+import { runAutoReturnTick, type AutoReturnTickResult } from "./auto_return";
+import { getHostCapabilities, type HostAdapter } from "../adapters/types";
 
-export {
-  verifyWakeDelivery,
-  reportPendingCompletions,
-  runAutoReturnTick,
-};
-export type {
-  WakeTargetResolver,
-  NotifierOptions,
-  WakeVerificationResult,
-  AutoReturnTickResult,
-};
+export { verifyWakeDelivery, reportPendingCompletions, runAutoReturnTick };
+export type { WakeTargetResolver, NotifierOptions, WakeVerificationResult, AutoReturnTickResult };
 
 export interface NotifierTickResult {
   sent: Array<{
@@ -105,18 +71,31 @@ export interface NotifierTickResult {
   auto_return?: AutoReturnTickResult;
 }
 
+/** Genuinely executing worker statuses that justify wake coalescing (excludes unstarted queued/pending). */
+const EXECUTING_STATUSES = new Set(["running", "starting", "in_progress"]);
+
+function parseNonNegEnv(raw: string | undefined): number | null {
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
+
+function hubSummary(hub: LsHubInfo | null): WakeDeliveryAudit["target_hub"] {
+  return hub
+    ? { pid: hub.pid ?? null, http_port: hub.httpPort ?? null, ls_version: hub.lsVersion ?? null }
+    : null;
+}
+
 /** One scan: notify every finished-but-unannounced job, batched per conversation. */
 export async function runNotifierTick(options: NotifierOptions = {}): Promise<NotifierTickResult> {
-  const stateDir = options.stateDir ?? resolveStateDir();
-  const appDataDir = options.appDataDir ?? path.join(os.homedir(), ".gemini", "antigravity");
-  const daemonDir = options.daemonDir ?? path.join(appDataDir, "daemon");
-  const presenceDir = options.presenceDir ?? path.join(appDataDir, "presence");
-  const idleGraceSec = options.idleGraceSec ?? DEFAULT_IDLE_GRACE_SEC;
-  const coalesceSec = options.wakeCoalesceSec ?? DEFAULT_WAKE_COALESCE_SEC;
-  const nowSec = options.now ? options.now() : Date.now() / 1000;
-  const envDebounceMs = Number(
-    (options.env ?? process.env).BRAWN_WAKE_IDLE_DEBOUNCE_MS,
-  );
+  const { stateDir, appDataDir, daemonDir, presenceDir, env, nowSec } = resolveWakeRuntime(options);
+  const idleGraceSec =
+    options.idleGraceSec ?? parseNonNegEnv(env.BRAWN_IDLE_GRACE_SEC) ?? DEFAULT_IDLE_GRACE_SEC;
+  const coalesceSec =
+    options.wakeCoalesceSec ??
+    parseNonNegEnv(env.BRAWN_WAKE_COALESCE_SEC) ??
+    DEFAULT_WAKE_COALESCE_SEC;
+  const envDebounceMs = parseNonNegEnv(env.BRAWN_WAKE_IDLE_DEBOUNCE_MS);
   const explicitDebounceMs =
     typeof options.idleDebounceMs === "number" &&
     Number.isFinite(options.idleDebounceMs) &&
@@ -127,46 +106,27 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     explicitDebounceMs !== null
       ? explicitDebounceMs / 1000
       : options.idleDebounceSec ??
-        (Number.isFinite(envDebounceMs) && envDebounceMs >= 0
-          ? envDebounceMs / 1000
-          : DEFAULT_WAKE_IDLE_DEBOUNCE_SEC);
-  const envBatchSettleSec = Number(
-    (options.env ?? process.env).BRAWN_BATCH_SETTLE_MAX_SEC,
-  );
+        (envDebounceMs !== null ? envDebounceMs / 1000 : DEFAULT_WAKE_IDLE_DEBOUNCE_SEC);
   const batchSettleMaxSec =
     options.batchSettleMaxSec ??
-    (Number.isFinite(envBatchSettleSec) && envBatchSettleSec >= 0
-      ? envBatchSettleSec
-      : DEFAULT_BATCH_SETTLE_MAX_SEC);
+    parseNonNegEnv(env.BRAWN_BATCH_SETTLE_MAX_SEC) ??
+    DEFAULT_BATCH_SETTLE_MAX_SEC;
+
   const result: NotifierTickResult = { sent: [], skipped: [] };
-  const readHead = (conversationId: string): ConversationStepHead =>
-    options.readStepHead?.(conversationId, { agyDataDir: appDataDir }) ??
-    readConversationStepHead(conversationId, { agyDataDir: appDataDir });
   const adapter: HostAdapter | undefined = options.adapter;
   const adapterSupportsNativeWake =
     adapter !== undefined && getHostCapabilities(adapter).supportsNativeWake;
-  const usingAdapterWake =
-    options.deliver === undefined && adapterSupportsNativeWake;
+  const usingAdapterWake = options.deliver === undefined && adapterSupportsNativeWake;
   const nativeWakeUnsupported =
-    options.deliver === undefined &&
-    adapter !== undefined &&
-    !adapterSupportsNativeWake;
-  // Only AGY (or an explicit test delivery override) uses AGY hub discovery
-  // and transcript verification. Other native-wake hosts own their transport.
+    options.deliver === undefined && adapter !== undefined && !adapterSupportsNativeWake;
   const usesAgyWakePipeline =
     adapter === undefined || options.deliver !== undefined || adapter.name === "agy";
   const deliver =
     options.deliver ??
     (adapterSupportsNativeWake
       ? async (conversationId: string, message: string): Promise<SendResult> => {
-          const result = await adapter.sendWakeMessage({
-            conversationId,
-            message,
-          });
-          return {
-            ok: result.ok,
-            detail: result.error ?? result.via,
-          };
+          const sent = await adapter.sendWakeMessage({ conversationId, message });
+          return { ok: sent.ok, detail: sent.error ?? sent.via };
         }
       : (conversationId: string, message: string, hub?: LsHubInfo | null) =>
           sendWake(conversationId, message, { hub }));
@@ -175,29 +135,20 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     dir: string,
     resolution: HubTargetResolution,
     error: string,
-    now: number,
     extra: Partial<WakeDeliveryAudit> = {},
   ): WakeDeliveryAudit | null => {
-    const current = readJobSnapshot(dir);
-    const previousAttempts = current?.wake_delivery?.attempts ?? 0;
-    const attempts = previousAttempts + 1;
+    const attempts = (readJobSnapshot(dir)?.wake_delivery?.attempts ?? 0) + 1;
     const cleanError = scrubWakeDetail(error, [resolution.hub?.csrfToken]);
     const exhausted = attempts >= MAX_WAKE_ATTEMPTS;
     return recordWakeDelivery(dir, {
-      at: now,
-      target_hub: resolution.hub
-        ? {
-            pid: resolution.hub.pid ?? null,
-            http_port: resolution.hub.httpPort ?? null,
-            ls_version: resolution.hub.lsVersion ?? null,
-          }
-        : null,
+      at: nowSec,
+      target_hub: hubSummary(resolution.hub),
       resolution_reason: resolution.reason,
       verified: false,
       verification: cleanError,
       attempts,
       last_error: cleanError,
-      next_retry_at: exhausted ? null : now + wakeRetryDelaySec(attempts),
+      next_retry_at: exhausted ? null : nowSec + wakeRetryDelaySec(attempts),
       exhausted,
       ...extra,
     });
@@ -206,9 +157,9 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
   interface PendingWakeEntry {
     dir: string;
     job: JobSnapshot;
-    /** The conversation moved on while this job ran. */
     continuity: boolean;
   }
+
   const snapshots: Array<{ dir: string; job: JobSnapshot }> = [];
   for (const jobDir of listJobDirs(stateDir)) {
     reconcileOrphanedJob(jobDir, nowSec);
@@ -217,25 +168,26 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     if (job) snapshots.push({ dir: jobDir, job });
   }
   const batchSiblings = indexBatchSiblings(snapshots);
+  const activeConversations = new Set<string>();
+  for (const { job } of snapshots) {
+    if (job.origin_conversation_id && EXECUTING_STATUSES.has(job.status)) {
+      activeConversations.add(job.origin_conversation_id);
+    }
+  }
 
   const byConversation = new Map<string, PendingWakeEntry[]>();
   for (const { dir: jobDir, job } of snapshots) {
-    if (!TERMINAL_STATUSES.has(job.status)) continue;
-    if (job.notified_at !== null) continue;
+    if (!TERMINAL_STATUSES.has(job.status) || job.notified_at !== null) continue;
     if (!job.origin_conversation_id) {
       result.skipped.push({ job_id: job.job_id, reason: "no origin conversation" });
       continue;
     }
-    // Intentional cancellations are silent: no wake, no bell, no red light.
     if (SILENT_TERMINAL_STATUSES.has(job.status)) {
       result.skipped.push({ job_id: job.job_id, reason: "canceled task is silent" });
       continue;
     }
     if (nativeWakeUnsupported) {
-      result.skipped.push({
-        job_id: job.job_id,
-        reason: "host does not support native wake",
-      });
+      result.skipped.push({ job_id: job.job_id, reason: "host does not support native wake" });
       continue;
     }
     const transcript = usesAgyWakePipeline
@@ -246,23 +198,11 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       result.skipped.push({ job_id: job.job_id, reason: "already seen in transcript" });
       continue;
     }
-    // Soft drain: while orchestration is explicitly paused for this session,
-    // never inject a wake-up. Park the completion in the pending inbox so the
-    // cockpit can surface it and a later re-enable resumes auto-return.
-    // `.explicit === false` (not `!active`) keeps sessions that merely inherit
-    // the global mode on their existing delivery path.
-    if (
-      readSessionOrchestrationState(
-        job.origin_conversation_id,
-        stateDir,
-        options.env,
-      ).explicit === false
-    ) {
+    if (isOrchestrationPaused(job.origin_conversation_id, stateDir, options.env)) {
       const summary = readSummary(jobDir);
-      const message = buildNotification(
-        [{ ...job, summary }],
-        { maxChars: options.maxMessageChars },
-      );
+      const message = buildNotification([{ ...job, summary }], {
+        maxChars: options.maxMessageChars,
+      });
       addPendingCompletion(stateDir, {
         id: job.job_id,
         job_id: job.job_id,
@@ -286,61 +226,68 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       });
       markWakeDeferred(jobDir, nowSec, "orchestration_paused");
       markNotified(jobDir, nowSec);
-      result.skipped.push({
-        job_id: job.job_id,
-        reason: "orchestration paused; queued pending",
-      });
+      result.skipped.push({ job_id: job.job_id, reason: "orchestration paused; queued pending" });
       continue;
     }
     if (isBlockedByBatchSiblings(job, batchSiblings, nowSec, batchSettleMaxSec)) {
-      result.skipped.push({
-        job_id: job.job_id,
-        reason: "waiting for batch siblings to settle",
-      });
+      result.skipped.push({ job_id: job.job_id, reason: "waiting for batch siblings to settle" });
       continue;
     }
 
     let advanced = false;
     if (usesAgyWakePipeline && transcript !== null) {
-      const currentAnchor = readWakeAnchor(job.origin_conversation_id, {
-        appDataDir,
-        nowSec,
-      });
-      const baselineReliable =
-        job.wake_anchor !== null &&
-        job.wake_anchor !== undefined &&
-        job.wake_anchor.reliable !== false;
-      if (
-        baselineReliable &&
-        (currentAnchor === null || currentAnchor.reliable === false)
-      ) {
+      const currentAnchor = readWakeAnchor(job.origin_conversation_id, { appDataDir, nowSec });
+      const baselineReliable = job.wake_anchor != null && job.wake_anchor.reliable !== false;
+      if (baselineReliable && (currentAnchor === null || currentAnchor.reliable === false)) {
         result.skipped.push({
           job_id: job.job_id,
           reason: "wake anchor unavailable; re-checking next tick",
         });
         continue;
       }
-      if (
-        !conversationIdle(job.origin_conversation_id, transcript, nowSec, {
-          stateDir,
-          graceSec: idleGraceSec,
-        })
-      ) {
+      if (!conversationIdle(job.origin_conversation_id, transcript, nowSec, { stateDir, graceSec: idleGraceSec })) {
         result.skipped.push({ job_id: job.job_id, reason: "conversation busy" });
         continue;
       }
 
-      // The user chatted while this job ran. Do not swallow the wake: once the
-      // brain is IDLE, wait a short quiet window with no further user turns and
-      // then deliver normally with a continuity note.
       advanced = wakeAnchorAdvanced(job.wake_anchor ?? null, currentAnchor);
       if (advanced) {
+        const baselineUserTs =
+          typeof job.wake_anchor?.last_user_ts === "number" &&
+          Number.isFinite(job.wake_anchor.last_user_ts) &&
+          job.wake_anchor.last_user_ts > 0
+            ? job.wake_anchor.last_user_ts
+            : null;
+        const rawAnchorTs =
+          typeof currentAnchor?.last_user_ts === "number" &&
+          Number.isFinite(currentAnchor.last_user_ts) &&
+          currentAnchor.last_user_ts > 0
+            ? currentAnchor.last_user_ts
+            : null;
+        const advancedAnchorTs =
+          rawAnchorTs !== null && (baselineUserTs === null || rawAnchorTs > baselineUserTs + 0.001)
+            ? rawAnchorTs
+            : null;
+        const fallbackWatermark = Math.max(
+          0,
+          ...[job.wake_deferred_at, job.finished_at, job.created_at].map((v) =>
+            Number.isFinite(v) && (v ?? 0) > 0 ? (v as number) : 0,
+          ),
+        );
+        const idleSince = confirmedIdleSinceSec(
+          job.origin_conversation_id,
+          transcript,
+          nowSec,
+          stateDir,
+          advancedAnchorTs ?? (fallbackWatermark > 0 ? fallbackWatermark : null),
+        );
         const debounceSkip = checkQuietIdleDebounce(
           jobDir,
           job,
           currentAnchor,
           nowSec,
           idleDebounceSec,
+          idleSince,
         );
         if (debounceSkip !== null) {
           result.skipped.push({ job_id: job.job_id, reason: debounceSkip });
@@ -356,19 +303,15 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
 
   const processGroup = async (
     group: [string, PendingWakeEntry[]],
-  ): Promise<{
-    sent: NotifierTickResult["sent"];
-    skipped: NotifierTickResult["skipped"];
-  }> => {
+  ): Promise<{ sent: NotifierTickResult["sent"]; skipped: NotifierTickResult["skipped"] }> => {
     const [conversationId, initialEntries] = group;
     const sent: NotifierTickResult["sent"] = [];
     const skipped: NotifierTickResult["skipped"] = [];
     let entries = initialEntries;
 
-    // A previous send may have landed after its verification window closed.
-    // Re-check its nonce before injecting a duplicate.
+    // Re-check any prior unverified send's nonce before injecting a duplicate.
     const recovered: string[] = [];
-    const stillPending: typeof entries = [];
+    const stillPending: PendingWakeEntry[] = [];
     for (const entry of entries) {
       const nonce = entry.job.wake_delivery?.last_wake_nonce;
       if (
@@ -377,14 +320,13 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
         findWakeMarker(conversationId, nonce, { agyDataDir: appDataDir })
       ) {
         markNotified(entry.dir, nowSec);
-        const attempts = (entry.job.wake_delivery?.attempts ?? 0) + 1;
         recordWakeDelivery(entry.dir, {
           at: nowSec,
           target_hub: entry.job.wake_delivery?.target_hub ?? null,
           resolution_reason: entry.job.wake_delivery?.resolution_reason ?? null,
           verified: true,
           verification: "late_marker_confirmed",
-          attempts,
+          attempts: (entry.job.wake_delivery?.attempts ?? 0) + 1,
           last_error: null,
           next_retry_at: null,
           wake_token: nonce,
@@ -405,12 +347,14 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       });
     }
     entries = stillPending;
-    if (entries.length === 0) {
-      return { sent, skipped };
-    }
+    if (entries.length === 0) return { sent, skipped };
 
     const previousWake = lastWakeAt(stateDir, conversationId);
-    if (previousWake !== null && nowSec - previousWake < coalesceSec) {
+    if (
+      activeConversations.has(conversationId) &&
+      previousWake !== null &&
+      nowSec - previousWake < coalesceSec
+    ) {
       skipped.push({
         job_id: entries.map((item) => item.job.job_id).join(","),
         reason: "recent wake-up; coalescing",
@@ -418,7 +362,6 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       return { sent, skipped };
     }
 
-    // Permanently failing deliveries settle instead of looping forever.
     const exhaustedEntries = entries.filter(
       (entry) => (entry.job.wake_delivery?.attempts ?? 0) >= MAX_WAKE_ATTEMPTS,
     );
@@ -437,24 +380,17 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
         });
       }
     }
-    const exhaustedIds = new Set(exhaustedEntries.map((entry) => entry.job.job_id));
-    entries = entries.filter((entry) => !exhaustedIds.has(entry.job.job_id));
     if (exhaustedEntries.length > 0) {
+      const exhaustedIds = new Set(exhaustedEntries.map((entry) => entry.job.job_id));
+      entries = entries.filter((entry) => !exhaustedIds.has(entry.job.job_id));
       skipped.push({
         job_id: [...exhaustedIds].join(","),
         reason: `max wake attempts reached (${MAX_WAKE_ATTEMPTS})`,
       });
     }
-    if (entries.length === 0) {
-      return { sent, skipped };
-    }
+    if (entries.length === 0) return { sent, skipped };
 
-    // A previous unverified delivery holds the whole conversation back until
-    // the bounded backoff expires. One wake per conversation means one shared
-    // retry clock.
-    const retryAt = Math.max(
-      ...entries.map((item) => item.job.wake_delivery?.next_retry_at ?? 0),
-    );
+    const retryAt = Math.max(...entries.map((item) => item.job.wake_delivery?.next_retry_at ?? 0));
     if (retryAt > nowSec) {
       skipped.push({
         job_id: entries.map((item) => item.job.job_id).join(","),
@@ -471,44 +407,27 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       const origins = entries
         .map((item) => item.job.origin_ls)
         .filter((origin): origin is OriginLs => origin !== null);
-      try {
-        resolution = options.resolveTarget
-          ? normalizeTargetResolution(
-              await options.resolveTarget(conversationId, {
-                originLs: origins,
-                jobs: entries.map((item) => item.job),
-              }),
-            )
-          : await resolveTargetHubsForConversation(conversationId, {
-              daemonDir,
-              presenceDir,
-              originLs: origins,
-              isPidAlive: options.isPidAlive,
-              lockOwnerResolver: options.lockOwnerResolver,
-              now: () => nowSec,
-            });
-      } catch (error) {
-        resolution = normalizeTargetResolution(null);
-        resolution.detail = error instanceof Error ? error.message : String(error);
-      }
+      ({ resolution } = await resolveWakeTargetHub({
+        conversationId,
+        daemonDir,
+        presenceDir,
+        originLs: origins,
+        jobs: entries.map((item) => item.job),
+        resolveTarget: options.resolveTarget,
+        isPidAlive: options.isPidAlive,
+        lockOwnerResolver: options.lockOwnerResolver,
+        nowSec,
+      }));
     }
     if (!resolution.hub && !usingAdapterWake) {
-      // No proven owner: queue as pending. Never guess another window's hub —
-      // writing through a second LS overwrites the conversation cursor.
-      for (const item of entries) {
-        pendingAudit(
-          item.dir,
-          resolution,
-          resolution.lockedByLiveHub
-            ? "owner_hub_missing"
-            : resolution.reason === "ambiguous"
-              ? "ambiguous_hub_ownership"
-              : resolution.reason === "owner_unknown"
-                ? "presence_lock_indeterminate"
-                : "no_owner_hub",
-          nowSec,
-        );
-      }
+      const auditReason = resolution.lockedByLiveHub
+        ? "owner_hub_missing"
+        : resolution.reason === "ambiguous"
+          ? "ambiguous_hub_ownership"
+          : resolution.reason === "owner_unknown"
+            ? "presence_lock_indeterminate"
+            : "no_owner_hub";
+      for (const item of entries) pendingAudit(item.dir, resolution, auditReason);
       skipped.push({
         job_id: entries.map((item) => item.job.job_id).join(","),
         reason: `queued pending: ${resolution.reason}${
@@ -517,21 +436,11 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       });
       return { sent, skipped };
     }
-    const hub = resolution.hub;
 
-    const claimed: PendingWakeEntry[] = [];
-    for (const entry of entries) {
-      const summary = readSummary(entry.dir);
-      claimed.push({ ...entry, job: { ...entry.job, summary } });
-    }
-    if (claimed.length === 0) {
-      skipped.push({
-        job_id: entries.map((item) => item.job.job_id).join(","),
-        reason: "no notifiable jobs",
-      });
-      return { sent, skipped };
-    }
-
+    const claimed = entries.map((entry) => ({
+      ...entry,
+      job: { ...entry.job, summary: readSummary(entry.dir) },
+    }));
     const wakeToken = createWakeToken();
     const message = buildNotification(
       claimed.map((item) => item.job),
@@ -541,117 +450,57 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
         continuity: claimed.some((item) => item.continuity),
       },
     );
-    // Capture the DB step head BEFORE delivery. `agentapi` exiting 0 only means
-    // the prompt was accepted; the step head/marker proves it actually landed.
     const shouldVerifyViaAgy = usesAgyWakePipeline || options.verifyDelivery === true;
-    const baseline: ConversationStepHead = shouldVerifyViaAgy
-      ? readHead(conversationId)
-      : {
-          conversationId,
-          db: {
-            path: "",
-            state: "absent",
-            reader: null,
-            available: false,
-            stepCount: 0,
-            maxStepIndex: -1,
-            activityAt: 0,
-            error: null,
-          },
-          transcript: { path: "", available: false, size: 0, mtime: 0 },
-          authoritative: false,
-        };
-    // Mark the wake as in-flight BEFORE delivery: its PreInvocation hook must
-    // not be mistaken for a human prompt that could hijack a manual `+` panel.
-    const inflightToken = beginWakeInflight(stateDir, conversationId, nowSec);
-    let delivered: SendResult;
-    try {
-      delivered = await deliver(conversationId, message, resolution.hub, wakeToken);
-    } catch (error) {
-      cancelWakeInflight(stateDir, conversationId, inflightToken);
-      const detail = scrubWakeDetail(
-        error instanceof Error ? error.message : String(error),
-        hub ? [hub.csrfToken] : [],
-      );
-      for (const item of claimed) {
-        pendingAudit(item.dir, resolution, detail, nowSec, {
-          wake_token: wakeToken,
-          last_wake_nonce: wakeToken,
-        });
-      }
-      skipped.push({
-        job_id: claimed.map((item) => item.job.job_id).join(","),
-        reason: `delivery failed: ${detail}`,
-      });
-      return { sent, skipped };
-    }
-    if (!delivered.ok) {
-      // Nothing was injected: drop the marker so a later genuine prompt is
-      // never consumed as a wake-up.
-      cancelWakeInflight(stateDir, conversationId, inflightToken);
-      const detail = scrubWakeDetail(delivered.detail, hub ? [hub.csrfToken] : []);
-      for (const item of claimed) {
-        pendingAudit(item.dir, resolution, detail, nowSec, {
-          wake_token: wakeToken,
-        });
-      }
-      skipped.push({
-        job_id: claimed.map((item) => item.job.job_id).join(","),
-        reason: `delivery failed: ${detail}`,
-      });
-      options.log?.(`[brawn] wake-up failed for ${conversationId}: ${detail}`);
-      return { sent, skipped };
-    }
-
-    const verification = await verifyWakeDelivery({
+    const outcome = await deliverAndVerifyWake({
+      stateDir,
+      appDataDir,
       conversationId,
+      message,
       wakeToken,
-      baseline,
-      agyDataDir: appDataDir,
-      verifyDelivery: shouldVerifyViaAgy ? options.verifyDelivery : false,
-      timeoutMs: options.verifyTimeoutMs,
-      pollMs: options.verifyPollMs,
+      hub: resolution.hub,
+      deliver,
+      nowSec,
+      shouldVerify: shouldVerifyViaAgy,
+      verifyDelivery: options.verifyDelivery,
+      verifyTimeoutMs: options.verifyTimeoutMs,
+      verifyPollMs: options.verifyPollMs,
       readStepHead: options.readStepHead,
     });
-    if (!verification.verified) {
-      // Exit 0 without an observed step/marker: do not mark notified. Clear the
-      // inflight token so a later genuine prompt cannot be mistaken for this
-      // wake, and retry after a bounded backoff.
-      cancelWakeInflight(stateDir, conversationId, inflightToken);
-      for (const item of claimed) {
-        pendingAudit(item.dir, resolution, verification.reason, nowSec, {
-          wake_token: wakeToken,
-          last_wake_nonce: wakeToken,
-          verification: verification.reason,
-        });
-      }
+    if (!outcome.ok) {
+      const auditError = outcome.phase === "verify" ? outcome.rawReason : outcome.detail;
+      const auditExtra: Partial<WakeDeliveryAudit> =
+        outcome.phase === "send"
+          ? { wake_token: wakeToken }
+          : {
+              wake_token: wakeToken,
+              last_wake_nonce: wakeToken,
+              ...(outcome.phase === "verify" ? { verification: outcome.rawReason } : {}),
+            };
+      for (const item of claimed) pendingAudit(item.dir, resolution, auditError, auditExtra);
       skipped.push({
         job_id: claimed.map((item) => item.job.job_id).join(","),
-        reason: `delivery unverified: ${verification.reason}`,
+        reason: outcome.phase === "verify" ? outcome.detail : `delivery failed: ${outcome.detail}`,
       });
-      options.log?.(
-        `[brawn] wake-up unverified for ${conversationId}: ${verification.reason}`,
-      );
+      if (outcome.phase !== "throw") {
+        options.log?.(
+          `[brawn] wake-up ${outcome.phase === "verify" ? "unverified" : "failed"} for ${conversationId}: ${
+            outcome.phase === "verify" ? outcome.rawReason : outcome.detail
+          }`,
+        );
+      }
       return { sent, skipped };
     }
 
+    const hub = resolution.hub;
     for (const item of claimed) {
       markNotified(item.dir, nowSec);
-      const current = readJobSnapshot(item.dir);
-      const attempts = (current?.wake_delivery?.attempts ?? 0) + 1;
       recordWakeDelivery(item.dir, {
         at: nowSec,
-        target_hub: hub
-          ? {
-              pid: hub.pid ?? null,
-              http_port: hub.httpPort ?? null,
-              ls_version: hub.lsVersion ?? null,
-            }
-          : null,
+        target_hub: hubSummary(hub),
         resolution_reason: resolution.reason,
         verified: true,
-        verification: verification.reason,
-        attempts,
+        verification: outcome.verification.reason,
+        attempts: (readJobSnapshot(item.dir)?.wake_delivery?.attempts ?? 0) + 1,
         last_error: null,
         next_retry_at: null,
         wake_token: wakeToken,
@@ -663,50 +512,33 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       conversation_id: conversationId,
       job_ids: claimed.map((item) => item.job.job_id),
       message,
-      target_hub: hub
-        ? {
-            pid: hub.pid,
-            http_port: hub.httpPort,
-            ls_version: hub.lsVersion,
-          }
-        : null,
-      verification: verification.reason,
+      target_hub: hub ? { pid: hub.pid, http_port: hub.httpPort, ls_version: hub.lsVersion } : null,
+      verification: outcome.verification.reason,
     });
     return { sent, skipped };
   };
 
-  // Independent conversations (windows) progress concurrently so one 9s
-  // verification cannot delay every other wake-up. Bounded to 4 at a time.
-  const groups = [...byConversation.entries()];
-  const CONCURRENCY = 4;
-  for (let index = 0; index < groups.length; index += CONCURRENCY) {
-    const chunk = groups.slice(index, index + CONCURRENCY);
-    const settled = await Promise.allSettled(chunk.map((group) => processGroup(group)));
-    for (let offset = 0; offset < settled.length; offset += 1) {
-      const outcome = settled[offset];
+  await runBoundedConcurrency(
+    [...byConversation.entries()],
+    WAKE_GROUP_CONCURRENCY,
+    processGroup,
+    (group, outcome) => {
       if (outcome.status === "fulfilled") {
         result.sent.push(...outcome.value.sent);
         result.skipped.push(...outcome.value.skipped);
       } else {
-        const conversationId = chunk[offset]?.[0] ?? "unknown";
         const detail = scrubWakeDetail(
-          outcome.reason instanceof Error
-            ? outcome.reason.message
-            : String(outcome.reason),
+          outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
         );
-        options.log?.(`[brawn] notifier group failed for ${conversationId}: ${detail}`);
+        options.log?.(`[brawn] notifier group failed for ${group[0]}: ${detail}`);
         result.skipped.push({
-          job_id: chunk[offset]?.[1].map((item) => item.job.job_id).join(",") ?? "",
+          job_id: group[1].map((item) => item.job.job_id).join(","),
           reason: `notifier group error: ${detail}`,
         });
       }
-    }
-  }
+    },
+  );
 
-  // Plan A: drive unconfirmed completions toward a quiet-idle auto-return.
-  // Runs after the scan so siblings completing in this tick land in the same
-  // inbox wave, and concurrently across conversations so one merge/verification
-  // can never block another window.
   try {
     result.auto_return = await runAutoReturnTick({
       ...options,
@@ -717,12 +549,9 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     });
   } catch (error) {
     options.log?.(
-      `[brawn] auto-return pass failed: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
+      `[brawn] auto-return pass failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-
   return result;
 }
 
@@ -731,7 +560,9 @@ export interface NotifierHandle {
 }
 
 /** Long-lived watcher started by the MCP server; cheap enough to leave running. */
-export function startNotifier(options: NotifierOptions & { intervalMs?: number } = {}): NotifierHandle {
+export function startNotifier(
+  options: NotifierOptions & { intervalMs?: number } = {},
+): NotifierHandle {
   let stopped = false;
   let running = false;
   const intervalMs = options.intervalMs ?? 2000;
@@ -751,7 +582,6 @@ export function startNotifier(options: NotifierOptions & { intervalMs?: number }
   const timer = setInterval(() => {
     void tick();
   }, intervalMs);
-  // Never keep the process alive just for the watcher.
   timer.unref?.();
   void tick();
   return {

@@ -2,6 +2,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { createHostAdapter, type HostAdapter } from "../../adapters";
 import { roundHalfEven } from "../../shared/utils";
 import { Dict, FILE_URI_RE, MODEL_TURN_TYPES, Signature, USAGE_TYPES } from "./types";
 import {
@@ -31,7 +32,12 @@ import {
 } from "./sqlite_reader";
 import { ContextMonitorState } from "./state";
 
-export function projectCandidates(steps: Dict[]): string[] {
+const DEFAULT_TRANSCRIPT_ADAPTER: HostAdapter = createHostAdapter({ host: "agy" });
+
+export function projectCandidates(
+  steps: Dict[],
+  hostAdapter: HostAdapter = DEFAULT_TRANSCRIPT_ADAPTER,
+): string[] {
   const candidates: string[] = [];
   const scanStep = (step: Dict): void => {
     FILE_URI_RE.lastIndex = 0;
@@ -52,7 +58,7 @@ export function projectCandidates(steps: Dict[]): string[] {
           candidate = path.normalize(candidate);
         }
       }
-      if (candidate.replace(/\\/g, "/").includes("/.gemini/antigravity")) {
+      if (hostAdapter.isHostArtifactPath?.(candidate)) {
         continue;
       }
       if (!candidates.includes(candidate)) {
@@ -134,14 +140,11 @@ export class TranscriptMonitor {
     }
     const paths: string[] = [];
     for (const conversationId of conversationIds) {
-      const candidate = path.join(
-        brain,
+      const candidate = this.state.hostAdapter.getTranscriptPath?.(
         conversationId,
-        ".system_generated",
-        "logs",
-        "transcript.jsonl",
+        this.state.antigravityDir,
       );
-      if (isFile(candidate)) {
+      if (candidate && isFile(candidate)) {
         paths.push(candidate);
       }
     }
@@ -263,7 +266,7 @@ export class TranscriptMonitor {
       }
     }
 
-    const candidates = projectCandidates(steps);
+    const candidates = projectCandidates(steps, this.state.hostAdapter);
     if (candidates.length === 0) {
       return null;
     }

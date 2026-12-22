@@ -30,15 +30,17 @@ import type {
   ExecutorCommandOptions,
   ExecutorResult,
 } from "./types";
-import { prepareAgySpawn } from "./agy_preflight";
+import {
+  AGY_LOGGED_OUT_RE,
+  invalidateAgyAuthCache,
+  prepareAgySpawn,
+} from "./agy_preflight";
 
 const VALID_AGY_EFFORTS = new Set(["low", "medium", "high", "max"]);
 const AGY_AUTH_TIMEOUT_RE =
   /authentication\s+failed\s+or\s+timed\s*out|\bauth(?:entication)?\s+timed?\s*out\b/i;
 const AGY_TLS_REFRESH_RE =
   /tls\s+handshake\s+timeout|oauth2\.googleapis\.com|i\/o\s+timeout|context\s+deadline\s+exceeded|dial\s+tcp/i;
-const AGY_LOGGED_OUT_RE =
-  /\bnot\s+(?:signed|logged)\s+in\b|\blogin\s+required\b|\bsign\s*in\s+required\b|\binvalid_grant\b|\brefresh\s+token\s+(?:revoked|expired|invalid)\b/i;
 
 export interface AgyResolveOptions {
   homeDir?: string;
@@ -199,6 +201,9 @@ function buildCommand(
 
 function classifyAgyFailureReason(reason: string, extraContext = ""): string {
   const combined = extraContext ? `${reason}\n${extraContext}` : reason;
+  if (AGY_AUTH_TIMEOUT_RE.test(combined) || AGY_LOGGED_OUT_RE.test(combined)) {
+    invalidateAgyAuthCache();
+  }
   if (!AGY_AUTH_TIMEOUT_RE.test(combined)) {
     return reason;
   }
@@ -229,15 +234,26 @@ function readSiblingStderr(stdoutPath: string): string {
 }
 
 /** Extract conversation id, summary, and semantic failure from an `agy` stream log. */
-export function extractAgyResult(stdoutPath: string, lastMsgPath: string): ExecutorResult {
+export function extractAgyResult(
+  stdoutPath: string,
+  lastMsgPath: string,
+  preloadedRaw?: string,
+): ExecutorResult {
   let raw = "";
-  try {
-    raw = fs.readFileSync(stdoutPath, "utf8").trim();
-  } catch {
-    raw = "";
+  if (preloadedRaw !== undefined) {
+    raw = preloadedRaw.trim();
+  } else {
+    try {
+      raw = fs.readFileSync(stdoutPath, "utf8").trim();
+    } catch {
+      raw = "";
+    }
   }
   const stderrRaw = readSiblingStderr(stdoutPath);
   if (!raw) {
+    if (stderrRaw && AGY_LOGGED_OUT_RE.test(stderrRaw)) {
+      invalidateAgyAuthCache();
+    }
     if (stderrRaw && AGY_AUTH_TIMEOUT_RE.test(stderrRaw)) {
       const failureReason = classifyAgyFailureReason(stderrRaw);
       fs.writeFileSync(lastMsgPath, failureReason, {
@@ -250,7 +266,10 @@ export function extractAgyResult(stdoutPath: string, lastMsgPath: string): Execu
     return { sessionId: null };
   }
 
-  const snapshot = stream_parser.parseText(raw);
+  const snapshot =
+    preloadedRaw !== undefined
+      ? stream_parser.parseStdout(stdoutPath, "agy")
+      : stream_parser.parseText(raw);
   let sessionId: string | null = snapshot.session_id ?? null;
   let summary: string = snapshot.last_text || "";
   let failed = false;
@@ -314,6 +333,9 @@ export function extractAgyResult(stdoutPath: string, lastMsgPath: string): Execu
   }
 
   if (!failed && !sawSuccessResult) {
+    if (AGY_LOGGED_OUT_RE.test(raw) || AGY_LOGGED_OUT_RE.test(stderrRaw)) {
+      invalidateAgyAuthCache();
+    }
     const authMatchSource = AGY_AUTH_TIMEOUT_RE.test(raw)
       ? raw
       : AGY_AUTH_TIMEOUT_RE.test(stderrRaw)
@@ -380,8 +402,12 @@ export const agyAdapter: ExecutorAdapter = {
     return Boolean(capabilities.agy);
   },
 
-  extractResult(stdoutPath: string, lastMsgPath: string): ExecutorResult {
-    return extractAgyResult(stdoutPath, lastMsgPath);
+  extractResult(
+    stdoutPath: string,
+    lastMsgPath: string,
+    preloadedRaw?: string,
+  ): ExecutorResult {
+    return extractAgyResult(stdoutPath, lastMsgPath, preloadedRaw);
   },
 
   missingMessage(): string {

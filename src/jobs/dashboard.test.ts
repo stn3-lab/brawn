@@ -12,6 +12,7 @@ import {
   DASHBOARD_DIFF_STAT_MAX_CHARS,
   DASHBOARD_SUMMARY_MAX_CHARS,
 } from "./dashboard";
+import { cockpitDashboardJob, dashboardJob } from "./projection";
 
 type Dict = Record<string, any>;
 
@@ -243,6 +244,185 @@ test("session-scoped getDashboardState merges pruned retention rollups into summ
     assert.equal(state.health_summary.cached_input_tokens, 2_400);
     assert.equal(state.health_summary.output_tokens, 800);
     assert.equal(state.health_summary.total_tokens, 4_800);
+  } finally {
+    cleanup(base);
+  }
+});
+
+test("dashboardJob compact and cockpit levels match their shaping passes", () => {
+  const base = tmp();
+  const stateDir = path.join(base, "state");
+  const projectDir = path.join(base, "project");
+  fs.mkdirSync(path.join(stateDir, "jobs"), { recursive: true });
+  fs.mkdirSync(projectDir, { recursive: true });
+  try {
+    const now = 1_700_000_000;
+    const manager = new JobManager(stateDir, {
+      pluginRoot: base,
+      now: () => now,
+      env: {},
+    });
+    const jobDir = path.join(manager.jobsDir, "projection-parity");
+    fs.mkdirSync(jobDir, { recursive: true });
+    const stdoutPath = path.join(jobDir, "stdout.log");
+    const stderrPath = path.join(jobDir, "stderr.log");
+    const lastMsgPath = path.join(jobDir, "last_message.md");
+    fs.writeFileSync(stdoutPath, "", "utf8");
+    fs.writeFileSync(stderrPath, "fatal stderr line\n", "utf8");
+    fs.writeFileSync(lastMsgPath, "Summary ".repeat(80), "utf8");
+    const meta: Dict = {
+      job_id: "projection-parity",
+      task_title: "Projection parity",
+      executor: "dsh",
+      role: "implementer",
+      status: "failed",
+      stage: "exec",
+      created_at: now - 100,
+      finished_at: now - 50,
+      effective_cwd: projectDir,
+      project_root: projectDir,
+      project_name: "project",
+      stdout_path: stdoutPath,
+      stderr_path: stderrPath,
+      last_msg_path: lastMsgPath,
+      failure_reason: "boom\n  at stack",
+      allowed_paths: [path.join(projectDir, "src")],
+      changed_files: [
+        path.join(projectDir, "src", "a.ts"),
+        path.join(projectDir, "outside.ts"),
+      ],
+      changed_files_count: 2,
+      diff_stat: " src/a.ts | 1 +\n 1 file changed, 1 insertion(+)",
+      summary_preview: "S".repeat(500),
+      workspace_baseline: { tree: "deadbeef" },
+      final_diff_summary: { changed_files: ["src/a.ts"] },
+      wake_anchor: { at: now - 50 },
+      verification: {
+        review: { status: "completed", cross_reviewed: true },
+      },
+      telemetry: {
+        total_tokens: 1_234,
+        input_tokens: 100,
+        output_tokens: 20,
+        cached_input_tokens: 34,
+        net_new_input_tokens: 66,
+        cost_usd: 0.12,
+        cache_hit_rate: 0.25,
+        tool_calls: 3,
+        turns: 2,
+      },
+    };
+    const options = {
+      rootJobId: meta.job_id,
+      attemptIndex: 0,
+      attemptCount: 1,
+      peers: [] as Dict[],
+    };
+    const full = dashboardJob(manager, structuredClone(meta), {
+      ...options,
+      projectionLevel: "full",
+    });
+    const compact = dashboardJob(manager, structuredClone(meta), {
+      ...options,
+      projectionLevel: "compact",
+    });
+    const cockpit = dashboardJob(manager, structuredClone(meta), {
+      ...options,
+      projectionLevel: "cockpit",
+    });
+    assert.deepEqual(compact, compactDashboardJob(full));
+    assert.deepEqual(cockpit, cockpitDashboardJob(full));
+  } finally {
+    cleanup(base);
+  }
+});
+
+test("getDashboardState cockpit projection preserves aggregator parity", () => {
+  const base = tmp();
+  const stateDir = path.join(base, "state");
+  const projectDir = path.join(base, "project");
+  fs.mkdirSync(path.join(stateDir, "jobs"), { recursive: true });
+  fs.mkdirSync(projectDir, { recursive: true });
+  try {
+    const now = 1_700_000_000;
+    const manager = new JobManager(stateDir, {
+      pluginRoot: base,
+      now: () => now,
+      env: {},
+    });
+    const writeJob = (jobId: string, extra: Dict): void => {
+      const jobDir = path.join(manager.jobsDir, jobId);
+      fs.mkdirSync(jobDir, { recursive: true });
+      const stdoutPath = path.join(jobDir, "stdout.log");
+      fs.writeFileSync(stdoutPath, "", "utf8");
+      manager.saveMeta({
+        job_id: jobId,
+        task_title: `Task ${jobId}`,
+        executor: "dsh",
+        role: "implementer",
+        project_root: projectDir,
+        project_name: "project",
+        effective_cwd: projectDir,
+        stdout_path: stdoutPath,
+        created_at: now - 300,
+        ...extra,
+      });
+    };
+    writeJob("agg-completed", {
+      status: "completed",
+      finished_at: now - 250,
+      batch_id: "batch-agg",
+      phase: "review",
+      executor: "dsh",
+      worktree_status: "isolated",
+      worktree: { branch: "feature" },
+      telemetry: { total_tokens: 10, cache_creation_tokens: 7, total_errors: 2 },
+    });
+    writeJob("agg-resolved", {
+      status: "failed",
+      finished_at: now - 200,
+      batch_id: "batch-agg",
+      phase: "exec",
+      executor: "codex",
+      resolution: { kind: "dismissed", at: new Date(now * 1000).toISOString() },
+      telemetry: { total_tokens: 20, cache_creation_tokens: 11, total_errors: 1 },
+    });
+    writeJob("agg-timeout", {
+      status: "timed_out",
+      finished_at: now - 150,
+      batch_id: "batch-other",
+      phase: "verify",
+      executor: "claude",
+      timeout_reason: "loop_guard",
+      loop_health: "ok",
+      telemetry: { total_tokens: 30, cache_creation_tokens: 13, total_errors: 3 },
+    });
+    const request = {
+      projectRoot: projectDir,
+      batchId: "__all__",
+      limit: 1,
+    };
+    const compactState = manager.getDashboardState({
+      ...request,
+      projectionLevel: "compact",
+    });
+    const cockpitState = manager.getDashboardState({
+      ...request,
+      projectionLevel: "cockpit",
+    });
+    const {
+      jobs: compactJobs,
+      all_jobs: compactAllJobs,
+      ...compactMeta
+    } = compactState;
+    const {
+      jobs: cockpitJobs,
+      all_jobs: cockpitAllJobs,
+      ...cockpitMeta
+    } = cockpitState;
+    assert.deepEqual(cockpitMeta, compactMeta);
+    assert.deepEqual(cockpitJobs, compactJobs.map(cockpitDashboardJob));
+    assert.deepEqual(cockpitAllJobs, compactAllJobs.map(cockpitDashboardJob));
   } finally {
     cleanup(base);
   }

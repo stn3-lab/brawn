@@ -4,10 +4,10 @@
 // `$CODEX_HOME/config.toml`. Malformed configs fail closed (`null`) rather
 // than guessing.
 
-import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { parse as parseToml } from "smol-toml";
+import { expandHomePath, isRecord, readBoundedFile } from "../../shared/utils";
 
 export const CODEX_CONFIG_MAX_BYTES = 256 * 1024;
 
@@ -16,17 +16,10 @@ function homeDir(env: NodeJS.ProcessEnv | Record<string, string | undefined>): s
   return configured || os.homedir();
 }
 
-function expandHome(value: string, env: NodeJS.ProcessEnv | Record<string, string | undefined>): string {
-  const home = homeDir(env);
-  if (value === "~") return home;
-  if (value.startsWith("~/") || value.startsWith("~\\")) return path.join(home, value.slice(2));
-  return value;
-}
-
 /** Absolute path of the Codex config file for the supplied environment. */
 export function codexConfigPath(env: NodeJS.ProcessEnv | Record<string, string | undefined>): string {
   const configured = (env.CODEX_HOME ?? "").trim();
-  const home = configured ? expandHome(configured, env) : path.join(homeDir(env), ".codex");
+  const home = configured ? expandHomePath(configured, homeDir(env)) : path.join(homeDir(env), ".codex");
   return path.join(home, "config.toml");
 }
 
@@ -34,40 +27,12 @@ export function codexConfigPath(env: NodeJS.ProcessEnv | Record<string, string |
 export function resolveCodexConfigModel(
   env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
 ): string | null {
-  const configPath = codexConfigPath(env);
-  let fd: number | null = null;
-  try {
-    fd = fs.openSync(configPath, "r");
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size > CODEX_CONFIG_MAX_BYTES) {
-      return null;
-    }
-    const buffer = Buffer.allocUnsafe(CODEX_CONFIG_MAX_BYTES + 1);
-    let total = 0;
-    while (total < buffer.length) {
-      const read = fs.readSync(fd, buffer, total, buffer.length - total, total);
-      if (read === 0) break;
-      total += read;
-    }
-    if (total > CODEX_CONFIG_MAX_BYTES) {
-      return null;
-    }
-    return parseCodexConfigModel(buffer.toString("utf8", 0, total));
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // A close failure cannot recover a readable config.
-      }
-    }
-  }
+  const text = readBoundedFile(codexConfigPath(env), CODEX_CONFIG_MAX_BYTES);
+  return text !== null ? parseCodexConfigModel(text) : null;
 }
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value) && !(value instanceof Date);
+  return isRecord(value) && !(value instanceof Date);
 }
 
 /** Parse top-level `model`/`profile` and the selected profile's model override. */

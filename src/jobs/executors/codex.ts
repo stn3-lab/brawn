@@ -76,8 +76,14 @@ function buildCommand(
 }
 
 /** Extract thread_id, last event label, and fallback text from Codex JSONL. */
-export function scanCodexJsonl(stdoutPath: string): [string | null, string | null, string] {
-  const snapshot = stream_parser.parseStdout(stdoutPath, "codex");
+export function scanCodexJsonl(
+  stdoutPath: string,
+  preloadedRaw?: string,
+): [string | null, string | null, string] {
+  const snapshot =
+    preloadedRaw !== undefined
+      ? stream_parser.parseText(preloadedRaw)
+      : stream_parser.parseStdout(stdoutPath, "codex");
   return [
     snapshot.session_id ?? null,
     snapshot.last_event ?? null,
@@ -110,8 +116,12 @@ export const codexAdapter: ExecutorAdapter = {
     return Boolean(capabilities.codex);
   },
 
-  extractResult(stdoutPath: string, lastMsgPath: string): ExecutorResult {
-    const [sessionId, , fallback] = scanCodexJsonl(stdoutPath);
+  extractResult(
+    stdoutPath: string,
+    lastMsgPath: string,
+    preloadedRaw?: string,
+  ): ExecutorResult {
+    const [sessionId, , fallback] = scanCodexJsonl(stdoutPath, preloadedRaw);
     if (!fs.existsSync(lastMsgPath) && fallback) {
       fs.writeFileSync(lastMsgPath, fallback, {
         encoding: "utf8",

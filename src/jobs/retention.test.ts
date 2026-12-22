@@ -5,6 +5,14 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 
+import { isPidAlive } from "../shared/utils";
+import {
+  clearWarmWorktreePool,
+  createWorktree,
+  removeWorktree,
+  waitForWarmPoolIdle,
+  WARM_POOL_DIR_PREFIX,
+} from "./git_ops";
 import { JobManager } from "./jobs";
 import {
   DEFAULT_ORPHAN_GRACE_SEC,
@@ -12,6 +20,8 @@ import {
   DEFAULT_RETENTION_MAX_JOBS,
   GLOBAL_ROLLUP_KEY,
   inspectStorage,
+  mergeRollupTokens,
+  prunedRollupStatusCounts,
   readConversationRollup,
   readRetentionRollups,
   resolveRetentionPolicy,
@@ -422,6 +432,74 @@ test("storage inspection reports bounded sizes, terminal counts and orphan candi
   }
 });
 
+test("active warm pool slots survive retention while dead-PID brawn-warm leftovers are cleaned", async () => {
+  const root = tempDir();
+  try {
+    const jobsDir = path.join(root, "jobs");
+    const worktreesDir = path.join(root, "worktrees");
+    fs.mkdirSync(jobsDir, { recursive: true });
+    fs.mkdirSync(worktreesDir, { recursive: true });
+    const repo = initRepo(root);
+
+    const created = await createWorktree(repo, path.join(worktreesDir, "job-1"), "brawn/job-1", {
+      BRAWN_WORKTREE_WARM_POOL: "1",
+      BRAWN_WORKTREE_WARMUP: "0",
+    });
+    await waitForWarmPoolIdle(created.repo_root);
+    await removeWorktree(created.repo_root, created.worktree_root, created.branch);
+
+    const warmName = fs
+      .readdirSync(worktreesDir)
+      .find((name) => name.startsWith(WARM_POOL_DIR_PREFIX));
+    assert.ok(warmName, "expected a background warm slot");
+    assert.ok(warmName.startsWith(`${WARM_POOL_DIR_PREFIX}${process.pid}-`));
+    const warmDir = path.join(worktreesDir, warmName);
+
+    const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
+    assert.ok(typeof deadPid === "number" && deadPid > 0);
+    assert.equal(isPidAlive(deadPid), false);
+    const deadName = `${WARM_POOL_DIR_PREFIX}${deadPid}-deadbeef`;
+    const deadDir = path.join(worktreesDir, deadName);
+    git(repo, "worktree", "add", "--detach", deadDir, "HEAD");
+
+    const liveName = `${WARM_POOL_DIR_PREFIX}${process.pid}-livebeef`;
+    const liveDir = path.join(worktreesDir, liveName);
+    git(repo, "worktree", "add", "--detach", liveDir, "HEAD");
+
+    const now = Math.floor(Date.now() / 1000);
+    const fast = await inspectStorage({
+      jobsDir,
+      worktreesDir,
+      nowSec: now,
+      orphanGraceSec: 0,
+      auditOrphans: false,
+    });
+    assert.equal(fast.orphanWorktreeCount, 1, "only the dead-PID warm leftover is an orphan");
+
+    const audited = await inspectStorage({
+      jobsDir,
+      worktreesDir,
+      nowSec: now,
+      orphanGraceSec: 0,
+    });
+    assert.equal(audited.orphanWorktreeCount, 1);
+
+    const report = await runRetention({
+      jobsDir,
+      worktreesDir,
+      nowSec: now,
+      immediate: true,
+    });
+    assert.deepEqual(report.removedWorktreeIds, [deadName]);
+    assert.equal(fs.existsSync(deadDir), false);
+    assert.equal(fs.existsSync(warmDir), true, "tracked warm slot must survive");
+    assert.equal(fs.existsSync(liveDir), true, "live-PID warm dir must survive");
+  } finally {
+    await clearWarmWorktreePool();
+    removeDir(root);
+  }
+});
+
 test("JobManager auto retention is throttled and applies env policy", async () => {
   const root = tempDir();
   try {
@@ -807,6 +885,110 @@ test("retention recovers safely from corrupt or missing rollup summary files", a
     assert.equal(rollup.input_tokens, 2_000);
     assert.equal(rollup.output_tokens, 500);
     assert.equal(rollup.tool_calls, 3);
+  } finally {
+    removeDir(root);
+  }
+});
+
+test("rollup helpers handle resolution allocation and token merge edge cases", () => {
+  assert.deepEqual(prunedRollupStatusCounts(null), { failed: 0, canceled: 0 });
+  assert.deepEqual(prunedRollupStatusCounts({ failed_count: -2, canceled_count: -1 } as any), {
+    failed: 0,
+    canceled: 0,
+  });
+  const unresolved = { failed_count: 2, canceled_count: 1 } as any;
+  assert.deepEqual(prunedRollupStatusCounts(unresolved), { failed: 2, canceled: 1 });
+  assert.deepEqual(
+    prunedRollupStatusCounts({ ...unresolved, resolved_failed_count: 1 }),
+    { failed: 1, canceled: 1 },
+  );
+  assert.deepEqual(
+    prunedRollupStatusCounts({ ...unresolved, resolved_failed_count: 2 }),
+    { failed: 0, canceled: 1 },
+  );
+  assert.deepEqual(
+    prunedRollupStatusCounts({ ...unresolved, resolved_failed_count: 3 }),
+    { failed: 0, canceled: 0 },
+  );
+  assert.deepEqual(
+    prunedRollupStatusCounts({ ...unresolved, resolved_failed_count: 99 }),
+    { failed: 0, canceled: 0 },
+  );
+
+  const base = {
+    input_tokens: 100,
+    cached_input_tokens: 20,
+    net_new_input_tokens: 80,
+    output_tokens: 50,
+    total_tokens: 150,
+  };
+  assert.deepEqual(mergeRollupTokens(base, null), {
+    ...base,
+    cache_hit_rate: 0.2,
+  });
+  assert.deepEqual(
+    mergeRollupTokens(
+      {
+        input_tokens: 0,
+        cached_input_tokens: 0,
+        net_new_input_tokens: 0,
+        output_tokens: 0,
+        total_tokens: 0,
+      },
+      undefined,
+    ),
+    {
+      input_tokens: 0,
+      cached_input_tokens: 0,
+      net_new_input_tokens: 0,
+      output_tokens: 0,
+      total_tokens: 0,
+      cache_hit_rate: null,
+    },
+  );
+  assert.deepEqual(
+    mergeRollupTokens(base, {
+      input_tokens: 1_000,
+      cached_input_tokens: 600,
+      net_new_input_tokens: 400,
+      output_tokens: 200,
+      total_tokens: 9_999,
+    } as any),
+    {
+      input_tokens: 1_100,
+      cached_input_tokens: 620,
+      net_new_input_tokens: 480,
+      output_tokens: 250,
+      total_tokens: 1_350,
+      cache_hit_rate: 0.5636,
+    },
+  );
+});
+
+test("inspectStorage with auditOrphans: false still respects orphanGraceSec for fresh worktrees", async () => {
+  const root = tempDir();
+  try {
+    const jobsDir = path.join(root, "jobs");
+    const worktreesDir = path.join(root, "worktrees");
+    fs.mkdirSync(jobsDir, { recursive: true });
+    fs.mkdirSync(path.join(worktreesDir, "fresh-orphan"), { recursive: true });
+
+    const now = Math.floor(Date.now() / 1000);
+    const withinGrace = await inspectStorage({
+      jobsDir,
+      worktreesDir,
+      nowSec: now,
+      auditOrphans: false,
+    });
+    assert.equal(withinGrace.orphanWorktreeCount, 0);
+
+    const pastGrace = await inspectStorage({
+      jobsDir,
+      worktreesDir,
+      nowSec: now + 2 * DAY,
+      auditOrphans: false,
+    });
+    assert.equal(pastGrace.orphanWorktreeCount, 1);
   } finally {
     removeDir(root);
   }

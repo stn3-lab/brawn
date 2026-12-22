@@ -1,5 +1,5 @@
-// Wake delivery verification, target-hub normalization, and explicit
-// pending-completion reporting.
+// Shared wake runtime helpers, delivery verification, owner-hub resolution,
+// canonical deliver+verify pipeline, and explicit pending-completion reporting.
 
 import * as os from "node:os";
 import * as path from "node:path";
@@ -26,21 +26,22 @@ import {
 } from "./pending_completions";
 import type { HostAdapter } from "../adapters/types";
 import {
+  beginWakeInflight,
   cancelWakeInflight,
   claimWakeInflight,
 } from "../shared/panel_session";
+import { readSessionOrchestrationState } from "../shared/session_orchestration";
 import type { InterjectedWakeMode } from "../shared/settings";
-import type { JobSnapshot } from "./snapshot";
-import {
-  scrubWakeDetail,
-  sendWake,
-  type SendResult,
-} from "./agentapi";
+import { resolveStateDir, type JobSnapshot } from "./snapshot";
+import { scrubWakeDetail, sendWake, type SendResult } from "./agentapi";
 import {
   createWakeToken,
   WAKE_VERIFY_POLL_MS,
+  WAKE_VERIFY_POLL_SCHEDULE_MS,
   WAKE_VERIFY_TIMEOUT_MS,
 } from "./delivery_state";
+
+export const WAKE_GROUP_CONCURRENCY = 4;
 
 export type WakeTargetResolver = (
   conversationId: string,
@@ -59,25 +60,18 @@ export interface NotifierOptions {
   /** Host adapter used for native wake delivery and capability gating. */
   adapter?: HostAdapter;
   idleGraceSec?: number;
-  /** Quiet-idle window after mid-flight user chat (default 5s). */
   idleDebounceSec?: number;
-  /** Millisecond alias for embedding hosts and tests. */
   idleDebounceMs?: number;
-  /** Max age of a non-terminal batch sibling before it stops blocking (default 120s). */
   batchSettleMaxSec?: number;
-  /** Minimum gap between wake-ups for one conversation; bursts coalesce. */
   wakeCoalesceSec?: number;
   maxMessageChars?: number;
-  /** Send the wake-up; injectable for tests. Receives the owner hub. */
   deliver?: (
     conversationId: string,
     message: string,
     hub?: LsHubInfo | null,
     wakeToken?: string,
   ) => Promise<SendResult>;
-  /** Override hub discovery/ownership resolution (unit tests). */
   resolveTarget?: WakeTargetResolver;
-  /** Disable post-delivery verification (explicit opt-out only). */
   verifyDelivery?: boolean;
   verifyTimeoutMs?: number;
   verifyPollMs?: number;
@@ -88,10 +82,8 @@ export interface NotifierOptions {
   isPidAlive?: (pid: number) => boolean;
   lockOwnerResolver?: (lockFile: string) => number | number[] | null;
   now?: () => number;
-  /** Read-only settings override used only by tests. */
   interjectedWakeMode?: InterjectedWakeMode;
   interjectedWakeGraceSec?: number;
-  /** Test/async override for the LS RPC run-state probe. */
   brainRpcResult?: boolean | null;
   pluginRoot?: string;
   env?: Record<string, string | undefined>;
@@ -102,6 +94,61 @@ export interface WakeVerificationResult {
   verified: boolean;
   reason: string;
   waited_ms: number;
+}
+
+export interface WakeRuntimePaths {
+  stateDir: string;
+  appDataDir: string;
+  daemonDir: string;
+  presenceDir: string;
+  env: Record<string, string | undefined>;
+  nowSec: number;
+}
+
+/** Resolve the standard wake state/appData/daemon/presence paths and clock once. */
+export function resolveWakeRuntime(options: {
+  stateDir?: string;
+  appDataDir?: string;
+  daemonDir?: string;
+  presenceDir?: string;
+  env?: Record<string, string | undefined>;
+  now?: () => number;
+  nowSec?: number;
+}): WakeRuntimePaths {
+  const appDataDir = options.appDataDir ?? path.join(os.homedir(), ".gemini", "antigravity");
+  return {
+    stateDir: options.stateDir ?? resolveStateDir(),
+    appDataDir,
+    daemonDir: options.daemonDir ?? path.join(appDataDir, "daemon"),
+    presenceDir: options.presenceDir ?? path.join(appDataDir, "presence"),
+    env: options.env ?? process.env,
+    nowSec: options.nowSec ?? (options.now ? options.now() : Date.now() / 1000),
+  };
+}
+
+/** True when session orchestration is explicitly paused (soft-drain mode). */
+export function isOrchestrationPaused(
+  conversationId: string,
+  stateDir: string,
+  env?: Record<string, string | undefined>,
+): boolean {
+  return readSessionOrchestrationState(conversationId, stateDir, env).explicit === false;
+}
+
+/** Run async per-conversation work in bounded concurrent batches. */
+export async function runBoundedConcurrency<T, R>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T) => Promise<R>,
+  onSettled: (item: T, outcome: PromiseSettledResult<R>) => void,
+): Promise<void> {
+  for (let index = 0; index < items.length; index += concurrency) {
+    const chunk = items.slice(index, index + concurrency);
+    const settled = await Promise.allSettled(chunk.map((item) => worker(item)));
+    for (let offset = 0; offset < settled.length; offset += 1) {
+      onSettled(chunk[offset], settled[offset]);
+    }
+  }
 }
 
 export function normalizeTargetResolution(
@@ -135,13 +182,65 @@ export function normalizeTargetResolution(
   const resolution = value as HubTargetResolution;
   const rawHub = resolution.hub ?? resolution.target ?? resolution.hubs?.[0] ?? null;
   const hub = rawHub ? normalizeHub(rawHub) : null;
-  return {
-    ...resolution,
-    hub,
-    hubs: hub ? [hub] : [],
-    target: hub,
-  };
+  return { ...resolution, hub, hubs: hub ? [hub] : [], target: hub };
 }
+
+/** Resolve the owner hub for a conversation using either an override or LS discovery. */
+export async function resolveWakeTargetHub(options: {
+  conversationId: string;
+  daemonDir: string;
+  presenceDir: string;
+  originLs: OriginLs | OriginLs[] | null;
+  jobs?: JobSnapshot[];
+  resolveTarget?: WakeTargetResolver;
+  isPidAlive?: (pid: number) => boolean;
+  lockOwnerResolver?: (lockFile: string) => number | number[] | null;
+  nowSec: number;
+}): Promise<{ resolution: HubTargetResolution; error: string | null }> {
+  try {
+    const resolution = options.resolveTarget
+      ? normalizeTargetResolution(
+          await options.resolveTarget(options.conversationId, {
+            originLs: Array.isArray(options.originLs)
+              ? options.originLs
+              : options.originLs
+                ? [options.originLs]
+                : [],
+            jobs: options.jobs ?? [],
+          }),
+        )
+      : await resolveTargetHubsForConversation(options.conversationId, {
+          daemonDir: options.daemonDir,
+          presenceDir: options.presenceDir,
+          originLs: options.originLs,
+          isPidAlive: options.isPidAlive,
+          lockOwnerResolver: options.lockOwnerResolver,
+          now: () => options.nowSec,
+        });
+    return { resolution, error: null };
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const fallback = normalizeTargetResolution(null);
+    fallback.detail = message;
+    return { resolution: fallback, error: message };
+  }
+}
+
+const EMPTY_STEP_HEAD = (conversationId: string): ConversationStepHead => ({
+  conversationId,
+  db: {
+    path: "",
+    state: "absent",
+    reader: null,
+    available: false,
+    stepCount: 0,
+    maxStepIndex: -1,
+    activityAt: 0,
+    error: null,
+  },
+  transcript: { path: "", available: false, size: 0, mtime: 0 },
+  authoritative: false,
+});
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
@@ -158,35 +257,30 @@ export async function verifyWakeDelivery(options: {
   verifyDelivery?: boolean;
   readStepHead?: NotifierOptions["readStepHead"];
   readMarker?: (token: string) => boolean;
+  sleep?: (ms: number) => Promise<void>;
 }): Promise<WakeVerificationResult> {
   const started = Date.now();
   if (options.verifyDelivery === false) {
     return { verified: true, reason: "verification_disabled", waited_ms: 0 };
   }
   const readHead = (): ConversationStepHead =>
-    options.readStepHead?.(options.conversationId, {
-      agyDataDir: options.agyDataDir,
-    }) ??
-    readConversationStepHead(options.conversationId, {
-      agyDataDir: options.agyDataDir,
-    });
+    options.readStepHead?.(options.conversationId, { agyDataDir: options.agyDataDir }) ??
+    readConversationStepHead(options.conversationId, { agyDataDir: options.agyDataDir });
   const markerSeen = (): boolean =>
     options.readMarker?.(options.wakeToken) ??
-    findWakeMarker(options.conversationId, options.wakeToken, {
-      agyDataDir: options.agyDataDir,
-    });
+    findWakeMarker(options.conversationId, options.wakeToken, { agyDataDir: options.agyDataDir });
 
   const dbState =
-    options.baseline.db.state ??
-    (options.baseline.db.available ? "available" : "absent");
-  // A missing DB is NOT proof of delivery. The explicit `verifyDelivery:false`
-  // opt-out above is the only way to skip verification; otherwise a real
-  // `[wake:...]` marker or a transcript/step advance is required.
-
+    options.baseline.db.state ?? (options.baseline.db.available ? "available" : "absent");
   const timeoutMs = Math.max(0, options.timeoutMs ?? WAKE_VERIFY_TIMEOUT_MS);
-  const pollMs = Math.max(1, options.pollMs ?? WAKE_VERIFY_POLL_MS);
+  const explicitPollMs =
+    typeof options.pollMs === "number" && Number.isFinite(options.pollMs)
+      ? Math.max(1, options.pollMs)
+      : null;
+  const sleep = options.sleep ?? sleepMs;
   const deadline = started + timeoutMs;
   let lastHead = options.baseline;
+  let pollAttempt = 0;
 
   for (;;) {
     const head = readHead();
@@ -194,11 +288,7 @@ export async function verifyWakeDelivery(options: {
     if (dbState === "available" && conversationHeadAdvanced(options.baseline, head)) {
       return { verified: true, reason: "step_head_advanced", waited_ms: Date.now() - started };
     }
-    if (
-      dbState !== "available" &&
-      head.transcript.available &&
-      conversationHeadAdvanced(options.baseline, head)
-    ) {
+    if (dbState !== "available" && head.transcript.available && conversationHeadAdvanced(options.baseline, head)) {
       return {
         verified: true,
         reason:
@@ -211,7 +301,8 @@ export async function verifyWakeDelivery(options: {
     if (markerSeen()) {
       return { verified: true, reason: "marker_observed", waited_ms: Date.now() - started };
     }
-    if (Date.now() >= deadline) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
       return {
         verified: false,
         reason:
@@ -223,21 +314,105 @@ export async function verifyWakeDelivery(options: {
         waited_ms: Date.now() - started,
       };
     }
-    await sleepMs(Math.min(pollMs, Math.max(1, deadline - Date.now())));
+    const nextPollMs =
+      explicitPollMs ??
+      WAKE_VERIFY_POLL_SCHEDULE_MS[Math.min(pollAttempt, WAKE_VERIFY_POLL_SCHEDULE_MS.length - 1)] ??
+      WAKE_VERIFY_POLL_MS;
+    pollAttempt += 1;
+    await sleep(Math.min(nextPollMs, Math.max(1, remainingMs)));
   }
+}
+
+export type DeliverAndVerifyOutcome =
+  | { ok: true; verification: WakeVerificationResult }
+  | { ok: false; phase: "throw" | "send" | "verify"; detail: string; rawReason: string };
+
+/**
+ * Canonical wake delivery path shared by `tick` and `report_pending`:
+ * capture step-head baseline, hold/manage the inflight lease, send, verify,
+ * and cancel the lease + scrub secrets on any failure.
+ */
+export async function deliverAndVerifyWake(options: {
+  stateDir: string;
+  appDataDir: string;
+  conversationId: string;
+  message: string;
+  wakeToken: string;
+  hub: LsHubInfo | null;
+  deliver: (
+    conversationId: string,
+    message: string,
+    hub?: LsHubInfo | null,
+    wakeToken?: string,
+  ) => Promise<SendResult>;
+  nowSec: number;
+  inflightToken?: string | null;
+  shouldVerify?: boolean;
+  verifyDelivery?: boolean;
+  verifyTimeoutMs?: number;
+  verifyPollMs?: number;
+  readStepHead?: NotifierOptions["readStepHead"];
+  extraScrubSecrets?: Array<string | null | undefined>;
+}): Promise<DeliverAndVerifyOutcome> {
+  const secrets = [options.hub?.csrfToken, ...(options.extraScrubSecrets ?? [])];
+  const scrub = (value: string): string => scrubWakeDetail(value, secrets);
+  const shouldVerify = options.shouldVerify !== false;
+  const baseline = shouldVerify
+    ? options.readStepHead?.(options.conversationId, { agyDataDir: options.appDataDir }) ??
+      readConversationStepHead(options.conversationId, { agyDataDir: options.appDataDir })
+    : EMPTY_STEP_HEAD(options.conversationId);
+  const inflightToken =
+    options.inflightToken !== undefined
+      ? options.inflightToken
+      : beginWakeInflight(options.stateDir, options.conversationId, options.nowSec);
+
+  let delivered: SendResult;
+  try {
+    delivered = await options.deliver(
+      options.conversationId,
+      options.message,
+      options.hub,
+      options.wakeToken,
+    );
+  } catch (error) {
+    cancelWakeInflight(options.stateDir, options.conversationId, inflightToken);
+    const raw = error instanceof Error ? error.message : String(error);
+    return { ok: false, phase: "throw", detail: scrub(raw), rawReason: raw };
+  }
+  if (!delivered.ok) {
+    cancelWakeInflight(options.stateDir, options.conversationId, inflightToken);
+    return { ok: false, phase: "send", detail: scrub(delivered.detail), rawReason: delivered.detail };
+  }
+  const verification = await verifyWakeDelivery({
+    conversationId: options.conversationId,
+    wakeToken: options.wakeToken,
+    baseline,
+    agyDataDir: options.appDataDir,
+    verifyDelivery: shouldVerify ? options.verifyDelivery : false,
+    timeoutMs: options.verifyTimeoutMs,
+    pollMs: options.verifyPollMs,
+    readStepHead: options.readStepHead,
+  });
+  if (!verification.verified) {
+    cancelWakeInflight(options.stateDir, options.conversationId, inflightToken);
+    return {
+      ok: false,
+      phase: "verify",
+      detail: scrub(`delivery unverified: ${verification.reason}`),
+      rawReason: verification.reason,
+    };
+  }
+  return { ok: true, verification };
 }
 
 /**
  * Explicitly report deferred completion(s) to the brain and confirm them.
- *
- * Used by the `report_pending` cockpit action (one item or the whole current
- * session). Confirmation only happens after a successful delivery.
+ * Confirmation only happens after a verified delivery.
  */
 export async function reportPendingCompletions(options: {
   stateDir: string;
   conversationId: string | null;
   id?: string | null;
-  /** Exact inbox ids to report in one merged wake-up. */
   ids?: readonly string[] | null;
   jobId?: string | null;
   deliver?: (
@@ -257,13 +432,11 @@ export async function reportPendingCompletions(options: {
   verifyTimeoutMs?: number;
   verifyPollMs?: number;
   readStepHead?: NotifierOptions["readStepHead"];
-  /** Auto-return path: never deliver/confirm an item the user just held. */
   onlyUnheld?: boolean;
 }): Promise<{
   ok: boolean;
   reported: PendingCompletion[];
   detail: string;
-  /** True when another wake already owned this conversation's lease. */
   busy?: boolean;
 }> {
   const conversationId = options.conversationId;
@@ -271,13 +444,14 @@ export async function reportPendingCompletions(options: {
     return { ok: false, reported: [], detail: "no active conversation" };
   }
   const id = options.id ?? options.jobId ?? null;
+  const hasExplicitIds = Array.isArray(options.ids);
   const targetIds = new Set(
-    (Array.isArray(options.ids) ? options.ids : [])
+    (hasExplicitIds ? options.ids! : [])
       .map((value) => String(value ?? "").trim())
       .filter(Boolean),
   );
   let items = listPendingCompletions(options.stateDir, conversationId);
-  if (id || targetIds.size > 0) {
+  if (id || hasExplicitIds) {
     items = items.filter(
       (item) =>
         (id !== null && (item.id === id || item.job_id === id)) ||
@@ -291,42 +465,25 @@ export async function reportPendingCompletions(options: {
   if (items.length === 0) {
     return { ok: true, reported: [], detail: "no pending completions" };
   }
-  // Freeze the exact batch that goes into this delivery. Confirming the whole
-  // conversation afterwards would also erase completions that landed while the
-  // wake-up was being sent.
+
   let deliveredIds = items.map((item) => item.id);
-  const appDataDir =
-    options.appDataDir ?? path.join(os.homedir(), ".gemini", "antigravity");
-  const daemonDir = options.daemonDir ?? path.join(appDataDir, "daemon");
-  const presenceDir = options.presenceDir ?? path.join(appDataDir, "presence");
-  const env = options.env ?? process.env;
-  const scrub = (value: string, extra: Array<string | null | undefined> = []): string =>
-    scrubWakeDetail(value, [env.ANTIGRAVITY_CSRF_TOKEN, process.env.ANTIGRAVITY_CSRF_TOKEN, ...extra]);
-  let resolution: HubTargetResolution;
-  try {
-    resolution = options.resolveTarget
-      ? normalizeTargetResolution(
-          await options.resolveTarget(conversationId, { originLs: [], jobs: [] }),
-        )
-      : await resolveTargetHubsForConversation(conversationId, {
-          daemonDir,
-          presenceDir,
-          originLs: captureOriginLs({
-            env,
-            conversationId,
-            daemonDir,
-            agyDataDir: appDataDir,
-          }),
-          isPidAlive: options.isPidAlive,
-          lockOwnerResolver: options.lockOwnerResolver,
-          now: () => (options.nowSec ?? Date.now() / 1000),
-        });
-  } catch (error) {
-    return {
-      ok: false,
-      reported: [],
-      detail: scrub(error instanceof Error ? error.message : String(error)),
-    };
+  const { appDataDir, daemonDir, presenceDir, env, nowSec } = resolveWakeRuntime(options);
+  const extraScrubSecrets = [env.ANTIGRAVITY_CSRF_TOKEN, process.env.ANTIGRAVITY_CSRF_TOKEN];
+  const originLs = options.resolveTarget
+    ? []
+    : captureOriginLs({ env, conversationId, daemonDir, agyDataDir: appDataDir });
+  const { resolution, error: resolveError } = await resolveWakeTargetHub({
+    conversationId,
+    daemonDir,
+    presenceDir,
+    originLs,
+    resolveTarget: options.resolveTarget,
+    isPidAlive: options.isPidAlive,
+    lockOwnerResolver: options.lockOwnerResolver,
+    nowSec,
+  });
+  if (resolveError !== null) {
+    return { ok: false, reported: [], detail: scrubWakeDetail(resolveError, extraScrubSecrets) };
   }
   if (!resolution.hub) {
     return {
@@ -335,15 +492,7 @@ export async function reportPendingCompletions(options: {
       detail: `no owner language server hub (${resolution.reason})`,
     };
   }
-  const deliver =
-    options.deliver ??
-    ((conversation: string, text: string, hub?: LsHubInfo | null) =>
-      sendWake(conversation, text, { hub }));
-  const nowSec = options.nowSec ?? Date.now() / 1000;
-  // Atomically claim this conversation's wake lease BEFORE sending. The
-  // loser of a manual-report vs auto-return race aborts without a duplicate.
-  // The same marker also tells the target's PreInvocation hook that this is
-  // an injected wake, not human activity.
+
   const claim = claimWakeInflight(options.stateDir, conversationId, nowSec);
   if (!claim.claimed) {
     return {
@@ -357,102 +506,58 @@ export async function reportPendingCompletions(options: {
     };
   }
   const inflightToken = claim.token;
-  // Last possible re-read: a 暂不汇报 click that landed while this path was
-  // resolving the owner hub must remove that item from the delivery.
+
   if (options.onlyUnheld === true) {
     const initialIds = new Set(deliveredIds);
-    const fresh = listPendingCompletions(options.stateDir, conversationId).filter(
+    items = listPendingCompletions(options.stateDir, conversationId).filter(
       (item) => initialIds.has(item.id) && item.hold_manual !== true,
     );
-    deliveredIds = fresh.map((item) => item.id);
-    items = fresh;
+    deliveredIds = items.map((item) => item.id);
     if (deliveredIds.length === 0) {
       cancelWakeInflight(options.stateDir, conversationId, inflightToken);
-      return {
-        ok: true,
-        reported: [],
-        detail: "every item was held or dismissed before delivery",
-      };
+      return { ok: true, reported: [], detail: "every item was held or dismissed before delivery" };
     }
   }
+
   const wakeToken = createWakeToken();
-  // Keep the same `[wake:...]` correlation contract as the background path so
-  // a successful send can be verified instead of being blindly confirmed.
-  const message = `${items
-    .map((item) => item.message)
-    .filter(Boolean)
-    .join("\n\n")}\n[wake:${wakeToken}]`;
-  // Capture the step head immediately BEFORE delivery. `agentapi` exiting 0
-  // only means the prompt was accepted; a step/marker proves it landed.
-  const baseline =
-    options.readStepHead?.(conversationId, { agyDataDir: appDataDir }) ??
-    readConversationStepHead(conversationId, { agyDataDir: appDataDir });
-  let delivered: SendResult;
-  try {
-    delivered = await deliver(conversationId, message, resolution.hub);
-  } catch (error) {
-    cancelWakeInflight(options.stateDir, conversationId, inflightToken);
-    return {
-      ok: false,
-      reported: [],
-      detail: scrub(
-        error instanceof Error ? error.message : String(error),
-        [resolution.hub.csrfToken],
-      ),
-    };
-  }
-  if (!delivered.ok) {
-    cancelWakeInflight(options.stateDir, conversationId, inflightToken);
-    return {
-      ok: false,
-      reported: [],
-      detail: scrub(delivered.detail, [resolution.hub.csrfToken]),
-    };
-  }
-  const verification = await verifyWakeDelivery({
+  const message = `${items.map((item) => item.message).filter(Boolean).join("\n\n")}\n[wake:${wakeToken}]`;
+  const deliver =
+    options.deliver ??
+    ((conversation: string, text: string, hub?: LsHubInfo | null) =>
+      sendWake(conversation, text, { hub }));
+
+  const outcome = await deliverAndVerifyWake({
+    stateDir: options.stateDir,
+    appDataDir,
     conversationId,
+    message,
     wakeToken,
-    baseline,
-    agyDataDir: appDataDir,
+    hub: resolution.hub,
+    deliver,
+    nowSec,
+    inflightToken,
     verifyDelivery: options.verifyDelivery,
-    timeoutMs: options.verifyTimeoutMs,
-    pollMs: options.verifyPollMs,
+    verifyTimeoutMs: options.verifyTimeoutMs,
+    verifyPollMs: options.verifyPollMs,
     readStepHead: options.readStepHead,
+    extraScrubSecrets,
   });
-  if (!verification.verified) {
-    // Exit 0 without an observed step/marker is NOT a delivery: keep the inbox
-    // entries pending so the user (or the auto-return tick) can retry safely.
-    cancelWakeInflight(options.stateDir, conversationId, inflightToken);
-    return {
-      ok: false,
-      reported: [],
-      detail: scrub(`delivery unverified: ${verification.reason}`, [
-        resolution.hub.csrfToken,
-      ]),
-    };
+  if (!outcome.ok) {
+    return { ok: false, reported: [], detail: outcome.detail };
   }
-  // Auto-return must not confirm an item the user held while delivery was in
-  // flight. Re-read the inbox and confirm only delivered ids that are still
-  // unconfirmed and unheld.
+
   let confirmIds = deliveredIds;
   if (options.onlyUnheld === true) {
     const fresh = new Map(
-      listPendingCompletions(options.stateDir, conversationId).map((item) => [
-        item.id,
-        item,
-      ]),
+      listPendingCompletions(options.stateDir, conversationId).map((item) => [item.id, item]),
     );
-    confirmIds = deliveredIds.filter((id) => {
-      const item = fresh.get(id);
-      return item !== undefined && item.hold_manual !== true;
+    confirmIds = deliveredIds.filter((itemId) => {
+      const entry = fresh.get(itemId);
+      return entry !== undefined && entry.hold_manual !== true;
     });
   }
   if (confirmIds.length === 0) {
-    return {
-      ok: true,
-      reported: [],
-      detail: "delivered; every item was held or dismissed meanwhile",
-    };
+    return { ok: true, reported: [], detail: "delivered; every item was held or dismissed meanwhile" };
   }
   const confirmed = confirmPendingCompletions(options.stateDir, {
     conversationId,

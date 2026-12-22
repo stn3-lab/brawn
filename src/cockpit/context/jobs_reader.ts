@@ -14,7 +14,7 @@ import {
   statSignature,
   text,
 } from "./helpers";
-import { ContextMonitorState } from "./state";
+import { ContextMonitorState, PreloadedJobMetaEntry } from "./state";
 
 /**
  * Reads job directories under `<stateDir>/jobs` with mtime/size invalidation.
@@ -73,6 +73,42 @@ export class JobTelemetryMonitor {
     return telemetryData;
   }
 
+  private rowFromMeta(meta: Dict, jobDir: string, fallbackId: string): Dict {
+    const executor =
+      text(meta.executor) || path.basename(jobDir).split("-")[0];
+    const created = epoch(meta.created_at);
+    const started = epoch(meta.started_at);
+    const startEpoch = started !== null ? started : created;
+    const stdoutPath = text(meta.stdout_path) || path.join(jobDir, "stdout.log");
+    const resolvedModel =
+      text(meta.resolved_model) ||
+      text(meta.model) ||
+      text(meta.requested_model) ||
+      stream_parser.extractModel(stdoutPath, executor) ||
+      (executor === "agy"
+        ? stream_parser.extractAgyTranscriptModel(text(meta.session_id) || null, {
+            antigravityDirs:
+              this.state.supportsContextTelemetry && this.state.antigravityDir
+                ? [this.state.antigravityDir]
+                : undefined,
+          })
+        : executor === "dsh"
+          ? stream_parser.extractDshProfileModel({ jobDir })
+          : null) ||
+      "";
+    return {
+      job_id: text(meta.job_id) || fallbackId,
+      executor,
+      model: resolvedModel,
+      project_root: text(meta.project_root) || null,
+      project_name: text(meta.project_name),
+      origin_conversation_id: text(meta.origin_conversation_id) || null,
+      status: text(meta.status),
+      start_epoch: startEpoch,
+      telemetry: this.jobTelemetry(jobDir, meta, executor),
+    };
+  }
+
   scanJobsDir(jobsDir: string): Dict[] {
     if (!isDir(jobsDir)) {
       return [];
@@ -88,43 +124,45 @@ export class JobTelemetryMonitor {
       if (!meta || Object.keys(meta).length === 0) {
         continue;
       }
-      const executor = text(meta.executor) || path.basename(path.dirname(metaPath)).split("-")[0];
-      const created = epoch(meta.created_at);
-      const started = epoch(meta.started_at);
-      const startEpoch = started !== null ? started : created;
-      const stdoutPath = text(meta.stdout_path) || path.join(jobDir, "stdout.log");
-      const resolvedModel =
-        text(meta.resolved_model) ||
-        text(meta.model) ||
-        text(meta.requested_model) ||
-        stream_parser.extractModel(stdoutPath, executor) ||
-        (executor === "agy"
-          ? stream_parser.extractAgyTranscriptModel(text(meta.session_id) || null, {
-              antigravityDirs:
-                this.state.supportsContextTelemetry && this.state.antigravityDir
-                  ? [this.state.antigravityDir]
-                  : undefined,
-            })
-          : executor === "dsh"
-            ? stream_parser.extractDshProfileModel({ jobDir })
-            : null) ||
-        "";
-      jobs.push({
-        job_id: text(meta.job_id) || jobName,
-        executor,
-        model: resolvedModel,
-        project_root: text(meta.project_root) || null,
-        project_name: text(meta.project_name),
-        origin_conversation_id: text(meta.origin_conversation_id) || null,
-        status: text(meta.status),
-        start_epoch: startEpoch,
-        telemetry: this.jobTelemetry(jobDir, meta, executor),
-      });
+      jobs.push(this.rowFromMeta(meta, jobDir, jobName));
     }
     return jobs;
   }
 
+  /**
+   * Build monitor rows from JobManager-loaded metas without rescanning or
+   * populating a duplicate `_jobMetaCache`. Standalone callers still use `scanJobs()`.
+   */
+  scanMetas(metas: Array<Dict | PreloadedJobMetaEntry>): Dict[] {
+    if (this.state._jobMetaCache.size > 0) {
+      this.state._jobMetaCache.clear();
+    }
+    const rows: Dict[] = [];
+    for (const item of metas) {
+      const entry =
+        isRecord(item) && isRecord(item.meta)
+          ? (item as PreloadedJobMetaEntry)
+          : null;
+      const meta = entry ? entry.meta : (item as Dict);
+      if (!isRecord(meta) || Object.keys(meta).length === 0) {
+        continue;
+      }
+      const stdout = text(meta.stdout_path);
+      const jobDir =
+        entry?.jobDir ??
+        (stdout
+          ? path.dirname(stdout)
+          : path.join(this.state.stateDir, "jobs", text(meta.job_id)));
+      rows.push({ meta, jobDir, jobName: entry?.jobName ?? (path.basename(jobDir) || text(meta.job_id)) });
+    }
+    rows.sort((a, b) => (a.jobName < b.jobName ? -1 : a.jobName > b.jobName ? 1 : 0));
+    return rows.map(({ meta, jobDir, jobName }) => this.rowFromMeta(meta, jobDir, jobName));
+  }
+
   scanJobs(): Dict[] {
+    if (this.state.jobManager?.loadCockpitMetaSnapshot) {
+      return this.scanMetas(this.state.jobManager.loadCockpitMetaSnapshot().monitorMetas);
+    }
     return this.scanJobsDir(path.join(this.state.stateDir, "jobs"));
   }
 }

@@ -10,6 +10,7 @@
 // an old failed parent already has a child job, and an old explicit resolve
 // stored `resolved_by_brain`.
 
+import { asString } from "../shared/utils";
 import {
   LEGACY_CHILD_RESOLVED_STATUSES,
   TERMINAL_FAILURE_STATUSES,
@@ -38,10 +39,6 @@ const RESOLUTION_KINDS = new Set<TaskResolutionKind>([
 export const RESOLVABLE_FAILURE_STATUSES = TERMINAL_FAILURE_STATUSES;
 
 export const MAX_RESOLUTION_REASON_LENGTH = 500;
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
 
 /** Clamp a free-form reason so persisted metadata stays bounded. */
 export function normalizeResolutionReason(value: unknown): string | null {

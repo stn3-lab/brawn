@@ -6,7 +6,7 @@
 // secrets. This helper safely copies gitignored env files and clones/links
 // gitignored dependency directories without ever polluting `git status`.
 
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -24,6 +24,8 @@ export interface WorktreeWarmupReport {
 export interface WarmupWorktreeOptions {
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
+  /** Keep background warmup subprocesses from holding a short-lived Node process open. */
+  background?: boolean;
   /** Override gitignored dependency directory candidates (repo-relative). */
   depDirs?: readonly string[];
   /** Override gitignored env file candidates (repo-relative). */
@@ -62,6 +64,7 @@ function initWarmupContext(options: WarmupWorktreeOptions): {
   platform: NodeJS.Platform;
   allowSymlink: boolean;
   envFiles: readonly string[];
+  background: boolean;
   report: WorktreeWarmupReport;
 } {
   const env = options.env ?? process.env;
@@ -71,6 +74,7 @@ function initWarmupContext(options: WarmupWorktreeOptions): {
     platform: options.platform ?? process.platform,
     allowSymlink: isSymlinkFallbackAllowed(env),
     envFiles: options.envFiles ?? DEFAULT_WARMUP_ENV_FILES,
+    background: options.background === true,
     report: {
       enabled: !isWarmupDisabled(env),
       strategy: "none",
@@ -171,44 +175,140 @@ async function hasWorkspaceManifest(dir: string): Promise<boolean> {
   return false;
 }
 
-function isGitIgnored(repoRoot: string, relPath: string): Promise<boolean> {
+function checkIgnoredBatch(
+  repoRoot: string,
+  relPaths: readonly string[],
+  background = false,
+): Promise<Set<string>> {
+  const unique = [...new Set(relPaths)];
+  if (unique.length === 0) {
+    return Promise.resolve(new Set());
+  }
   return new Promise((resolve) => {
-    execFile(
-      "git",
-      ["check-ignore", "-q", "--", relPath],
-      {
+    let stdout = "";
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (ignored: Set<string>): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(ignored);
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn("git", ["check-ignore", "-z", "--stdin"], {
         cwd: repoRoot,
-        timeout: 5_000,
+        stdio: ["pipe", "pipe", "ignore"],
+        detached: background && process.platform !== "win32",
         windowsHide: true,
-      },
-      (error) => {
-        resolve(error === null);
-      },
-    );
+      });
+    } catch {
+      resolve(new Set());
+      return;
+    }
+    if (background) {
+      child.unref();
+      for (const stream of [child.stdin, child.stdout, child.stderr]) {
+        (stream as unknown as { unref?: () => void } | null)?.unref?.();
+      }
+    }
+    timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      finish(new Set());
+    }, 5_000);
+    timer.unref?.();
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (stdout.length < 1024 * 1024) stdout += chunk.toString("utf8");
+    });
+    child.on("error", () => finish(new Set()));
+    child.on("close", () => {
+      const ignored = new Set<string>();
+      for (const entry of stdout.split("\0")) {
+        if (entry) ignored.add(entry);
+      }
+      finish(ignored);
+    });
+    child.stdin?.on("error", () => {
+      // A failed Git invocation is reported through error/close.
+    });
+    child.stdin?.end(`${unique.join("\0")}\0`, "utf8");
   });
 }
 
-function resolveGitExcludePath(worktreeRoot: string): Promise<string | null> {
+function spawnCollect(
+  file: string,
+  args: string[],
+  options: { cwd?: string; timeout: number; background?: boolean },
+): Promise<{ code: number; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
-    execFile(
-      "git",
-      ["rev-parse", "--git-path", "info/exclude"],
-      {
-        cwd: worktreeRoot,
-        encoding: "utf8",
-        timeout: 5_000,
+    let stdout = "";
+    let stderr = "";
+    let settled = false;
+    let timer: NodeJS.Timeout | undefined;
+    const finish = (code: number, extraStderr = ""): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      resolve({ code, stdout, stderr: stderr || extraStderr });
+    };
+    let child: ReturnType<typeof spawn>;
+    try {
+      child = spawn(file, args, {
+        cwd: options.cwd,
+        stdio: ["ignore", "pipe", "pipe"],
+        detached: options.background === true && process.platform !== "win32",
         windowsHide: true,
-      },
-      (error, stdout) => {
-        if (error) {
-          resolve(null);
-          return;
-        }
-        const raw = typeof stdout === "string" ? stdout.trim() : "";
-        resolve(raw ? path.resolve(worktreeRoot, raw) : null);
-      },
-    );
+      });
+    } catch (error) {
+      resolve({ code: 1, stdout: "", stderr: (error as Error)?.message ?? String(error) });
+      return;
+    }
+    if (options.background === true) {
+      child.unref();
+      for (const stream of [child.stdin, child.stdout, child.stderr]) {
+        (stream as unknown as { unref?: () => void } | null)?.unref?.();
+      }
+    }
+    timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // ignore
+      }
+      finish(1, "command timed out");
+    }, options.timeout);
+    if (options.background === true) {
+      timer.unref?.();
+    }
+    child.stdout?.on("data", (chunk: Buffer) => {
+      if (stdout.length < 1024 * 1024) stdout += chunk.toString("utf8");
+    });
+    child.stderr?.on("data", (chunk: Buffer) => {
+      if (stderr.length < 256 * 1024) stderr += chunk.toString("utf8");
+    });
+    child.on("error", (error) => finish(1, error.message));
+    child.on("close", (code) => finish(code ?? 1));
   });
+}
+
+async function resolveGitExcludePath(
+  worktreeRoot: string,
+  background = false,
+): Promise<string | null> {
+  const res = await spawnCollect("git", ["rev-parse", "--git-path", "info/exclude"], {
+    cwd: worktreeRoot,
+    timeout: 5_000,
+    background,
+  });
+  if (res.code !== 0) {
+    return null;
+  }
+  const raw = res.stdout.trim();
+  return raw ? path.resolve(worktreeRoot, raw) : null;
 }
 
 const EXCLUDE_WRITE_QUEUES = new Map<string, Promise<void>>();
@@ -223,8 +323,10 @@ const EXCLUDE_WRITE_QUEUES = new Map<string, Promise<void>>();
 async function ensureWorktreeExcludeForLink(
   worktreeRoot: string,
   rel: string,
+  alreadyIgnored = false,
+  background = false,
 ): Promise<void> {
-  if (await isGitIgnored(worktreeRoot, rel)) {
+  if (alreadyIgnored) {
     return;
   }
   const normalized = rel
@@ -235,7 +337,7 @@ async function ensureWorktreeExcludeForLink(
     .replace(/\/+$/, "");
   if (!normalized) return;
 
-  const excludePath = await resolveGitExcludePath(worktreeRoot);
+  const excludePath = await resolveGitExcludePath(worktreeRoot, background);
   if (!excludePath) return;
 
   const pattern = `/${normalized}`;
@@ -269,15 +371,19 @@ async function ensureWorktreeExcludeForLink(
   }
 }
 
-async function discoverDepDirs(
+async function discoverDepDirCandidates(
   repoRoot: string,
   realRepoRoot: string | null,
 ): Promise<string[]> {
-  const discovered: string[] = [];
+  const candidates: string[] = [];
   const seen = new Set<string>();
+  const addCandidate = (rel: string): void => {
+    if (seen.has(rel)) return;
+    seen.add(rel);
+    candidates.push(rel);
+  };
 
   for (const rel of DEFAULT_WARMUP_DEP_DIRS) {
-    if (discovered.length >= MAX_AUTO_DISCOVERED_DEP_DIRS) break;
     const src = path.resolve(repoRoot, rel);
     if (!safeWithin(repoRoot, src)) continue;
     try {
@@ -287,21 +393,18 @@ async function discoverDepDirs(
     }
     const realSrc = await tryRealpath(src);
     if (!realRepoRoot || !realSrc || !safeWithin(realRepoRoot, realSrc)) continue;
-    if (!(await isGitIgnored(repoRoot, rel))) continue;
-    seen.add(rel);
-    discovered.push(rel);
+    addCandidate(rel);
   }
 
   let entries: fs.Dirent[];
   try {
     entries = await fs.promises.readdir(repoRoot, { withFileTypes: true });
   } catch {
-    return discovered;
+    entries = [];
   }
   entries.sort((a, b) => a.name.localeCompare(b.name));
 
   for (const entry of entries) {
-    if (discovered.length >= MAX_AUTO_DISCOVERED_DEP_DIRS) break;
     if (isSkippableChildDir(entry)) continue;
     const childDir = path.resolve(repoRoot, entry.name);
     if (!safeWithin(repoRoot, childDir)) continue;
@@ -310,9 +413,7 @@ async function discoverDepDirs(
     if (!(await hasWorkspaceManifest(childDir))) continue;
 
     for (const depName of DEFAULT_WARMUP_DEP_DIRS) {
-      if (discovered.length >= MAX_AUTO_DISCOVERED_DEP_DIRS) break;
       const rel = `${entry.name}/${depName}`;
-      if (seen.has(rel)) continue;
       const depPath = path.resolve(childDir, depName);
       if (!safeWithin(repoRoot, depPath)) continue;
       try {
@@ -322,33 +423,23 @@ async function discoverDepDirs(
       }
       const realDep = await tryRealpath(depPath);
       if (!realDep || !safeWithin(realRepoRoot, realDep)) continue;
-      if (!(await isGitIgnored(repoRoot, rel))) continue;
-      seen.add(rel);
-      discovered.push(rel);
+      addCandidate(rel);
     }
   }
 
-  return discovered;
+  return candidates;
 }
 
 function execFileAsync(
   file: string,
   args: string[],
   timeout: number,
+  background = false,
 ): Promise<void> {
-  return new Promise((resolve, reject) => {
-    execFile(
-      file,
-      args,
-      {
-        timeout,
-        windowsHide: true,
-      },
-      (error) => {
-        if (error) reject(error);
-        else resolve();
-      },
-    );
+  return spawnCollect(file, args, { timeout, background }).then((res) => {
+    if (res.code !== 0) {
+      throw new Error(res.stderr.trim() || `${file} exited with code ${res.code}`);
+    }
   });
 }
 
@@ -366,12 +457,13 @@ async function cloneOrLinkDirectory(
   destDir: string,
   platform: NodeJS.Platform,
   allowSymlink: boolean,
+  background = false,
 ): Promise<WarmupStrategy> {
   const cow = cowCopyCommand(platform, srcDir, destDir);
   if (cow !== null) {
     await fs.promises.mkdir(path.dirname(destDir), { recursive: true });
     try {
-      await execFileAsync("cp", cow.args, 15_000);
+      await execFileAsync("cp", cow.args, 15_000, background);
       return cow.strategy;
     } catch {
       await fs.promises.rm(destDir, { recursive: true, force: true }).catch(() => {});
@@ -398,38 +490,39 @@ export async function warmupWorktree(
   worktreeRoot: string,
   options: WarmupWorktreeOptions = {},
 ): Promise<WorktreeWarmupReport> {
-  const { startedAt, env, platform, allowSymlink, envFiles, report } = initWarmupContext(options);
+  const { startedAt, env, platform, allowSymlink, envFiles, background, report } =
+    initWarmupContext(options);
 
   if (!report.enabled) {
     report.duration_ms = Date.now() - startedAt;
     return report;
   }
 
-  for (const rel of envFiles) {
-    const src = path.resolve(repoRoot, rel);
-    const dest = path.resolve(worktreeRoot, rel);
-    if (!safeWithin(repoRoot, src) || !safeWithin(worktreeRoot, dest)) continue;
-    try {
-      let srcStat: fs.Stats;
+  type PrepResult = { rel: string; src: string; dest: string } | { rel: string; warning: string } | null;
+  const envPrep: PrepResult[] = await Promise.all(
+    envFiles.map(async (rel) => {
+      const src = path.resolve(repoRoot, rel);
+      const dest = path.resolve(worktreeRoot, rel);
+      if (!safeWithin(repoRoot, src) || !safeWithin(worktreeRoot, dest)) return null;
       try {
-        srcStat = await fs.promises.stat(src);
-      } catch {
-        continue;
+        let srcStat: fs.Stats;
+        try {
+          srcStat = await fs.promises.stat(src);
+        } catch {
+          return null;
+        }
+        if (!srcStat.isFile()) return null;
+        if (await pathExists(dest)) return null;
+        return { rel, src, dest };
+      } catch (error) {
+        return { rel, warning: (error as Error)?.message ?? String(error) };
       }
-      if (!srcStat.isFile()) continue;
-      if (await pathExists(dest)) continue;
-      if (!(await isGitIgnored(repoRoot, rel))) continue;
-      await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-      await fs.promises.copyFile(src, dest);
-      report.copied_env_files.push(rel);
-    } catch (error) {
-      report.warnings.push(`env ${rel}: ${(error as Error)?.message ?? String(error)}`);
-    }
-  }
+    }),
+  );
 
   const realRepoRoot = await tryRealpath(repoRoot);
   let depDirs: readonly string[];
-  let preVerifiedIgnored: Set<string> | null = null;
+  let autoDiscovered = false;
   if (options.depDirs !== undefined) {
     depDirs = options.depDirs;
   } else {
@@ -437,36 +530,149 @@ export async function warmupWorktree(
     if (envDirs !== null) {
       depDirs = envDirs;
     } else {
-      const discovered = await discoverDepDirs(repoRoot, realRepoRoot);
-      depDirs = discovered;
-      preVerifiedIgnored = new Set(discovered);
+      depDirs = await discoverDepDirCandidates(repoRoot, realRepoRoot);
+      autoDiscovered = true;
     }
   }
-  for (const rel of depDirs) {
-    const src = path.resolve(repoRoot, rel);
-    const dest = path.resolve(worktreeRoot, rel);
-    if (!safeWithin(repoRoot, src) || !safeWithin(worktreeRoot, dest)) continue;
-    try {
-      let srcStat: fs.Stats;
+  const depPrep: PrepResult[] = await Promise.all(
+    depDirs.map(async (rel) => {
+      const src = path.resolve(repoRoot, rel);
+      const dest = path.resolve(worktreeRoot, rel);
+      if (!safeWithin(repoRoot, src) || !safeWithin(worktreeRoot, dest)) return null;
       try {
-        srcStat = await fs.promises.lstat(src);
-      } catch {
-        continue;
+        let srcStat: fs.Stats;
+        try {
+          srcStat = await fs.promises.lstat(src);
+        } catch {
+          return null;
+        }
+        if (!srcStat.isDirectory()) return null;
+        const realSrc = await tryRealpath(src);
+        if (!realRepoRoot || !realSrc || !safeWithin(realRepoRoot, realSrc)) return null;
+        if (await pathExists(dest)) return null;
+        return { rel, src, dest };
+      } catch (error) {
+        return { rel, warning: (error as Error)?.message ?? String(error) };
       }
-      if (!srcStat.isDirectory()) continue;
-      const realSrc = await tryRealpath(src);
-      if (!realRepoRoot || !realSrc || !safeWithin(realRepoRoot, realSrc)) continue;
-      if (await pathExists(dest)) continue;
-      if (!preVerifiedIgnored?.has(rel) && !(await isGitIgnored(repoRoot, rel))) continue;
-      const used = await cloneOrLinkDirectory(src, dest, platform, allowSymlink);
-      if (used === "symlink" || used === "junction") {
-        await ensureWorktreeExcludeForLink(worktreeRoot, rel);
-      }
-      recordWarmedDir(report, rel, used);
-    } catch (error) {
-      report.warnings.push(`deps ${rel}: ${(error as Error)?.message ?? String(error)}`);
+    }),
+  );
+
+  const envCandidates: Array<{ rel: string; src: string; dest: string }> = [];
+  for (const item of envPrep) {
+    if (!item) continue;
+    if ("warning" in item && item.warning) {
+      report.warnings.push(`env ${item.rel}: ${item.warning}`);
+    } else if ("src" in item) {
+      envCandidates.push(item);
     }
   }
+  const depCandidates: Array<{ rel: string; src: string; dest: string }> = [];
+  for (const item of depPrep) {
+    if (!item) continue;
+    if ("warning" in item && item.warning) {
+      report.warnings.push(`deps ${item.rel}: ${item.warning}`);
+    } else if ("src" in item) {
+      depCandidates.push(item);
+    }
+  }
+
+  const ignored = await checkIgnoredBatch(
+    repoRoot,
+    [
+      ...envCandidates.map((item) => item.rel),
+      ...depCandidates.map((item) => item.rel),
+    ],
+    background,
+  );
+  const ignoredEnv = envCandidates.filter((item) => ignored.has(item.rel));
+  const ignoredDeps = depCandidates.filter((item) => ignored.has(item.rel));
+  const selectedDeps = autoDiscovered
+    ? ignoredDeps.slice(0, MAX_AUTO_DISCOVERED_DEP_DIRS)
+    : ignoredDeps;
+
+  const envOutcomesPromise = Promise.all(
+    ignoredEnv.map(async (item) => {
+      try {
+        await fs.promises.mkdir(path.dirname(item.dest), { recursive: true });
+        await fs.promises.copyFile(item.src, item.dest);
+        return { rel: item.rel };
+      } catch (error) {
+        return { rel: item.rel, warning: (error as Error)?.message ?? String(error) };
+      }
+    }),
+  );
+  const depOutcomesPromise = Promise.all(
+    selectedDeps.map(async (item) => {
+      try {
+        const used = await cloneOrLinkDirectory(
+          item.src,
+          item.dest,
+          platform,
+          allowSymlink,
+          background,
+        );
+        return { rel: item.rel, used };
+      } catch (error) {
+        return { rel: item.rel, warning: (error as Error)?.message ?? String(error) };
+      }
+    }),
+  );
+  const [envOutcomes, rawDepOutcomes] = await Promise.all([
+    envOutcomesPromise,
+    depOutcomesPromise,
+  ]);
+  for (const outcome of envOutcomes) {
+    if ("warning" in outcome && outcome.warning) {
+      report.warnings.push(`env ${outcome.rel}: ${outcome.warning}`);
+    } else {
+      report.copied_env_files.push(outcome.rel);
+    }
+  }
+
+  type DepOutcome = { rel: string; used: WarmupStrategy } | { rel: string; warning: string };
+  const depOutcomes: DepOutcome[] = rawDepOutcomes;
+  const linkedRels = depOutcomes
+    .filter(
+      (outcome): outcome is { rel: string; used: WarmupStrategy } =>
+        "used" in outcome && (outcome.used === "symlink" || outcome.used === "junction"),
+    )
+    .map((outcome) => outcome.rel);
+  const linkIgnored =
+    linkedRels.length > 0
+      ? await checkIgnoredBatch(worktreeRoot, linkedRels, background)
+      : new Set<string>();
+  const linkWarnings = await Promise.all(
+    depOutcomes.map(async (outcome) => {
+      if (!("used" in outcome) || (outcome.used !== "symlink" && outcome.used !== "junction")) {
+        return null;
+      }
+      try {
+        await ensureWorktreeExcludeForLink(
+          worktreeRoot,
+          outcome.rel,
+          linkIgnored.has(outcome.rel),
+          background,
+        );
+        return null;
+      } catch (error) {
+        return `deps ${outcome.rel}: ${(error as Error)?.message ?? String(error)}`;
+      }
+    }),
+  );
+  depOutcomes.forEach((outcome, index) => {
+    if ("warning" in outcome && outcome.warning) {
+      report.warnings.push(`deps ${outcome.rel}: ${outcome.warning}`);
+      return;
+    }
+    const linkWarning = linkWarnings[index];
+    if (linkWarning) {
+      report.warnings.push(linkWarning);
+      return;
+    }
+    if ("used" in outcome) {
+      recordWarmedDir(report, outcome.rel, outcome.used);
+    }
+  });
 
   report.duration_ms = Date.now() - startedAt;
   return report;

@@ -3,7 +3,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { PRIVATE_FILE_MODE, applyPrivateFileMode } from "../../../shared/utils";
+import {
+  PRIVATE_FILE_MODE,
+  applyPrivateFileMode,
+  isDict,
+  readBoundedTail,
+  readHeadBytes,
+} from "../../../shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -16,9 +22,7 @@ export interface DshResult {
 }
 
 function asDict(value: unknown): Dict | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Dict)
-    : null;
+  return isDict(value) ? value : null;
 }
 
 const MAX_FAILURE_DETAIL_CHARS = 240;
@@ -293,27 +297,9 @@ const FULL_READ_LIMIT_BYTES = 2 * 1024 * 1024;
 const HEAD_READ_BYTES = 128 * 1024;
 const TAIL_READ_BYTES = 512 * 1024;
 
-function readExact(fd: number, start: number, length: number): Buffer {
-  const buffer = Buffer.alloc(length);
-  let offset = 0;
-  while (offset < length) {
-    const read = fs.readSync(fd, buffer, offset, length - offset, start + offset);
-    if (read <= 0) {
-      break;
-    }
-    offset += read;
-  }
-  return offset === length ? buffer : buffer.subarray(0, offset);
-}
-
 function keepCompleteHeadLines(text: string): string {
   const index = text.lastIndexOf("\n");
   return index >= 0 ? text.slice(0, index + 1) : "";
-}
-
-function dropPartialFirstLine(text: string): string {
-  const index = text.indexOf("\n");
-  return index >= 0 ? text.slice(index + 1) : "";
 }
 
 /**
@@ -335,37 +321,16 @@ export function readDshLog(stdoutPath: string): string {
       return "";
     }
   }
-
-  let fd: number;
-  try {
-    fd = fs.openSync(stdoutPath, "r");
-  } catch {
-    return "";
-  }
-  try {
-    const tailStart = Math.max(0, size - TAIL_READ_BYTES);
-    const headLength = Math.min(HEAD_READ_BYTES, tailStart);
-    const head = keepCompleteHeadLines(
-      readExact(fd, 0, headLength).toString("utf8"),
-    );
-    const tail = dropPartialFirstLine(
-      readExact(fd, tailStart, size - tailStart).toString("utf8"),
-    );
-    return `${head}${tail}`;
-  } catch {
-    return "";
-  } finally {
-    try {
-      fs.closeSync(fd);
-    } catch {
-      // ignore
-    }
-  }
+  const tailStart = Math.max(0, size - TAIL_READ_BYTES);
+  const headLength = Math.min(HEAD_READ_BYTES, tailStart);
+  const head = keepCompleteHeadLines(readHeadBytes(stdoutPath, headLength)?.text ?? "");
+  const tail = readBoundedTail(stdoutPath, size - tailStart, true);
+  return `${head}${tail}`;
 }
 
 /** Parse stable session/summary/failure fields from a dsh --json stream. */
-export function scanDshResult(stdoutPath: string): DshResult {
-  const raw = readDshLog(stdoutPath);
+export function scanDshResult(stdoutPath: string, preloadedRaw?: string): DshResult {
+  const raw = preloadedRaw !== undefined ? preloadedRaw : readDshLog(stdoutPath);
   if (!raw) {
     return { sessionId: null, summary: "", failed: false, failureReason: null };
   }
@@ -392,8 +357,9 @@ export function scanDshResult(stdoutPath: string): DshResult {
 export function extractDshResultDetailed(
   stdoutPath: string,
   lastMsgPath?: string | null,
+  preloadedRaw?: string,
 ): DshResult {
-  const result = scanDshResult(stdoutPath);
+  const result = scanDshResult(stdoutPath, preloadedRaw);
   if (lastMsgPath && result.summary) {
     try {
       fs.mkdirSync(path.dirname(lastMsgPath), { recursive: true });

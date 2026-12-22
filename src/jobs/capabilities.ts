@@ -1,13 +1,7 @@
 // Lightweight detection of the external CLIs Brawn can orchestrate.
 //
-// The MCP server, Context Monitor, dashboard, and waiter all work without any
-// external CLI installed. Dispatch and wake-ups are the only features that
-// need `claude`, `codex`, `dsh`, or `agentapi`. Probes are cached briefly, and
-// `dsh` is confirmed with `--version` so a stale override cannot look healthy.
-//
-// The probe exposes a per-executor status list (`executors`) alongside the
-// boolean flags. Version probes are best-effort, capped at 5 s per CLI, and a
-// missing/broken executable never fails the whole probe.
+// Probes are cached briefly with single-flight deduplication; version probes
+// are best-effort, capped at 5 s per CLI, and isolated per executor.
 
 import { spawn } from "node:child_process";
 import * as os from "node:os";
@@ -22,17 +16,9 @@ import {
   withLiveWindowsPath,
 } from "../shared/executable";
 import { resolveSpawnCommand, terminateProcessGroup } from "../shared/utils";
-import {
-  hasDshTuiProfile,
-  inspectDshReadiness,
-  resolveDshBin,
-} from "./dsh";
+import { hasDshTuiProfile, inspectDshReadiness, resolveDshBin } from "./dsh";
 import { resolveAgyBin } from "./executors/agy";
-import {
-  EXECUTOR_NAMES,
-  resolveDefaultExecutorSafe,
-  type ExecutorName,
-} from "../shared/settings";
+import { EXECUTOR_NAMES, resolveDefaultExecutorSafe, type ExecutorName } from "../shared/settings";
 import type {
   CapabilityProbeOptions,
   EnvironmentCapabilities,
@@ -49,13 +35,20 @@ export type {
   ExecutorReadinessReason,
 };
 
-const DEFAULT_CACHE_TTL_MS = 30_000;
+type CapabilityCache = Map<string, { at: number; value: EnvironmentCapabilities }>;
+type InFlightMap = WeakMap<CapabilityCache, Map<string, Promise<EnvironmentCapabilities>>>;
+
+const DEFAULT_CACHE_TTL_MS = 5 * 60_000;
 const TRANSIENT_NEGATIVE_CACHE_TTL_MS = 2_000;
 export const VERSION_PROBE_TIMEOUT_MS = 5_000;
 const VERSION_PROBE_KILL_GRACE_MS = 200;
 let versionProbeTimeoutMs = VERSION_PROBE_TIMEOUT_MS;
-const defaultCache = new Map<string, { at: number; value: EnvironmentCapabilities }>();
+
+const defaultCache: CapabilityCache = new Map();
 const entryTtlMs = new WeakMap<EnvironmentCapabilities, number>();
+const inFlightProbes: InFlightMap = new WeakMap();
+const singleExecutorCache = new WeakMap<CapabilityCache, CapabilityCache>();
+const inFlightSingleProbes: InFlightMap = new WeakMap();
 
 /** Override the `--version` probe timeout in tests (pass `null` to restore default). */
 export function setVersionProbeTimeoutMsForTests(ms: number | null): void {
@@ -63,7 +56,7 @@ export function setVersionProbeTimeoutMsForTests(ms: number | null): void {
     typeof ms === "number" && Number.isFinite(ms) && ms > 0 ? ms : VERSION_PROBE_TIMEOUT_MS;
 }
 
-function homeDirFor(env: Record<string, string | undefined>, _platform: NodeJS.Platform): string {
+function homeDirFor(env: Record<string, string | undefined>): string {
   return executableEnvValue(env, "HOME", "USERPROFILE") || os.homedir();
 }
 
@@ -73,8 +66,7 @@ export function findExecutable(
   env: Record<string, string | undefined>,
   platform: NodeJS.Platform = process.platform,
 ): string | null {
-  const homeDir = homeDirFor(env, platform);
-  return findExecutableInPath(command, env, { platform, homeDir });
+  return findExecutableInPath(command, env, { platform, homeDir: homeDirFor(env) });
 }
 
 function hasAgentapi(
@@ -85,9 +77,7 @@ function hasAgentapi(
   const pathApi = platform === "win32" ? path.win32 : path.posix;
   const bundled = pathApi.join(homeDir, ".gemini", "antigravity", "bin");
   for (const name of ["agentapi", "agentapi.exe", "agentapi.cmd"]) {
-    if (isExecutableFile(pathApi.join(bundled, name), platform)) {
-      return true;
-    }
+    if (isExecutableFile(pathApi.join(bundled, name), platform)) return true;
   }
   return findExecutable("agentapi", env, platform) !== null;
 }
@@ -98,44 +88,30 @@ function resolveExecutorPath(
   platform: NodeJS.Platform,
   homeDir: string,
 ): string | null {
-  if (name === "dsh") {
-    return resolveDshBin({ env, platform, homeDir });
-  }
-  if (name === "agy") {
-    return resolveAgyBin(env, platform, { homeDir });
-  }
+  if (name === "dsh") return resolveDshBin({ env, platform, homeDir });
+  if (name === "agy") return resolveAgyBin(env, platform, { homeDir });
   return findExecutable(name, env, platform);
 }
 
 function firstVersionLine(stdout: string, stderr: string): string | null {
   for (const line of `${stdout}\n${stderr}`.split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (trimmed) {
-      return trimmed.slice(0, 200);
-    }
+    if (trimmed) return trimmed.slice(0, 200);
   }
   return null;
-}
-
-interface VersionProbeResult {
-  ok: boolean;
-  version: string | null;
-  timedOut: boolean;
 }
 
 function probeVersion(
   bin: string,
   env: Record<string, string | undefined>,
-): Promise<VersionProbeResult> {
+): Promise<{ ok: boolean; version: string | null; timedOut: boolean }> {
   return new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
     let settled = false;
     let timer: NodeJS.Timeout | null = null;
     const finish = (ok: boolean, timedOut = false): void => {
-      if (settled) {
-        return;
-      }
+      if (settled) return;
       settled = true;
       if (timer !== null) {
         clearTimeout(timer);
@@ -143,25 +119,23 @@ function probeVersion(
       }
       resolve({ ok, version: firstVersionLine(stdout, stderr), timedOut });
     };
-    let child;
+    let child: ReturnType<typeof spawn>;
     try {
-      const invocation = resolveSpawnCommand(bin, ["--version"], process.platform, env);
-      child = spawn(invocation.command, invocation.args, {
+      const inv = resolveSpawnCommand(bin, ["--version"], process.platform, env);
+      child = spawn(inv.command, inv.args, {
         env: env as NodeJS.ProcessEnv,
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
         shell: false,
         detached: process.platform !== "win32",
-        windowsVerbatimArguments: invocation.windowsVerbatimArguments,
+        windowsVerbatimArguments: inv.windowsVerbatimArguments,
       });
     } catch {
       resolve({ ok: false, version: null, timedOut: false });
       return;
     }
     timer = setTimeout(() => {
-      if (settled) {
-        return;
-      }
+      if (settled) return;
       settled = true;
       timer = null;
       const done = (): void => {
@@ -176,47 +150,49 @@ function probeVersion(
       }
     }, versionProbeTimeoutMs);
     child.stdout?.on("data", (chunk) => {
-      if (stdout.length < 4_000) {
-        stdout += String(chunk);
-      }
+      if (stdout.length < 4_000) stdout += String(chunk);
     });
     child.stderr?.on("data", (chunk) => {
-      if (stderr.length < 4_000) {
-        stderr += String(chunk);
-      }
+      if (stderr.length < 4_000) stderr += String(chunk);
     });
-    child.on("error", () => finish(false, false));
-    child.on("close", (code) => finish(code === 0, false));
+    child.on("error", () => finish(false));
+    child.on("close", (code) => finish(code === 0));
   });
-}
-
-function executorSpecs(
-  env: Record<string, string | undefined>,
-  platform: NodeJS.Platform,
-  homeDir: string,
-): Array<{ name: ExecutorName; path: string | null }> {
-  return EXECUTOR_NAMES.map((name) => ({
-    name,
-    path: resolveExecutorPath(name, env, platform, homeDir),
-  }));
 }
 
 function defaultExecutorFor(
   options: CapabilityProbeOptions,
   env: Record<string, string | undefined>,
 ): ExecutorName {
-  const explicit =
-    typeof options.defaultExecutor === "string"
-      ? options.defaultExecutor.trim().toLowerCase()
-      : "";
-  if ((EXECUTOR_NAMES as readonly string[]).includes(explicit)) {
-    return explicit as ExecutorName;
-  }
-  return resolveDefaultExecutorSafe(
-    options.pluginRoot,
-    options.stateDir ?? resolveStateDir(env),
-    env,
-  );
+  const explicit = typeof options.defaultExecutor === "string" ? options.defaultExecutor.trim().toLowerCase() : "";
+  if ((EXECUTOR_NAMES as readonly string[]).includes(explicit)) return explicit as ExecutorName;
+  return resolveDefaultExecutorSafe(options.pluginRoot, options.stateDir ?? resolveStateDir(env), env);
+}
+
+function capabilityStatus(
+  name: ExecutorName,
+  available: boolean,
+  pathValue: string | null,
+  version: string | null,
+  defaultExecutor: ExecutorName,
+  dshTuiAvailable: boolean,
+): ExecutorCapability {
+  return {
+    name,
+    available,
+    path: pathValue,
+    version,
+    is_default: name === defaultExecutor,
+    native_open_supported: name === "dsh" ? dshTuiAvailable : true,
+  };
+}
+
+function unavailableStatus(
+  name: ExecutorName,
+  defaultExecutor: ExecutorName,
+  dshTuiAvailable: boolean,
+): ExecutorCapability {
+  return capabilityStatus(name, false, null, null, defaultExecutor, dshTuiAvailable);
 }
 
 function buildCapabilities(
@@ -226,7 +202,7 @@ function buildCapabilities(
   homeDir: string,
   dshTuiAvailable: boolean,
 ): EnvironmentCapabilities {
-  const byName = new Map(statuses.map((status) => [status.name, status]));
+  const byName = new Map(statuses.map((s) => [s.name, s]));
   return {
     claude: byName.get("claude")?.available === true,
     codex: byName.get("codex")?.available === true,
@@ -234,7 +210,7 @@ function buildCapabilities(
     agy: byName.get("agy")?.available === true,
     agentapi: hasAgentapi(env, platform, homeDir),
     dsh_tui_available: dshTuiAvailable,
-    executors: statuses.map((status) => ({ ...status })),
+    executors: statuses.map((s) => ({ ...s })),
   };
 }
 
@@ -253,75 +229,234 @@ function cacheKey(
     executableEnvValue(env, "BRAWN_DSH_PROFILE"),
     executableEnvValue(env, "DSH_HOME"),
     executableEnvValue(env, "DEEPSEEK_API_KEY") ? "1" : "0",
+    executableEnvValue(env, "BRAWN_DISABLE_PATH_FALLBACKS") ? "1" : "0",
   ].join("\u0000");
   return `${platform}\u0000${homeDir}\u0000${pathValue}\u0000${overrides}\u0000${defaultExecutor}`;
 }
 
-function cachedValue(
-  cache: Map<string, { at: number; value: EnvironmentCapabilities }>,
-  key: string,
-  options: CapabilityProbeOptions,
-): EnvironmentCapabilities | null {
-  if (options.forceRefresh === true) {
-    return null;
-  }
-  const requestedTtlMs = options.ttlMs ?? DEFAULT_CACHE_TTL_MS;
-  const now = options.now ?? (() => Date.now());
-  const at = now();
-  const cached = cache.get(key);
-  if (!cached) {
-    return null;
-  }
-  const storedTtlMs = entryTtlMs.get(cached.value);
-  const ttlMs = storedTtlMs !== undefined ? Math.min(requestedTtlMs, storedTtlMs) : requestedTtlMs;
-  if (at - cached.at >= 0 && at - cached.at < ttlMs) {
-    return cloneCapabilities(cached.value);
-  }
-  return null;
+function cloneCapabilities(value: EnvironmentCapabilities): EnvironmentCapabilities {
+  return { ...value, executors: value.executors?.map((item) => ({ ...item })) };
 }
 
-function cloneCapabilities(value: EnvironmentCapabilities): EnvironmentCapabilities {
-  return {
-    ...value,
-    executors: value.executors?.map((item) => ({ ...item })),
-  };
+function cachedEntry(
+  cache: CapabilityCache,
+  key: string,
+  options: CapabilityProbeOptions,
+): { at: number; value: EnvironmentCapabilities } | null {
+  if (options.forceRefresh === true) return null;
+  const cached = cache.get(key);
+  if (!cached) return null;
+  const requestedTtl = options.ttlMs ?? DEFAULT_CACHE_TTL_MS;
+  const storedTtl = entryTtlMs.get(cached.value);
+  const ttlMs = storedTtl !== undefined ? Math.min(requestedTtl, storedTtl) : requestedTtl;
+  const age = (options.now ?? Date.now)() - cached.at;
+  return age >= 0 && age < ttlMs ? cached : null;
 }
 
 function storeValue(
-  cache: Map<string, { at: number; value: EnvironmentCapabilities }>,
+  cache: CapabilityCache,
   key: string,
   value: EnvironmentCapabilities,
   options: CapabilityProbeOptions,
   ttlOverrideMs?: number,
 ): void {
-  const now = options.now ?? (() => Date.now());
   const stored = cloneCapabilities(value);
-  if (ttlOverrideMs !== undefined) {
-    entryTtlMs.set(stored, ttlOverrideMs);
-  }
-  cache.set(key, { at: now(), value: stored });
+  if (ttlOverrideMs !== undefined) entryTtlMs.set(stored, ttlOverrideMs);
+  cache.set(key, { at: (options.now ?? Date.now)(), value: stored });
 }
 
-/**
- * Pure cache/default synchronous snapshot of environment capabilities.
- *
- * Never spawns any subprocess. Returns the cached value when warm, or a clean
- * default empty capabilities object for synchronous unit-test callers that did
- * not pass pre-probed capabilities.
- */
+interface PreparedProbe {
+  env: Record<string, string | undefined>;
+  platform: NodeJS.Platform;
+  homeDir: string;
+  defaultExecutor: ExecutorName;
+  key: string;
+}
+
+function prepareProbe(options: CapabilityProbeOptions): PreparedProbe {
+  const rawEnv = options.env ?? (process.env as Record<string, string | undefined>);
+  const platform = options.platform ?? process.platform;
+  if (options.forceRefresh === true) clearWindowsRegistryPathCache();
+  const env = withLiveWindowsPath(rawEnv, {
+    platform,
+    forceRefresh: options.forceRefresh,
+    ttlMs: options.ttlMs,
+  });
+  const homeDir = options.homeDir ?? homeDirFor(env);
+  const defaultExecutor = defaultExecutorFor(options, env);
+  return { env, platform, homeDir, defaultExecutor, key: cacheKey(env, platform, homeDir, defaultExecutor) };
+}
+
+async function withSingleFlight(
+  inFlightMap: InFlightMap,
+  cache: CapabilityCache,
+  key: string,
+  forceRefresh: boolean,
+  run: () => Promise<EnvironmentCapabilities>,
+): Promise<EnvironmentCapabilities> {
+  if (!forceRefresh) {
+    const pending = inFlightMap.get(cache)?.get(key);
+    if (pending) return cloneCapabilities(await pending);
+  }
+  const probe = run();
+  let pendingByKey = inFlightMap.get(cache);
+  if (!pendingByKey) {
+    pendingByKey = new Map();
+    inFlightMap.set(cache, pendingByKey);
+  }
+  pendingByKey.set(key, probe);
+  try {
+    return cloneCapabilities(await probe);
+  } finally {
+    if (pendingByKey.get(key) === probe) {
+      pendingByKey.delete(key);
+      if (pendingByKey.size === 0) inFlightMap.delete(cache);
+    }
+  }
+}
+
+interface ExecutorProbeOutcome {
+  status: ExecutorCapability;
+  uncachedTimeout: boolean;
+  shortTtl: boolean;
+}
+
+async function probeOneExecutor(
+  name: ExecutorName,
+  view: PreparedProbe,
+  dshTuiAvailable: boolean,
+  previousByName: ReadonlyMap<string, ExecutorCapability>,
+): Promise<ExecutorProbeOutcome> {
+  const { env, platform, homeDir, defaultExecutor } = view;
+  const binPath = resolveExecutorPath(name, env, platform, homeDir);
+  if (!binPath) {
+    return {
+      status: unavailableStatus(name, defaultExecutor, dshTuiAvailable),
+      uncachedTimeout: false,
+      shortTtl: false,
+    };
+  }
+  let probe = await probeVersion(binPath, env);
+  if (!probe.ok && probe.timedOut) probe = await probeVersion(binPath, env);
+
+  let available = probe.ok;
+  let version = probe.version;
+  let uncachedTimeout = false;
+  let shortTtl = false;
+  if (!available) {
+    const previous = previousByName.get(name);
+    if (
+      probe.timedOut &&
+      previous?.available === true &&
+      previous.path === binPath &&
+      isExecutableFile(binPath, platform)
+    ) {
+      available = true;
+      version = previous.version;
+      shortTtl = true;
+    } else if (probe.timedOut) {
+      uncachedTimeout = true;
+    } else {
+      shortTtl = true;
+    }
+  }
+  const readiness = name === "dsh" && available ? inspectDshReadiness({ env, platform, homeDir }) : null;
+  const status: ExecutorCapability = {
+    ...capabilityStatus(name, available, binPath, version, defaultExecutor, dshTuiAvailable),
+    ...(readiness ? { readiness: readiness.status, readiness_reason: readiness.reason } : {}),
+  };
+  return { status, uncachedTimeout, shortTtl };
+}
+
+function formatProbeState(item: ExecutorCapability): string {
+  if (item.available) return item.version ? `ok(${item.version})` : "ok";
+  return item.path ? "broken" : "missing";
+}
+
+function emitProbeLog(
+  options: CapabilityProbeOptions,
+  prefix: string,
+  defaultExecutor: ExecutorName,
+  agentapi: boolean,
+  summary: string,
+): void {
+  if (!options.onProbe) return;
+  try {
+    options.onProbe(`${prefix}default=${defaultExecutor} agentapi=${agentapi ? "yes" : "no"} ${summary}`);
+  } catch {
+    // Diagnostic callback failures must never break capability detection.
+  }
+}
+
+function singleExecutorCacheFor(cache: CapabilityCache): CapabilityCache {
+  let single = singleExecutorCache.get(cache);
+  if (!single) {
+    single = new Map();
+    singleExecutorCache.set(cache, single);
+  }
+  return single;
+}
+
+async function runProbeCore(
+  options: CapabilityProbeOptions,
+  view: PreparedProbe,
+  fullCache: CapabilityCache,
+  singleName?: ExecutorName,
+): Promise<EnvironmentCapabilities> {
+  const { env, platform, homeDir, defaultExecutor, key: fullKey } = view;
+  const targetCache = singleName ? singleExecutorCacheFor(fullCache) : fullCache;
+  const targetKey = singleName ? `${fullKey}\u0000${singleName}` : fullKey;
+
+  const previousByName = new Map<string, ExecutorCapability>();
+  for (const item of fullCache.get(fullKey)?.value.executors ?? []) previousByName.set(item.name, item);
+  if (singleName) {
+    for (const item of targetCache.get(targetKey)?.value.executors ?? []) previousByName.set(item.name, item);
+  }
+
+  const dshTuiAvailable = hasDshTuiProfile({ env, platform, homeDir });
+  const targetNames: readonly ExecutorName[] = singleName ? [singleName] : EXECUTOR_NAMES;
+  const outcomes = await Promise.all(
+    targetNames.map((name) => probeOneExecutor(name, view, dshTuiAvailable, previousByName)),
+  );
+  const outcomeByName = new Map(outcomes.map((o) => [o.status.name, o]));
+  const statuses = EXECUTOR_NAMES.map(
+    (name) => outcomeByName.get(name)?.status ?? unavailableStatus(name, defaultExecutor, dshTuiAvailable),
+  );
+
+  const value = buildCapabilities(statuses, env, platform, homeDir, dshTuiAvailable);
+  const ttlOverrideMs = outcomes.some((o) => o.uncachedTimeout)
+    ? 0
+    : outcomes.some((o) => o.shortTtl)
+      ? TRANSIENT_NEGATIVE_CACHE_TTL_MS
+      : undefined;
+  storeValue(targetCache, targetKey, value, options, ttlOverrideMs);
+  if (singleName && (ttlOverrideMs !== 0 || options.forceRefresh === true)) {
+    // Invalidate older full snapshot so it never shadows a refreshed single-executor result.
+    fullCache.delete(fullKey);
+  }
+
+  if (singleName) {
+    const status = outcomeByName.get(singleName)!.status;
+    emitProbeLog(options, `probe single=${singleName} `, defaultExecutor, value.agentapi, `${singleName}=${formatProbeState(status)}`);
+  } else {
+    const summary = statuses.map((item) => `${item.name}=${formatProbeState(item)}`).join(" ");
+    emitProbeLog(options, "probe ", defaultExecutor, value.agentapi, summary);
+  }
+  return value;
+}
+
+/** Pure cache/default synchronous snapshot of environment capabilities (never spawns). */
 export function getCachedEnvironmentCapabilities(
   options: CapabilityProbeOptions = {},
 ): EnvironmentCapabilities {
   const env = options.env ?? (process.env as Record<string, string | undefined>);
   const platform = options.platform ?? process.platform;
-  const homeDir = options.homeDir ?? homeDirFor(env, platform);
+  const homeDir = options.homeDir ?? homeDirFor(env);
   const cache = options.cache ?? defaultCache;
   const defaultExecutor = defaultExecutorFor(options, env);
-  const key = cacheKey(env, platform, homeDir, defaultExecutor);
-  const cached = cachedValue(cache, key, options);
-  if (cached) {
-    return cached;
-  }
+  const cached = cachedEntry(cache, cacheKey(env, platform, homeDir, defaultExecutor), options);
+  if (cached) return cloneCapabilities(cached.value);
+
   const dshTuiAvailable = hasDshTuiProfile({ env, platform, homeDir });
   return {
     claude: false,
@@ -330,145 +465,39 @@ export function getCachedEnvironmentCapabilities(
     agy: false,
     agentapi: false,
     dsh_tui_available: dshTuiAvailable,
-    executors: EXECUTOR_NAMES.map((name) => ({
-      name,
-      available: false,
-      path: null,
-      version: null,
-      is_default: name === defaultExecutor,
-      native_open_supported: name === "dsh" ? dshTuiAvailable : true,
-    })),
+    executors: EXECUTOR_NAMES.map((name) => unavailableStatus(name, defaultExecutor, dshTuiAvailable)),
   };
 }
 
-/**
- * Probe all CLI executors concurrently with `Promise.all`.
- *
- * Results are cached for a short window because the dashboard and cockpit poll
- * this on every refresh. Each child is bounded to ~5 s and failures are
- * isolated per executor.
- */
+/** Probe all CLI executors concurrently with caching and single-flight dedup. */
 export async function probeEnvironmentCapabilities(
   options: CapabilityProbeOptions = {},
 ): Promise<EnvironmentCapabilities> {
-  const rawEnv = options.env ?? (process.env as Record<string, string | undefined>);
-  const platform = options.platform ?? process.platform;
-  if (options.forceRefresh === true) {
-    clearWindowsRegistryPathCache();
-  }
-  const env = withLiveWindowsPath(rawEnv, {
-    platform,
-    forceRefresh: options.forceRefresh,
-    ttlMs: options.ttlMs,
-  });
-  const homeDir = options.homeDir ?? homeDirFor(env, platform);
   const cache = options.cache ?? defaultCache;
-  const defaultExecutor = defaultExecutorFor(options, env);
-  const key = cacheKey(env, platform, homeDir, defaultExecutor);
-  const cached = cachedValue(cache, key, options);
-  if (cached) {
-    return cached;
-  }
-  const previousEntry = cache.get(key);
-  const previousByName = new Map(
-    (previousEntry?.value.executors ?? []).map((item) => [item.name, item]),
+  const view = prepareProbe(options);
+  const cached = cachedEntry(cache, view.key, options);
+  if (cached) return cloneCapabilities(cached.value);
+  return withSingleFlight(inFlightProbes, cache, view.key, options.forceRefresh === true, () =>
+    runProbeCore(options, view, cache),
   );
-  let hasUncachedTimeout = false;
-  let hasShortTtlResult = false;
-  const dshTuiAvailable = hasDshTuiProfile({ env, platform, homeDir });
-  const statuses = await Promise.all(
-    executorSpecs(env, platform, homeDir).map(async (spec) => {
-      const nativeOpenSupported = spec.name === "dsh" ? dshTuiAvailable : true;
-      if (!spec.path) {
-        return {
-          name: spec.name,
-          available: false,
-          path: null,
-          version: null,
-          is_default: spec.name === defaultExecutor,
-          native_open_supported: nativeOpenSupported,
-        } satisfies ExecutorCapability;
-      }
-      // A file that exists but cannot answer `--version` is a broken/stale
-      // shim, not a usable executor: marking it available would prevent the
-      // smart default from falling through to a working CLI.
-      let probe = await probeVersion(spec.path, env);
-      if (!probe.ok && probe.timedOut) {
-        probe = await probeVersion(spec.path, env);
-      }
-      let available = probe.ok;
-      let version = probe.version;
-      if (!available) {
-        const previous = previousByName.get(spec.name);
-        if (
-          probe.timedOut &&
-          previous?.available === true &&
-          previous.path === spec.path &&
-          isExecutableFile(spec.path, platform)
-        ) {
-          // Binary still exists on disk and was previously confirmed healthy;
-          // retain last-known-good across transient timeouts and re-verify soon.
-          available = true;
-          version = previous.version;
-          hasShortTtlResult = true;
-        } else if (probe.timedOut) {
-          // Do not poison the 30 s cache with a transient timeout failure.
-          hasUncachedTimeout = true;
-        } else {
-          // Binary exists on disk but exited non-zero; use a short negative TTL
-          // so transient startup failures recover quickly.
-          hasShortTtlResult = true;
-        }
-      }
-      const readiness =
-        spec.name === "dsh" && available
-          ? inspectDshReadiness({ env, platform, homeDir })
-          : null;
-      return {
-        name: spec.name,
-        available,
-        path: spec.path,
-        version,
-        is_default: spec.name === defaultExecutor,
-        ...(readiness
-          ? {
-              readiness: readiness.status,
-              readiness_reason: readiness.reason,
-            }
-          : {}),
-        native_open_supported: nativeOpenSupported,
-      } satisfies ExecutorCapability;
-    }),
+}
+
+/** Probe one executor without waiting for the other CLIs. */
+export async function probeSingleExecutor(
+  name: ExecutorName,
+  options: CapabilityProbeOptions = {},
+): Promise<EnvironmentCapabilities> {
+  const cache = options.cache ?? defaultCache;
+  const singleCache = singleExecutorCacheFor(cache);
+  const view = prepareProbe(options);
+  const key = `${view.key}\u0000${name}`;
+  const full = cachedEntry(cache, view.key, options);
+  const single = cachedEntry(singleCache, key, options);
+  if (full !== null && (single === null || full.at >= single.at)) return cloneCapabilities(full.value);
+  if (single !== null) return cloneCapabilities(single.value);
+  return withSingleFlight(inFlightSingleProbes, cache, key, options.forceRefresh === true, () =>
+    runProbeCore(options, view, cache, name),
   );
-  const value = buildCapabilities(statuses, env, platform, homeDir, dshTuiAvailable);
-  const ttlOverrideMs = hasUncachedTimeout
-    ? 0
-    : hasShortTtlResult
-      ? TRANSIENT_NEGATIVE_CACHE_TTL_MS
-      : undefined;
-  storeValue(cache, key, value, options, ttlOverrideMs);
-  if (options.onProbe) {
-    try {
-      const summary = statuses
-        .map((item) => {
-          const state = item.available
-            ? item.version
-              ? `ok(${item.version})`
-              : "ok"
-            : item.path
-              ? "broken"
-              : "missing";
-          return `${item.name}=${state}`;
-        })
-        .join(" ");
-      options.onProbe(
-        `probe default=${defaultExecutor} agentapi=${value.agentapi ? "yes" : "no"} ${summary}`,
-      );
-    } catch {
-      // Diagnostic callback failures must never break capability detection.
-    }
-  }
-  return cloneCapabilities(value);
 }
 
 /** Derive a status list from a booleans-only capability object. */
@@ -477,10 +506,7 @@ export function executorStatusesFromCapabilities(
   defaultExecutor: string = "dsh",
 ): ExecutorCapability[] {
   if (Array.isArray(capabilities?.executors)) {
-    return capabilities!.executors!.map((item) => ({
-      ...item,
-      is_default: item.name === defaultExecutor,
-    }));
+    return capabilities.executors.map((item) => ({ ...item, is_default: item.name === defaultExecutor }));
   }
   const fallback = (capabilities ?? {}) as Partial<Record<ExecutorName, unknown>>;
   return EXECUTOR_NAMES.map((name) => ({
@@ -495,5 +521,8 @@ export function executorStatusesFromCapabilities(
 /** Clear the process-wide probe cache (used by tests and environment reloads). */
 export function clearCapabilityCache(): void {
   defaultCache.clear();
+  inFlightProbes.delete(defaultCache);
+  singleExecutorCache.delete(defaultCache);
+  inFlightSingleProbes.delete(defaultCache);
   clearWindowsRegistryPathCache();
 }

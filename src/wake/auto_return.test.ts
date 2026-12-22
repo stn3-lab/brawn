@@ -260,6 +260,38 @@ test("auto-returns after continuous idle reaches the grace window", async () => 
   }
 });
 
+test("already-idle brain past grace delivers a newly finished completion immediately without a fresh grace wait", async () => {
+  const stateDir = tmp();
+  const appDataDir = tmp();
+  try {
+    // Brain has been confirmed idle for 25s (> 15s grace), and the job JUST finished 1s ago.
+    writeTranscript(appDataDir, CONV_B, [1000, NOW - 35], NOW - 25);
+    writeIdle(stateDir, CONV_B, true, NOW - 25);
+    seedJob(stateDir, {
+      jobId: "just-finished-job",
+      conversationId: CONV_B,
+      batchId: "batch-fast",
+      createdAt: NOW - 40,
+      finishedAt: NOW - 1,
+    });
+    addItem(stateDir, CONV_B, {
+      id: "just-finished-job",
+      batch_id: "batch-fast",
+      created_at: NOW - 40,
+      wake_deferred_at: NOW - 1,
+      last_user_turn_count: 2,
+      last_user_ts: NOW - 35,
+    });
+
+    const { result, sends } = await run({ stateDir, appDataDir, graceSec: 15 });
+    assert.equal(sends.length, 1, "must not wait a fresh 15s after job completion when brain is already idle");
+    assert.deepEqual(result.reported[0].ids, ["just-finished-job"]);
+    assert.equal(listPendingCompletions(stateDir, CONV_B).length, 0);
+  } finally {
+    cleanup(stateDir, appDataDir);
+  }
+});
+
 test("a new user message during the grace window restarts the quiet timer", async () => {
   const stateDir = tmp();
   const appDataDir = tmp();
@@ -1275,6 +1307,41 @@ test("auto-return is skipped and countdown cleared while orchestration is paused
     assert.equal(item.auto_return_at, null);
     assert.equal(item.auto_return_retry_after, null);
     assert.equal(item.confirmed_at, null);
+  } finally {
+    cleanup(stateDir, appDataDir);
+  }
+});
+
+test("old idle proof without a post-dispatch user timestamp does not bypass grace on a freshly finished job", async () => {
+  const stateDir = tmp();
+  const appDataDir = tmp();
+  const conversation = "0c0c0c0c-3333-4333-8333-cccccccccccc";
+  try {
+    // Only an ancient pre-dispatch user timestamp exists; stop.at is 25s old,
+    // but the job finished and was deferred only 1s ago.
+    writeTranscript(appDataDir, conversation, [1000], NOW - 25);
+    writeIdle(stateDir, conversation, true, NOW - 25);
+    seedJob(stateDir, {
+      jobId: "fresh-no-interjection-ts",
+      conversationId: conversation,
+      batchId: "batch-grace",
+      createdAt: NOW - 40,
+      finishedAt: NOW - 1,
+    });
+    addItem(stateDir, conversation, {
+      id: "fresh-no-interjection-ts",
+      batch_id: "batch-grace",
+      created_at: NOW - 40,
+      wake_deferred_at: NOW - 1,
+      last_user_turn_count: 1,
+      last_user_ts: 1000,
+    });
+
+    const { result, sends } = await run({ stateDir, appDataDir, graceSec: 15 });
+    assert.equal(sends.length, 0, "must not bypass grace countdown without a post-dispatch user timestamp");
+    assert.ok(result.skipped.some((entry) => /auto-return in /.test(entry.reason)));
+    const [item] = readPendingCompletions(stateDir);
+    assert.equal(item.auto_return_at, (NOW - 1 + 15) * 1000);
   } finally {
     cleanup(stateDir, appDataDir);
   }

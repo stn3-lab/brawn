@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { conversationBindingPath } from "../shared/constants";
-import { withFileLock } from "../shared/utils";
+import { atomicWriteText, isDict, withFileLock } from "../shared/utils";
 import {
   defaultAgyDataDir,
   defaultDaemonDir,
@@ -47,10 +47,6 @@ export interface ResolveBindingScopeOptions {
   identity?: Partial<LsIdentity> | null;
   lockOwnerResolver?: (lockFile: string) => number | number[] | null;
   isPidAlive?: (pid: number) => boolean;
-}
-
-function isDict(value: unknown): value is Record<string, any> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function canonicalRoot(value: unknown): string | null {
@@ -247,20 +243,8 @@ export function writeConversationBinding(
         by_scope: byScope,
         by_project: byProject,
       };
-      const tmp = `${target}.${process.pid}.${Date.now()}.${Math.random()
-        .toString(16)
-        .slice(2)}.tmp`;
-      try {
-        fs.writeFileSync(tmp, `${JSON.stringify(document)}\n`, { mode: 0o600 });
-        fs.renameSync(tmp, target);
-        return entry;
-      } finally {
-        try {
-          fs.rmSync(tmp, { force: true });
-        } catch {
-          // best effort
-        }
-      }
+      atomicWriteText(target, `${JSON.stringify(document)}\n`);
+      return entry;
     });
   } catch {
     return null;

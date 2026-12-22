@@ -64,7 +64,10 @@ function buildCommand(
 
   if (options.mode === "workspace_write") {
     const addDirs = new Set<string>();
-    const common = dsh.resolveGitCommonDir(options.effectiveCwd, env);
+    const common =
+      options.gitCommonDir !== undefined
+        ? options.gitCommonDir
+        : dsh.resolveGitCommonDir(options.effectiveCwd, env);
     if (common) {
       addDirs.add(common);
     }
@@ -111,8 +114,12 @@ export const dshAdapter: ExecutorAdapter = {
     return Boolean(capabilities.dsh);
   },
 
-  extractResult(stdoutPath: string, lastMsgPath: string): ExecutorResult {
-    const result = dsh.extractDshResultDetailed(stdoutPath, lastMsgPath);
+  extractResult(
+    stdoutPath: string,
+    lastMsgPath: string,
+    preloadedRaw?: string,
+  ): ExecutorResult {
+    const result = dsh.extractDshResultDetailed(stdoutPath, lastMsgPath, preloadedRaw);
     return {
       sessionId: result.sessionId,
       failed: result.failed,

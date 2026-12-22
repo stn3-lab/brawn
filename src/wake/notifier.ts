@@ -45,7 +45,6 @@ export {
   type WakeDeliveryAudit,
 } from "./delivery_state";
 export {
-  pendingNotifications,
   buildNotification,
   lastWakeAt,
   transcriptIdle,

@@ -1,12 +1,10 @@
 // Low-level helpers shared by the cockpit bridge modules.
-import { roundHalfEven } from "../../shared/utils";
+import { normalizedStatusText } from "../../jobs/status";
+import { isDict, roundHalfEven } from "../../shared/utils";
 import type { CockpitAttention, CockpitUsageSummary, Dict } from "./types";
 
 export const HEAVY_CONTEXT_TOKENS = 100_000;
-
-export function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export { isDict, normalizedStatusText as statusText };
 
 export function asNumber(value: unknown, fallback = 0): number {
   if (typeof value === "number" && Number.isFinite(value)) {
@@ -34,10 +32,6 @@ export function asString(value: unknown, fallback = ""): string {
     return String(value);
   }
   return fallback;
-}
-
-export function statusText(value: unknown): string {
-  return asString(value).trim().toLowerCase().replace(/-/g, "_");
 }
 
 export function percent(part: number, total: number): number {
@@ -85,7 +79,7 @@ export function reviewStatusFor(job: Dict): string {
     : isDict(job.review)
       ? job.review
       : {};
-  return statusText(review.status);
+  return normalizedStatusText(review.status);
 }
 export function attentionResolvedForJob(
   job: Dict,

@@ -879,4 +879,38 @@ test("JobManager end-to-end dsh dispatch -> stream -> resume_task -> completion 
     cleanup(root);
   }
 });
+
+test("dshAdapter skips sync resolveGitCommonDir when gitCommonDir is pre-resolved", () => {
+  const root = tmpDir("brawn-dsh-gitdir-");
+  try {
+    const commonDir = path.join(root, "shared-git");
+    const lastMsg = path.join(root, "last_message.md");
+    const env = { ...process.env, PATH: "" };
+
+    // Passing pre-resolved gitCommonDir string emits --add-dir without invoking git.
+    const [withCommon] = dshAdapter.buildCommand({
+      prompt: "edit",
+      effectiveCwd: root,
+      mode: "workspace_write",
+      lastMsgPath: lastMsg,
+      env,
+      gitCommonDir: commonDir,
+    });
+    assert.ok(withCommon.includes("--add-dir"));
+    assert.equal(withCommon[withCommon.indexOf("--add-dir") + 1], commonDir);
+
+    // Passing pre-resolved null suppresses --add-dir and skips sync git lookup.
+    const [withNull] = dshAdapter.buildCommand({
+      prompt: "edit",
+      effectiveCwd: root,
+      mode: "workspace_write",
+      lastMsgPath: lastMsg,
+      env,
+      gitCommonDir: null,
+    });
+    assert.equal(withNull.includes("--add-dir"), false);
+  } finally {
+    cleanup(root);
+  }
+});
 })();

@@ -7,8 +7,10 @@ import {
   clearCapabilityCache,
   findExecutable,
   probeEnvironmentCapabilities,
+  probeSingleExecutor,
   setVersionProbeTimeoutMsForTests,
   VERSION_PROBE_TIMEOUT_MS,
+  type EnvironmentCapabilities,
 } from "./capabilities";
 import { agyFallbackDirs, resolveAgyBin } from "./executors/agy";
 import { setWindowsRegistryPathReader } from "../shared/executable";
@@ -80,6 +82,29 @@ function makeDshExecutable(filePath: string): string {
   return makeExecutable(filePath, "dsh 0.2.2-rc.5", 0);
 }
 
+function makeNodeCli(filePath: string, script: string): string {
+  const jsPath = `${filePath}.cjs`;
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  fs.writeFileSync(jsPath, script, "utf8");
+  if (IS_WIN) {
+    const cmdPath = /\.(?:cmd|bat)$/i.test(filePath) ? filePath : `${filePath}.cmd`;
+    fs.writeFileSync(
+      cmdPath,
+      `@echo off\r\n"${process.execPath}" "${jsPath}" %*\r\nexit /b %ERRORLEVEL%\r\n`,
+      "utf8",
+    );
+    return cmdPath;
+  }
+  const quote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
+  fs.writeFileSync(
+    filePath,
+    `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(jsPath)} "$@"\n`,
+    { mode: 0o755 },
+  );
+  fs.chmodSync(filePath, 0o755);
+  return filePath;
+}
+
 test("findExecutable resolves executables on PATH", () => {
   const dir = tmp();
   try {
@@ -113,7 +138,7 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
   const bin = path.join(dir, "bin");
   const stateDir = path.join(dir, "state");
   const pluginRoot = path.join(dir, "plugin");
-  const cache = new Map<string, { at: number; value: { claude: boolean; codex: boolean; dsh: boolean; agentapi: boolean } }>();
+  const cache = new Map<string, { at: number; value: EnvironmentCapabilities }>();
   let now = 1_000;
   try {
     const claude = makeExecutable(path.join(bin, "claude"));
@@ -165,6 +190,266 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
       ttlMs: 500,
     });
     assert.equal(refreshed.claude, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("probeEnvironmentCapabilities deduplicates concurrent probes in flight", async () => {
+  const dir = tmp();
+  try {
+    const bin = path.join(dir, "bin");
+    const home = path.join(dir, "home");
+    const counter = path.join(dir, "calls.log");
+    const claude = makeNodeCli(
+      path.join(bin, "claude"),
+      `const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(counter)}, "1\\n");
+setTimeout(() => {
+  console.log("claude 1.2.3");
+}, 120);
+`,
+    );
+    fs.mkdirSync(home, { recursive: true });
+    const env = testEnv({
+      PATH: bin,
+      HOME: home,
+      BRAWN_DISABLE_PATH_FALLBACKS: "1",
+    });
+    const cache = new Map();
+    const options = {
+      env,
+      platform: process.platform,
+      homeDir: home,
+      cache,
+      now: () => 1_000,
+      ttlMs: 60_000,
+    };
+    const [first, second] = await Promise.all([
+      probeEnvironmentCapabilities(options),
+      probeEnvironmentCapabilities(options),
+    ]);
+    assert.equal(first.claude, true);
+    assert.equal(second.claude, true);
+    assert.equal(
+      fs
+        .readFileSync(counter, "utf8")
+        .split(/\r?\n/)
+        .filter(Boolean).length,
+      1,
+    );
+    assertSamePath(first.executors?.find((item) => item.name === "claude")?.path, claude);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("probeSingleExecutor force refresh is not shadowed by a still-fresh full cache", async () => {
+  const dir = tmp();
+  try {
+    const bin = path.join(dir, "bin");
+    const home = path.join(dir, "home");
+    const stateDir = path.join(dir, "state");
+    fs.mkdirSync(home, { recursive: true });
+    const claude = makeExecutable(path.join(bin, "claude"), undefined, 1);
+    const env = testEnv({
+      PATH: bin,
+      HOME: home,
+      BRAWN_DISABLE_PATH_FALLBACKS: "1",
+    });
+    let now = 50_000;
+    const cache = new Map<string, { at: number; value: EnvironmentCapabilities }>();
+    const options = {
+      env,
+      platform: process.platform,
+      homeDir: home,
+      stateDir,
+      defaultExecutor: "dsh",
+      cache,
+      now: () => now,
+    };
+    const initial = await probeEnvironmentCapabilities(options);
+    assert.equal(initial.claude, false);
+
+    makeExecutable(claude, "claude 2.1.0", 0);
+    now += 500;
+    const refreshed = await probeSingleExecutor("claude", { ...options, forceRefresh: true });
+    assert.equal(refreshed.claude, true);
+
+    now += 100;
+    const cached = await probeSingleExecutor("claude", options);
+    assert.equal(cached.claude, true, "stale full cache must not shadow refreshed single probe");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("forceRefresh bypasses in-flight deduplication for single and full probes", async () => {
+  const dir = tmp();
+  try {
+    const bin = path.join(dir, "bin");
+    const home = path.join(dir, "home");
+    const stateDir = path.join(dir, "state");
+    fs.mkdirSync(home, { recursive: true });
+    const counter = path.join(dir, "calls.log");
+    makeNodeCli(
+      path.join(bin, "claude"),
+      `const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(counter)}, "1\\n");
+setTimeout(() => {
+  console.log("claude 3.0.0");
+}, 80);
+`,
+    );
+    const env = testEnv({
+      PATH: bin,
+      HOME: home,
+      BRAWN_DISABLE_PATH_FALLBACKS: "1",
+    });
+    const base = {
+      env,
+      platform: process.platform,
+      homeDir: home,
+      stateDir,
+      defaultExecutor: "dsh",
+      now: () => 1_000,
+      ttlMs: 60_000,
+    };
+    const count = (): number =>
+      fs.existsSync(counter)
+        ? fs
+            .readFileSync(counter, "utf8")
+            .split(/\r?\n/)
+            .filter(Boolean).length
+        : 0;
+
+    const singleCache = new Map<string, { at: number; value: EnvironmentCapabilities }>();
+    const singles = await Promise.all([
+      probeSingleExecutor("claude", { ...base, cache: singleCache, forceRefresh: true }),
+      probeSingleExecutor("claude", { ...base, cache: singleCache, forceRefresh: true }),
+    ]);
+    assert.equal(singles[0].claude, true);
+    assert.equal(singles[1].claude, true);
+    assert.equal(count(), 2, "concurrent forced single probes must each spawn");
+
+    const fullCache = new Map<string, { at: number; value: EnvironmentCapabilities }>();
+    await Promise.all([
+      probeEnvironmentCapabilities({ ...base, cache: fullCache, forceRefresh: true }),
+      probeEnvironmentCapabilities({ ...base, cache: fullCache, forceRefresh: true }),
+    ]);
+    assert.equal(count(), 4, "concurrent forced full probes must each spawn");
+
+    fs.writeFileSync(counter, "", "utf8");
+    const dedupedCache = new Map<string, { at: number; value: EnvironmentCapabilities }>();
+    await Promise.all([
+      probeSingleExecutor("claude", { ...base, cache: dedupedCache }),
+      probeSingleExecutor("claude", { ...base, cache: dedupedCache }),
+    ]);
+    assert.equal(count(), 1, "non-forced single probes should still deduplicate");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("probeSingleExecutor only spawns the requested CLI", async () => {
+  const dir = tmp();
+  try {
+    const bin = path.join(dir, "bin");
+    const home = path.join(dir, "home");
+    const claudeCounter = path.join(dir, "claude.log");
+    const codexMarker = path.join(dir, "codex-called");
+    makeNodeCli(
+      path.join(bin, "claude"),
+      `const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(claudeCounter)}, "1\\n");
+console.log("claude 2.0.0");
+`,
+    );
+    makeNodeCli(
+      path.join(bin, "codex"),
+      `const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(codexMarker)}, "called");
+console.log("codex 9.9.9");
+`,
+    );
+    fs.mkdirSync(home, { recursive: true });
+    const capabilities = await probeSingleExecutor("claude", {
+      env: testEnv({
+        PATH: bin,
+        HOME: home,
+        BRAWN_DISABLE_PATH_FALLBACKS: "1",
+      }),
+      platform: process.platform,
+      homeDir: home,
+      cache: new Map(),
+    });
+    assert.equal(capabilities.claude, true);
+    assert.equal(capabilities.codex, false);
+    assert.equal(capabilities.executors?.length, 4);
+    assert.equal(fs.existsSync(codexMarker), false);
+    const status = capabilities.executors?.find((item) => item.name === "claude");
+    assert.equal(status?.available, true);
+    assert.equal(status?.version, "claude 2.0.0");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("explicit-executor dispatch probes only the selected CLI", async () => {
+  const dir = tmp();
+  const stateDir = path.join(dir, "state");
+  const projectDir = path.join(dir, "project");
+  try {
+    const bin = path.join(dir, "bin");
+    const home = path.join(dir, "home");
+    const claudeLog = path.join(dir, "claude.log");
+    fs.mkdirSync(projectDir, { recursive: true });
+    fs.mkdirSync(home, { recursive: true });
+    makeNodeCli(
+      path.join(bin, "claude"),
+      `const fs = require("node:fs");
+fs.appendFileSync(${JSON.stringify(claudeLog)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+if (process.argv.includes("--version")) {
+  console.log("claude 2.1.0");
+  process.exit(0);
+}
+process.exit(0);
+`,
+    );
+    for (const name of ["codex", "dsh", "agy"]) {
+      const marker = path.join(dir, `${name}-probed`);
+      makeNodeCli(
+        path.join(bin, name),
+        `const fs = require("node:fs");
+fs.writeFileSync(${JSON.stringify(marker)}, "probed");
+console.log("${name} 1.0.0");
+`,
+      );
+    }
+    const manager = new JobManager(stateDir, {
+      env: testEnv({
+        PATH: bin,
+        HOME: home,
+        BRAWN_DISABLE_PATH_FALLBACKS: "1",
+      }),
+    });
+    const job = await manager.dispatchTask({
+      executor: "claude",
+      prompt: "run directly",
+      cwd: projectDir,
+      useWorktree: false,
+    });
+    await manager.waitOrPoll([String(job.job_id)], 5, 25);
+    assert.equal(manager.loadMeta(String(job.job_id)).status, "completed");
+    for (const name of ["codex", "dsh", "agy"]) {
+      assert.equal(fs.existsSync(path.join(dir, `${name}-probed`)), false);
+    }
+    const calls = fs
+      .readFileSync(claudeLog, "utf8")
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as string[]);
+    assert.equal(calls.filter((args) => args.includes("--version")).length, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -262,7 +547,7 @@ test("capability cache invalidates when the dsh override changes", async () => {
   try {
     const bin = path.join(dir, "bin");
     const dshBin = makeDshExecutable(path.join(bin, "dsh"));
-    const cache = new Map<string, { at: number; value: { claude: boolean; codex: boolean; dsh: boolean; agentapi: boolean } }>();
+    const cache = new Map<string, { at: number; value: EnvironmentCapabilities }>();
     const base = testEnv({ PATH: bin, HOME: dir, BRAWN_DISABLE_PATH_FALLBACKS: "1" });
     const first = await probeEnvironmentCapabilities({
       env: { ...base, BRAWN_DSH_BIN: dshBin },

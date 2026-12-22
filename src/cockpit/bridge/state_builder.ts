@@ -7,15 +7,18 @@ import {
 } from "../../jobs/capabilities";
 import { hasDshTuiProfile } from "../../jobs/dsh";
 import type { JobManager } from "../../jobs/jobs";
+import { cockpitDashboardJob } from "../../jobs/projection";
 import {
   GLOBAL_ROLLUP_KEY,
+  mergeRollupTokens,
+  prunedRollupStatusCounts,
   readRetentionRollups,
+  rollupExecutorTotals,
   type PrunedConversationRollup,
 } from "../../jobs/retention";
 import { ALL_PROJECTS_ROOT } from "../../jobs/types";
 import { getBackendBuildInfo } from "../../shared/build_info";
 import { SERVER_VERSION } from "../../shared/constants";
-import { roundHalfEven } from "../../shared/utils";
 import { getCachedDoctor } from "../doctor";
 import { normalizeConversationId } from "../../shared/conversation_id";
 import {
@@ -185,80 +188,6 @@ export function computeBrainState(input: BrainStateInput): CockpitBrain {
 }
 
 /**
- * Slim one dashboard job row for the cockpit snapshot once `topology.nodes`,
- * `session_scorecard`, `attention`, and `pulse` have already been computed.
- *
- * Strips fields already duplicated on `topology.nodes` (changed_files,
- * changed_file_stats, diff_stat, summary_preview, cwd/paths) and bulky
- * internal fields while preserving every identifier, status, failure diagnostic,
- * compact telemetry counter, and active review fact consumed by UI/tests.
- */
-function slimCockpitDashboardJob(job: Dict): Dict {
-  const tele = isDict(job.telemetry) ? job.telemetry : null;
-  const compactTelemetry = tele
-    ? {
-        total_tokens: asInt(tele.total_tokens),
-        input_tokens: asInt(tele.input_tokens),
-        output_tokens: asInt(tele.output_tokens),
-        cached_input_tokens: asInt(tele.cached_input_tokens),
-        net_new_input_tokens: asInt(tele.net_new_input_tokens),
-        tool_calls: asInt(tele.tool_calls),
-        turns: asInt(tele.turns),
-        ...(tele.cost_usd !== undefined ? { cost_usd: tele.cost_usd } : {}),
-        ...(tele.cache_hit_rate !== undefined ? { cache_hit_rate: tele.cache_hit_rate } : {}),
-      }
-    : undefined;
-  const verification = isDict(job.verification) ? job.verification : null;
-  const review = verification && isDict(verification.review) ? verification.review : null;
-  const reviewStatus = review ? statusText(review.status) : "";
-  const hasReview = Boolean(review && reviewStatus && reviewStatus !== "not_required" && reviewStatus !== "none");
-  const diffScope = verification && isDict(verification.diff_scope) ? verification.diff_scope : null;
-  const outside = Array.isArray(diffScope?.outside_allowed_paths)
-    ? diffScope.outside_allowed_paths.filter(Boolean)
-    : [];
-  const compactVerification =
-    hasReview || outside.length > 0
-      ? {
-          ...(outside.length > 0 ? { diff_scope: { outside_allowed_paths: outside } } : {}),
-          ...(hasReview ? { review } : {}),
-        }
-      : undefined;
-
-  return {
-    job_id: job.job_id,
-    task_title: job.task_title ?? "",
-    parent_job_id: job.parent_job_id ?? null,
-    root_job_id: job.root_job_id ?? job.job_id,
-    attempt_index: job.attempt_index ?? 0,
-    attempt_count: job.attempt_count ?? 1,
-    batch_id: job.batch_id ?? null,
-    origin_conversation_id: job.origin_conversation_id ?? null,
-    executor: job.executor ?? null,
-    role: job.role ?? null,
-    vendor: job.vendor ?? null,
-    model: job.model ?? null,
-    resolved_model: job.resolved_model ?? null,
-    model_provider: job.model_provider ?? "",
-    status: job.status ?? null,
-    stage: job.stage ?? null,
-    orb_state: job.orb_state ?? null,
-    loop_health: job.loop_health ?? "ok",
-    idle_sec: job.idle_sec ?? 0,
-    idle_state: job.idle_state ?? "active",
-    created_at: job.created_at ?? null,
-    started_at: job.started_at ?? null,
-    finished_at: job.finished_at ?? null,
-    elapsed_sec: job.elapsed_sec ?? 0,
-    failure_code: job.failure_code ?? null,
-    failure_duration_sec: job.failure_duration_sec ?? null,
-    failure_touched_files: job.failure_touched_files === true,
-    failure_detail: job.failure_detail ?? null,
-    ...(compactTelemetry ? { telemetry: compactTelemetry } : {}),
-    ...(compactVerification ? { verification: compactVerification } : {}),
-  };
-}
-
-/**
  * Fold persisted pruned-job rollups for a conversation into its live session
  * scorecard so disk retention never shrinks cumulative subagent counts or
  * token/tool totals.
@@ -267,49 +196,50 @@ function mergePrunedRollupIntoScorecard(
   scorecard: CockpitSessionScorecard,
   pruned: PrunedConversationRollup,
 ): CockpitSessionScorecard {
-  const prunedTokensTotal = pruned.input_tokens + pruned.output_tokens;
+  const status = prunedRollupStatusCounts(pruned);
   const tasksTotal = scorecard.tasks_total + pruned.job_count;
   const tasksCompleted = scorecard.tasks_completed + pruned.completed_count;
-  const unresolvedPrunedFailed = Math.max(
-    0,
-    pruned.failed_count + pruned.canceled_count - (pruned.resolved_failed_count ?? 0),
-  );
-  const tasksFailed = scorecard.tasks_failed + unresolvedPrunedFailed;
+  const tasksFailed = scorecard.tasks_failed + status.failed + status.canceled;
 
   const liveSubagents = scorecard.comparison.subagents;
   const liveOutput = Math.max(0, liveSubagents.output_tokens);
   const liveInput = Math.max(0, liveSubagents.total_tokens - liveOutput);
-  const inputTokens = liveInput + pruned.input_tokens;
-  const cachedTokens = scorecard.subagent_cached_tokens + pruned.cached_input_tokens;
-  const outputTokens = liveOutput + pruned.output_tokens;
-  const netNewInput = liveSubagents.uncached_input_tokens + pruned.net_new_input_tokens;
-  const tokensTotal = scorecard.subagent_tokens_total + prunedTokensTotal;
-  const subagentTotal = inputTokens + outputTokens;
+  const tokens = mergeRollupTokens(
+    {
+      input_tokens: liveInput,
+      cached_input_tokens: scorecard.subagent_cached_tokens,
+      net_new_input_tokens: liveSubagents.uncached_input_tokens,
+      output_tokens: liveOutput,
+      total_tokens: scorecard.subagent_tokens_total,
+    },
+    pruned,
+  );
+  const subagentTotal = tokens.input_tokens + tokens.output_tokens;
   const toolCalls = scorecard.subagent_tool_calls + pruned.tool_calls;
   const wallMs = scorecard.subagent_wall_ms + (pruned.wall_ms ?? 0);
+  const executorTotals = rollupExecutorTotals(pruned);
 
   const mergeExec = (name: "dsh" | "claude" | "codex" | "agy") => {
     const live = scorecard.by_executor[name] ?? { tasks: 0, tokens: 0, token_share: 0 };
-    const extra = pruned.by_executor?.[name];
-    const tasks = live.tasks + (extra?.tasks ?? 0);
-    const tokens = live.tokens + (extra?.tokens ?? 0);
+    const extra = executorTotals[name];
+    const tasks = live.tasks + extra.tasks;
+    const executorTokens = live.tokens + extra.tokens;
     return {
       tasks,
-      tokens,
-      token_share: percent(tokens, tokensTotal),
+      tokens: executorTokens,
+      token_share: percent(executorTokens, tokens.total_tokens),
     };
   };
 
-  const combined = tokensTotal + scorecard.brain_context_tokens;
+  const combined = tokens.total_tokens + scorecard.brain_context_tokens;
   return {
     ...scorecard,
     tasks_total: tasksTotal,
     tasks_completed: tasksCompleted,
     tasks_failed: tasksFailed,
-    subagent_tokens_total: tokensTotal,
-    subagent_cached_tokens: cachedTokens,
-    subagent_cache_hit_rate:
-      inputTokens > 0 ? roundHalfEven(cachedTokens / inputTokens, 4) : 0,
+    subagent_tokens_total: tokens.total_tokens,
+    subagent_cached_tokens: tokens.cached_input_tokens,
+    subagent_cache_hit_rate: tokens.cache_hit_rate ?? 0,
     subagent_tool_calls: toolCalls,
     subagent_wall_ms: wallMs,
     by_executor: {
@@ -318,17 +248,16 @@ function mergePrunedRollupIntoScorecard(
       codex: mergeExec("codex"),
       agy: mergeExec("agy"),
     },
-    offload_ratio: percent(tokensTotal, combined),
-    estimated_brain_tokens_saved: netNewInput,
+    offload_ratio: percent(tokens.total_tokens, combined),
+    estimated_brain_tokens_saved: tokens.net_new_input_tokens,
     comparison: {
       ...scorecard.comparison,
       subagents: {
-        uncached_input_tokens: netNewInput,
-        cached_tokens: cachedTokens,
-        output_tokens: outputTokens,
+        uncached_input_tokens: tokens.net_new_input_tokens,
+        cached_tokens: tokens.cached_input_tokens,
+        output_tokens: tokens.output_tokens,
         total_tokens: subagentTotal,
-        cache_hit_rate:
-          inputTokens > 0 ? roundHalfEven(cachedTokens / inputTokens, 4) : null,
+        cache_hit_rate: tokens.cache_hit_rate,
         job_count: tasksTotal,
         tool_calls: toolCalls,
         has_data: tasksTotal > 0 && subagentTotal > 0,
@@ -336,7 +265,7 @@ function mergePrunedRollupIntoScorecard(
     },
     inputs: {
       ...scorecard.inputs,
-      subagent_net_new_input_tokens: netNewInput,
+      subagent_net_new_input_tokens: tokens.net_new_input_tokens,
     },
   };
 }
@@ -400,9 +329,15 @@ export function buildCockpitState(
     : requestedConversationId
       ? { mode: "session", conversationId: requestedConversationId }
       : { mode: "auto" };
+  const metaSnapshot = jobManager.loadCockpitMetaSnapshot();
+  const preloadedMetas = metaSnapshot.dashboardMetas;
   const jobProject = unbound
     ? { root: null, name: null, updatedAt: 0 }
-    : projectRootForConversation(jobManager, requestedConversationId as string);
+    : projectRootForConversation(
+        jobManager,
+        requestedConversationId as string,
+        preloadedMetas,
+      );
   const supportsContextTelemetry =
     options.supportsContextTelemetry ??
     (contextMonitor.supportsContextTelemetry !== false);
@@ -414,6 +349,7 @@ export function buildCockpitState(
     // never filter its transcript away. Unbound reads pass null projectRoot.
     unbound || requestedConversationId ? null : projectRoot,
     supportsContextTelemetry,
+    { preloadedMetas: metaSnapshot.monitorMetas, skipUsageHistory: true },
   );
   const primary = discoverySnapshot.primary as Dict;
   const conversations = Array.isArray(primary.conversations)
@@ -454,6 +390,8 @@ export function buildCockpitState(
     conversationId: unbound ? null : requestedConversationId,
     conversationTitle,
     capabilities: options.capabilities ?? null,
+    preloadedMetas,
+    projectionLevel: "compact",
   });
   if (unbound && isDict(dashboard.session)) {
     dashboard.session.conversation_id = null;
@@ -568,7 +506,7 @@ export function buildCockpitState(
     jobManager.stateDir,
     scopedConversationId,
   );
-  const mergedJobCounts = conversationJobCounts(jobManager);
+  const mergedJobCounts = conversationJobCounts(jobManager, preloadedMetas);
   for (const [convId, rollup] of Object.entries(allRollups)) {
     if (convId === GLOBAL_ROLLUP_KEY || rollup.job_count <= 0) continue;
     mergedJobCounts.set(convId, (mergedJobCounts.get(convId) ?? 0) + rollup.job_count);
@@ -581,6 +519,7 @@ export function buildCockpitState(
     {
       allProjects: unbound || !resolvedProjectRoot,
       jobManager,
+      metas: preloadedMetas,
     },
   );
   const source: CockpitSessionSource = unbound
@@ -702,16 +641,12 @@ export function buildCockpitState(
       : jobs;
   const slimDashboard: Dict = {
     ...dashboard,
-    jobs: visibleDashboardJobs.map(slimCockpitDashboardJob),
-    ...(hasSeparateAllJobs ? { all_jobs: allJobs.map(slimCockpitDashboardJob) } : {}),
+    jobs: visibleDashboardJobs.map(cockpitDashboardJob),
+    ...(hasSeparateAllJobs ? { all_jobs: allJobs.map(cockpitDashboardJob) } : {}),
   };
   let hasAnyJobs = allJobs.length > 0;
-  if (!hasAnyJobs && typeof jobManager.loadAllMetas === "function") {
-    try {
-      hasAnyJobs = jobManager.loadAllMetas().length > 0;
-    } catch {
-      hasAnyJobs = false;
-    }
+  if (!hasAnyJobs) {
+    hasAnyJobs = preloadedMetas.length > 0;
   }
   if (!hasAnyJobs) {
     hasAnyJobs =

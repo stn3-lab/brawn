@@ -15,8 +15,8 @@ import { resolveSpawnCommand } from "../../shared/utils";
 const DEFAULT_PREFLIGHT_TIMEOUT_MS = 15_000;
 const DEFAULT_PREFLIGHT_RETRY_DELAY_MS = 1_500;
 const DEFAULT_PREFLIGHT_MAX_RETRIES = 1;
-const DEFAULT_PREFLIGHT_CACHE_TTL_MS = 120_000;
-const DEFAULT_SPAWN_STAGGER_MS = 400;
+export const DEFAULT_PREFLIGHT_CACHE_TTL_MS = 300_000;
+export const DEFAULT_SPAWN_STAGGER_MS = 150;
 const DETAIL_MAX_CHARS = 80;
 
 const AGY_BIN_NAMES = new Set(["agy", "agy.exe", "agy.cmd"]);
@@ -35,7 +35,7 @@ const TRANSIENT_ERROR_CODES = new Set([
 const TRANSIENT_OUTPUT_RE =
   /tls\s+handshake\s+timeout|i\/o\s+timeout|context\s+deadline\s+exceeded|\btimed?\s*out\b|\btimeout\b|connection\s+(?:reset|refused|closed)|no\s+such\s+host|temporary\s+failure\s+in\s+name\s+resolution|network\s+is\s+unreachable|dial\s+tcp|unexpected\s+eof|\beconnreset\b|\betimedout\b|\beai_again\b|\benotfound\b|\b(?:502|503|504)\b|bad\s+gateway|service\s+unavailable|gateway\s+timeout/i;
 
-const DEFINITIVE_LOGGED_OUT_RE =
+export const AGY_LOGGED_OUT_RE =
   /\bnot\s+(?:signed|logged)\s+in\b|\bsign\s*in\s+required\b|\blogin\s+required\b|\bunauthenticated\b|\binvalid_grant\b|\brefresh\s+token\s+(?:revoked|expired|invalid)\b|\bno\s+(?:stored|saved|cached|active)?\s*(?:credentials?|tokens?|account|session)\b|\bmissing\s+(?:auth|oauth|refresh)\s+token\b|\brun\s+[`'"]?agy\s+login\b/i;
 
 const UNSUPPORTED_STATUS_FLAG_RE =
@@ -63,9 +63,9 @@ export interface AgyPreflightOptions {
   maxRetries?: number;
   /** Backoff before retrying a transient error in ms (default 1_500). */
   retryDelayMs?: number;
-  /** Positive pre-flight cache TTL in ms (default 120_000). */
+  /** Positive pre-flight cache TTL in ms (default 300_000 / 5 min). */
   cacheTtlMs?: number;
-  /** Minimum gap between consecutive `agy` starts in ms (default 400). */
+  /** Minimum gap between consecutive `agy` starts per profile key in ms (default 150). */
   staggerMs?: number;
   /** Bypass test-environment skip guards (intended for unit tests). */
   force?: boolean;
@@ -93,15 +93,50 @@ type AuthProbeVerdict =
 
 const authCacheValidUntil = new Map<string, number>();
 const inFlightProbes = new Map<string, Promise<void>>();
-let spawnGate: Promise<void> = Promise.resolve();
-let lastSpawnAt: number | null = null;
+const spawnGates = new Map<string, Promise<void>>();
+const lastSpawnAtByKey = new Map<string, number>();
+let nextAuthInvalidationSeq = 0;
+let globalInvalidationSeq = 0;
+const keyInvalidationSeq = new Map<string, number>();
+
+function currentAuthInvalidationSeq(key: string): number {
+  return Math.max(globalInvalidationSeq, keyInvalidationSeq.get(key) ?? 0);
+}
 
 /** Clear cached auth pre-flight TTLs, in-flight probes, and stagger timestamps. */
 export function resetAgyPreflightState(): void {
+  globalInvalidationSeq = ++nextAuthInvalidationSeq;
+  keyInvalidationSeq.clear();
   authCacheValidUntil.clear();
   inFlightProbes.clear();
-  spawnGate = Promise.resolve();
-  lastSpawnAt = null;
+  spawnGates.clear();
+  lastSpawnAtByKey.clear();
+}
+
+/**
+ * Invalidate cached `agy login --status` readiness so the next dispatch
+ * re-probes immediately (e.g. after a runtime auth timeout or sign-out).
+ */
+export function invalidateAgyAuthCache(
+  executable?: string,
+  env?: Record<string, string | undefined>,
+): void {
+  if (executable && env) {
+    const key = preflightCacheKey(executable, env);
+    keyInvalidationSeq.set(key, ++nextAuthInvalidationSeq);
+    authCacheValidUntil.delete(key);
+    inFlightProbes.delete(key);
+    return;
+  }
+  globalInvalidationSeq = ++nextAuthInvalidationSeq;
+  authCacheValidUntil.clear();
+  inFlightProbes.clear();
+}
+
+function parseNonNegMs(raw: string | undefined): number | null {
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
 function isTruthyFlag(value: string | undefined): boolean {
@@ -178,7 +213,7 @@ function classifyAuthProbeResult(result: AgyAuthProbeResult): AuthProbeVerdict {
     .join("\n");
 
   if (result.exitCode === 0) {
-    if (DEFINITIVE_LOGGED_OUT_RE.test(combined)) {
+    if (AGY_LOGGED_OUT_RE.test(combined)) {
       return { kind: "logged_out" };
     }
     return { kind: "ok" };
@@ -193,7 +228,7 @@ function classifyAuthProbeResult(result: AgyAuthProbeResult): AuthProbeVerdict {
     return { kind: "transient", detail };
   }
 
-  if (DEFINITIVE_LOGGED_OUT_RE.test(combined)) {
+  if (AGY_LOGGED_OUT_RE.test(combined)) {
     return { kind: "logged_out" };
   }
 
@@ -266,32 +301,41 @@ function defaultAgyAuthProbe(
 }
 
 async function acquireSpawnStagger(
+  key: string,
   staggerMs: number,
   now: () => number,
   sleep: (ms: number) => Promise<void>,
 ): Promise<void> {
-  const prev = spawnGate;
+  if (staggerMs <= 0) {
+    return;
+  }
+  const prev = spawnGates.get(key) ?? Promise.resolve();
   let release!: () => void;
-  spawnGate = new Promise<void>((resolve) => {
+  const next = new Promise<void>((resolve) => {
     release = resolve;
   });
+  spawnGates.set(key, next);
   await prev;
   try {
-    if (staggerMs > 0 && lastSpawnAt !== null) {
+    const lastSpawnAt = lastSpawnAtByKey.get(key);
+    if (lastSpawnAt !== undefined) {
       const elapsed = now() - lastSpawnAt;
       if (elapsed < staggerMs) {
         await sleep(staggerMs - elapsed);
       }
     }
-    lastSpawnAt = now();
+    lastSpawnAtByKey.set(key, now());
   } finally {
+    if (spawnGates.get(key) === next) {
+      spawnGates.delete(key);
+    }
     release();
   }
 }
 
 /**
  * Verify Antigravity CLI auth non-interactively via `agy login --status` using
- * single-flight deduplication, transient timeout retry, and short TTL caching.
+ * single-flight deduplication, transient timeout retry, and TTL caching.
  */
 export async function ensureAgyAuthReady(
   executable: string,
@@ -304,7 +348,10 @@ export async function ensureAgyAuthReady(
   const timeoutMs = options.timeoutMs ?? DEFAULT_PREFLIGHT_TIMEOUT_MS;
   const maxRetries = options.maxRetries ?? DEFAULT_PREFLIGHT_MAX_RETRIES;
   const retryDelayMs = options.retryDelayMs ?? DEFAULT_PREFLIGHT_RETRY_DELAY_MS;
-  const cacheTtlMs = options.cacheTtlMs ?? DEFAULT_PREFLIGHT_CACHE_TTL_MS;
+  const cacheTtlMs =
+    options.cacheTtlMs ??
+    parseNonNegMs(env.BRAWN_AGY_PREFLIGHT_CACHE_TTL_MS) ??
+    DEFAULT_PREFLIGHT_CACHE_TTL_MS;
 
   const key = preflightCacheKey(executable, env);
   const validUntil = authCacheValidUntil.get(key);
@@ -317,13 +364,14 @@ export async function ensureAgyAuthReady(
     return existing;
   }
 
+  const startSeq = currentAuthInvalidationSeq(key);
   const run = (async (): Promise<void> => {
     let lastTransientDetail = "";
     for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
       const result = await probe(executable, env, timeoutMs);
       const verdict = classifyAuthProbeResult(result);
       if (verdict.kind === "ok") {
-        if (cacheTtlMs > 0) {
+        if (cacheTtlMs > 0 && currentAuthInvalidationSeq(key) === startSeq) {
           authCacheValidUntil.set(key, now() + cacheTtlMs);
         }
         return;
@@ -387,6 +435,9 @@ export async function prepareAgySpawn(
   await ensureAgyAuthReady(executable, env, options);
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? defaultSleep;
-  const staggerMs = options.staggerMs ?? DEFAULT_SPAWN_STAGGER_MS;
-  await acquireSpawnStagger(staggerMs, now, sleep);
+  const staggerMs =
+    options.staggerMs ??
+    parseNonNegMs(env.BRAWN_AGY_SPAWN_STAGGER_MS) ??
+    DEFAULT_SPAWN_STAGGER_MS;
+  await acquireSpawnStagger(preflightCacheKey(executable, env), staggerMs, now, sleep);
 }

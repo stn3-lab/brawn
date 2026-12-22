@@ -61,6 +61,153 @@ export function normalizeProjectRoot(projectRoot: string | null | undefined): st
   return root;
 }
 
+export type DashboardProjectionLevel = "full" | "compact" | "cockpit";
+
+export const DASHBOARD_SUMMARY_MAX_CHARS = 240;
+export const DASHBOARD_DIFF_STAT_MAX_CHARS = 160;
+export const DASHBOARD_CHANGED_FILES_MAX = 30;
+
+export function clipCompactText(
+  value: unknown,
+  maxChars: number,
+  coerce = false,
+): string {
+  const raw =
+    typeof value === "string" || (coerce && (typeof value === "number" || typeof value === "boolean"))
+      ? String(value).trim()
+      : "";
+  if (!raw || raw.length <= maxChars) return raw;
+  return `${raw.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+/** Collapse multi-line `git diff --stat` output to its compact summary line. */
+export function compactDiffStat(
+  value: unknown,
+  maxChars = DASHBOARD_DIFF_STAT_MAX_CHARS,
+  coerce = false,
+): string {
+  const raw =
+    typeof value === "string" || (coerce && (typeof value === "number" || typeof value === "boolean"))
+      ? String(value).trim()
+      : "";
+  if (!raw) return "";
+  const lines = raw
+    .replace(/\r/g, "")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (lines.length === 0) return "";
+  const summaryLine =
+    lines.length === 1
+      ? lines[0]
+      : [...lines].reverse().find((line) => /\d+\s+files?\s+changed/.test(line)) ??
+        lines[lines.length - 1];
+  return clipCompactText(summaryLine, maxChars);
+}
+
+function compactInt(value: unknown): number {
+  const parsed = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : Number.NaN;
+  return Number.isFinite(parsed) ? Math.trunc(parsed) : 0;
+}
+
+function normalizedStatus(value: unknown): string {
+  const raw = typeof value === "string" || typeof value === "number" || typeof value === "boolean" ? String(value) : "";
+  return raw.trim().toLowerCase().replace(/-/g, "_");
+}
+
+/**
+ * Final cockpit wire row: drops fields duplicated on `topology.nodes` and
+ * compacts telemetry/review facts. Kept pure so both the dashboard projection
+ * and the cockpit bridge share one shaping implementation.
+ */
+export function cockpitDashboardJob(job: Dict): Dict {
+  const tele = isDict(job.telemetry) ? job.telemetry : null;
+  const compactTelemetry = tele
+    ? {
+        ...Object.fromEntries(
+          ["total_tokens", "input_tokens", "output_tokens", "cached_input_tokens",
+            "net_new_input_tokens", "tool_calls", "turns"].map((key) => [
+            key,
+            compactInt(tele[key]),
+          ]),
+        ),
+        ...(tele.cost_usd !== undefined ? { cost_usd: tele.cost_usd } : {}),
+        ...(tele.cache_hit_rate !== undefined ? { cache_hit_rate: tele.cache_hit_rate } : {}),
+      }
+    : undefined;
+  const verification = isDict(job.verification) ? job.verification : null;
+  const review = verification && isDict(verification.review) ? verification.review : null;
+  const reviewStatus = review ? normalizedStatus(review.status) : "";
+  const hasReview = Boolean(
+    review && reviewStatus && reviewStatus !== "not_required" && reviewStatus !== "none",
+  );
+  const diffScope = verification && isDict(verification.diff_scope) ? verification.diff_scope : null;
+  const outside = Array.isArray(diffScope?.outside_allowed_paths)
+    ? diffScope.outside_allowed_paths.filter(Boolean)
+    : [];
+  const compactVerification =
+    hasReview || outside.length > 0
+      ? {
+          ...(outside.length > 0 ? { diff_scope: { outside_allowed_paths: outside } } : {}),
+          ...(hasReview ? { review } : {}),
+        }
+      : undefined;
+
+  const row: Dict = { job_id: job.job_id };
+  const defaults: Array<[string, unknown]> = [
+    ["task_title", ""], ["parent_job_id", null], ["root_job_id", job.job_id],
+    ["attempt_index", 0], ["attempt_count", 1], ["batch_id", null],
+    ["origin_conversation_id", null], ["executor", null], ["role", null],
+    ["vendor", null], ["model", null], ["resolved_model", null],
+    ["model_provider", ""], ["status", null], ["stage", null],
+    ["orb_state", null], ["loop_health", "ok"], ["idle_sec", 0],
+    ["idle_state", "active"], ["created_at", null], ["started_at", null],
+    ["finished_at", null], ["elapsed_sec", 0], ["failure_code", null],
+    ["failure_duration_sec", null], ["failure_touched_files", null],
+    ["failure_detail", null],
+  ];
+  for (const [key, fallback] of defaults) {
+    row[key] = job[key] ?? fallback;
+  }
+  row.failure_touched_files = job.failure_touched_files === true;
+  return {
+    ...row,
+    ...(compactTelemetry ? { telemetry: compactTelemetry } : {}),
+    ...(compactVerification ? { verification: compactVerification } : {}),
+  };
+}
+
+/**
+ * Compact dashboard row: keeps identifiers, status, counts and compact
+ * telemetry/verification while dropping heavy on-demand fields.
+ */
+export function compactDashboardJob(job: Dict): Dict {
+  const {
+    steps: _steps,
+    current_step: _currentStep,
+    final_diff_summary: _finalDiffSummary,
+    workspace_baseline: _workspaceBaseline,
+    stderr_tail: _stderrTail,
+    prompt: _prompt,
+    last_message: _lastMessage,
+    wake_anchor: _wakeAnchor,
+    wake_deferred_at: _wakeDeferredAt,
+    wake_deferred_reason: _wakeDeferredReason,
+    ...rest
+  } = job;
+  return {
+    ...rest,
+    changed_files: Array.isArray(rest.changed_files)
+      ? rest.changed_files.slice(0, DASHBOARD_CHANGED_FILES_MAX)
+      : [],
+    changed_file_stats: Array.isArray(rest.changed_file_stats)
+      ? rest.changed_file_stats.slice(0, DASHBOARD_CHANGED_FILES_MAX)
+      : [],
+    diff_stat: compactDiffStat(rest.diff_stat),
+    summary_preview: clipCompactText(rest.summary_preview, DASHBOARD_SUMMARY_MAX_CHARS),
+  };
+}
+
 // ---------------------------------------------------------------------------
 // Dashboard job projection
 // ---------------------------------------------------------------------------
@@ -73,10 +220,14 @@ export function dashboardJob(
     attemptIndex?: number | null;
     attemptCount?: number | null;
     peers?: Dict[] | null;
+    projectionLevel?: "full" | "compact" | "cockpit";
   } = {},
 ): Dict {
+  const level = options.projectionLevel ?? "full";
   let meta = host.ensureProjectIdentity(metaInput);
-  meta = host.reconcileLiveness(meta);
+  if (meta.status === "running") {
+    meta = host.reconcileLiveness(meta);
+  }
   let rootJobId = options.rootJobId;
   let attemptIndex = options.attemptIndex;
   let attemptCount = options.attemptCount;
@@ -204,11 +355,27 @@ export function dashboardJob(
     worktreeStatus = Object.keys(worktree).length > 0 ? "isolated" : "none";
   }
 
+  const failureCode = failureCodeFor(status, meta, loopHealthRaw);
+
   let changedFiles: string[] = [];
   let changedFilesCount = 0;
   let changedFileStats: Array<{ path: string; additions: number; deletions: number }> = [];
   let diffStat = "";
-  if (meta.mode === "workspace_write" || (isDict(meta.worktree) && Object.keys(meta.worktree).length > 0)) {
+  const allowedPaths = meta.allowed_paths ?? null;
+  const persistedDiffScope = isDict(meta.verification?.diff_scope)
+    ? meta.verification.diff_scope
+    : isDict(meta.diff_scope)
+      ? meta.diff_scope
+      : null;
+  const hasPersistedOutsidePaths =
+    Array.isArray(persistedDiffScope?.outside_allowed_paths) &&
+    persistedDiffScope.outside_allowed_paths.map(String).filter(Boolean).length > 0;
+  const needsDiffEvidence =
+    level !== "cockpit" ||
+    failureCode !== null ||
+    (Array.isArray(allowedPaths) && allowedPaths.length > 0) ||
+    hasPersistedOutsidePaths;
+  if (needsDiffEvidence && (meta.mode === "workspace_write" || (isDict(meta.worktree) && Object.keys(meta.worktree).length > 0))) {
     const diffInfo = cachedDiffSummaryForMeta(
       meta,
       status,
@@ -224,36 +391,43 @@ export function dashboardJob(
   // A read-only job does not get a git diff computed, but a persisted file
   // list still proves it wrote something. Exposing it keeps the "read-only
   // explorer touched nothing" attention rule honest.
-  if (changedFiles.length === 0 && Array.isArray(meta.changed_files)) {
+  if (needsDiffEvidence && changedFiles.length === 0 && Array.isArray(meta.changed_files)) {
     changedFiles = meta.changed_files.map(String);
     changedFilesCount = Math.max(changedFilesCount, changedFiles.length);
   }
-  if (changedFilesCount === 0) {
+  if (needsDiffEvidence && changedFilesCount === 0) {
     const persistedCount = Number(meta.changed_files_count);
     if (Number.isFinite(persistedCount) && persistedCount > 0) {
       changedFilesCount = Math.trunc(persistedCount);
     }
   }
 
-  let summaryPreview = snapshot.last_text || "";
-  if (!summaryPreview && fs.existsSync(lastMsgPath)) {
-    summaryPreview = readSummaryText(lastMsgPath);
+  let summaryPreview = "";
+  if (level !== "cockpit") {
+    summaryPreview = snapshot.last_text || "";
+    if (!summaryPreview && fs.existsSync(lastMsgPath)) {
+      summaryPreview = readSummaryText(lastMsgPath);
+    }
   }
 
   const finishedAt = meta.finished_at ?? null;
   const elapsed = roundHalfEven((Number(finishedAt) || host.clock()) - Number(meta.created_at ?? host.clock()), 1);
-  const stderrTail = readTail(stderrPath, 5);
-  const failureCode = failureCodeFor(status, meta, loopHealth);
+  const reasonDetail = conciseFailureDetail(meta.failure_reason);
+  const loopDetail = conciseFailureDetail(meta.loop_warning_reason);
+  const stderrTail =
+    level === "full" || (failureCode !== null && !reasonDetail && !loopDetail)
+      ? readTail(stderrPath, 5)
+      : "";
   const failureDetail =
     failureCode === null
       ? null
-      : conciseFailureDetail(meta.failure_reason) ??
-        conciseFailureDetail(meta.loop_warning_reason) ??
+      : reasonDetail ??
+        loopDetail ??
         conciseFailureDetail(stderrTail) ??
         null;
 
   const diffScope = withPersistedDiffEvidence(
-    telemetry.buildDiffScope(changedFiles, changedFilesCount, diffStat, meta.allowed_paths ?? null),
+    telemetry.buildDiffScope(changedFiles, changedFilesCount, diffStat, allowedPaths),
     meta,
   );
   const review = withPersistedReview(
@@ -265,7 +439,22 @@ export function dashboardJob(
     review,
   });
 
-  return {
+  const compact = level === "compact";
+  const isCockpit = level === "cockpit";
+  const omitHeavy = compact || isCockpit;
+  const failureTouchedFiles = failureCode !== null && changedFilesCount > 0;
+  const changedFilesOut = compact
+    ? changedFiles.slice(0, DASHBOARD_CHANGED_FILES_MAX)
+    : changedFiles;
+  const changedFileStatsOut = compact
+    ? changedFileStats.slice(0, DASHBOARD_CHANGED_FILES_MAX)
+    : changedFileStats;
+  const diffStatOut = compact ? compactDiffStat(diffStat) : diffStat;
+  const summaryPreviewOut = compact
+    ? clipCompactText(summaryPreview, DASHBOARD_SUMMARY_MAX_CHARS)
+    : clipText(summaryPreview, 600);
+
+  const row = {
     job_id: meta.job_id,
     task_title: jobTitle(meta),
     project_root: meta.project_root ?? null,
@@ -319,23 +508,28 @@ export function dashboardJob(
     use_worktree: Object.keys(worktree).length > 0,
     worktree_branch: worktree.branch ?? null,
     worktree_status: worktreeStatus,
-    changed_files: changedFiles,
+    changed_files: changedFilesOut,
     changed_files_count: changedFilesCount,
-    changed_file_stats: changedFileStats,
-    diff_stat: diffStat,
-    workspace_baseline: meta.workspace_baseline ?? null,
-    final_diff_summary: meta.final_diff_summary ?? null,
-    wake_anchor: meta.wake_anchor ?? null,
-    wake_deferred_at: meta.wake_deferred_at ?? null,
-    wake_deferred_reason: meta.wake_deferred_reason ?? null,
-    current_step: snapshot.steps.length ? snapshot.steps[snapshot.steps.length - 1] : null,
+    changed_file_stats: changedFileStatsOut,
+    diff_stat: diffStatOut,
+    ...(omitHeavy
+      ? {}
+      : {
+          workspace_baseline: meta.workspace_baseline ?? null,
+          final_diff_summary: meta.final_diff_summary ?? null,
+          wake_anchor: meta.wake_anchor ?? null,
+          wake_deferred_at: meta.wake_deferred_at ?? null,
+          wake_deferred_reason: meta.wake_deferred_reason ?? null,
+          current_step: snapshot.steps.length ? snapshot.steps[snapshot.steps.length - 1] : null,
+        }
+      ),
     steps_total: snapshot.steps_total ?? 0,
-    steps: snapshot.steps ?? [],
-    summary_preview: clipText(summaryPreview, 600),
-    stderr_tail: stderrTail,
+    ...(omitHeavy ? {} : { steps: snapshot.steps ?? [] }),
+    summary_preview: summaryPreviewOut,
+    ...(omitHeavy ? {} : { stderr_tail: stderrTail }),
     failure_code: failureCode,
     failure_duration_sec: failureCode === null ? null : elapsed,
-    failure_touched_files: failureCode !== null && changedFilesCount > 0,
+    failure_touched_files: failureTouchedFiles,
     failure_detail: failureDetail,
     // Persisted resolution. `cockpit_bridge` and sidebar badges read this to
     // clear attention (resumed / superseded / dismissed) on every later poll.
@@ -349,4 +543,5 @@ export function dashboardJob(
     resolved_at:
       typeof meta.resolved_at === "number" ? meta.resolved_at : null,
   };
+  return isCockpit ? cockpitDashboardJob(row) : row;
 }

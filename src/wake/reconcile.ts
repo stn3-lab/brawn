@@ -5,18 +5,10 @@ import * as path from "node:path";
 
 import { ORPHAN_LOG_SETTLE_SEC } from "../jobs/jobs";
 import { ACTIVE_TASK_STATUSES } from "../jobs/status";
-import {
-  isPidAlive,
-  terminateProcessGroupSync,
-  type ProcessGroupTerminationHooks,
-} from "../shared/utils";
+import { isDict, atomicWriteJson, isPidAlive, terminateProcessGroupSync, type ProcessGroupTerminationHooks } from "../shared/utils";
 import { inferOutcomeFromLog, logQuietSec } from "../telemetry/outcome";
 
 type Dict = Record<string, any>;
-
-function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /**
  * Close out jobs whose executor died while the server was not watching.
@@ -67,17 +59,10 @@ export function reconcileOrphanedJob(jobDir: string, nowSec: number): boolean {
     timeout_reason: inferred ? null : meta.timeout_reason ?? "worker_exited",
     finished_at: meta.finished_at ?? nowSec,
   };
-  const tmp = `${metaPath}.${process.pid}.tmp`;
   try {
-    fs.writeFileSync(tmp, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-    fs.renameSync(tmp, metaPath);
+    atomicWriteJson(metaPath, next);
     return true;
   } catch {
-    try {
-      fs.unlinkSync(tmp);
-    } catch {
-      // best effort
-    }
     return false;
   }
 }
@@ -156,12 +141,7 @@ export function superviseRunningJob(jobDir: string, nowSec: number): "ok" | "tim
     const ownerIsFresh = Number.isFinite(existing) && Math.abs(existing / 1000 - activityAt) <= 30;
     if (!ownerIsFresh && meta.last_output_at !== stamp) {
       try {
-        fs.writeFileSync(
-          `${metaPath}.${process.pid}.tmp`,
-          `${JSON.stringify({ ...meta, last_output_at: stamp, heartbeat_at: stamp }, null, 2)}\n`,
-          "utf8",
-        );
-        fs.renameSync(`${metaPath}.${process.pid}.tmp`, metaPath);
+        atomicWriteJson(metaPath, { ...meta, last_output_at: stamp, heartbeat_at: stamp });
       } catch {
         // best effort
       }
@@ -182,8 +162,7 @@ export function superviseRunningJob(jobDir: string, nowSec: number): "ok" | "tim
     heartbeat_at: new Date(activityAt * 1000).toISOString(),
   };
   try {
-    fs.writeFileSync(`${metaPath}.${process.pid}.tmp`, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-    fs.renameSync(`${metaPath}.${process.pid}.tmp`, metaPath);
+    atomicWriteJson(metaPath, next);
   } catch {
     return "skipped";
   }

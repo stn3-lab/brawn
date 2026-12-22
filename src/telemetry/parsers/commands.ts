@@ -1,12 +1,13 @@
-import * as fs from "node:fs";
 import {
   firstTruthy,
   formatValue,
   isBracketExitCodeLine,
   isDict,
   itemStatus,
+  iterJsonEvents,
   oneLine,
   parseExitCodeFromText,
+  readBounded,
   toStr,
 } from "./helpers";
 
@@ -111,35 +112,6 @@ export function unwrapCommand(command: unknown): string {
   return payload.trim();
 }
 
-function readBoundedTailUtf8(filePath: string, maxBytes: number): string | null {
-  let fd: number | undefined;
-  try {
-    const stat = fs.statSync(filePath);
-    if (!stat.isFile() || stat.size === 0) return "";
-    fd = fs.openSync(filePath, "r");
-    const start = Math.max(0, stat.size - maxBytes);
-    const length = stat.size - start;
-    const buffer = Buffer.alloc(length);
-    const read = fs.readSync(fd, buffer, 0, length, start);
-    let text = buffer.subarray(0, read).toString("utf8");
-    if (start > 0) {
-      const nl = text.indexOf("\n");
-      text = nl >= 0 ? text.slice(nl + 1) : "";
-    }
-    return text;
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
-  }
-}
-
 function commandOutputTail(raw: unknown, limit = 160): string | undefined {
   const lines = normalizeOutputLines(raw);
   if (lines.length === 0) return undefined;
@@ -160,7 +132,7 @@ export function extractExecutedCommands(
   maxCommands = 6,
 ): ExecutedCommandRecord[] {
   if (!stdoutPath || maxCommands <= 0) return [];
-  const raw = readBoundedTailUtf8(stdoutPath, COMMAND_SCAN_TAIL_BYTES);
+  const raw = readBounded(stdoutPath, COMMAND_SCAN_TAIL_BYTES, true);
   if (!raw) return [];
 
   const pendingDsh = new Map<string, string>();
@@ -193,16 +165,7 @@ export function extractExecutedCommands(
     records.push(entry);
   };
 
-  for (const rawLine of raw.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line.startsWith("{")) continue;
-    let event: unknown;
-    try {
-      event = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (!isDict(event)) continue;
+  for (const event of iterJsonEvents(raw)) {
 
     if (event.event === "step_update" && isDict(event.step_update)) {
       const update = event.step_update;

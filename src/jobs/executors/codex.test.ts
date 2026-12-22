@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { test } from "vitest";
 
 import { codexAdapter } from "./codex";
@@ -169,4 +172,44 @@ test("codex forwards explicit reasoningEffort on exec and resume without affecti
     env: NO_PATH_ENV,
   });
   assert.equal(inheritCmd.includes("-c"), false);
+});
+
+test("codex extractResult uses preloadedRaw without reading disk and falls back to stdoutPath when undefined", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-codex-extract-"));
+  try {
+    const raw = [
+      JSON.stringify({ type: "thread.started", thread_id: "thread-preloaded-1" }),
+      JSON.stringify({
+        type: "item.completed",
+        item: { id: "m1", type: "agent_message", text: "summary from preloaded raw" },
+      }),
+    ].join("\n");
+
+    // 1. Preloaded raw succeeds even when stdoutPath does not exist on disk.
+    const missingStdout = path.join(root, "does-not-exist-stdout.log");
+    const preloadedLastMsg = path.join(root, "preloaded_last.md");
+    const fromPreloaded = codexAdapter.extractResult(missingStdout, preloadedLastMsg, raw);
+    assert.equal(fromPreloaded.sessionId, "thread-preloaded-1");
+    assert.equal(fs.readFileSync(preloadedLastMsg, "utf8"), "summary from preloaded raw");
+
+    // 2. Undefined preloadedRaw (e.g. > MAX_SCAN_BYTES) falls back to reading stdoutPath.
+    const diskStdout = path.join(root, "stdout.log");
+    const diskLastMsg = path.join(root, "disk_last.md");
+    fs.writeFileSync(
+      diskStdout,
+      [
+        JSON.stringify({ type: "thread.started", thread_id: "thread-disk-2" }),
+        JSON.stringify({
+          type: "item.completed",
+          item: { id: "m2", type: "agent_message", text: "summary from disk" },
+        }),
+      ].join("\n"),
+      "utf8",
+    );
+    const fromDisk = codexAdapter.extractResult(diskStdout, diskLastMsg, undefined);
+    assert.equal(fromDisk.sessionId, "thread-disk-2");
+    assert.equal(fs.readFileSync(diskLastMsg, "utf8"), "summary from disk");
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

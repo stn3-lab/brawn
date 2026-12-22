@@ -10,29 +10,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { classifyDshEvents } from "../jobs/dsh";
-
-type Dict = Record<string, any>;
-
-function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+import { type Dict, isDict, iterJsonEvents, readBounded } from "./parsers/helpers";
 
 /** Read the last chunk of a log without slurping a multi-hundred-MB file. */
 export function readLogTail(filePath: string, maxBytes = 96 * 1024): string {
-  try {
-    const stat = fs.statSync(filePath);
-    const start = Math.max(0, stat.size - maxBytes);
-    const fd = fs.openSync(filePath, "r");
-    try {
-      const buffer = Buffer.alloc(stat.size - start);
-      fs.readSync(fd, buffer, 0, buffer.length, start);
-      return buffer.toString("utf8");
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return "";
-  }
+  return readBounded(filePath, maxBytes);
 }
 
 export function lastAssistantText(event: Dict): string | null {
@@ -109,21 +91,8 @@ export function inferOutcomeFromLog(
     if (executor === "dsh") {
       // Reuse the same semantic classifier as live finalization so an orphaned
       // job is judged exactly like a job whose owner was still alive.
-      const events: Dict[] = [];
-      let lastEvent: Dict | null = null;
-      for (const tailLine of lines) {
-        const trimmed = tailLine.trim();
-        if (!trimmed.startsWith("{")) continue;
-        let ev: Dict;
-        try {
-          ev = JSON.parse(trimmed);
-        } catch {
-          continue;
-        }
-        if (!isDict(ev)) continue;
-        events.push(ev);
-        lastEvent = ev;
-      }
+      const events = [...iterJsonEvents(text)];
+      const lastEvent = events[events.length - 1] ?? null;
       if (!lastEvent) break;
       const lastType = String(lastEvent.type ?? "");
       const terminal =
