@@ -17,10 +17,16 @@ import {
 } from "./types";
 import { HostAdapterRegistry } from "./registry";
 
+export type KnownHostId = "agy" | "generic" | "codex";
+
 export interface CreateHostAdapterOptions extends AgyAdapterOptions {
   /** Force one adapter; omitted means "detect from the environment". */
-  host?: "agy" | "generic";
+  host?: KnownHostId | (string & {});
 }
+
+export type HostAdapterFactory = (
+  options: CreateHostAdapterOptions,
+) => HostAdapter;
 
 const AGY_ENV_KEYS = [
   "ANTIGRAVITY_SIDECAR_WEB_PORT",
@@ -28,23 +34,38 @@ const AGY_ENV_KEYS = [
   "ANTIGRAVITY_AGENTAPI_EXE",
 ] as const;
 
-/** Select the Antigravity adapter when its runtime is present. */
+const HOST_FACTORIES = new Map<string, HostAdapterFactory>([
+  ["agy", (opts) => new AgyHostAdapter(opts)],
+  ["generic", () => new GenericHostAdapter()],
+]);
+
+/** Register (or replace) a factory for a host id (e.g. future `codex` host). */
+export function registerHostAdapterFactory(
+  hostId: string,
+  factory: HostAdapterFactory,
+): void {
+  const id = hostId.trim().toLowerCase();
+  if (id) HOST_FACTORIES.set(id, factory);
+}
+
+/** Select a host adapter by explicit id, `BRAWN_HOST`, or environment probe. */
 export function createHostAdapter(
   options: CreateHostAdapterOptions = {},
 ): HostAdapter {
-  const { host, ...agyOptions } = options;
-  if (host === "generic") {
-    return new GenericHostAdapter();
-  }
-  if (host === "agy") {
-    return new AgyHostAdapter(agyOptions);
-  }
   const env = options.env ?? process.env;
+  const requested = String(options.host ?? env.BRAWN_HOST ?? "")
+    .trim()
+    .toLowerCase();
+  if (requested) {
+    const factory = HOST_FACTORIES.get(requested);
+    return factory ? factory(options) : new GenericHostAdapter();
+  }
   const detected = AGY_ENV_KEYS.some((key) => {
     const value = env[key];
     return typeof value === "string" && value.trim() !== "";
   });
-  return detected ? new AgyHostAdapter(agyOptions) : new GenericHostAdapter();
+  const factory = HOST_FACTORIES.get(detected ? "agy" : "generic")!;
+  return factory(options);
 }
 
 export type { HostAdapter, HostCapabilities, AgyAdapterOptions };

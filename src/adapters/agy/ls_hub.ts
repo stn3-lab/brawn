@@ -1,27 +1,22 @@
-// Antigravity Language Server discovery shared by the notifier, the cockpit
-// brain detector, and conversation binding.
+// Antigravity Language Server discovery, presence-lock ownership, and LS RPC
+// shared by the notifier, cockpit brain detector, adapter, and binding store.
 //
-// Every running LS writes a loopback hub descriptor (`daemon/hub_*.json`)
-// containing its pid, HTTP/HTTPS ports, version, and CSRF token. Multiple
-// Antigravity windows mean multiple live hubs; picking the first file is a
-// split-brain bug. This module discovers *all* hubs, drops descriptors whose
-// pid is dead, and resolves the one hub that actually owns a conversation via
-// the `presence/<conversationId>.lock` flock held by that LS process.
-//
-// A hub's CSRF token is intentionally never persisted outside the descriptor:
-// callers must re-read it at the moment of use.
+// Every running LS writes a loopback hub descriptor (`daemon/hub_*.json`) with
+// its pid, HTTP/HTTPS ports, version, and CSRF token. Multiple windows mean
+// multiple live hubs; this module resolves the one owning hub via
+// `presence/<conversationId>.lock`. CSRF tokens are never persisted outside
+// descriptors and are re-read at the moment of use.
 
 import * as fs from "node:fs";
-import * as http from "node:http";
-import * as https from "node:https";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 
+import { asString, isDict, isPidAlive } from "../../shared/utils";
+import { loopbackRequest } from "../../wake/loopback_http";
 import {
   normalizeLoopbackUrl,
   resolveAntigravityDaemonDir,
   resolveAntigravityDataDir,
-  resolveDiscoveryPlatform,
   resolveFileOwnerPids,
   type ProbeCommandRunner,
 } from "./platform_discovery";
@@ -58,7 +53,7 @@ export interface OriginLs {
   captured_at: number;
 }
 
-export type HubResolutionReason =
+type HubResolutionReason =
   | "presence_lock"
   | "origin_ls"
   | "workspace"
@@ -83,7 +78,7 @@ export interface HubTargetResolution {
   detail: string | null;
 }
 
-export interface LsHubDiscoveryOptions {
+interface LsHubDiscoveryOptions {
   daemonDir?: string;
   /** Liveness probe, injectable for unit tests. */
   isPidAlive?: (pid: number) => boolean;
@@ -91,7 +86,7 @@ export interface LsHubDiscoveryOptions {
   includeDead?: boolean;
 }
 
-export interface LsPresenceOptions {
+interface LsPresenceOptions {
   /** Antigravity data root (`~/.gemini/antigravity`). */
   agyDataDir?: string | null;
   presenceDir?: string | null;
@@ -110,7 +105,7 @@ export interface LsPresenceOptions {
   isPidAlive?: (pid: number) => boolean;
 }
 
-export interface ResolveHubTargetOptions extends LsHubDiscoveryOptions, LsPresenceOptions {
+interface ResolveHubTargetOptions extends LsHubDiscoveryOptions, LsPresenceOptions {
   /** Inject discovered hubs directly (tests/embedding hosts). */
   liveHubs?: LsHubInput[] | null;
   conversationId?: string | null;
@@ -118,9 +113,6 @@ export interface ResolveHubTargetOptions extends LsHubDiscoveryOptions, LsPresen
   projectRoot?: string | null;
   projectId?: string | null;
   workspace?: string | null;
-  /** Probe each candidate's HTTP port before treating it as live. */
-  probeHttp?: boolean | ((hub: LsHubInfo) => Promise<boolean> | boolean);
-  probeTimeoutMs?: number;
   now?: () => number;
   /** Injectable parent-PID lookup for ancestor-chain window matching. */
   parentPidResolver?: (pid: number) => number | null;
@@ -137,17 +129,45 @@ export interface LsIdentity {
   hubFile: string | null;
 }
 
-export const LS_RPC_TIMEOUT_MS = 2000;
-export const DEFAULT_HUB_PROBE_TIMEOUT_MS = 400;
-const DEFAULT_LSOF_TIMEOUT_MS = 1200;
+type PresenceLockState =
+  | "absent"
+  | "unheld"
+  | "held"
+  | "advisory"
+  | "indeterminate";
 
-function isDict(value: unknown): value is Record<string, any> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
+interface PresenceLockInspection {
+  conversationId: string;
+  lockFile: string;
+  state: PresenceLockState;
+  exists: boolean;
+  /** First holder, kept for backwards compatibility. */
+  ownerPid: number | null;
+  /** Every pid holding the lock file open. */
+  ownerPids: number[];
+  aliveOwnerPids: number[];
+  ownerAlive: boolean;
+  /** True when the platform cannot observe the lock holder (Windows). */
+  degraded: boolean;
+  error: string | null;
 }
 
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
+interface ConversationRunStateQueryOptions {
+  stateDir?: string | null;
+  env?: Record<string, string | undefined>;
+  rpcResult?: boolean | null;
+  agyDataDir?: string | null;
+  agy_data_dir?: string | null;
+  antigravityDir?: string | null;
+  antigravity_dir?: string | null;
+  daemonDir?: string | null;
+  presenceDir?: string | null;
+  lockOwnerResolver?: (lockFile: string) => number | number[] | null;
+  isPidAlive?: (pid: number) => boolean;
 }
+
+export const BRAIN_RPC_TIMEOUT_MS = 400;
+export const BRAIN_RPC_CACHE_MS = 1_500;
 
 function positiveInt(value: unknown): number | null {
   const parsed = Number(value);
@@ -166,17 +186,11 @@ export function defaultAgyDataDir(): string {
 
 const PARENT_PID_CACHE = new Map<number, number | null>();
 
-/** Clear the cached parent-PID chain (tests / process re-parenting). */
-export function resetParentPidCache(): void {
-  PARENT_PID_CACHE.clear();
-}
-
 function defaultParentPid(pid: number): number | null {
   const current = positiveInt(pid);
   if (current === null) return null;
   if (PARENT_PID_CACHE.has(current)) return PARENT_PID_CACHE.get(current) ?? null;
   let parent: number | null = null;
-  // Linux exposes the parent directly and cheaply; macOS falls back to `ps`.
   try {
     const status = fs.readFileSync(`/proc/${current}/status`, "utf8");
     const match = status.match(/^PPid:\s*(\d+)/m);
@@ -202,12 +216,9 @@ function defaultParentPid(pid: number): number | null {
 }
 
 /** Bounded ancestor pids starting at `pid` itself, nearest first. */
-export function ancestorPids(
+function ancestorPids(
   pid: number | null | undefined,
-  options: {
-    parentPidResolver?: (pid: number) => number | null;
-    maxHops?: number;
-  } = {},
+  options: { parentPidResolver?: (pid: number) => number | null; maxHops?: number } = {},
 ): number[] {
   const start = positiveInt(pid);
   if (start === null) return [];
@@ -220,26 +231,9 @@ export function ancestorPids(
     if (seen.has(current)) break;
     seen.add(current);
     chain.push(current);
-    try {
-      current = positiveInt(parentOf(current));
-    } catch {
-      current = null;
-    }
+    try { current = positiveInt(parentOf(current)); } catch { current = null; }
   }
   return chain;
-}
-
-/** PID liveness with the usual EPERM-is-alive semantics. */
-export function pidAlive(pid: number | null | undefined): boolean {
-  if (!Number.isInteger(pid) || (pid ?? 0) <= 0) {
-    return false;
-  }
-  try {
-    process.kill(pid as number, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
 }
 
 function hubFromDescriptor(raw: unknown, hubFile: string): LsHubInfo | null {
@@ -254,134 +248,75 @@ function hubFromDescriptor(raw: unknown, hubFile: string): LsHubInfo | null {
     httpsPort: positiveInt(raw.httpsPort ?? raw.https_port),
     lsVersion: asString(raw.lsVersion ?? raw.ls_version) || null,
     hubFile,
-    projectId:
-      asString(raw.projectId ?? raw.project_id ?? raw.project_root) || null,
-    workspace:
-      asString(
-        raw.workspace ??
-          raw.workspacePath ??
-          raw.workspace_path ??
-          raw.cwd ??
-          raw.projectRoot,
-      ) || null,
+    projectId: asString(raw.projectId ?? raw.project_id ?? raw.project_root) || null,
+    workspace: asString(raw.workspace ?? raw.workspacePath ?? raw.workspace_path ?? raw.cwd ?? raw.projectRoot) || null,
   };
 }
 
-/** Parse one descriptor file; returns null for half-written/invalid files. */
-export function readHubFile(hubFile: string): LsHubInfo | null {
-  try {
-    const raw = JSON.parse(fs.readFileSync(hubFile, "utf8"));
-    return hubFromDescriptor(raw, hubFile);
-  } catch {
-    return null;
-  }
+function readHubFile(hubFile: string): LsHubInfo | null {
+  try { return hubFromDescriptor(JSON.parse(fs.readFileSync(hubFile, "utf8")), hubFile); } catch { return null; }
 }
 
-/** Numeric-aware version comparison (`2.39.0` > `2.9.0`). */
-export function compareLsVersion(
-  left: string | null | undefined,
-  right: string | null | undefined,
-): number {
-  const parse = (value: string | null | undefined): number[] =>
-    asString(value)
-      .split(/[^0-9]+/)
-      .filter(Boolean)
-      .map((part) => Number(part) || 0);
+function compareLsVersion(left: string | null | undefined, right: string | null | undefined): number {
+  const parse = (v: string | null | undefined): number[] =>
+    asString(v).split(/[^0-9]+/).filter(Boolean).map((p) => Number(p) || 0);
   const a = parse(left);
   const b = parse(right);
-  const length = Math.max(a.length, b.length);
-  for (let index = 0; index < length; index += 1) {
-    const delta = (a[index] ?? 0) - (b[index] ?? 0);
+  for (let i = 0; i < Math.max(a.length, b.length); i += 1) {
+    const delta = (a[i] ?? 0) - (b[i] ?? 0);
     if (delta !== 0) return delta;
   }
   return 0;
 }
 
 function hubMtime(hub: LsHubInfo): number {
-  if (!hub.hubFile) return 0;
-  try {
-    return fs.statSync(hub.hubFile).mtimeMs;
-  } catch {
-    return 0;
-  }
+  try { return hub.hubFile ? fs.statSync(hub.hubFile).mtimeMs : 0; } catch { return 0; }
 }
 
-/** Newest LS version first, then newest descriptor. */
-export function compareHubsFreshness(left: LsHubInfo, right: LsHubInfo): number {
-  const version = compareLsVersion(right.lsVersion, left.lsVersion);
-  if (version !== 0) return version;
-  return hubMtime(right) - hubMtime(left);
+function compareHubsFreshness(left: LsHubInfo, right: LsHubInfo): number {
+  return compareLsVersion(right.lsVersion, left.lsVersion) || hubMtime(right) - hubMtime(left);
 }
 
-function normalizeListArgs(
-  daemonDirOrOptions: string | LsHubDiscoveryOptions,
-  maybeOptions: LsHubDiscoveryOptions,
-): LsHubDiscoveryOptions {
-  if (typeof daemonDirOrOptions === "string") {
-    return { ...maybeOptions, daemonDir: daemonDirOrOptions };
-  }
-  return { ...daemonDirOrOptions, ...maybeOptions };
-}
-
-/**
- * Discover every hub descriptor and keep only live processes by default.
- *
- * The result is ordered newest-first so a caller that must choose one
- * unambiguous hub prefers the freshest LS version / descriptor.
- */
+/** Discover every hub descriptor and keep only live processes by default, ordered newest-first. */
 export function listHubs(
   daemonDirOrOptions: string | LsHubDiscoveryOptions = {},
   maybeOptions: LsHubDiscoveryOptions = {},
 ): LsHubInfo[] {
-  const options = normalizeListArgs(daemonDirOrOptions, maybeOptions);
+  const options: LsHubDiscoveryOptions =
+    typeof daemonDirOrOptions === "string"
+      ? { ...maybeOptions, daemonDir: daemonDirOrOptions }
+      : { ...daemonDirOrOptions, ...maybeOptions };
   const daemonDir = options.daemonDir ?? defaultDaemonDir();
-  const isAlive = options.isPidAlive ?? pidAlive;
+  const alive = options.isPidAlive ?? isPidAlive;
   let names: string[];
   try {
-    names = fs
-      .readdirSync(daemonDir)
-      .filter((name) => name.startsWith("hub_") && name.endsWith(".json"));
+    names = fs.readdirSync(daemonDir).filter((n) => n.startsWith("hub_") && n.endsWith(".json"));
   } catch {
     return [];
   }
   const hubs: LsHubInfo[] = [];
   for (const name of names.sort()) {
     const hub = readHubFile(path.join(daemonDir, name));
-    if (!hub) continue;
-    // A descriptor without a pid predates pid metadata; it cannot be proven
-    // dead, so keep it but never let it win a pid-specific ownership match.
-    if (hub.pid !== null && !isAlive(hub.pid) && options.includeDead !== true) {
-      continue;
-    }
+    if (!hub || (hub.pid !== null && !alive(hub.pid) && options.includeDead !== true)) continue;
     hubs.push(hub);
   }
-  hubs.sort(compareHubsFreshness);
-  return hubs;
+  return hubs.sort(compareHubsFreshness);
 }
 
-/** Resolve one descriptor by pid/port identity (deduplicated). */
-export function findLiveHub(
+function findLiveHub(
   identity: { pid?: number | null; httpPort?: number | null; httpsPort?: number | null } | null | undefined,
   hubs: LsHubInfo[],
 ): LsHubInfo | null {
   if (!identity) return null;
   const pid = positiveInt(identity.pid);
-  if (pid !== null) {
-    // A recorded PID is a hard identity. Falling back to a reused port when
-    // that pid is dead would deliver into a different window's conversation.
-    return hubs.find((hub) => hub.pid === pid) ?? null;
-  }
+  if (pid !== null) return hubs.find((hub) => hub.pid === pid) ?? null;
   const httpPort = positiveInt(identity.httpPort);
   if (httpPort !== null) {
     const byHttp = hubs.find((hub) => hub.httpPort === httpPort);
     if (byHttp) return byHttp;
   }
   const httpsPort = positiveInt(identity.httpsPort);
-  if (httpsPort !== null) {
-    const byHttps = hubs.find((hub) => hub.httpsPort === httpsPort);
-    if (byHttps) return byHttps;
-  }
-  return null;
+  return httpsPort !== null ? (hubs.find((hub) => hub.httpsPort === httpsPort) ?? null) : null;
 }
 
 /** Backwards-compatible first-live-hub reader (with pid filtering). */
@@ -389,97 +324,36 @@ export function readHub(daemonDir = defaultDaemonDir()): LsHubInfo | null {
   return listHubs({ daemonDir })[0] ?? null;
 }
 
-/** Fast HTTP reachability probe: any HTTP response means the port is bound. */
-export function probeHubReachable(
-  hub: LsHubInfo,
-  timeoutMs = DEFAULT_HUB_PROBE_TIMEOUT_MS,
-): Promise<boolean> {
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (value: boolean): void => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-    let request: http.ClientRequest;
-    try {
-      const transport = hub.httpsPort && !hub.httpPort ? https : http;
-      request = transport.request(
-        {
-          host: "127.0.0.1",
-          port: hub.httpPort,
-          path: "/",
-          method: "GET",
-          timeout: Math.max(50, timeoutMs),
-        },
-        (response) => {
-          response.resume();
-          finish(true);
-        },
-      );
-    } catch {
-      finish(false);
-      return;
-    }
-    request.on("timeout", () => {
-      try {
-        request.destroy();
-      } catch {
-        // ignore
-      }
-      finish(false);
-    });
-    request.on("error", () => finish(false));
-    request.end();
-  });
-}
-
-/** PID-filtered hubs, then optional HTTP reachability filtering. */
-export async function listLiveHubs(
-  options: ResolveHubTargetOptions = {},
-): Promise<LsHubInfo[]> {
-  const hubs = listHubs(options);
-  const probe = options.probeHttp;
-  if (!probe) return hubs;
-  const timeout = options.probeTimeoutMs ?? DEFAULT_HUB_PROBE_TIMEOUT_MS;
-  const results = await Promise.all(
-    hubs.map(async (hub) => {
-      const reachable =
-        typeof probe === "function"
-          ? await probe(hub)
-          : await probeHubReachable(hub, timeout);
-      return reachable ? hub : null;
-    }),
-  );
-  return results.filter((hub): hub is LsHubInfo => hub !== null);
-}
-
-/** `<agyDataDir>/presence` directory. */
-export function defaultPresenceDir(
-  agyDataDir = defaultAgyDataDir(),
-): string {
-  return path.join(agyDataDir, "presence");
-}
-
-export function presenceLockPath(
-  conversationId: string,
-  agyDataDir = defaultAgyDataDir(),
-): string {
-  return path.join(defaultPresenceDir(agyDataDir), `${conversationId}.lock`);
-}
-
-interface LsofProbeResult {
+interface LockOwnerProbe {
   ok: boolean;
   pids: number[];
   error: string | null;
   degraded: boolean;
 }
 
-function fileOwners(
+function probeLockOwners(
   lockFile: string,
   options: LsPresenceOptions,
-): LsofProbeResult {
+): LockOwnerProbe {
   try {
+    if (options.lockOwnerPidsResolver) {
+      const result = options.lockOwnerPidsResolver(lockFile);
+      return {
+        ok: result.ok,
+        pids: (Array.isArray(result.pids) ? result.pids : [])
+          .map((pid) => positiveInt(pid))
+          .filter((pid): pid is number => pid !== null),
+        error: result.error ?? null,
+        degraded: false,
+      };
+    }
+    if (options.lockOwnerResolver) {
+      const raw = options.lockOwnerResolver(lockFile);
+      const pids = (Array.isArray(raw) ? raw : [raw])
+        .map((pid) => positiveInt(pid))
+        .filter((pid): pid is number => pid !== null);
+      return { ok: true, pids, error: null, degraded: false };
+    }
     const probe = resolveFileOwnerPids(lockFile, {
       platform: options.platform,
       commandRunner: options.commandRunner,
@@ -492,7 +366,6 @@ function fileOwners(
       degraded: probe.degraded,
     };
   } catch (error) {
-    // The probe is missing or timed out: ownership is unknown, not absent.
     return {
       ok: false,
       pids: [],
@@ -502,38 +375,8 @@ function fileOwners(
   }
 }
 
-export type PresenceLockState =
-  | "absent"
-  | "unheld"
-  | "held"
-  | "advisory"
-  | "indeterminate";
-
-export interface PresenceLockInspection {
-  conversationId: string;
-  lockFile: string;
-  state: PresenceLockState;
-  exists: boolean;
-  /** First holder, kept for backwards compatibility. */
-  ownerPid: number | null;
-  /** Every pid holding the lock file open. */
-  ownerPids: number[];
-  aliveOwnerPids: number[];
-  ownerAlive: boolean;
-  /** True when the platform cannot observe the lock holder (Windows). */
-  degraded: boolean;
-  error: string | null;
-}
-
 /**
  * Inspect `presence/<cid>.lock` and resolve every pid holding it open.
- *
- * Five explicit states keep a failed probe from looking like "no owner":
- *   absent        -> no lock file
- *   unheld        -> the probe ran cleanly and no process holds it
- *   held          -> one or more holder pids (all captured)
- *   advisory      -> a lock exists but the platform cannot query its holder
- *   indeterminate -> the lock exists but no ownership probe could run
  *
  * Callers must fail closed on `indeterminate` and on multi-hub `advisory`.
  */
@@ -542,235 +385,29 @@ export function inspectPresenceLock(
   options: LsPresenceOptions = {},
 ): PresenceLockInspection {
   const id = asString(conversationId);
-  const presetDir = options.presenceDir;
-  const lockFile = presetDir
-    ? path.join(presetDir, `${id}.lock`)
-    : presenceLockPath(id, options.agyDataDir ?? defaultAgyDataDir());
+  const lockFile = path.join(
+    options.presenceDir || path.join(options.agyDataDir ?? defaultAgyDataDir(), "presence"),
+    `${id}.lock`,
+  );
   let exists = false;
-  try {
-    exists = fs.existsSync(lockFile);
-  } catch {
-    exists = false;
-  }
+  try { exists = fs.existsSync(lockFile); } catch { exists = false; }
   if (!exists) {
     return {
-      conversationId: id,
-      lockFile,
-      state: "absent",
-      exists: false,
-      ownerPid: null,
-      ownerPids: [],
-      aliveOwnerPids: [],
-      ownerAlive: false,
-      degraded: false,
-      error: null,
+      conversationId: id, lockFile, state: "absent", exists: false,
+      ownerPid: null, ownerPids: [], aliveOwnerPids: [], ownerAlive: false, degraded: false, error: null,
     };
   }
-  let probe: LsofProbeResult;
-  if (options.lockOwnerPidsResolver) {
-    try {
-      const result = options.lockOwnerPidsResolver(lockFile);
-      probe = {
-        ok: result.ok,
-        pids: (Array.isArray(result.pids) ? result.pids : [])
-          .map((pid) => positiveInt(pid))
-          .filter((pid): pid is number => pid !== null),
-        error: result.error ?? null,
-        degraded: false,
-      };
-    } catch (error) {
-      probe = {
-        ok: false,
-        pids: [],
-        error: error instanceof Error ? error.message : String(error),
-        degraded: false,
-      };
-    }
-  } else if (options.lockOwnerResolver) {
-    try {
-      const raw = options.lockOwnerResolver(lockFile);
-      const candidates = Array.isArray(raw) ? raw : [raw];
-      const pids = candidates
-        .map((pid) => positiveInt(pid))
-        .filter((pid): pid is number => pid !== null);
-      probe = { ok: true, pids, error: null, degraded: false };
-    } catch (error) {
-      probe = {
-        ok: false,
-        pids: [],
-        error: error instanceof Error ? error.message : String(error),
-        degraded: false,
-      };
-    }
-  } else {
-    probe = fileOwners(lockFile, options);
-  }
-  const isAlive = options.isPidAlive ?? pidAlive;
-  const aliveOwnerPids = probe.pids.filter((pid) => isAlive(pid));
+  const probe = probeLockOwners(lockFile, options);
+  const alive = options.isPidAlive ?? isPidAlive;
+  const aliveOwnerPids = probe.pids.filter((pid) => alive(pid));
   const state: PresenceLockState = !probe.ok
     ? "indeterminate"
-    : probe.degraded
-      ? "advisory"
-      : probe.pids.length === 0
-        ? "unheld"
-        : "held";
+    : probe.degraded ? "advisory" : probe.pids.length === 0 ? "unheld" : "held";
   return {
-    conversationId: id,
-    lockFile,
-    state,
-    exists: true,
-    ownerPid: probe.pids[0] ?? null,
-    ownerPids: probe.pids,
-    aliveOwnerPids,
-    ownerAlive: aliveOwnerPids.length > 0,
-    degraded: probe.degraded,
-    error: probe.error,
+    conversationId: id, lockFile, state, exists: true,
+    ownerPid: probe.pids[0] ?? null, ownerPids: probe.pids, aliveOwnerPids,
+    ownerAlive: aliveOwnerPids.length > 0, degraded: probe.degraded, error: probe.error,
   };
-}
-
-/**
- * Inspect many presence locks with ONE `lsof` invocation.
- *
- * Auto-follow may need to prove ownership of several monitor transcripts in a
- * poll; probing each file separately spawned dozens of synchronous processes.
- * Missing files are reported as absent without probing, and a single lsof
- * result is mapped back by path. Any permission failure/timeout is treated as
- * `indeterminate` for every probed file (no ownership proof).
- */
-export function inspectPresenceLockOwnersBatch(
-  conversationIds: readonly string[],
-  options: LsPresenceOptions = {},
-): Map<string, PresenceLockInspection> {
-  const result = new Map<string, PresenceLockInspection>();
-  const effectivePlatform = resolveDiscoveryPlatform(
-    options.platform ?? process.platform,
-  );
-  // A raw `lsof` batch is only valid where `lsof` is the native probe. Windows
-  // and injected runners must go through the platform-aware single-lock path so
-  // an advisory state (Windows) or a `/proc` fallback (minimal Linux) is never
-  // misreported as `indeterminate`.
-  if (effectivePlatform === "win32" || options.commandRunner !== undefined) {
-    for (const raw of conversationIds) {
-      const id = asString(raw);
-      if (!id || result.has(id)) continue;
-      result.set(id, inspectPresenceLock(id, options));
-    }
-    return result;
-  }
-  const presenceDir = options.presenceDir;
-  const agyDataDir = options.agyDataDir ?? defaultAgyDataDir();
-  const pending: Array<{ id: string; file: string }> = [];
-  for (const raw of conversationIds) {
-    const id = asString(raw);
-    if (!id || result.has(id)) continue;
-    const file = presenceDir
-      ? path.join(presenceDir, `${id}.lock`)
-      : presenceLockPath(id, agyDataDir);
-    let exists = false;
-    try {
-      exists = fs.existsSync(file);
-    } catch {
-      exists = false;
-    }
-    if (!exists) {
-      result.set(id, {
-        conversationId: id,
-        lockFile: file,
-        state: "absent",
-        exists: false,
-        ownerPid: null,
-        ownerPids: [],
-        aliveOwnerPids: [],
-        ownerAlive: false,
-        degraded: false,
-        error: null,
-      });
-      continue;
-    }
-    pending.push({ id, file });
-  }
-  if (pending.length === 0) return result;
-
-  let pidsByFile: Map<string, number[]> | null = null;
-  let probeError: string | null = null;
-  try {
-    const args = ["-Fpn", "--", ...pending.map((entry) => entry.file)];
-    const lsof = spawnSync("lsof", args, {
-      encoding: "utf8",
-      timeout: DEFAULT_LSOF_TIMEOUT_MS,
-      maxBuffer: 256 * 1024,
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    });
-    const stdout = String(lsof.stdout ?? "");
-    if (lsof.error) {
-      probeError = lsof.error.message;
-    } else if (lsof.status === 1 && stdout.trim() === "") {
-      pidsByFile = new Map();
-    } else if (lsof.status !== 0) {
-      probeError = `lsof exited ${lsof.status ?? "unknown"}`;
-    } else {
-      pidsByFile = new Map();
-      let currentPid: number | null = null;
-      for (const line of stdout.split(/\r?\n/)) {
-        if (line.startsWith("p")) {
-          currentPid = positiveInt(line.slice(1));
-        } else if (line.startsWith("n") && currentPid !== null) {
-          const file = line.slice(1);
-          const owners = pidsByFile.get(file) ?? [];
-          if (!owners.includes(currentPid)) owners.push(currentPid);
-          pidsByFile.set(file, owners);
-        }
-      }
-    }
-  } catch (error) {
-    probeError = error instanceof Error ? error.message : String(error);
-  }
-
-  if (!pidsByFile && effectivePlatform === "linux") {
-    // `lsof` is absent or unusable: re-probe each lock through the platform
-    // resolver, which scans `/proc/<pid>/fd` before giving up. Treating this
-    // as `indeterminate` would permanently block wake delivery on minimal
-    // images that have a perfectly readable proc filesystem.
-    for (const entry of pending) {
-      result.set(entry.id, inspectPresenceLock(entry.id, options));
-    }
-    return result;
-  }
-
-  const isAlive = options.isPidAlive ?? pidAlive;
-  for (const entry of pending) {
-    if (!pidsByFile) {
-      result.set(entry.id, {
-        conversationId: entry.id,
-        lockFile: entry.file,
-        state: "indeterminate",
-        exists: true,
-        ownerPid: null,
-        ownerPids: [],
-        aliveOwnerPids: [],
-        ownerAlive: false,
-        degraded: false,
-        error: probeError,
-      });
-      continue;
-    }
-    const ownerPids = pidsByFile.get(entry.file) ?? [];
-    const aliveOwnerPids = ownerPids.filter((pid) => isAlive(pid));
-    result.set(entry.id, {
-      conversationId: entry.id,
-      lockFile: entry.file,
-      state: ownerPids.length === 0 ? "unheld" : "held",
-      exists: true,
-      ownerPid: ownerPids[0] ?? null,
-      ownerPids,
-      aliveOwnerPids,
-      ownerAlive: aliveOwnerPids.length > 0,
-      degraded: false,
-      error: null,
-    });
-  }
-  return result;
 }
 
 function normalizeOrigins(
@@ -782,18 +419,6 @@ function normalizeOrigins(
   );
 }
 
-function originIdentity(origin: OriginLs): {
-  pid: number | null;
-  httpPort: number | null;
-  httpsPort: number | null;
-} {
-  return {
-    pid: positiveInt(origin.pid),
-    httpPort: positiveInt(origin.http_port),
-    httpsPort: positiveInt(origin.https_port),
-  };
-}
-
 function hubMatchesProject(
   hub: LsHubInfo,
   projectId: string | null,
@@ -802,19 +427,18 @@ function hubMatchesProject(
   const wanted = [projectId, workspace].filter(
     (value): value is string => Boolean(value && value.trim()),
   );
-  if (wanted.length === 0) return false;
   const have = [hub.projectId, hub.workspace].filter(
     (value): value is string => Boolean(value && value.trim()),
   );
-  if (have.length === 0) return false;
-  for (const want of wanted) {
-    const normalizedWant = path.normalize(want).replace(/\\/g, "/").replace(/\/+$/, "");
-    for (const value of have) {
-      const normalizedHave = path.normalize(value).replace(/\\/g, "/").replace(/\/+$/, "");
+  if (wanted.length === 0 || have.length === 0) return false;
+  const norm = (value: string): string =>
+    path.normalize(value).replace(/\\/g, "/").replace(/\/+$/, "");
+  for (const want of wanted.map(norm)) {
+    for (const value of have.map(norm)) {
       if (
-        normalizedHave === normalizedWant ||
-        normalizedHave.startsWith(`${normalizedWant}/`) ||
-        normalizedWant.startsWith(`${normalizedHave}/`)
+        value === want ||
+        value.startsWith(`${want}/`) ||
+        want.startsWith(`${value}/`)
       ) {
         return true;
       }
@@ -830,193 +454,118 @@ function decorateResolution(
   return { ...resolution, hubs, target: resolution.hub };
 }
 
-/**
- * Resolve the only hub allowed to receive a conversation's wake/RPC.
- *
- * Priority:
- *   1. live hub holding `presence/<cid>.lock` (strict, no cross-write)
- *   2. live hub matching the job's recorded `origin_ls`
- *   3. live hub matching workspace/project (freshest `lsVersion`)
- *   4. an unambiguous single live hub
- *
- * Multiple unrelated live hubs with no ownership evidence return no target;
- * the caller must queue the work as pending rather than guess.
- */
-function injectedLiveHubs(
-  options: ResolveHubTargetOptions,
-): LsHubInfo[] | null {
+function injectedLiveHubs(options: ResolveHubTargetOptions): LsHubInfo[] | null {
   if (!Array.isArray(options.liveHubs)) return null;
-  // Explicitly injected hubs are already declared live by the caller.
   return options.liveHubs.map((hub) => normalizeHub(hub)).sort(compareHubsFreshness);
 }
 
+function pushUniqueHub(list: LsHubInfo[], hub: LsHubInfo | null): void {
+  if (
+    hub &&
+    !list.some((entry) => entry.pid === hub.pid && entry.httpPort === hub.httpPort)
+  ) {
+    list.push(hub);
+  }
+}
+
+interface LockHubMatch {
+  hub: LsHubInfo | null;
+  lockedByLiveHub: boolean;
+  ownerPid: number | null;
+  ownerState: PresenceLockState;
+  defer: boolean;
+  reason?: HubResolutionReason;
+  detail?: string | null;
+}
+
+function matchLockOwnerHub(liveHubs: LsHubInfo[], lock: PresenceLockInspection): LockHubMatch {
+  const base = { hub: null, lockedByLiveHub: false, ownerPid: lock.ownerPid, ownerState: lock.state, defer: false };
+  if (lock.state === "indeterminate") {
+    return { ...base, defer: true, reason: "owner_unknown", detail: lock.error ?? "presence lock ownership indeterminate" };
+  }
+  if (lock.state === "advisory") {
+    const defer = liveHubs.length > 1;
+    return {
+      ...base,
+      defer,
+      ...(defer ? { reason: "owner_unknown" as const, detail: lock.error ?? "presence lock holder unavailable with multiple live hubs" } : {}),
+    };
+  }
+  if (lock.state === "held" && lock.aliveOwnerPids.length > 0) {
+    const ownerHubs: LsHubInfo[] = [];
+    for (const pid of lock.aliveOwnerPids) pushUniqueHub(ownerHubs, liveHubs.find((e) => e.pid === pid) ?? null);
+    if (ownerHubs.length === 1) {
+      return {
+        hub: ownerHubs[0],
+        lockedByLiveHub: true,
+        ownerPid: ownerHubs[0].pid ?? lock.ownerPid,
+        ownerState: lock.state,
+        defer: false,
+        reason: "presence_lock",
+        detail: lock.lockFile,
+      };
+    }
+    return {
+      hub: null,
+      lockedByLiveHub: true,
+      ownerPid: lock.aliveOwnerPids[0] ?? lock.ownerPid,
+      ownerState: lock.state,
+      defer: true,
+      reason: ownerHubs.length === 0 ? "owner_hub_missing" : "ambiguous",
+      detail: ownerHubs.length === 0 ? lock.lockFile : "presence lock held by multiple live hubs",
+    };
+  }
+  return base;
+}
+
+/**
+ * Resolve the only hub allowed to receive a conversation's wake/RPC.
+ * Priority: presence lock > recorded `origin_ls` > workspace/project > single live hub.
+ */
 export async function resolveTargetHubsForConversation(
   conversationId: string,
   options: ResolveHubTargetOptions = {},
 ): Promise<HubTargetResolution> {
   const cid = asString(conversationId);
-  const liveHubs = injectedLiveHubs(options) ?? (await listLiveHubs(options));
+  const liveHubs = injectedLiveHubs(options) ?? listHubs(options);
   const lock = cid ? inspectPresenceLock(cid, options) : null;
+  const ownerPid = lock?.ownerPid ?? null;
+  const finish = (
+    hub: LsHubInfo | null,
+    reason: HubResolutionReason,
+    detail: string | null = null,
+    lockedByLiveHub = false,
+    resolvedOwnerPid = ownerPid,
+  ): HubTargetResolution =>
+    decorateResolution({ hub, reason, ownerPid: resolvedOwnerPid, lockedByLiveHub, liveHubCount: liveHubs.length, detail });
 
-  if (lock?.state === "indeterminate") {
-    // The lock file exists but no ownership probe could run. Ownership is
-    // unknown, so never fall through to another hub: defer until it is provable.
-    return decorateResolution({
-      hub: null,
-      reason: "owner_unknown",
-      ownerPid: lock.ownerPid,
-      lockedByLiveHub: false,
-      liveHubCount: liveHubs.length,
-      detail: lock.error ?? "presence lock ownership indeterminate",
-    });
+  if (lock) {
+    const owned = matchLockOwnerHub(liveHubs, lock);
+    if (owned.reason) return finish(owned.hub, owned.reason, owned.detail ?? null, owned.lockedByLiveHub, owned.ownerPid);
   }
-
-  if (lock?.state === "advisory" && liveHubs.length > 1) {
-    // A lock exists but Windows cannot identify its holder. With multiple
-    // hubs, a stale origin_ls must not be allowed to bypass that lock.
-    return decorateResolution({
-      hub: null,
-      reason: "owner_unknown",
-      ownerPid: lock.ownerPid,
-      lockedByLiveHub: false,
-      liveHubCount: liveHubs.length,
-      detail: lock.error ?? "presence lock holder unavailable with multiple live hubs",
-    });
-  }
-
-  if (lock?.state === "held" && lock.aliveOwnerPids.length > 0) {
-    const ownerHubs: LsHubInfo[] = [];
-    for (const pid of lock.aliveOwnerPids) {
-      const hub = liveHubs.find((entry) => entry.pid === pid);
-      if (
-        hub &&
-        !ownerHubs.some(
-          (entry) => entry.pid === hub.pid && entry.httpPort === hub.httpPort,
-        )
-      ) {
-        ownerHubs.push(hub);
-      }
-    }
-    if (ownerHubs.length === 1) {
-      return decorateResolution({
-        hub: ownerHubs[0],
-        reason: "presence_lock",
-        ownerPid: ownerHubs[0].pid ?? lock.ownerPid,
-        lockedByLiveHub: true,
-        liveHubCount: liveHubs.length,
-        detail: lock.lockFile,
-      });
-    }
-    if (ownerHubs.length === 0) {
-      // A live process holds the flock but its descriptor is gone/unreadable.
-      // Routing anywhere else could write through a second LS: defer instead.
-      return decorateResolution({
-        hub: null,
-        reason: "owner_hub_missing",
-        ownerPid: lock.aliveOwnerPids[0] ?? lock.ownerPid,
-        lockedByLiveHub: true,
-        liveHubCount: liveHubs.length,
-        detail: lock.lockFile,
-      });
-    }
-    return decorateResolution({
-      hub: null,
-      reason: "ambiguous",
-      ownerPid: lock.aliveOwnerPids[0] ?? lock.ownerPid,
-      lockedByLiveHub: true,
-      liveHubCount: liveHubs.length,
-      detail: "presence lock held by multiple live hubs",
-    });
-  }
-  // absent/unheld, or a stale lock whose holders are all dead: fall through to
-  // origin_ls/workspace/single-live resolution.
 
   const origins = normalizeOrigins(options.originLs);
   const originHubs: LsHubInfo[] = [];
   for (const origin of origins) {
-    const match = findLiveHub(originIdentity(origin), liveHubs);
-    if (match && !originHubs.some((hub) => hub.pid === match.pid && hub.httpPort === match.httpPort)) {
-      originHubs.push(match);
-    }
+    pushUniqueHub(
+      originHubs,
+      findLiveHub({ pid: positiveInt(origin.pid), httpPort: positiveInt(origin.http_port), httpsPort: positiveInt(origin.https_port) }, liveHubs),
+    );
   }
-  if (originHubs.length === 1) {
-    return decorateResolution({
-      hub: originHubs[0],
-      reason: "origin_ls",
-      ownerPid: lock?.ownerPid ?? null,
-      lockedByLiveHub: false,
-      liveHubCount: liveHubs.length,
-      detail: null,
-    });
-  }
-  if (originHubs.length > 1) {
-    return decorateResolution({
-      hub: null,
-      reason: "ambiguous",
-      ownerPid: lock?.ownerPid ?? null,
-      lockedByLiveHub: false,
-      liveHubCount: liveHubs.length,
-      detail: "origin_ls matched multiple live hubs",
-    });
-  }
+  if (originHubs.length === 1) return finish(originHubs[0], "origin_ls");
+  if (originHubs.length > 1) return finish(null, "ambiguous", "origin_ls matched multiple live hubs");
 
-  const projectId =
-    asString(options.projectId ?? origins.find((entry) => entry.project_id)?.project_id) ||
-    null;
-  const workspace =
-    asString(
-      options.workspace ??
-        options.projectRoot ??
-        origins.find((entry) => entry.workspace)?.workspace,
-    ) || null;
-  const projectHubs = liveHubs.filter((hub) =>
-    hubMatchesProject(hub, projectId, workspace),
-  );
+  const projectId = asString(options.projectId ?? origins.find((e) => e.project_id)?.project_id) || null;
+  const workspace = asString(options.workspace ?? options.projectRoot ?? origins.find((e) => e.workspace)?.workspace) || null;
+  const projectHubs = liveHubs.filter((hub) => hubMatchesProject(hub, projectId, workspace));
   if (projectHubs.length > 0) {
-    return decorateResolution({
-      hub: projectHubs[0],
-      reason: "workspace",
-      ownerPid: lock?.ownerPid ?? null,
-      lockedByLiveHub: false,
-      liveHubCount: liveHubs.length,
-      detail: projectHubs.length > 1 ? "multiple hubs for workspace; freshest version" : null,
-    });
+    return finish(projectHubs[0], "workspace", projectHubs.length > 1 ? "multiple hubs for workspace; freshest version" : null);
   }
-
-  if (liveHubs.length === 1) {
-    return decorateResolution({
-      hub: liveHubs[0],
-      reason: "single_live",
-      ownerPid: lock?.ownerPid ?? null,
-      lockedByLiveHub: false,
-      liveHubCount: 1,
-      detail: null,
-    });
-  }
-  if (liveHubs.length === 0) {
-    return decorateResolution({
-      hub: null,
-      reason: "no_live_hub",
-      ownerPid: lock?.ownerPid ?? null,
-      lockedByLiveHub: false,
-      liveHubCount: 0,
-      detail: null,
-    });
-  }
-  return decorateResolution({
-    hub: null,
-    reason: "ambiguous",
-    ownerPid: lock?.ownerPid ?? null,
-    lockedByLiveHub: false,
-    liveHubCount: liveHubs.length,
-    detail: "multiple live hubs without ownership evidence",
-  });
+  if (liveHubs.length === 1) return finish(liveHubs[0], "single_live");
+  return finish(null, liveHubs.length === 0 ? "no_live_hub" : "ambiguous", liveHubs.length === 0 ? null : "multiple live hubs without ownership evidence");
 }
 
-/**
- * Presence-only owner lookup used by the synchronous cockpit path.
- * HTTP reachability is intentionally skipped (it must not block a poll).
- */
+/** Presence-only owner lookup used by synchronous paths. */
 export function resolveConversationOwnerHub(
   conversationId: string,
   options: ResolveHubTargetOptions = {},
@@ -1026,89 +575,101 @@ export function resolveConversationOwnerHub(
   ownerPid: number | null;
   liveHubCount: number;
   ownerState: PresenceLockState;
-  /** True when ownership exists but cannot be proven; callers must not fall back. */
   defer: boolean;
 } {
   const liveHubs = injectedLiveHubs(options) ?? listHubs(options);
-  const lock = inspectPresenceLock(conversationId, options);
-  if (lock.state === "indeterminate") {
-    return {
-      hub: null,
-      lockedByLiveHub: false,
-      ownerPid: lock.ownerPid,
-      liveHubCount: liveHubs.length,
-      ownerState: lock.state,
-      defer: true,
-    };
-  }
-  if (lock.state === "advisory") {
-    return {
-      hub: null,
-      lockedByLiveHub: false,
-      ownerPid: lock.ownerPid,
-      liveHubCount: liveHubs.length,
-      ownerState: lock.state,
-      // A single live hub is unambiguous; multiple hubs need proof.
-      defer: liveHubs.length > 1,
-    };
-  }
-  if (lock.state === "held" && lock.aliveOwnerPids.length > 0) {
-    const ownerHubs: LsHubInfo[] = [];
-    for (const pid of lock.aliveOwnerPids) {
-      const hub = liveHubs.find((entry) => entry.pid === pid);
-      if (
-        hub &&
-        !ownerHubs.some(
-          (entry) => entry.pid === hub.pid && entry.httpPort === hub.httpPort,
-        )
-      ) {
-        ownerHubs.push(hub);
-      }
-    }
-    if (ownerHubs.length === 1) {
-      return {
-        hub: ownerHubs[0],
-        lockedByLiveHub: true,
-        ownerPid: ownerHubs[0].pid ?? lock.ownerPid,
-        liveHubCount: liveHubs.length,
-        ownerState: lock.state,
-        defer: false,
-      };
-    }
-    return {
-      hub: null,
-      lockedByLiveHub: true,
-      ownerPid: lock.aliveOwnerPids[0] ?? lock.ownerPid,
-      liveHubCount: liveHubs.length,
-      ownerState: lock.state,
-      defer: true,
-    };
-  }
+  const match = matchLockOwnerHub(liveHubs, inspectPresenceLock(conversationId, options));
   return {
-    hub: null,
-    lockedByLiveHub: false,
-    ownerPid: lock.ownerPid,
+    hub: match.hub,
+    lockedByLiveHub: match.lockedByLiveHub,
+    ownerPid: match.ownerPid,
     liveHubCount: liveHubs.length,
-    ownerState: lock.state,
-    defer: false,
+    ownerState: match.ownerState,
+    defer: match.defer,
   };
 }
 
 function parseAddressPort(address: string): number | null {
-  const value = asString(address);
-  if (!value) return null;
-  const match = value.match(/:(\d+)(?:\/)?$/);
+  const match = asString(address).match(/:(\d+)(?:\/)?$/);
   return match ? positiveInt(match[1]) : null;
+}
+
+interface WindowHubResolution {
+  env: Record<string, string | undefined>;
+  hubs: LsHubInfo[];
+  envPort: number | null;
+  envPid: number | null;
+  ppid: number;
+  hub: LsHubInfo | null;
+  deferred: boolean;
+  envOnly: boolean;
+}
+
+/**
+ * Shared LS hub ownership lookup for both `resolveLsIdentity` and `captureOriginLs`.
+ *
+ * Order: presence lock (when allowed) > host env (`ANTIGRAVITY_LS_ADDRESS`/`PID`) >
+ * parent/ancestor PID match. Authoritative env values short-circuit before
+ * walking ancestors so an unrelated hub never steals this window.
+ */
+function resolveWindowHub(
+  options: ResolveHubTargetOptions & {
+    env?: Record<string, string | undefined>;
+    ppid?: number;
+  },
+  mode: { allowPresenceOwner: boolean; matchAncestors: boolean; envNeedsPortOnly: boolean },
+): WindowHubResolution {
+  const env = options.env ?? process.env;
+  const hubs = injectedLiveHubs(options) ?? listHubs(options);
+  const envPort = parseAddressPort(asString(env.ANTIGRAVITY_LS_ADDRESS));
+  const envPid = positiveInt(env.ANTIGRAVITY_LS_PID);
+  const ppid = positiveInt(options.ppid) ?? process.ppid;
+  const conversationId =
+    asString(options.conversationId ?? env.ANTIGRAVITY_CONVERSATION_ID) || null;
+
+  let hub: LsHubInfo | null = null;
+  let deferred = false;
+  if (conversationId && mode.allowPresenceOwner) {
+    const owner = resolveConversationOwnerHub(conversationId, options);
+    hub = owner.hub;
+    deferred = owner.defer;
+  }
+  if (!hub) {
+    hub = findLiveHub({ pid: envPid, httpPort: envPort }, hubs);
+  }
+  const hasAuthoritativeEnv = mode.envNeedsPortOnly
+    ? envPort !== null
+    : envPort !== null || envPid !== null;
+  if (!hub && hasAuthoritativeEnv) {
+    return { env, hubs, envPort, envPid, ppid, hub: null, deferred, envOnly: true };
+  }
+  if (!hub) {
+    if (mode.matchAncestors) {
+      const ancestors = ancestorPids(ppid, {
+        ...(options.parentPidResolver
+          ? { parentPidResolver: options.parentPidResolver }
+          : {}),
+        maxHops: options.ancestorHops ?? 8,
+      });
+      for (const pid of ancestors) {
+        const match = hubs.find((entry) => entry.pid === pid);
+        if (match) {
+          hub = match;
+          break;
+        }
+      }
+    } else if (ppid) {
+      hub = hubs.find((entry) => entry.pid === ppid) ?? null;
+    }
+  }
+  return { env, hubs, envPort, envPid, ppid, hub, deferred, envOnly: false };
 }
 
 /**
  * Resolve this process's LS instance identity.
  *
- * Order: explicit conversation ownership, host-provided LS address, then a
- * live hub whose pid matches a bounded ancestor chain (a shell/node shim may
- * sit between this MCP server and `language_server`). A sole unrelated live
- * hub is deliberately NOT adopted: that would bind this window to another
- * window's LS. The final fallback is a deterministic parent-pid window scope.
+ * A sole unrelated live hub is deliberately NOT adopted; without positive
+ * ownership or ancestor proof we fall back to a deterministic `pid:<ppid>` scope.
  */
 export function resolveLsIdentity(
   options: ResolveHubTargetOptions & {
@@ -1117,126 +678,26 @@ export function resolveLsIdentity(
     allowPresenceOwner?: boolean;
   } = {},
 ): LsIdentity {
-  const env = options.env ?? process.env;
-  const hubs = injectedLiveHubs(options) ?? listHubs(options);
-  const envPort = parseAddressPort(asString(env.ANTIGRAVITY_LS_ADDRESS));
-  const envPid = positiveInt(env.ANTIGRAVITY_LS_PID);
-  const ppid = positiveInt(options.ppid) ?? process.ppid;
-  const projectRoot = asString(options.projectRoot ?? env.ANTIGRAVITY_PROJECT_ID) || null;
-  const envScopePid = envPid ?? ppid ?? null;
-  const envIdentity =
-    envPort !== null || envPid !== null
-      ? {
-          scopeKey:
-            envPort !== null
-              ? `ls:${envScopePid ?? "unknown"}:${envPort}`
-              : envScopePid !== null
-                ? `pid:${envScopePid}`
-                : "ls:unknown",
-          pid: envScopePid,
-          httpPort: envPort,
-          httpsPort: null,
-          lsVersion: null,
-          hubFile: null,
-        }
-      : null;
-  const ancestors = ancestorPids(ppid, {
-    ...(options.parentPidResolver
-      ? { parentPidResolver: options.parentPidResolver }
-      : {}),
-    maxHops: options.ancestorHops ?? 8,
+  const resolved = resolveWindowHub(options, {
+    allowPresenceOwner: options.allowPresenceOwner !== false,
+    matchAncestors: true,
+    envNeedsPortOnly: false,
   });
-  const hubForAncestor = (): LsHubInfo | null => {
-    for (const pid of ancestors) {
-      const match = hubs.find((entry) => entry.pid === pid);
-      if (match) return match;
-    }
-    return null;
-  };
-  const conversationId =
-    asString(options.conversationId ?? env.ANTIGRAVITY_CONVERSATION_ID) || null;
-
-  let hub: LsHubInfo | null = null;
-  let ownerDeferred = false;
-  if (conversationId && options.allowPresenceOwner !== false) {
-    const owner = resolveConversationOwnerHub(conversationId, options);
-    hub = owner.hub;
-    ownerDeferred = owner.defer;
-  }
-  if (!hub && ownerDeferred) {
-    // Ownership is unprovable (lock held by an unknown PID or the probe failed).
-    // Only an explicit self identity may be trusted; never another hub.
-    hub = findLiveHub({ pid: envPid, httpPort: envPort }, hubs);
-    if (!hub && envIdentity) return envIdentity;
-    if (!hub) hub = hubForAncestor();
-    if (!hub) {
-      const fallbackPid = ppid ?? null;
-      return {
-        scopeKey: fallbackPid ? `pid:${fallbackPid}` : "ls:unknown",
-        pid: fallbackPid,
-        httpPort: null,
-        httpsPort: null,
-        lsVersion: null,
-        hubFile: null,
-      };
-    }
-  }
-  if (!hub && envIdentity) {
-    hub = findLiveHub({ pid: envPid, httpPort: envPort }, hubs);
-    // The host-provided identity is authoritative even when no descriptor is
-    // visible; an unrelated ancestor hub must never steal this window.
-    if (!hub) return envIdentity;
-  }
-  if (!hub) {
-    hub = hubForAncestor();
-  }
-  // A sole live hub (or a project-matching hub) is not proof of ownership:
-  // adopting it would bind this window to another window's LS. Only env,
-  // presence ownership, or a positive ancestor match may identify the hub.
-
-  if (hub) {
-    const scopeKey =
-      hub.httpPort > 0
-        ? `ls:${hub.pid ?? "unknown"}:${hub.httpPort}`
-        : `pid:${hub.pid ?? ppid}`;
+  if (resolved.hub) {
+    const hub = resolved.hub;
     return {
-      scopeKey,
-      pid: hub.pid,
-      httpPort: hub.httpPort,
-      httpsPort: hub.httpsPort,
-      lsVersion: hub.lsVersion,
-      hubFile: hub.hubFile,
+      scopeKey: hub.httpPort > 0 ? `ls:${hub.pid ?? "unknown"}:${hub.httpPort}` : `pid:${hub.pid ?? resolved.ppid}`,
+      pid: hub.pid, httpPort: hub.httpPort, httpsPort: hub.httpsPort, lsVersion: hub.lsVersion, hubFile: hub.hubFile,
     };
   }
-  const fallbackPid = envPid ?? ppid ?? null;
-  // No hub identity is available. The verified `ls:<pid>:<port>` scope can only
-  // come from env, but a hubless process still needs a *distinct* key: two
-  // unrelated hubless windows must not share one `by_scope` slot (that would
-  // let either one steal the other's wake binding). The deterministic
-  // `pid:<ppid>` fallback is stable for this window and is honoured by
-  // `isKnownWindowScopeKey`; it is never promoted to a verified LS scope.
-  // Project roots are intentionally not part of the key either; a window that
-  // switches projects keeps its LS scope.
-  const scopeKey = envPort !== null
-    ? `ls:${envPid ?? ppid ?? "unknown"}:${envPort}`
-    : fallbackPid !== null
-      ? `pid:${fallbackPid}`
-      : "ls:unknown";
-  return {
-    scopeKey,
-    pid: fallbackPid,
-    httpPort: envPort,
-    httpsPort: null,
-    lsVersion: null,
-    hubFile: null,
-  };
+  const fallbackPid = resolved.envPid ?? resolved.ppid ?? null;
+  const httpPort = resolved.envOnly ? resolved.envPort : null;
+  const scopeKey = httpPort !== null ? `ls:${fallbackPid ?? "unknown"}:${httpPort}` : fallbackPid !== null ? `pid:${fallbackPid}` : "ls:unknown";
+  return { scopeKey, pid: fallbackPid, httpPort, httpsPort: null, lsVersion: null, hubFile: null };
 }
 
 /**
- * Capture the dispatch-time LS identity for a job.
- *
- * The CSRF token is deliberately absent from `OriginLs`: it must be re-read
- * from the live hub descriptor when a wake is actually delivered.
+ * Capture the dispatch-time LS identity for a job (never persisting CSRF tokens).
  */
 export function captureOriginLs(
   options: ResolveHubTargetOptions & {
@@ -1245,73 +706,50 @@ export function captureOriginLs(
     now?: () => number;
   } = {},
 ): OriginLs | null {
-  const env = options.env ?? process.env;
   const now = options.now ?? (() => Date.now() / 1000);
-  const hubs = injectedLiveHubs(options) ?? listHubs(options);
-  const envPort = parseAddressPort(asString(env.ANTIGRAVITY_LS_ADDRESS));
-  const envPid = positiveInt(env.ANTIGRAVITY_LS_PID);
-  const ppid = positiveInt(options.ppid) ?? process.ppid;
-  const conversationId =
-    asString(options.conversationId ?? env.ANTIGRAVITY_CONVERSATION_ID) || null;
+  const resolved = resolveWindowHub(options, {
+    allowPresenceOwner: true,
+    matchAncestors: false,
+    envNeedsPortOnly: true,
+  });
   const projectRoot =
-    asString(options.projectRoot ?? env.ANTIGRAVITY_PROJECT_ID) || null;
+    asString(options.projectRoot ?? resolved.env.ANTIGRAVITY_PROJECT_ID) || null;
   const projectId =
-    asString(options.projectId ?? env.ANTIGRAVITY_PROJECT_ID) || projectRoot;
-  const envOrigin: OriginLs | null =
-    envPort !== null
-      ? {
-          pid: envPid,
-          http_port: envPort,
-          https_port: null,
-          hub_file: null,
-          ls_version: null,
-          project_id: projectId,
-          workspace: projectRoot,
-          captured_at: now(),
-        }
-      : null;
+    asString(options.projectId ?? resolved.env.ANTIGRAVITY_PROJECT_ID) || projectRoot;
 
-  let hub: LsHubInfo | null = null;
-  let ownerDeferred = false;
-  if (conversationId) {
-    const owner = resolveConversationOwnerHub(conversationId, options);
-    hub = owner.hub;
-    ownerDeferred = owner.defer;
-  }
-  if (!hub && ownerDeferred) {
-    // Never persist another hub's origin when ownership cannot be proven.
-    // Only the exact self identity (env address/pid or parent pid) is safe.
-    hub = findLiveHub({ pid: envPid, httpPort: envPort }, hubs);
-    if (!hub && envOrigin) return envOrigin;
-    if (!hub && ppid) hub = hubs.find((entry) => entry.pid === ppid) ?? null;
-    if (!hub) return null;
-  }
-  if (!hub) hub = findLiveHub({ pid: envPid, httpPort: envPort }, hubs);
-  // The host-provided address is authoritative even when no descriptor is
-  // visible; an unrelated ancestor hub must never steal this window.
-  if (!hub && envOrigin) return envOrigin;
-  if (!hub && ppid) hub = hubs.find((entry) => entry.pid === ppid) ?? null;
-  if (!hub && (projectRoot || projectId)) {
-    const matches = hubs.filter((entry) =>
-      hubMatchesProject(entry, projectId, projectRoot),
-    );
-    if (matches.length === 1) hub = matches[0];
-  }
-  if (!hub && hubs.length === 1) hub = hubs[0];
-
-  if (hub) {
+  if (resolved.envOnly) {
     return {
-      pid: hub.pid,
-      http_port: hub.httpPort,
-      https_port: hub.httpsPort,
-      hub_file: hub.hubFile,
-      ls_version: hub.lsVersion,
+      pid: resolved.envPid,
+      http_port: resolved.envPort,
+      https_port: null,
+      hub_file: null,
+      ls_version: null,
       project_id: projectId,
-      workspace: projectRoot ?? hub.workspace,
+      workspace: projectRoot,
       captured_at: now(),
     };
   }
-  return null;
+  let hub = resolved.hub;
+  if (!hub && !resolved.deferred) {
+    if (projectRoot || projectId) {
+      const matches = resolved.hubs.filter((entry) =>
+        hubMatchesProject(entry, projectId, projectRoot),
+      );
+      if (matches.length === 1) hub = matches[0];
+    }
+    if (!hub && resolved.hubs.length === 1) hub = resolved.hubs[0];
+  }
+  if (!hub) return null;
+  return {
+    pid: hub.pid,
+    http_port: hub.httpPort,
+    https_port: hub.httpsPort,
+    hub_file: hub.hubFile,
+    ls_version: hub.lsVersion,
+    project_id: projectId,
+    workspace: projectRoot ?? hub.workspace,
+    captured_at: now(),
+  };
 }
 
 /**
@@ -1340,6 +778,123 @@ export function conversationServiceUrl(address: string, method: string): string 
   return `${base}/product.v1.ConversationService/${method}`;
 }
 
+/** Parse `GetConversation` runState into `true` (running), `false` (idle), or `null`. */
+export function parseConversationRunState(payload: unknown): boolean | null {
+  if (!isDict(payload)) return null;
+  const state = isDict(payload.state) ? payload.state : payload;
+  const runState = asString(
+    state.runState ?? state.run_state ?? payload.runState ?? payload.run_state ?? payload.state,
+  );
+  if (runState === "RUN_STATE_RUNNING") return true;
+  if (runState === "RUN_STATE_IDLE") return false;
+  return null;
+}
+
+interface RpcCacheEntry {
+  key: string;
+  at: number;
+  value: boolean | null;
+}
+
+let rpcCache: RpcCacheEntry | null = null;
+
+/** Forget the short-lived `GetConversation` RPC cache. */
+export function clearBrainRpcCache(): void {
+  rpcCache = null;
+}
+
+function resolveConversationRpcTarget(
+  env: Record<string, string | undefined>,
+  conversationId: string,
+  options: ConversationRunStateQueryOptions,
+): { url: string; token: string; key: string } | null {
+  const agyDataDir =
+    asString(
+      options.agyDataDir ??
+        options.agy_data_dir ??
+        options.antigravityDir ??
+        options.antigravity_dir,
+    ) || resolveAntigravityDataDir();
+  const discovery = {
+    daemonDir: asString(options.daemonDir) || path.join(agyDataDir, "daemon"),
+    presenceDir:
+      asString(options.presenceDir) || path.join(agyDataDir, "presence"),
+    agyDataDir,
+    isPidAlive: options.isPidAlive,
+    lockOwnerResolver: options.lockOwnerResolver,
+  };
+  const owner = conversationId
+    ? resolveConversationOwnerHub(conversationId, discovery)
+    : { hub: null, lockedByLiveHub: false, defer: false };
+  if (owner.defer) return null;
+  let hub: LsHubInfo | null = owner.hub;
+  if (!hub && !owner.lockedByLiveHub && conversationId) {
+    const hubs = listHubs(discovery);
+    if (hubs.length === 1) hub = hubs[0];
+  }
+  if (hub) {
+    const address = `http://127.0.0.1:${hub.httpPort}`;
+    return {
+      url: conversationServiceUrl(address, "GetConversation"),
+      token: hub.csrfToken,
+      key: `${address}|${hub.csrfToken}`,
+    };
+  }
+  if (owner.lockedByLiveHub) return null;
+  const address = asString(env.ANTIGRAVITY_LS_ADDRESS);
+  const token = asString(env.ANTIGRAVITY_CSRF_TOKEN);
+  if (!address || !token) return null;
+  return {
+    url: conversationServiceUrl(address, "GetConversation"),
+    token,
+    key: `${address}|${token}`,
+  };
+}
+
+/**
+ * Query the Language Server `ConversationService/GetConversation` RPC for a
+ * conversation's authoritative run state (cached for 1.5s).
+ */
+export async function queryConversationRunState(
+  conversationId: string | null | undefined,
+  options: ConversationRunStateQueryOptions = {},
+): Promise<boolean | null> {
+  if (options.rpcResult !== undefined) return options.rpcResult;
+  const id = asString(conversationId);
+  const config = id
+    ? resolveConversationRpcTarget(options.env ?? process.env, id, options)
+    : null;
+  if (!id || !config) return null;
+  const cacheKey = `${config.key}|${id}`;
+  if (rpcCache && rpcCache.key === cacheKey && Date.now() - rpcCache.at <= BRAIN_RPC_CACHE_MS) {
+    return rpcCache.value;
+  }
+  let result: boolean | null = null;
+  try {
+    const response = await loopbackRequest(config.url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Connect-Protocol-Version": "1",
+        "x-antigravity-csrf-token": config.token,
+      },
+      body: JSON.stringify({ conversationId: id }),
+      timeoutMs: BRAIN_RPC_TIMEOUT_MS,
+      signal:
+        typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+          ? AbortSignal.timeout(BRAIN_RPC_TIMEOUT_MS)
+          : undefined,
+    });
+    if (response.ok) {
+      result = parseConversationRunState(await response.json().catch(() => null));
+    }
+  } catch {
+    result = null;
+  }
+  rpcCache = { key: cacheKey, at: Date.now(), value: result };
+  return result;
+}
+
 /** Fill in optional hub metadata for a minimal `{httpPort, csrfToken}` input. */
 export function normalizeHub(hub: LsHubInput): LsHubInfo {
   return {
@@ -1360,18 +915,18 @@ export function refreshHub(
   options: { isPidAlive?: (pid: number) => boolean } = {},
 ): LsHubInfo | null {
   if (!hub) return null;
+  const alive = options.isPidAlive ?? isPidAlive;
   const file = asString(hub.hubFile);
   if (file) {
     const fresh = readHubFile(file);
     if (!fresh) return null;
-    const alive = (options.isPidAlive ?? pidAlive)(fresh.pid ?? 0);
-    return fresh.pid !== null && !alive ? null : fresh;
+    return fresh.pid !== null && !alive(fresh.pid) ? null : fresh;
   }
   const httpPort = positiveInt(hub.httpPort);
   const csrfToken = asString(hub.csrfToken);
   if (httpPort === null || !csrfToken) return null;
   const pid = positiveInt(hub.pid);
-  if (pid !== null && !(options.isPidAlive ?? pidAlive)(pid)) return null;
+  if (pid !== null && !alive(pid)) return null;
   return {
     httpPort,
     csrfToken,

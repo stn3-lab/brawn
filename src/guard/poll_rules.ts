@@ -3,7 +3,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import { ACTIVE_TASK_STATUSES, statusText } from "../jobs/status";
 import { resolveStateDir } from "../shared/constants";
+import { atomicWriteText } from "../shared/utils";
 import {
   type Dict,
   type HookEnv,
@@ -24,7 +26,6 @@ const SCHEDULE_PROMPT_KEYS = ["Prompt", "prompt", "Message", "message", "Text", 
 // Stateless variant: a /g regex used with `.test()` leaks `lastIndex` between
 // calls, which would make validation depend on call order.
 const JOB_ID_EXACT_RE = /^(?:dsh|claude|codex|agy|gemini|job)-\d{6}-[0-9a-f]{4,}$/;
-const RUNNING_STATUSES = new Set(["running", "queued", "pending", "starting", "in_progress"]);
 
 // `inspect_task` is legitimate once per finished task, but a tight loop on a
 // still-running task just replays the conversation. Allow the first check, then
@@ -80,7 +81,7 @@ function hasRunningJobs(stateDir: string): boolean {
     }
     try {
       const meta = JSON.parse(fs.readFileSync(path.join(jobsDir, entry.name, "meta.json"), "utf8"));
-      if (isDict(meta) && RUNNING_STATUSES.has(String(meta.status || "").toLowerCase())) {
+      if (isDict(meta) && ACTIVE_TASK_STATUSES.has(statusText(meta.status))) {
         return true;
       }
     } catch {
@@ -204,7 +205,7 @@ export function checkInspectTask(args: Dict, env: HookEnv): Dict | null {
   }
   const stateDir = resolveStateDir(env);
   const status = jobStatus(stateDir, jobId);
-  if (status !== null && !RUNNING_STATUSES.has(status)) {
+  if (status !== null && !ACTIVE_TASK_STATUSES.has(status)) {
     return null;
   }
   const nowSec = Math.floor(Date.now() / 1000);
@@ -223,10 +224,7 @@ export function checkInspectTask(args: Dict, env: HookEnv): Dict | null {
   }
   seen[key] = { count: (typeof record.count === "number" ? Number(record.count) : 0) + 1, at: nowSec };
   try {
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    const tmp = `${target}.${process.pid}.tmp`;
-    fs.writeFileSync(tmp, `${JSON.stringify(seen)}\n`, { mode: 0o600 });
-    fs.renameSync(tmp, target);
+    atomicWriteText(target, `${JSON.stringify(seen)}\n`);
   } catch {
     // Best effort; the guard still fails open on the next attempt.
   }

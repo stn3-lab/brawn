@@ -8,7 +8,6 @@ import {
   captureOriginLs,
   conversationServiceUrl,
   inspectPresenceLock,
-  inspectPresenceLockOwnersBatch,
   listHubs,
   refreshHub,
   resolveConversationOwnerHub,
@@ -642,60 +641,6 @@ test("an advisory Windows lock defers multi-hub routing but allows one hub", asy
     assert.equal(singleOwner.defer, false);
     assert.equal(singleOwner.ownerState, "advisory");
   } finally {
-    cleanup(base);
-  }
-});
-
-
-test("batch lock inspection reports Windows advisory instead of indeterminate", () => {
-  const base = tmp();
-  const conversation = "99999999-cccc-4ccc-8ccc-999999999999";
-  try {
-    presenceLock(base, conversation);
-    const batch = inspectPresenceLockOwnersBatch([conversation], {
-      agyDataDir: base,
-      platform: "win32",
-      commandRunner: missingLsof,
-    });
-    const inspection = batch.get(conversation);
-    assert.ok(inspection);
-    assert.equal(inspection.state, "advisory");
-    assert.equal(inspection.degraded, true);
-    assert.match(String(inspection.error), /advisory/);
-  } finally {
-    cleanup(base);
-  }
-});
-
-test("batch lock inspection falls back to /proc when lsof is missing", () => {
-  const base = tmp();
-  const conversation = "99999999-dddd-4ddd-8ddd-999999999999";
-  const savedPath = process.env.PATH;
-  try {
-    const lockFile = presenceLock(base, conversation);
-    const procRoot = path.join(base, "proc");
-    const fdDir = path.join(procRoot, "4242", "fd");
-    fs.mkdirSync(fdDir, { recursive: true });
-    fs.symlinkSync(lockFile, path.join(fdDir, "7"));
-    // No injected runner: the default probe must discover the missing lsof and
-    // fall back to the readable /proc fixture.
-    process.env.PATH = path.join(base, "empty-bin");
-
-    const batch = inspectPresenceLockOwnersBatch([conversation], {
-      agyDataDir: base,
-      platform: "linux",
-      procRoot,
-      isPidAlive: () => true,
-    });
-    const inspection = batch.get(conversation);
-    assert.ok(inspection);
-    assert.equal(inspection.state, "held");
-    assert.equal(inspection.degraded, false);
-    assert.deepEqual(inspection.ownerPids, [4242]);
-    assert.deepEqual(inspection.aliveOwnerPids, [4242]);
-    assert.equal(inspection.ownerAlive, true);
-  } finally {
-    process.env.PATH = savedPath;
     cleanup(base);
   }
 });

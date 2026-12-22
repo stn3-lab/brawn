@@ -31,7 +31,6 @@ import * as http from "node:http";
 import {
   BRAIN_HOOK_FRESH_SEC,
   clearBrainRpcCache,
-  detectBrainActivity,
   readBrainHookState,
   recordBrainIdle,
   recordBrainRunning,

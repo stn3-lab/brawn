@@ -55,6 +55,23 @@ export interface StartConversationOptions {
   projectId?: string;
 }
 
+export interface HostPathOptions {
+  homeDir?: string;
+  env?: Record<string, string | undefined>;
+  platform?: NodeJS.Platform | string;
+}
+
+export interface HostWakeVerifyOptions {
+  conversationId: string;
+  wakeToken: string;
+  dataDir?: string;
+}
+
+export interface HostWakeVerifyResult {
+  verified: boolean;
+  reason: string;
+}
+
 /** Declarative feature capabilities exposed by a host adapter. */
 export interface HostCapabilities {
   readonly supportsSidecar: boolean;
@@ -85,6 +102,46 @@ export interface HostAdapter {
   readonly capabilities?: HostCapabilities;
 
   isAvailable(): boolean;
+
+  /** Resolve the host's per-user data root (e.g. `~/.gemini/antigravity`), or null when host-agnostic. */
+  resolveDataDir?(options?: HostPathOptions): string | null;
+
+  /** Resolve a conversation's transcript file path under the host data root. */
+  getTranscriptPath?(conversationId: string, dataDir?: string): string | null;
+
+  /** True when a path points inside the host's internal artifact/brain store. */
+  isHostArtifactPath?(
+    candidatePath: string,
+    options?: { brainOnly?: boolean },
+  ): boolean;
+
+  /** Canonical internal artifact/brain roots for this host. */
+  resolveArtifactRoots?(options?: HostPathOptions): string[];
+
+  /** Inspect a host conversation presence lock when supported. */
+  inspectPresenceLock?(
+    conversationId: string,
+    dataDir?: string,
+  ): {
+    state: "absent" | "unheld" | "held" | "advisory" | "indeterminate";
+    aliveOwnerPids: number[];
+  };
+
+  /** Capture a dispatch-time conversation wake anchor when supported. */
+  readWakeAnchor?(
+    conversationId: string,
+    options?: { dataDir?: string; nowSec?: number },
+  ): Record<string, unknown> | null;
+
+  /** Capture host-specific dispatch-time origin context (never containing secrets). */
+  captureOriginContext?(
+    options?: Record<string, unknown>,
+  ): Record<string, unknown> | null;
+
+  /** Check whether a delivered wake marker landed in the host conversation. */
+  verifyWakeDelivery?(
+    options: HostWakeVerifyOptions,
+  ): Promise<HostWakeVerifyResult> | HostWakeVerifyResult;
 
   sendWakeMessage(opts: SendWakeMessageOptions): Promise<WakeDeliveryResult>;
 

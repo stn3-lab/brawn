@@ -1,4 +1,5 @@
-// Antigravity host adapter: AgentAPI delivery, sidebar decoration, and brain state.
+// Antigravity host adapter: AgentAPI delivery, sidebar decoration, brain state,
+// and host path/origin/verification primitives.
 //
 // Every external call is asynchronous and bounded. The adapter owns no
 // cross-process locks: the Daemon is the single writer for its state root.
@@ -6,7 +7,7 @@
 import { execFile } from "node:child_process";
 import * as os from "node:os";
 
-import { resolveAgentapiInvocation } from "../wake/agentapi";
+import { asString, isRecord } from "../shared/utils";
 import {
   mergeConversationState,
   readConversationState,
@@ -17,12 +18,30 @@ import {
   sidebarPrefixes,
   stripManagedPrefix,
 } from "./sidebar_prefix";
-import { resolveLsConnection, type LsConnection } from "./agy";
+import {
+  captureOriginLs,
+  conversationServiceUrl,
+  findWakeMarker,
+  inspectPresenceLock,
+  isAntigravityArtifactPath,
+  matchAntigravityBrainRoot,
+  parseConversationRunState,
+  readWakeAnchor,
+  resolveAgentapiInvocation,
+  resolveAntigravityBrainRoots,
+  resolveAntigravityDataDir,
+  resolveAntigravityTranscriptPath,
+  resolveLsConnection,
+  type LsConnection,
+} from "./agy";
 import type {
   BrainStateSnapshot,
   HostAdapter,
   HostCapabilities,
   HostHookEvent,
+  HostPathOptions,
+  HostWakeVerifyOptions,
+  HostWakeVerifyResult,
   SendWakeMessageOptions,
   SidebarTitleState,
   StartConversationOptions,
@@ -143,19 +162,6 @@ interface HookBrainEntry {
   at: number;
 }
 
-interface LsConfig {
-  address: string;
-  token: string;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
-
 function parseJson(text: string): unknown {
   const trimmed = text.trim();
   if (!trimmed) return {};
@@ -164,10 +170,6 @@ function parseJson(text: string): unknown {
   } catch {
     return null;
   }
-}
-
-function asRecordPayload(value: unknown): Record<string, unknown> | null {
-  return isRecord(value) ? value : null;
 }
 
 function normalizeFailedJobIds(ids: readonly string[] | undefined): string[] {
@@ -180,19 +182,6 @@ function normalizeFailedJobIds(ids: readonly string[] | undefined): string[] {
   return [...unique].sort();
 }
 
-function sameStringArray(
-  left: readonly string[] | undefined,
-  right: readonly string[] | undefined,
-): boolean {
-  const a = left ?? [];
-  const b = right ?? [];
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
 function normalizeTitleState(state: SidebarTitleState): SidebarTitleState {
   return {
     runningCount: Math.max(0, Math.trunc(Number(state.runningCount) || 0)),
@@ -203,43 +192,30 @@ function normalizeTitleState(state: SidebarTitleState): SidebarTitleState {
   };
 }
 
-function sameTitleState(
-  left: SidebarTitleState,
-  right: SidebarTitleState,
-): boolean {
+function sameTitleState(left: SidebarTitleState, right: SidebarTitleState): boolean {
+  const a = left.failedJobIds ?? [];
+  const b = right.failedJobIds ?? [];
   return (
     left.runningCount === right.runningCount &&
     left.failedCount === right.failedCount &&
-    sameStringArray(left.failedJobIds, right.failedJobIds) &&
     (left.pendingCount ?? 0) === (right.pendingCount ?? 0) &&
-    (left.needsAttention === true) === (right.needsAttention === true)
+    (left.needsAttention === true) === (right.needsAttention === true) &&
+    a.length === b.length &&
+    a.every((id, index) => id === b[index])
   );
 }
 
 function desiredTitlePrefix(state: SidebarTitleState): string {
   const prefixes = sidebarPrefixes();
   if (state.runningCount > 0) return prefixes.running;
-  if (state.failedCount > 0 || state.needsAttention === true) {
-    return prefixes.attention;
-  }
-  if ((state.pendingCount ?? 0) > 0) {
-    return prefixes.bell;
-  }
-  return "";
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
+  if (state.failedCount > 0 || state.needsAttention === true) return prefixes.attention;
+  return (state.pendingCount ?? 0) > 0 ? prefixes.bell : "";
 }
 
 function timeoutSignal(timeoutMs: number): AbortSignal | undefined {
-  if (
-    typeof AbortSignal !== "undefined" &&
-    typeof AbortSignal.timeout === "function"
-  ) {
-    return AbortSignal.timeout(timeoutMs);
-  }
-  return undefined;
+  return typeof AbortSignal !== "undefined" && typeof AbortSignal.timeout === "function"
+    ? AbortSignal.timeout(timeoutMs)
+    : undefined;
 }
 
 /** Resolve which executable implements the AgentAPI subcommand. */
@@ -249,9 +225,7 @@ export function resolveAgentApiCommand(
   homeDir: string = os.homedir(),
 ): AgentApiCommand {
   const injected = asString(env.ANTIGRAVITY_AGENTAPI_EXE);
-  if (injected) {
-    return { file: injected, args: ["agentapi", ...args] };
-  }
+  if (injected) return { file: injected, args: ["agentapi", ...args] };
   const invocation = resolveAgentapiInvocation(args, { env, homeDir });
   return {
     file: invocation.command,
@@ -270,12 +244,11 @@ function createDefaultExecutor(
   return (args, options = {}) =>
     new Promise<AgentApiExecResult>((resolve, reject) => {
       const command = resolveAgentApiCommand(args, env, homeDir);
-      const childEnv: EnvRecord = { ...process.env, ...env, ...(options.env ?? {}) };
       execFileImpl(
         command.file,
         command.args,
         {
-          env: childEnv,
+          env: { ...process.env, ...env, ...(options.env ?? {}) },
           timeout: options.timeoutMs ?? AGENTAPI_DEFAULT_TIMEOUT_MS,
           maxBuffer: 10 * 1024 * 1024,
           encoding: "utf8",
@@ -286,8 +259,7 @@ function createDefaultExecutor(
         },
         (error, stdout, stderr) => {
           if (error) {
-            const detail = asString(stderr) || error.message;
-            reject(new Error(detail || `agentapi exited with ${error.name}`));
+            reject(new Error(asString(stderr) || error.message || `agentapi exited with ${error.name}`));
             return;
           }
           resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
@@ -328,29 +300,16 @@ export class AgyHostAdapter implements HostAdapter {
       createDefaultExecutor(
         this.env,
         this.homeDir,
-        options.execFileImpl ??
-          (execFile as unknown as ExecFileImpl),
+        options.execFileImpl ?? (execFile as unknown as ExecFileImpl),
       );
     this.fetchImpl =
       options.fetchImpl ??
       (typeof fetch === "function" ? (fetch as unknown as FetchLike) : null);
     this.lsResolver = options.lsResolver ?? null;
-    this.titleDebounceMs = Math.max(
-      0,
-      options.titleDebounceMs ?? SIDEBAR_TITLE_DEFAULT_DEBOUNCE_MS,
-    );
-    this.titleTimeoutMs = Math.max(
-      1,
-      options.titleTimeoutMs ?? SIDEBAR_TITLE_DEFAULT_TIMEOUT_MS,
-    );
-    this.brainCacheTtlMs = Math.max(
-      0,
-      options.brainCacheTtlMs ?? BRAIN_STATE_DEFAULT_TTL_MS,
-    );
-    this.agentApiTimeoutMs = Math.max(
-      1,
-      options.agentApiTimeoutMs ?? AGENTAPI_DEFAULT_TIMEOUT_MS,
-    );
+    this.titleDebounceMs = Math.max(0, options.titleDebounceMs ?? SIDEBAR_TITLE_DEFAULT_DEBOUNCE_MS);
+    this.titleTimeoutMs = Math.max(1, options.titleTimeoutMs ?? SIDEBAR_TITLE_DEFAULT_TIMEOUT_MS);
+    this.brainCacheTtlMs = Math.max(0, options.brainCacheTtlMs ?? BRAIN_STATE_DEFAULT_TTL_MS);
+    this.agentApiTimeoutMs = Math.max(1, options.agentApiTimeoutMs ?? AGENTAPI_DEFAULT_TIMEOUT_MS);
   }
 
   isAvailable(): boolean {
@@ -361,42 +320,117 @@ export class AgyHostAdapter implements HostAdapter {
     );
   }
 
-  async sendWakeMessage(
-    opts: SendWakeMessageOptions,
-  ): Promise<WakeDeliveryResult> {
+  resolveDataDir(options: HostPathOptions = {}): string {
+    return resolveAntigravityDataDir({
+      platform: options.platform,
+      homedir: options.homeDir ?? this.homeDir,
+      env: options.env ?? this.env,
+    });
+  }
+
+  getTranscriptPath(conversationId: string, dataDir?: string): string | null {
+    const id = asString(conversationId);
+    if (!id) return null;
+    return resolveAntigravityTranscriptPath(id, dataDir ?? this.resolveDataDir());
+  }
+
+  isHostArtifactPath(
+    candidatePath: string,
+    options?: { brainOnly?: boolean },
+  ): boolean {
+    if (options?.brainOnly) {
+      const normalized = candidatePath.replace(/\\/g, "/");
+      const key =
+        process.platform === "win32" || process.platform === "darwin"
+          ? normalized.toLowerCase()
+          : normalized;
+      return matchAntigravityBrainRoot(key) !== null;
+    }
+    return isAntigravityArtifactPath(candidatePath);
+  }
+
+  resolveArtifactRoots(options: HostPathOptions = {}): string[] {
+    return resolveAntigravityBrainRoots({
+      platform: options.platform,
+      homedir: options.homeDir ?? this.homeDir,
+      env: options.env ?? this.env,
+    });
+  }
+
+  inspectPresenceLock(
+    conversationId: string,
+    dataDir?: string,
+  ): {
+    state: "absent" | "unheld" | "held" | "advisory" | "indeterminate";
+    aliveOwnerPids: number[];
+  } {
+    const lock = inspectPresenceLock(conversationId, {
+      agyDataDir: dataDir ?? this.resolveDataDir(),
+    });
+    return { state: lock.state, aliveOwnerPids: lock.aliveOwnerPids };
+  }
+
+  readWakeAnchor(
+    conversationId: string,
+    options: { dataDir?: string; nowSec?: number } = {},
+  ): Record<string, unknown> | null {
+    const anchor = readWakeAnchor(conversationId, {
+      appDataDir: options.dataDir ?? this.resolveDataDir(),
+      nowSec: options.nowSec,
+    });
+    return anchor ? { ...anchor } : null;
+  }
+
+  captureOriginContext(
+    options: Record<string, unknown> = {},
+  ): Record<string, unknown> | null {
+    const origin = captureOriginLs({
+      env: this.env,
+      agyDataDir: this.resolveDataDir(),
+      ...(options as Parameters<typeof captureOriginLs>[0]),
+    });
+    return origin ? { ...origin } : null;
+  }
+
+  verifyWakeDelivery(options: HostWakeVerifyOptions): HostWakeVerifyResult {
+    const found = findWakeMarker(options.conversationId, options.wakeToken, {
+      agyDataDir: options.dataDir ?? this.resolveDataDir(),
+    });
+    return {
+      verified: found,
+      reason: found ? "marker_observed" : "marker_not_found",
+    };
+  }
+
+  async sendWakeMessage(opts: SendWakeMessageOptions): Promise<WakeDeliveryResult> {
     const conversationId = asString(opts.conversationId);
     const message = String(opts.message ?? "");
     if (!conversationId || !message) {
-      return {
-        ok: false,
-        via: "agentapi",
-        error: "conversationId and message are required",
-      };
+      return { ok: false, via: "agentapi", error: "conversationId and message are required" };
     }
     const args = ["send-message"];
     if (asString(opts.title)) args.push(`--title=${asString(opts.title)}`);
-    // `--` ends flag parsing so dash-prefixed conversation content stays positional.
     args.push("--", conversationId, message);
     try {
       await this.runAgentApi(args, { projectId: opts.projectId });
       return { ok: true, via: "agentapi" };
     } catch (error) {
-      return { ok: false, via: "agentapi", error: errorMessage(error) };
+      return {
+        ok: false,
+        via: "agentapi",
+        error: error instanceof Error ? error.message : String(error),
+      };
     }
   }
 
-  async startConversation(
-    opts: StartConversationOptions,
-  ): Promise<Record<string, unknown>> {
+  async startConversation(opts: StartConversationOptions): Promise<Record<string, unknown>> {
     const message = String(opts.message ?? "");
     if (!message) throw new Error("message is required");
     const args = ["new-conversation", `--model=${asString(opts.model) || "flash"}`];
     if (asString(opts.title)) args.push(`--title=${asString(opts.title)}`);
-    // `--` keeps prompts that look like flags out of the CLI parser.
     args.push("--", message);
     const payload = await this.runAgentApi(args, { projectId: opts.projectId });
-    const record = asRecordPayload(payload);
-    return record ?? {};
+    return isRecord(payload) ? payload : {};
   }
 
   async getConversationMetadata(
@@ -405,24 +439,16 @@ export class AgyHostAdapter implements HostAdapter {
     const id = asString(conversationId);
     if (!id) return null;
     try {
-      const payload = await this.runAgentApi(
-        ["get-conversation-metadata", "--", id],
-        {},
-      );
-      return asRecordPayload(payload);
+      const payload = await this.runAgentApi(["get-conversation-metadata", "--", id], {});
+      return isRecord(payload) ? payload : null;
     } catch {
       return null;
     }
   }
 
-  updateSidebarTitle(
-    conversationId: string,
-    state: SidebarTitleState,
-  ): Promise<void> {
+  updateSidebarTitle(conversationId: string, state: SidebarTitleState): Promise<void> {
     const id = asString(conversationId);
-    if (!id || this.disposed) {
-      return Promise.resolve();
-    }
+    if (!id || this.disposed) return Promise.resolve();
     const entry = this.titleEntry(id);
     const next = normalizeTitleState(state);
     if (entry.pending !== null && sameTitleState(entry.pending, next)) {
@@ -449,8 +475,7 @@ export class AgyHostAdapter implements HostAdapter {
 
   /** Apply every pending decoration immediately (tests and graceful shutdown). */
   async flushSidebarTitles(): Promise<void> {
-    const ids = [...this.titles.keys()];
-    await Promise.all(ids.map((id) => this.flushTitle(id)));
+    await Promise.all([...this.titles.keys()].map((id) => this.flushTitle(id)));
   }
 
   async clearSidebarTitles(conversationIds: readonly string[] = []): Promise<void> {
@@ -459,8 +484,6 @@ export class AgyHostAdapter implements HostAdapter {
     for (const [id, entry] of this.titles) {
       if (entry.lastAppliedPrefix !== "") ids.add(id);
     }
-    // Drop any queued decoration first: a timer/state firing after this clear
-    // would re-add the very prefix we are removing.
     const pendingClears: Array<Promise<void>> = [];
     for (const id of ids) {
       const entry = this.titleEntry(id);
@@ -492,40 +515,28 @@ export class AgyHostAdapter implements HostAdapter {
   listDecoratedConversations(): string[] {
     const ids: string[] = [];
     for (const [id, entry] of this.titles) {
-      if (entry.lastAppliedPrefix !== "" || entry.pending !== null) {
-        ids.push(id);
-      }
+      if (entry.lastAppliedPrefix !== "" || entry.pending !== null) ids.push(id);
     }
     return ids;
   }
 
-  async getBrainState(
-    conversationId: string,
-  ): Promise<BrainStateSnapshot | null> {
+  async getBrainState(conversationId: string): Promise<BrainStateSnapshot | null> {
     const id = asString(conversationId);
     if (!id || this.disposed) return null;
     const hook = this.hookBrain.get(id);
     if (hook) {
-      // Only trust an in-memory `hook: idle` entry briefly (~2s) so a missed
-      // PreInvocation push cannot pin the brain to idle for 10 minutes instead
-      // of checking LS RPC / fresher local state.
       const freshMs = hook.active ? BRAIN_HOOK_FRESH_MS : BRAIN_HOOK_IDLE_FRESH_MS;
       if (this.now() - hook.at <= freshMs) {
         return this.snapshot(id, hook.active, "hook", hook.active ? "brain_active" : "brain_idle");
       }
     }
     const cached = this.brainCache.get(id);
-    if (cached && cached.expiresAt > this.now()) {
-      return cached.value;
-    }
+    if (cached && cached.expiresAt > this.now()) return cached.value;
     const existing = this.brainInFlight.get(id);
     if (existing) return existing;
     const request = this.queryBrainState(id)
       .then((value) => {
-        this.brainCache.set(id, {
-          expiresAt: this.now() + this.brainCacheTtlMs,
-          value,
-        });
+        this.brainCache.set(id, { expiresAt: this.now() + this.brainCacheTtlMs, value });
         return value;
       })
       .finally(() => {
@@ -541,9 +552,7 @@ export class AgyHostAdapter implements HostAdapter {
     const active = event.event !== "stop";
     const rawTimestamp = event.timestamp;
     const at =
-      typeof rawTimestamp === "number" &&
-      Number.isFinite(rawTimestamp) &&
-      rawTimestamp > 0
+      typeof rawTimestamp === "number" && Number.isFinite(rawTimestamp) && rawTimestamp > 0
         ? rawTimestamp < 1e12
           ? rawTimestamp * 1000
           : rawTimestamp
@@ -551,12 +560,7 @@ export class AgyHostAdapter implements HostAdapter {
     this.hookBrain.set(id, { active, at });
     this.brainCache.set(id, {
       expiresAt: this.now() + this.brainCacheTtlMs,
-      value: this.snapshot(
-        id,
-        active,
-        "hook",
-        active ? "brain_active" : "brain_idle",
-      ),
+      value: this.snapshot(id, active, "hook", active ? "brain_active" : "brain_idle"),
     });
   }
 
@@ -599,9 +603,7 @@ export class AgyHostAdapter implements HostAdapter {
       clearTimeout(entry.timer);
       entry.timer = null;
     }
-    if (entry.inFlight !== null) {
-      await entry.inFlight;
-    }
+    if (entry.inFlight !== null) await entry.inFlight;
     if (!entry.pending || this.disposed) return;
     if (entry.inFlight === null) {
       entry.inFlight = this.drainTitle(conversationId, entry).finally(() => {
@@ -609,18 +611,15 @@ export class AgyHostAdapter implements HostAdapter {
       });
     }
     await entry.inFlight;
-    if (entry.pending && !this.disposed) {
-      await this.flushTitle(conversationId);
-    }
+    if (entry.pending && !this.disposed) await this.flushTitle(conversationId);
   }
 
   private async drainTitle(
     conversationId: string,
     entry: ConversationTitleEntry,
   ): Promise<void> {
-    for (;;) {
+    while (entry.pending && !this.disposed) {
       const state = entry.pending;
-      if (!state || this.disposed) return;
       entry.pending = null;
       await this.applyTitleState(conversationId, entry, state);
     }
@@ -633,14 +632,12 @@ export class AgyHostAdapter implements HostAdapter {
     if (!this.stateDir) return { lastPrefix: "", ackedFailedIds: [] };
     try {
       const doc = readConversationState(conversationId, this.stateDir);
-      const lastPrefix =
-        typeof doc.sidebar_last_prefix === "string" ? doc.sidebar_last_prefix : "";
-      const ackedFailedIds = Array.isArray(doc.sidebar_acked_failed_ids)
-        ? doc.sidebar_acked_failed_ids
-            .map((item) => asString(item))
-            .filter(Boolean)
-        : [];
-      return { lastPrefix, ackedFailedIds };
+      return {
+        lastPrefix: typeof doc.sidebar_last_prefix === "string" ? doc.sidebar_last_prefix : "",
+        ackedFailedIds: Array.isArray(doc.sidebar_acked_failed_ids)
+          ? doc.sidebar_acked_failed_ids.map((item) => asString(item)).filter(Boolean)
+          : [],
+      };
     } catch {
       return { lastPrefix: "", ackedFailedIds: [] };
     }
@@ -659,37 +656,19 @@ export class AgyHostAdapter implements HostAdapter {
     entry: ConversationTitleEntry,
     failedJobIds: readonly string[],
   ): void {
-    const incoming: string[] = [];
-    for (const raw of failedJobIds) {
-      const id = asString(raw);
-      if (id) {
-        entry.ackedFailedIds.add(id);
-        incoming.push(id);
-      }
-    }
+    const incoming = failedJobIds.map((raw) => asString(raw)).filter(Boolean);
+    for (const id of incoming) entry.ackedFailedIds.add(id);
     if (!this.stateDir) return;
     updateConversationState(conversationId, this.stateDir, (doc) => {
       const existing = Array.isArray(doc.sidebar_acked_failed_ids)
-        ? doc.sidebar_acked_failed_ids
-            .map((item) => asString(item))
-            .filter(Boolean)
+        ? doc.sidebar_acked_failed_ids.map((item) => asString(item)).filter(Boolean)
         : [];
-      const seen = new Set<string>();
-      const merged: string[] = [];
-      for (const id of [...existing, ...incoming]) {
-        if (!seen.has(id)) {
-          seen.add(id);
-          merged.push(id);
-        }
-      }
-      const capped =
-        merged.length > MAX_ACKED_FAILED_IDS
-          ? merged.slice(-MAX_ACKED_FAILED_IDS)
-          : merged;
+      const merged = [...new Set([...existing, ...incoming])];
       return {
         conversation_id: conversationId,
         sidebar_last_prefix: "",
-        sidebar_acked_failed_ids: capped,
+        sidebar_acked_failed_ids:
+          merged.length > MAX_ACKED_FAILED_IDS ? merged.slice(-MAX_ACKED_FAILED_IDS) : merged,
       };
     });
   }
@@ -701,8 +680,7 @@ export class AgyHostAdapter implements HostAdapter {
   ): boolean {
     if (failedJobIds.length === 0) return false;
     if (this.stateDir) {
-      const persisted = this.readPersistedSidebarState(conversationId);
-      for (const id of persisted.ackedFailedIds) {
+      for (const id of this.readPersistedSidebarState(conversationId).ackedFailedIds) {
         entry.ackedFailedIds.add(id);
       }
     }
@@ -726,12 +704,9 @@ export class AgyHostAdapter implements HostAdapter {
     const failedJobIds = normalizeFailedJobIds(state.failedJobIds);
 
     if (entry.baseTitle === null) {
-      const loaded = await this.loadConversationTitle(
-        conversationId,
-        entry,
-        failedJobIds,
-        { isClear },
-      );
+      const loaded = await this.loadConversationTitle(conversationId, entry, failedJobIds, {
+        isClear,
+      });
       if (!loaded) {
         if (isClear) this.persistSidebarPrefix(conversationId, "");
         return;
@@ -742,9 +717,7 @@ export class AgyHostAdapter implements HostAdapter {
       prefix !== attentionPrefix &&
       failedJobIds.length > 0
     ) {
-      await this.loadConversationTitle(conversationId, entry, failedJobIds, {
-        isClear: false,
-      });
+      await this.loadConversationTitle(conversationId, entry, failedJobIds, { isClear: false });
     }
 
     const baseTitle = entry.baseTitle ?? "";
@@ -752,23 +725,20 @@ export class AgyHostAdapter implements HostAdapter {
       if (isClear) this.persistSidebarPrefix(conversationId, "");
       return;
     }
-
-    if (
-      prefix === attentionPrefix &&
-      this.isAllFailedAcked(conversationId, entry, failedJobIds)
-    ) {
+    if (prefix === attentionPrefix && this.isAllFailedAcked(conversationId, entry, failedJobIds)) {
       prefix = (state.pendingCount ?? 0) > 0 ? prefixes.bell : "";
     }
-
     if (prefix === entry.lastAppliedPrefix) {
       if (isClear) this.persistSidebarPrefix(conversationId, "");
       return;
     }
     const target = `${prefix}${baseTitle}`;
-    const ok = await this.updateConversationTitle(conversationId, {
-      ...entry.annotations,
-      title: target,
-    });
+    const ok =
+      (await this.postConversation(
+        "UpdateConversation",
+        { conversationId, annotations: { ...entry.annotations, title: target } },
+        conversationId,
+      )) !== null;
     if (!ok) return;
     entry.lastAppliedPrefix = prefix;
     entry.annotations = { ...entry.annotations, title: target };
@@ -781,40 +751,26 @@ export class AgyHostAdapter implements HostAdapter {
     failedJobIds: readonly string[],
     options: { isClear?: boolean } = {},
   ): Promise<boolean> {
-    const isColdStart = entry.baseTitle === null;
     let prevManagedPrefix = entry.lastAppliedPrefix;
-    if (isColdStart) {
+    if (entry.baseTitle === null) {
       const persisted = this.readPersistedSidebarState(conversationId);
       prevManagedPrefix = persisted.lastPrefix;
-      for (const id of persisted.ackedFailedIds) {
-        entry.ackedFailedIds.add(id);
-      }
+      for (const id of persisted.ackedFailedIds) entry.ackedFailedIds.add(id);
     }
-    const payload = await this.postConversation(
-      "GetConversation",
-      { conversationId },
-      conversationId,
-    );
+    const payload = await this.postConversation("GetConversation", { conversationId }, conversationId);
     if (!isRecord(payload)) return false;
-    const conversation = isRecord(payload.conversation)
-      ? payload.conversation
-      : payload;
-    const annotations = isRecord(conversation.annotations)
-      ? { ...conversation.annotations }
-      : {};
+    const conversation = isRecord(payload.conversation) ? payload.conversation : payload;
+    const annotations = isRecord(conversation.annotations) ? { ...conversation.annotations } : {};
     const state = isRecord(conversation.state) ? conversation.state : {};
-    const rawTitle = asString(annotations.title);
-    const summary = asString(state.summary);
-    const baseTitle = stripManagedPrefix(rawTitle || summary);
+    const managedTitle = asString(annotations.title) || asString(state.summary);
+    const baseTitle = stripManagedPrefix(managedTitle);
     if (!baseTitle) return false;
     entry.annotations = annotations;
     entry.baseTitle = baseTitle;
-    const managedTitle = rawTitle || summary;
     const livePrefix = extractManagedPrefix(managedTitle);
-    const attentionPrefix = sidebarPrefixes().attention;
     if (
       options.isClear !== true &&
-      prevManagedPrefix === attentionPrefix &&
+      prevManagedPrefix === sidebarPrefixes().attention &&
       livePrefix === ""
     ) {
       this.persistManualRedAck(conversationId, entry, failedJobIds);
@@ -823,18 +779,6 @@ export class AgyHostAdapter implements HostAdapter {
     }
     entry.lastAppliedPrefix = livePrefix;
     return true;
-  }
-
-  private async updateConversationTitle(
-    conversationId: string,
-    annotations: Record<string, unknown>,
-  ): Promise<boolean> {
-    const payload = await this.postConversation(
-      "UpdateConversation",
-      { conversationId, annotations },
-      conversationId,
-    );
-    return payload !== null;
   }
 
   private async postConversation(
@@ -846,7 +790,7 @@ export class AgyHostAdapter implements HostAdapter {
     const config = await this.resolveConnection(conversationId);
     if (config === null) return null;
     try {
-      const response = await this.fetchImpl(this.conversationUrl(config, method), {
+      const response = await this.fetchImpl(conversationServiceUrl(config.address, method), {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -863,28 +807,19 @@ export class AgyHostAdapter implements HostAdapter {
     }
   }
 
-  private queryBrainState(
+  private async queryBrainState(
     conversationId: string,
   ): Promise<BrainStateSnapshot | null> {
-    if (this.fetchImpl === null) {
-      return Promise.resolve(null);
-    }
-    return this.postConversation(
-      "GetConversation",
-      { conversationId },
+    if (this.fetchImpl === null) return null;
+    const payload = await this.postConversation("GetConversation", { conversationId }, conversationId);
+    const active = parseConversationRunState(payload);
+    if (active === null) return null;
+    return this.snapshot(
       conversationId,
-    ).then((payload) => {
-      if (!isRecord(payload)) return null;
-      const state = isRecord(payload.state) ? payload.state : payload;
-      const runState = asString(state.runState ?? state.run_state);
-      if (runState === "RUN_STATE_RUNNING") {
-        return this.snapshot(conversationId, true, "ls_rpc", runState);
-      }
-      if (runState === "RUN_STATE_IDLE") {
-        return this.snapshot(conversationId, false, "ls_rpc", runState);
-      }
-      return null;
-    });
+      active,
+      "ls_rpc",
+      active ? "RUN_STATE_RUNNING" : "RUN_STATE_IDLE",
+    );
   }
 
   private snapshot(
@@ -904,7 +839,7 @@ export class AgyHostAdapter implements HostAdapter {
 
   private async resolveConnection(
     conversationId?: string | null,
-  ): Promise<LsConfig | null> {
+  ): Promise<LsConnection | null> {
     if (this.lsResolver !== null) {
       try {
         const resolved = await this.lsResolver(conversationId);
@@ -912,34 +847,19 @@ export class AgyHostAdapter implements HostAdapter {
         const token = asString(resolved?.token);
         if (address && token) return { address, token };
       } catch {
-        // A resolver failure falls through to environment discovery.
+        // Fall through to environment discovery.
       }
     }
-    const liveAddress = asString(process.env.ANTIGRAVITY_LS_ADDRESS);
-    const liveToken = asString(process.env.ANTIGRAVITY_CSRF_TOKEN);
-    const capturedAddress = asString(this.env.ANTIGRAVITY_LS_ADDRESS);
-    const capturedToken = asString(this.env.ANTIGRAVITY_CSRF_TOKEN);
-    const address = liveAddress || capturedAddress;
-    const token = liveToken || capturedToken;
+    const address =
+      asString(process.env.ANTIGRAVITY_LS_ADDRESS) || asString(this.env.ANTIGRAVITY_LS_ADDRESS);
+    const token =
+      asString(process.env.ANTIGRAVITY_CSRF_TOKEN) || asString(this.env.ANTIGRAVITY_CSRF_TOKEN);
     if (address && token) return { address, token };
     if (this.lsResolver !== null) return null;
-    const hub =
-      resolveLsConnection(process.env) ?? resolveLsConnection(this.env);
-    if (hub && asString(hub.address) && asString(hub.token)) {
-      return { address: hub.address, token: hub.token };
-    }
-    return null;
-  }
-
-  private normalizedAddress(address: string): string {
-    return /^https?:\/\//i.test(address)
-      ? address
-      : `http://${address}`;
-  }
-
-  private conversationUrl(config: LsConfig, method: string): string {
-    const base = this.normalizedAddress(config.address).replace(/\/+$/, "");
-    return `${base}/product.v1.ConversationService/${method}`;
+    const hub = resolveLsConnection(process.env) ?? resolveLsConnection(this.env);
+    return hub && asString(hub.address) && asString(hub.token)
+      ? { address: hub.address, token: hub.token }
+      : null;
   }
 
   private async runAgentApi(
@@ -949,17 +869,15 @@ export class AgyHostAdapter implements HostAdapter {
     const env: EnvRecord = { ...this.env };
     const connection = await this.resolveConnection();
     if (connection !== null) {
-      env.ANTIGRAVITY_LS_ADDRESS = this.normalizedAddress(connection.address);
+      env.ANTIGRAVITY_LS_ADDRESS = /^https?:\/\//i.test(connection.address)
+        ? connection.address
+        : `http://${connection.address}`;
       env.ANTIGRAVITY_CSRF_TOKEN = connection.token;
     }
     if (asString(options.projectId)) {
       env.ANTIGRAVITY_PROJECT_ID = asString(options.projectId);
     }
-    const result = await this.execAgentApi(args, {
-      env,
-      timeoutMs: this.agentApiTimeoutMs,
-    });
-    const stdout = typeof result === "string" ? result : result.stdout;
-    return parseJson(String(stdout ?? ""));
+    const result = await this.execAgentApi(args, { env, timeoutMs: this.agentApiTimeoutMs });
+    return parseJson(String(typeof result === "string" ? result : result.stdout ?? ""));
   }
 }

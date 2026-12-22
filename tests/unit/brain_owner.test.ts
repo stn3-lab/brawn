@@ -8,7 +8,8 @@ import * as path from "node:path";
 import {
   BRAIN_RPC_STALE_SEC,
   clearBrainRpcCache,
-  detectBrainActivity,
+  detectBrainActivitySync,
+  queryConversationRunState,
   recordBrainRunning,
 } from "../../src/cockpit/brain_state";
 
@@ -100,19 +101,23 @@ test("brain RPC queries only the presence-lock owner, never the env hub", async 
     );
 
     clearBrainRpcCache();
-    const result = await detectBrainActivity({
-      stateDir: base,
-      conversationId: conversation,
+    const rpcResult = await queryConversationRunState(conversation, {
       agyDataDir: base,
       daemonDir: daemon,
       presenceDir: presence,
-      now: Date.now() / 1000,
       env: {
         ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${otherPort}`,
         ANTIGRAVITY_CSRF_TOKEN: "other-csrf",
       },
       isPidAlive: () => true,
       lockOwnerResolver: () => 111,
+    });
+    const result = detectBrainActivitySync({
+      stateDir: base,
+      conversationId: conversation,
+      agyDataDir: base,
+      now: Date.now() / 1000,
+      rpcResult,
     });
     assert.equal(result.brain_active, true);
     assert.equal(result.source, "ls_rpc");
@@ -147,17 +152,21 @@ test("an indeterminate lock with one visible hub never queries LS RPC", async ()
     fs.mkdirSync(presence, { recursive: true });
     fs.writeFileSync(path.join(presence, `${conversation}.lock`), "");
     clearBrainRpcCache();
-    const result = await detectBrainActivity({
-      stateDir: base,
-      conversationId: conversation,
+    const rpcResult = await queryConversationRunState(conversation, {
       agyDataDir: base,
       daemonDir: daemon,
       presenceDir: presence,
-      now: Date.now() / 1000,
       isPidAlive: () => true,
       lockOwnerResolver: () => {
         throw new Error("lsof timed out");
       },
+    });
+    const result = detectBrainActivitySync({
+      stateDir: base,
+      conversationId: conversation,
+      agyDataDir: base,
+      now: Date.now() / 1000,
+      rpcResult,
     });
     assert.equal(requests, 0, "indeterminate ownership must skip LS RPC");
     assert.notEqual(result.source, "ls_rpc");
@@ -194,7 +203,7 @@ test("a stale RUN_STATE_RUNNING is downgraded to idle with reason rpc_stale", as
     const old = now - BRAIN_RPC_STALE_SEC - 60;
     fs.utimesSync(transcript, old, old);
 
-    const result = await detectBrainActivity({
+    const result = detectBrainActivitySync({
       stateDir: base,
       conversationId: conversation,
       antigravityDir: base,
@@ -215,7 +224,7 @@ test("a 150s thinking gap is not stale while a fresh hook is running", async () 
   try {
     const now = Date.now() / 1000;
     recordBrainRunning(base, conversation, now - 150);
-    const result = await detectBrainActivity({
+    const result = detectBrainActivitySync({
       stateDir: base,
       conversationId: conversation,
       antigravityDir: base,
@@ -253,7 +262,7 @@ test("a 150s quiet pause without contradicting idle evidence stays running", asy
     const now = Date.now() / 1000;
     const at = now - 150;
     fs.utimesSync(transcript, at, at);
-    const result = await detectBrainActivity({
+    const result = detectBrainActivitySync({
       stateDir: base,
       conversationId: conversation,
       antigravityDir: base,
@@ -293,7 +302,7 @@ test("a >300s quiet pause with a completed turn downgrades to rpc_stale", async 
     const now = Date.now() / 1000;
     const at = now - (BRAIN_RPC_STALE_SEC + 5);
     fs.utimesSync(transcript, at, at);
-    const result = await detectBrainActivity({
+    const result = detectBrainActivitySync({
       stateDir: base,
       conversationId: conversation,
       antigravityDir: base,
@@ -328,7 +337,7 @@ test("a fresh pending transcript keeps RUN_STATE_RUNNING authoritative", async (
         content: "new turn",
       })}\n`,
     );
-    const result = await detectBrainActivity({
+    const result = detectBrainActivitySync({
       stateDir: base,
       conversationId: conversation,
       antigravityDir: base,

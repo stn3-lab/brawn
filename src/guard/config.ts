@@ -4,6 +4,7 @@
 import { isPidAlive, readDaemonMetadata } from "../daemon/lifecycle";
 import { resolveStateDir } from "../shared/constants";
 import { normalizeConversationId } from "../shared/conversation_id";
+import { isDict } from "../shared/utils";
 import {
   normalizeBooleanSetting,
   resolvePollGuardEnabled,
@@ -53,9 +54,7 @@ export const ORCHESTRATION_TOOL_RE =
 export const CONVERSATION_INJECT_TOOL_RE =
   /^(?:dispatch_task|resume_task|list_tasks)$/;
 
-export function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export { isDict };
 
 /** Non-empty truthiness for hook values: empty arrays/objects/strings, 0, and nullish/false are falsy. */
 function isNonEmptyValue(value: unknown): boolean {

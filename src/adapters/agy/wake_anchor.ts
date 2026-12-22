@@ -10,10 +10,12 @@
 // notifier ticks every couple of seconds and transcripts can be large.
 
 import * as fs from "node:fs";
-import * as path from "node:path";
 
 import { parseIsoTimestamp } from "../../shared/utils";
-import { resolveAntigravityDataDir } from "./platform_discovery";
+import {
+  resolveAntigravityDataDir,
+  resolveAntigravityTranscriptPath,
+} from "./platform_discovery";
 
 export interface WakeAnchor {
   user_turns: number;
@@ -48,14 +50,7 @@ export function wakeTranscriptPath(
   conversationId: string,
   appDataDir: string = resolveAntigravityDataDir(),
 ): string {
-  return path.join(
-    appDataDir,
-    "brain",
-    conversationId,
-    ".system_generated",
-    "logs",
-    "transcript.jsonl",
-  );
+  return resolveAntigravityTranscriptPath(conversationId, appDataDir);
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {

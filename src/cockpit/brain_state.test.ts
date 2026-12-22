@@ -13,7 +13,7 @@ import {
 import {
   BRAIN_HOOK_FRESH_SEC,
   clearBrainRpcCache,
-  detectBrainActivity,
+  detectBrainActivitySync,
   queryConversationRunState,
   readBrainHookState,
   recordBrainIdle,
@@ -258,10 +258,7 @@ test("LS GetConversation RPC is authoritative over a stale hook file", async () 
     const address = server.address();
     assert.ok(address && typeof address === "object");
     clearBrainRpcCache();
-    const result = await detectBrainActivity({
-      stateDir: state,
-      conversationId,
-      now: NOW_SEC,
+    const rpcResult = await queryConversationRunState(conversationId, {
       // Keep hub/presence discovery inside this fixture so a live Antigravity
       // instance cannot inject a different Language Server into the probe.
       agyDataDir: path.join(base, "agy"),
@@ -269,6 +266,13 @@ test("LS GetConversation RPC is authoritative over a stale hook file", async () 
         ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${address.port}`,
         ANTIGRAVITY_CSRF_TOKEN: "csrf-test",
       },
+    });
+    const result = detectBrainActivitySync({
+      stateDir: state,
+      conversationId,
+      now: NOW_SEC,
+      agyDataDir: path.join(base, "agy"),
+      rpcResult,
     });
     assert.equal(result.brain_active, false);
     assert.equal(result.source, "ls_rpc");

@@ -1,13 +1,13 @@
 // Path normalization, brain/artifact containment, project-root resolution,
 // and direct-edit / raw-log-read guard rules.
 
-import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { createHostAdapter, type HostAdapter } from "../adapters";
 import { resolveStateDir } from "../shared/constants";
 import { isSessionOrchestrationActive } from "../shared/session_orchestration";
-import { expandHomePath, stripWindowsExtendedPrefix } from "../shared/utils";
+import { expandHomePath, safeRealpath } from "../shared/utils";
 import {
   CODE_EXTENSIONS,
   type Dict,
@@ -32,13 +32,8 @@ const COMMAND_KEYS = ["CommandLine", "commandLine", "command_line", "command", "
 const LOG_PATH_RE =
   /(?:^|[\s/\\])jobs[/\\][^/\\\s'"`]+[/\\](?:stdout|stderr)\.log(?![A-Za-z0-9_.])/;
 
-function expandUserString(value: string): string {
-  return expandHomePath(value, os.homedir());
-}
-
 function normPath(value: unknown): string {
-  const text = expandUserString(String(value)).trim();
-  return text.replace(/\\/g, "/");
+  return expandHomePath(String(value)).trim().replace(/\\/g, "/");
 }
 
 /**
@@ -61,29 +56,8 @@ function hasParentTraversal(value: string): boolean {
   return value.replace(/\\/g, "/").split("/").includes("..");
 }
 
-/**
- * Resolve a path and, when possible, its filesystem identity.
- *
- * Existing paths use `realpathSync`; for a path that does not exist yet, the
- * nearest existing parent is resolved and the remaining segments are appended.
- * This lets symlinked brain roots compare correctly without requiring the
- * scratch file to exist at hook time.
- */
 function canonicalPath(value: string): string {
-  const resolved = path.resolve(expandHomePath(value, os.homedir()));
-  let current = resolved;
-  const suffix: string[] = [];
-  for (;;) {
-    try {
-      const real = stripWindowsExtendedPrefix(fs.realpathSync.native(current));
-      return suffix.length > 0 ? path.join(real, ...suffix.reverse()) : real;
-    } catch {
-      const parent = path.dirname(current);
-      if (parent === current) return resolved;
-      suffix.push(path.basename(current));
-      current = parent;
-    }
-  }
+  return safeRealpath(expandHomePath(value, os.homedir()));
 }
 
 /** Exact path-or-child containment after separator/case normalization. */
@@ -96,26 +70,17 @@ function isWithinPath(candidate: string, root: string): boolean {
   );
 }
 
-/** Canonical `.../.gemini/antigravity.../brain` root derived from a resolved path. */
-function brainRootFromCanonical(canonical: string): string | null {
-  const normalized = pathKey(canonical);
-  const match = /^(.*?\/\.gemini\/antigravity[^/]*\/brain)(?:\/|$)/.exec(normalized);
-  return match ? match[1] : null;
+const DEFAULT_GUARD_ADAPTER: HostAdapter = createHostAdapter({ host: "agy" });
+let guardHostAdapter: HostAdapter = DEFAULT_GUARD_ADAPTER;
+
+/** Override the host adapter used for artifact-path containment (tests/hosts). */
+export function setGuardHostAdapter(adapter: HostAdapter | null): void {
+  guardHostAdapter = adapter ?? DEFAULT_GUARD_ADAPTER;
 }
 
-/** Canonical brain roots: the default Antigravity store plus host configuration. */
-function brainRoots(payload: Dict): string[] {
-  const roots = [path.join(os.homedir(), ".gemini", "antigravity", "brain")];
-  const geminiHome = path.join(os.homedir(), ".gemini");
-  try {
-    for (const entry of fs.readdirSync(geminiHome, { withFileTypes: true })) {
-      if (entry.isDirectory() && /^antigravity/i.test(entry.name)) {
-        roots.push(path.join(geminiHome, entry.name, "brain"));
-      }
-    }
-  } catch {
-    // A missing/unreadable host config falls back to the default root.
-  }
+/** Canonical brain roots: host-provided artifact roots plus payload override. */
+function brainRoots(payload: Dict, adapter: HostAdapter = guardHostAdapter): string[] {
+  const roots = (adapter.resolveArtifactRoots?.() ?? []).map(canonicalPath);
   const artifact = firstNonEmpty(payload.artifactDirectoryPath, payload.artifact_directory_path);
   if (typeof artifact === "string" && artifact.trim()) {
     roots.push(canonicalPath(artifact));
@@ -123,13 +88,13 @@ function brainRoots(payload: Dict): string[] {
   return roots;
 }
 
-/** True for Antigravity's internal artifact directory, never a project root. */
-function isArtifactDirectoryPath(value: string): boolean {
+/** True for the host's internal artifact directory, never a project root. */
+function isArtifactDirectoryPath(value: string, adapter: HostAdapter = guardHostAdapter): boolean {
   if (!value.trim()) return false;
   // A traversal-shaped workspace value is never a trustworthy project root.
   if (hasParentTraversal(value)) return true;
   const canonical = canonicalPath(value);
-  return brainRootFromCanonical(canonical) !== null;
+  return adapter.isHostArtifactPath?.(canonical, { brainOnly: true }) === true;
 }
 
 /** Project root carried by a hook payload, if the host supplies one. */
@@ -168,7 +133,7 @@ export function hookProjectRoot(payload: Dict): string | null {
     if (!trimmed) continue;
     // Native enum values such as workspace "share" | "branch" | "inherit" are
     // not paths. Only an expanded absolute path can ever become a project root.
-    const expanded = expandUserString(trimmed);
+    const expanded = expandHomePath(trimmed);
     if (!path.isAbsolute(expanded)) continue;
     if (isArtifactDirectoryPath(trimmed)) continue;
     return expanded;
@@ -176,17 +141,17 @@ export function hookProjectRoot(payload: Dict): string | null {
   return null;
 }
 
-function underBrain(rawPath: string, payload: Dict): boolean {
+function underBrain(rawPath: string, payload: Dict, adapter: HostAdapter = guardHostAdapter): boolean {
   // Raw traversal never earns the artifact allowlist, even when it happens to
   // resolve back inside a brain root.
   if (!rawPath.trim() || hasParentTraversal(rawPath)) return false;
   const canonical = canonicalPath(rawPath);
-  for (const root of brainRoots(payload)) {
+  for (const root of brainRoots(payload, adapter)) {
     if (isWithinPath(canonical, root)) return true;
   }
   // Keep the CLI/alternate-home variants working when their root does not exist
   // locally; the canonical marker check still enforces a path boundary.
-  return brainRootFromCanonical(canonical) !== null;
+  return adapter.isHostArtifactPath?.(canonical, { brainOnly: true }) === true;
 }
 
 function logReason(): string {

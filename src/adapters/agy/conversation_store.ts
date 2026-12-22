@@ -15,7 +15,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { loadNodeSqlite, type NodeSqliteModule } from "../../shared/sqlite_loader";
-import { resolveAntigravityDataDir } from "./platform_discovery";
+import { readBoundedTail } from "../../shared/utils";
+import {
+  resolveAntigravityDataDir,
+  resolveAntigravityTranscriptPath,
+} from "./platform_discovery";
 
 export type ConversationDbState = "absent" | "unreadable" | "available";
 
@@ -139,14 +143,7 @@ export function conversationTranscriptPath(
   conversationId: string,
   agyDataDir = defaultAgyDataDir(),
 ): string {
-  return path.join(
-    agyDataDir,
-    "brain",
-    conversationId,
-    ".system_generated",
-    "logs",
-    "transcript.jsonl",
-  );
+  return resolveAntigravityTranscriptPath(conversationId, agyDataDir);
 }
 
 function mtimeSec(target: string): number {
@@ -334,20 +331,7 @@ export function readConversationStepHead(
 }
 
 function readTail(target: string, maxBytes: number): string {
-  try {
-    const stat = fs.statSync(target);
-    const start = Math.max(0, stat.size - Math.max(1024, maxBytes));
-    const fd = fs.openSync(target, "r");
-    try {
-      const buffer = Buffer.alloc(stat.size - start);
-      fs.readSync(fd, buffer, 0, buffer.length, start);
-      return buffer.toString("utf8");
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return "";
-  }
+  return readBoundedTail(target, Math.max(1024, maxBytes));
 }
 
 /**
