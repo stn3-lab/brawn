@@ -14,7 +14,6 @@ import {
   resolveSpawnCommand,
   roundHalfEven,
   safeRealpath,
-  shlexSplit,
 } from "../shared/utils";
 import { JobManager } from "./jobs";
 import {

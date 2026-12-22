@@ -7,13 +7,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { renameWithRetry, withFileLock } from "./utils";
-
-type Dict = Record<string, any>;
-
-function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+import { atomicWriteText, isDict, withFileLock } from "./utils";
 
 /**
  * Explicit conversation scope for dashboard, cockpit, and context-monitor reads.
@@ -94,25 +88,7 @@ function writeWakeActivityEntries(
   stateDir: string,
   entries: readonly WakeActivityEntry[],
 ): void {
-  const target = wakeActivityPath(stateDir);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const tmp = `${target}.${process.pid}.${Date.now()}.${Math.random()
-    .toString(16)
-    .slice(2)}.tmp`;
-  try {
-    fs.writeFileSync(
-      tmp,
-      `${JSON.stringify({ version: 1, entries })}\n`,
-      { mode: 0o600 },
-    );
-    renameWithRetry(tmp, target);
-  } finally {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      // best effort
-    }
-  }
+  atomicWriteText(wakeActivityPath(stateDir), `${JSON.stringify({ version: 1, entries })}\n`);
 }
 
 /** Mark that a completion wake-up is being handled in this conversation. */
@@ -187,23 +163,6 @@ export function clearWakeActivity(
   return cleared;
 }
 
-/** True while this conversation is handling a completion wake-up. */
-export function hasRecentWakeActivity(
-  stateDir: string,
-  conversationId: string | null | undefined,
-  nowSec?: number,
-): boolean {
-  const id = typeof conversationId === "string" ? conversationId.trim() : "";
-  if (!id) return false;
-  const now =
-    typeof nowSec === "number" && Number.isFinite(nowSec) && nowSec > 0
-      ? nowSec
-      : Date.now() / 1000;
-  return readWakeActivityEntries(stateDir).some(
-    (entry) => entry.conversation_id === id && now - entry.at <= WAKE_ACTIVITY_TTL_SEC,
-  );
-}
-
 export interface WakeInflightToken {
   conversation_id: string;
   token: string;
@@ -250,33 +209,18 @@ function writeWakeInflightEntries(
   stateDir: string,
   entries: readonly WakeInflightToken[],
 ): void {
-  const target = wakeInflightPath(stateDir);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  const tmp = `${target}.${process.pid}.${Date.now()}.${Math.random()
-    .toString(16)
-    .slice(2)}.tmp`;
-  try {
-    fs.writeFileSync(
-      tmp,
-      `${JSON.stringify({
-        version: 2,
-        entries: entries.map((entry) => ({
-          conversation_id: entry.conversation_id,
-          token: entry.token,
-          ts: entry.ts,
-          expires_at: entry.expires_at,
-        })),
-      })}\n`,
-      { mode: 0o600 },
-    );
-    renameWithRetry(tmp, target);
-  } finally {
-    try {
-      fs.rmSync(tmp, { force: true });
-    } catch {
-      // best effort
-    }
-  }
+  atomicWriteText(
+    wakeInflightPath(stateDir),
+    `${JSON.stringify({
+      version: 2,
+      entries: entries.map((entry) => ({
+        conversation_id: entry.conversation_id,
+        token: entry.token,
+        ts: entry.ts,
+        expires_at: entry.expires_at,
+      })),
+    })}\n`,
+  );
 }
 
 /** Drop expired tokens, preserving FIFO order within each conversation. */
@@ -432,23 +376,6 @@ export function cancelWakeInflight(
   } catch {
     return false;
   }
-}
-
-/** True when this conversation already has an unexpired in-flight wake. */
-export function hasWakeInflight(
-  stateDir: string,
-  conversationId: string | null | undefined,
-  nowSec?: number,
-): boolean {
-  const id = typeof conversationId === "string" ? conversationId.trim() : "";
-  if (!id) return false;
-  const now =
-    typeof nowSec === "number" && Number.isFinite(nowSec) && nowSec > 0
-      ? nowSec
-      : Date.now() / 1000;
-  return pruneWakeInflightEntries(readWakeInflightEntries(stateDir), now).some(
-    (entry) => entry.conversation_id === id,
-  );
 }
 
 /**

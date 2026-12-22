@@ -8,7 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { atomicWriteJson, withFileLock } from "./utils";
+import { atomicWriteJson, isRecord, withFileLock } from "./utils";
 
 export interface OnboardingState {
   completed_at: number | null;
@@ -21,10 +21,6 @@ const DEFAULT_ONBOARDING_STATE: OnboardingState = {
   completed_at: null,
   prompt_introduced_at: null,
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function optionalEpoch(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value > 0

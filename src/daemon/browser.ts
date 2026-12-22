@@ -6,8 +6,6 @@
 
 import { spawn } from "node:child_process";
 
-export const NO_BROWSER_OPEN_ENV = "BRAWN_NO_BROWSER_OPEN";
-
 /** Env truthiness shared by CI/VITEST-style flags. */
 function envFlag(value: string | undefined): boolean {
   if (typeof value !== "string") return false;

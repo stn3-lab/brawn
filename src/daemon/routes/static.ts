@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { getHostCapabilities } from "../../adapters/types";
-import { PLUGIN_ROOT, SERVER_VERSION } from "../../shared/constants";
+import { PLUGIN_ROOT } from "../../shared/constants";
 import {
   hasActiveJobForConversation,
   isConversationPanelOpen,
@@ -16,7 +16,6 @@ import {
   HttpError,
   MIME_TYPES,
   activeJobCount,
-  sendJson,
   sendText,
   type DaemonServerDeps,
   type Dict,

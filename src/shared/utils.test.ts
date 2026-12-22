@@ -12,12 +12,15 @@ import {
   formatLocalIso,
   isPidAlive,
   parseIsoTimestamp,
+  readBoundedFile,
+  readBoundedTail,
+  readHeadBytes,
+  readTailBytes,
   renameWithRetry,
   resolveSpawnCommand,
   rmWithRetry,
   roundHalfEven,
   safeRealpath,
-  shlexSplit,
   withFileLock,
   __testReclaimStaleLock,
 } from "./utils";
@@ -129,17 +132,6 @@ test("safeRealpath resolves symlinks and missing leaves", () => {
   } finally {
     cleanup(base);
   }
-});
-
-test("shlexSplit handles quotes, escapes, and unclosed quotes", () => {
-  assert.deepEqual(shlexSplit("a b  c"), ["a", "b", "c"]);
-  assert.deepEqual(shlexSplit("'hello world' \"x y\""), ["hello world", "x y"]);
-  assert.deepEqual(shlexSplit("a\\ b"), ["a b"]);
-  assert.deepEqual(shlexSplit("foo 'bar baz'"), ["foo", "bar baz"]);
-  assert.deepEqual(shlexSplit('a "b\\"c"'), ['a', 'b"c']);
-  assert.deepEqual(shlexSplit(""), []);
-  assert.throws(() => shlexSplit("'unclosed"));
-  assert.throws(() => shlexSplit("trailing\\"));
 });
 
 test("expandHomePath handles POSIX and Windows separators", () => {
@@ -698,6 +690,75 @@ test("M1 dismiss_attention accepts an explicit polled conversation that differs 
   } finally {
     await server.stop();
     cleanup(fixture.base);
+  }
+});
+
+test("readTailBytes, readBoundedTail, readHeadBytes, and readBoundedFile handle empty, missing, oversized single-line, and split UTF-8 boundaries", () => {
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-bounded-read-"));
+  try {
+    // (a) Missing, directory (unreadable as regular file), and empty files
+    const missing = path.join(base, "missing.txt");
+    const dirPath = path.join(base, "subdir");
+    const emptyFile = path.join(base, "empty.txt");
+    fs.mkdirSync(dirPath);
+    fs.writeFileSync(emptyFile, "", "utf8");
+
+    assert.equal(readTailBytes(missing, 64), null);
+    assert.equal(readBoundedTail(missing, 64), "");
+    assert.equal(readHeadBytes(missing, 64), null);
+    assert.equal(readBoundedFile(missing, 64), null);
+
+    assert.equal(readHeadBytes(dirPath, 64), null);
+    assert.equal(readBoundedFile(dirPath, 64), null);
+    assert.equal(readBoundedTail(dirPath, 64), "");
+
+    assert.deepEqual(readTailBytes(emptyFile, 64), { text: "", truncatedFromStart: 0 });
+    assert.equal(readBoundedTail(emptyFile, 64, true), "");
+    assert.deepEqual(readHeadBytes(emptyFile, 64), { text: "", fileSize: 0 });
+    assert.equal(readBoundedFile(emptyFile, 64), "");
+
+    // (b) Oversized single-line file (no newline inside tail window) & maxBytes cap
+    const singleLine = path.join(base, "single-line.txt");
+    fs.writeFileSync(singleLine, "x".repeat(120), "utf8");
+    assert.equal(readBoundedFile(singleLine, 64), null);
+    assert.equal(readBoundedFile(singleLine, 120), "x".repeat(120));
+    assert.deepEqual(readHeadBytes(singleLine, 16), { text: "x".repeat(16), fileSize: 120 });
+
+    const strictTail = readTailBytes(singleLine, 32, { dropPartialFirstLine: "strict" });
+    assert.deepEqual(strictTail, { text: "", truncatedFromStart: 120 });
+    assert.equal(readBoundedTail(singleLine, 32, true), "");
+    assert.equal(readBoundedTail(singleLine, 32, false), "x".repeat(32));
+    // Default readTailBytes keeps the partial line when no newline exists in window.
+    assert.deepEqual(readTailBytes(singleLine, 32), {
+      text: "x".repeat(32),
+      truncatedFromStart: 88,
+    });
+
+    // (c) Multi-byte UTF-8 split across head and tail read boundaries
+    // "你好世界\n第二行🎉\n" -> "你好世界" = 12 bytes, "\n" = 1 byte, "第二行🎉\n" = 14 bytes (total 27 bytes)
+    const utf8File = path.join(base, "utf8.txt");
+    const utf8Content = "你好世界\n第二行🎉\n";
+    fs.writeFileSync(utf8File, utf8Content, "utf8");
+    const totalBytes = Buffer.byteLength(utf8Content, "utf8");
+    assert.equal(totalBytes, 27);
+
+    // Tail window of 16 bytes starts at offset 11 (mid-character inside "界", bytes 9..11).
+    // Dropping the partial first line discards the broken character and newline, yielding exact "第二行🎉\n".
+    const strictUtf8 = readTailBytes(utf8File, 16, { dropPartialFirstLine: "strict" });
+    assert.equal(strictUtf8?.text, "第二行🎉\n");
+    assert.equal(readBoundedTail(utf8File, 16, true), "第二行🎉\n");
+
+    // Non-dropping tail/head across a mid-codepoint boundary decodes lossily (U+FFFD) without throwing.
+    const rawUtf8Tail = readBoundedTail(utf8File, 16, false);
+    assert.ok(rawUtf8Tail.endsWith("\n第二行🎉\n"));
+    assert.ok(rawUtf8Tail.includes("\uFFFD"));
+
+    const splitHead = readHeadBytes(utf8File, 5); // splits "好" (bytes 3..5)
+    assert.equal(splitHead?.fileSize, totalBytes);
+    assert.ok(splitHead?.text.startsWith("你"));
+    assert.ok(splitHead?.text.includes("\uFFFD"));
+  } finally {
+    cleanup(base);
   }
 });
 })();

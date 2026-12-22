@@ -7,11 +7,8 @@ import * as fs from "node:fs";
 import * as git_ops from "./git_ops";
 import * as stream_parser from "../telemetry/stream_parser";
 import * as telemetry from "../telemetry/telemetry";
-import { dismissAttention } from "../wake/attention";
 import { invalidateDoctorCache } from "../cockpit/doctor";
-import { probeEnvironmentCapabilities } from "./capabilities";
 import {
-  ALL_PROJECTS_ROOT,
   TERMINAL_RESOLVABLE_STATUSES,
   type AppJobActionOptions,
   type Dict,
@@ -27,7 +24,7 @@ import {
 } from "./resolution";
 import { ACTIVE_TASK_STATUSES } from "./status";
 import { roundHalfEven, terminateProcessGroup as terminatePidGroup } from "../shared/utils";
-import { delayMs, getDelegationGranularity, isDict } from "./helpers";
+import { delayMs, isDict } from "./helpers";
 import {
   STDERR_TOTAL_BYTE_CAP,
   STDOUT_TOTAL_BYTE_CAP,
@@ -89,298 +86,82 @@ export async function appJobAction(
   host: JobManagerHost,
   options: AppJobActionOptions,
 ): Promise<Dict> {
-  const surface = options.surface === "inline" ? "inline" : "side_panel";
+  const surface = "side_panel";
   const action = options.action;
-  const jobIdOpt = options.jobId ?? options.job_id ?? null;
-  const projectRootOpt = options.projectRoot ?? options.project_root ?? null;
-  const batchIdOpt = options.batchId ?? options.batch_id ?? null;
-  const selectedJobIdOpt = options.selectedJobId ?? options.selected_job_id ?? null;
 
-  if (action === "get_cockpit_state") {
-    const state = host.buildCockpitState({
-      projectRoot: projectRootOpt,
-      batchId: batchIdOpt,
-      window: options.window ?? null,
-      conversationId: options.conversationId ?? options.conversation_id ?? null,
-      scope: options.scope ?? null,
-      limit: options.limit ?? 40,
-      selectedJobId: selectedJobIdOpt || jobIdOpt,
-    });
-    const summary = {
-      action,
-      surface,
-      priority_state: state.priority_state,
-      jobs: state.dashboard?.summary?.total ?? 0,
-      running: state.dashboard?.summary?.running ?? 0,
-    };
-    return { _content: summary, _structured: state };
+  if (action !== "cleanup_storage") {
+    throw new Error(`Invalid action '${action}'. Expected cleanup_storage.`);
   }
 
-  if (action === "cleanup_storage") {
-    const confirmed =
-      options.confirmCleanup === true || options.confirm_cleanup === true;
-    if (!confirmed) {
-      return {
-        ok: false,
-        action,
-        error:
-          "cleanup_storage requires confirm_cleanup: true; unmerged worktrees are always preserved.",
-        _isError: true,
-      };
-    }
-    try {
-      const report = (await host.runRetentionSweep?.({ immediate: true })) ?? {
-        removedJobs: 0,
-        removedWorktrees: 0,
-        reclaimedBytes: 0,
-        removedJobIds: [],
-        removedWorktreeIds: [],
-        skippedWorktrees: [],
-        errors: [],
-      };
-      const state = buildCockpitOrDashboardState(
-        host,
-        options,
-        options.conversationId ?? options.conversation_id ?? null,
-      );
-      state.surface = surface;
-      // The cached doctor is stale after deleting disk state. Keep the current
-      // snapshot object for the immediate response, overwrite its storage with
-      // the just-measured totals, then invalidate so the next poll rebuilds.
-      const usage = await host.storageSummary?.();
-      const freshStorage = usage
-        ? {
-            total_bytes: usage.totalBytes,
-            jobs_count: host.metaSources().length,
-            orphan_worktrees_count: usage.orphanWorktreeCount,
-          }
-        : null;
-      if (state.doctor && freshStorage) {
-        state.doctor.storage = freshStorage;
-        state.doctor.checked_at = new Date(host.now() * 1000).toISOString();
-      }
-      invalidateDoctorCache();
-      const partial =
-        report.errors.length > 0 || report.skippedWorktrees.length > 0;
-      const summary = {
-        action,
-        surface,
-        ok: report.errors.length === 0,
-        status: report.errors.length > 0 ? "partial" : "complete",
-        partial,
-        removed_jobs: report.removedJobs,
-        removed_worktrees: report.removedWorktrees,
-        reclaimed_bytes: report.reclaimedBytes,
-        removed_job_ids: report.removedJobIds,
-        removed_worktree_ids: report.removedWorktreeIds,
-        skipped_worktrees: report.skippedWorktrees,
-        errors: report.errors,
-        storage: freshStorage ?? state.doctor?.storage ?? null,
-      };
-      return { ...summary, _content: summary, _structured: state };
-    } catch (error) {
-      return {
-        ok: false,
-        action,
-        error: error instanceof Error ? error.message : String(error),
-        _isError: true,
-      };
-    }
-  }
-
-  if (action === "set_granularity") {
-    const granularity = host.setDelegationGranularity(String(options.granularity ?? ""));
-    const state = host.getDashboardState({
-      limit: options.limit ?? 40,
-      selectedJobId: selectedJobIdOpt || jobIdOpt,
-      batchId: batchIdOpt,
-      projectRoot: projectRootOpt,
-      scope: options.scope ?? null,
-      conversationId: options.conversationId ?? options.conversation_id ?? null,
-    });
-    state.surface = surface;
-    const summary = {
-      action,
-      surface,
-      granularity,
-      active_project: state.active_project,
-      focus_batch_id: state.focus_batch_id,
-      jobs: state.summary.total,
-      running: state.summary.running,
-    };
-    return { _content: summary, _structured: state };
-  }
-
-  if (action === "update_settings") {
-    try {
-      if (!isDict(options.settings)) {
-        throw new Error("settings must be an object.");
-      }
-      const settings = host.updateSettings(options.settings);
-      const state = buildCockpitOrDashboardState(
-        host,
-        options,
-        options.conversationId ?? options.conversation_id ?? null,
-      );
-      state.surface = surface;
-      return {
-        ok: true,
-        action,
-        settings,
-        _content: {
-          action,
-          surface,
-          ok: true,
-          settings,
-          default_executor: settings.default_executor,
-          delegation_granularity: getDelegationGranularity(host.stateDir, {
-            pluginRoot: host.pluginRoot,
-            env: host.env,
-          }),
-        },
-        _structured: state,
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        action,
-        error: error instanceof Error ? error.message : String(error),
-        _isError: true,
-      };
-    }
-  }
-
-  if (action === "probe_executors") {
-    const capabilities = await probeEnvironmentCapabilities({
-      env: host.env,
-      stateDir: host.stateDir,
-      pluginRoot: host.pluginRoot,
-      defaultExecutor: host.getDefaultExecutor(),
-      forceRefresh: true,
-    });
-    const executors = capabilities.executors ?? [];
+  const confirmed =
+    options.confirmCleanup === true || options.confirm_cleanup === true;
+  if (!confirmed) {
     return {
-      ok: true,
+      ok: false,
       action,
-      executors,
-      capabilities,
-      _content: {
-        action,
-        surface,
-        ok: true,
-        executors,
-        capabilities,
-      },
-      _structured: { ...capabilities, executors },
+      error:
+        "cleanup_storage requires confirm_cleanup: true; unmerged worktrees are always preserved.",
+      _isError: true,
     };
   }
-
-  if (action === "dismiss_attention") {
-    try {
-      // Dismissal is exact: the caller's conversation (or the job's own
-      // recorded origin) only; no global/window guess.
-      const conversationId =
-        options.conversationId ?? options.conversation_id ?? null;
-      const dismissed = dismissAttention(host.stateDir, {
-        jobId: jobIdOpt,
-        nodeId: options.nodeId ?? options.node_id ?? null,
-        conversationId,
-        dismissedAt: host.clock(),
-      });
-      const state = buildCockpitOrDashboardState(host, options, conversationId);
-      state.surface = surface;
-      return {
-        ok: true,
-        action,
-        dismissed,
-        attention_open_count: state.attention_open_count,
-        _content: {
-          action,
-          surface,
-          ok: true,
-          dismissed,
-          attention_open_count: state.attention_open_count,
-        },
-        _structured: state,
-      };
-    } catch (error) {
-      return {
-        ok: false,
-        action,
-        error: error instanceof Error ? error.message : String(error),
-        _isError: true,
-      };
-    }
-  }
-
-  if (action === "refresh") {
-    const state = host.getDashboardState({
-      limit: options.limit ?? 40,
-      selectedJobId: selectedJobIdOpt || jobIdOpt,
-      batchId: batchIdOpt,
-      projectRoot: projectRootOpt,
-      scope: options.scope ?? null,
-      conversationId: options.conversationId ?? options.conversation_id ?? null,
-    });
-    const activeProject = state.active_project ?? {};
-    const activeRoot = activeProject.project_root;
-    if (!host.readOnly && projectRootOpt && activeRoot && activeRoot !== ALL_PROJECTS_ROOT) {
-      host.saveActiveContext(activeRoot, activeProject.project_name, state.focus_batch_id);
-    }
+  try {
+    const report = (await host.runRetentionSweep?.({ immediate: true })) ?? {
+      removedJobs: 0,
+      removedWorktrees: 0,
+      reclaimedBytes: 0,
+      removedJobIds: [],
+      removedWorktreeIds: [],
+      skippedWorktrees: [],
+      errors: [],
+    };
+    const state = buildCockpitOrDashboardState(
+      host,
+      options,
+      options.conversationId ?? options.conversation_id ?? null,
+    );
     state.surface = surface;
+    // The cached doctor is stale after deleting disk state. Keep the current
+    // snapshot object for the immediate response, overwrite its storage with
+    // the just-measured totals, then invalidate so the next poll rebuilds.
+    const usage = await host.storageSummary?.();
+    const freshStorage = usage
+      ? {
+          total_bytes: usage.totalBytes,
+          jobs_count: host.metaSources().length,
+          orphan_worktrees_count: usage.orphanWorktreeCount,
+        }
+      : null;
+    if (state.doctor && freshStorage) {
+      state.doctor.storage = freshStorage;
+      state.doctor.checked_at = new Date(host.now() * 1000).toISOString();
+    }
+    invalidateDoctorCache();
+    const partial =
+      report.errors.length > 0 || report.skippedWorktrees.length > 0;
     const summary = {
       action,
       surface,
-      active_project: activeProject,
-      focus_batch_id: state.focus_batch_id,
-      focus_job_id: state.focus_job_id,
-      jobs: state.summary.total,
-      running: state.summary.running,
+      ok: report.errors.length === 0,
+      status: report.errors.length > 0 ? "partial" : "complete",
+      partial,
+      removed_jobs: report.removedJobs,
+      removed_worktrees: report.removedWorktrees,
+      reclaimed_bytes: report.reclaimedBytes,
+      removed_job_ids: report.removedJobIds,
+      removed_worktree_ids: report.removedWorktreeIds,
+      skipped_worktrees: report.skippedWorktrees,
+      errors: report.errors,
+      storage: freshStorage ?? state.doctor?.storage ?? null,
     };
-    return { _content: summary, _structured: state };
-  }
-
-  if (!jobIdOpt) {
-    throw new Error(`job_id is required for action '${action}'.`);
-  }
-
-  let result: Dict;
-  let summary: Dict;
-  if (action === "cancel") {
-    result = await manageJob(host, "cancel", jobIdOpt);
-    summary = { action, job_id: jobIdOpt, status: result.status };
-  } else if (action === "cleanup_worktree") {
-    result = await manageJob(host, "cleanup_worktree", jobIdOpt);
-    summary = { action, job_id: jobIdOpt, cleaned: Boolean(result.cleaned) };
-  } else if (action === "merge_worktree") {
-    const cleanup = options.cleanup ?? false;
-    result = await mergeWorktree(host, jobIdOpt, cleanup);
-    summary = {
+    return { ...summary, _content: summary, _structured: state };
+  } catch (error) {
+    return {
+      ok: false,
       action,
-      job_id: jobIdOpt,
-      applied: Boolean(result.applied),
-      cleanup,
+      error: error instanceof Error ? error.message : String(error),
+      _isError: true,
     };
-  } else if (action === "get_details") {
-    result = await getTaskDetails(host, jobIdOpt, {
-      includeDiff: options.includeDiff ?? options.include_diff ?? true,
-      diffMaxLines: options.diffMaxLines ?? options.diff_max_lines ?? 250,
-      logTailLines: options.logTailLines ?? options.log_tail_lines ?? 80,
-    });
-    summary = { action, job_id: jobIdOpt, status: result.status };
-  } else {
-    throw new Error(
-      `Invalid action '${action}'. Expected refresh, cancel, cleanup_worktree, merge_worktree, ` +
-        "get_details, set_granularity, update_settings, probe_executors, dismiss_attention, " +
-        "cleanup_storage, or get_cockpit_state.",
-    );
   }
-
-  if (isDict(result)) {
-    result.surface = surface;
-  }
-  summary.surface = surface;
-  return { _content: summary, _structured: result };
 }
 
 // ---------------------------------------------------------------------------

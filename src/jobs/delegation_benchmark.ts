@@ -1,34 +1,21 @@
 // Empirical Delegation Pareto Benchmark & Curve Analyzer.
 //
 // Aggregates terminal job `meta.json` records by `(executor, granularity, profile)`
-// to measure Quality (first-pass success rate, rework/resume rate), Cost (tokens,
-// cache hit rate, reported/estimated USD), and Latency/Flow (median & p90 wall
-// duration), and classifies each strategy as Pareto-frontier vs dominated.
-//
-// Pure, deterministic TypeScript with zero external dependencies.
+// to measure Quality, Cost, and Latency/Flow and classify Pareto-frontier vs dominated.
 
+import { isDict as isRecord } from "../shared/utils";
+import { ACTIVE_TASK_STATUSES, SILENT_TERMINAL_STATUSES } from "./status";
 import type { Dict } from "./types";
-import {
-  DEFAULT_EXECUTOR_PRICING,
-  estimateJobCostUsd,
-  type TokenPricingRates,
-} from "../telemetry/pricing";
+import { DEFAULT_EXECUTOR_PRICING, estimateJobCostUsd, type TokenPricingRates } from "../telemetry/pricing";
 
-export {
-  DEFAULT_EXECUTOR_PRICING,
-  estimateJobCostUsd,
-  type TokenPricingRates,
-};
+export { DEFAULT_EXECUTOR_PRICING, estimateJobCostUsd, type TokenPricingRates };
 
 export type ParetoStatus = "frontier" | "dominated" | "insufficient_data";
 
 export interface ParetoPoint {
   key: string;
-  /** Objective to MAXIMIZE (e.g., first-pass success rate in [0, 1]). */
   quality: number;
-  /** Objective to MINIMIZE (e.g., mean cost USD >= 0). */
   cost: number;
-  /** Objective to MINIMIZE (e.g., median or p90 wall duration seconds >= 0). */
   latency: number;
 }
 
@@ -40,263 +27,17 @@ export interface ParetoClassification {
 }
 
 export interface DelegationBenchmarkOptions {
-  /** Include non-terminal jobs (`running`, `queued`, `pending`). Default `false`. */
   includeRunning?: boolean;
-  /** Include user-canceled jobs (`canceled`, `cancelled`). Default `false`. */
   includeCanceled?: boolean;
-  /** Optional filter restricting analysis to one `project_root`. */
   projectRoot?: string | null;
-  /** Optional filter restricting analysis to one `role` (e.g., `implementer`). */
   role?: string | null;
-  /** Optional lookback window in days (positive number); older jobs are excluded. */
   sinceDays?: number | null;
-  /** Reference epoch seconds used with `sinceDays` (defaults to current time). */
   nowSec?: number;
-  /** Minimum task chains required to participate in Pareto frontier classification. Default `1`. */
   minSamples?: number;
-  /** Latency coordinate used for Pareto dominance (`median` or `p90`). Default `"median"`. */
   latencyMetric?: "median" | "p90";
-  /** Label used when a job record omits `delegation_granularity` / `granularity`. */
   defaultGranularity?: string;
-  /** Label used when a job record omits `profile`. */
   defaultProfile?: string;
-  /** Optional USD/MTok pricing overrides keyed by model name or executor name. */
   pricing?: Record<string, Partial<TokenPricingRates>>;
-}
-
-export interface DelegationStrategySummary {
-  key: string;
-  executor: string;
-  granularity: string;
-  profile: string;
-  total_jobs: number;
-  task_chains: number;
-  completed_jobs: number;
-  failed_jobs: number;
-  resumed_jobs: number;
-  first_pass_success_count: number;
-  first_pass_success_rate: number;
-  overall_success_rate: number;
-  rework_rate: number;
-  resume_rate: number;
-  median_duration_sec: number | null;
-  p90_duration_sec: number | null;
-  mean_duration_sec: number | null;
-  total_tokens: number;
-  input_tokens: number;
-  cached_input_tokens: number;
-  output_tokens: number;
-  mean_tokens_per_job: number;
-  cache_hit_rate: number | null;
-  total_cost_usd: number;
-  mean_cost_usd: number;
-  cost_per_first_pass_success_usd: number | null;
-  reported_cost_jobs: number;
-  estimated_cost_jobs: number;
-  pareto_status: ParetoStatus;
-  is_pareto_frontier: boolean;
-  dominated_by: string[];
-}
-
-export interface GranularityCurvePoint {
-  granularity: string;
-  total_jobs: number;
-  task_chains: number;
-  first_pass_success_rate: number;
-  overall_success_rate: number;
-  rework_rate: number;
-  median_duration_sec: number | null;
-  p90_duration_sec: number | null;
-  total_tokens: number;
-  cache_hit_rate: number | null;
-  total_cost_usd: number;
-  mean_cost_usd: number;
-  pareto_status: ParetoStatus;
-  is_pareto_frontier: boolean;
-  dominated_by: string[];
-}
-
-export interface DelegationBenchmarkTotals {
-  scanned_jobs: number;
-  included_jobs: number;
-  excluded_jobs: number;
-  task_chains: number;
-  strategy_count: number;
-  frontier_count: number;
-  dominated_count: number;
-  insufficient_data_count: number;
-}
-
-export interface DelegationBenchmarkReport {
-  totals: DelegationBenchmarkTotals;
-  latency_metric: "median" | "p90";
-  min_samples: number;
-  strategies: DelegationStrategySummary[];
-  frontier: DelegationStrategySummary[];
-  dominated: DelegationStrategySummary[];
-  granularity_curve: GranularityCurvePoint[];
-}
-
-const RUNNING_STATUSES = new Set([
-  "running",
-  "queued",
-  "pending",
-  "starting",
-  "in_progress",
-]);
-const CANCELED_STATUSES = new Set(["canceled", "cancelled"]);
-const GRANULARITY_ORDER = ["coarse", "balanced", "fine"];
-const PARETO_EPS = 1e-9;
-
-function isRecord(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function finiteNonNeg(value: unknown): number | null {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-    return null;
-  }
-  return value;
-}
-
-function finiteNumber(value: unknown): number | null {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return null;
-  }
-  return value;
-}
-
-function roundTo(value: number, decimals: number): number {
-  const factor = 10 ** decimals;
-  return Math.round((value + Number.EPSILON) * factor) / factor;
-}
-
-function normalizeLabel(value: unknown, fallback: string): string {
-  if (typeof value !== "string") return fallback;
-  const trimmed = value.trim().toLowerCase();
-  return trimmed || fallback;
-}
-
-function extractGranularity(meta: Dict, fallback: string): string {
-  const candidate =
-    meta.delegation_granularity ??
-    meta.granularity ??
-    (isRecord(meta.settings) ? meta.settings.delegation_granularity : undefined);
-  return normalizeLabel(candidate, fallback);
-}
-
-function extractProfile(meta: Dict, fallback: string): string {
-  const candidate = meta.profile ?? meta.agent_profile;
-  if (typeof candidate !== "string") return fallback;
-  const trimmed = candidate.trim();
-  return trimmed || fallback;
-}
-
-function extractDurationSec(meta: Dict): number | null {
-  const explicit =
-    finiteNonNeg(meta.wall_duration_sec) ??
-    finiteNonNeg(meta.duration_sec) ??
-    finiteNonNeg(meta.elapsed_sec);
-  if (explicit !== null) {
-    return explicit;
-  }
-  const end = finiteNumber(meta.finished_at) ?? finiteNumber(meta.ended_at);
-  const start = finiteNumber(meta.started_at) ?? finiteNumber(meta.created_at);
-  if (end !== null && start !== null && end >= start) {
-    return end - start;
-  }
-  return null;
-}
-
-/**
- * Compute linear-interpolated percentile (R-7) for a numeric sequence.
- * Returns `null` when `values` is empty.
- */
-export function percentile(values: readonly number[], p: number): number | null {
-  if (values.length === 0) return null;
-  const clampedP = Math.max(0, Math.min(1, p));
-  const sorted = [...values].sort((a, b) => a - b);
-  if (sorted.length === 1) return sorted[0];
-  const index = clampedP * (sorted.length - 1);
-  const lower = Math.floor(index);
-  const upper = Math.ceil(index);
-  if (lower === upper) return sorted[lower];
-  const weight = index - lower;
-  return sorted[lower] + weight * (sorted[upper] - sorted[lower]);
-}
-
-function compareMetric(a: number, b: number): -1 | 0 | 1 {
-  if (a === b) return 0;
-  if (!Number.isFinite(a) || !Number.isFinite(b)) {
-    return a < b ? -1 : 1;
-  }
-  const diff = a - b;
-  if (Math.abs(diff) <= PARETO_EPS) return 0;
-  return diff < 0 ? -1 : 1;
-}
-
-/**
- * True when strategy `a` Pareto-dominates `b`:
- *   - `a.quality >= b.quality` (higher is better)
- *   - `a.cost <= b.cost` (lower is better)
- *   - `a.latency <= b.latency` (lower is better)
- *   - and strictly better on at least one axis.
- */
-function dominates(a: ParetoPoint, b: ParetoPoint): boolean {
-  const qCmp = compareMetric(a.quality, b.quality); // want >= (0 or 1)
-  const cCmp = compareMetric(a.cost, b.cost); // want <= (0 or -1)
-  const lCmp = compareMetric(a.latency, b.latency); // want <= (0 or -1)
-  if (qCmp < 0 || cCmp > 0 || lCmp > 0) {
-    return false;
-  }
-  return qCmp > 0 || cCmp < 0 || lCmp < 0;
-}
-
-/**
- * Classify a set of candidate strategy points into Pareto-frontier vs dominated.
- * Ties across all three axes are non-dominating so both remain on the frontier.
- */
-export function classifyParetoFrontier(
-  points: readonly ParetoPoint[],
-): Map<string, ParetoClassification> {
-  const result = new Map<string, ParetoClassification>();
-  for (const candidate of points) {
-    const dominators: string[] = [];
-    for (const other of points) {
-      if (other.key === candidate.key) continue;
-      if (dominates(other, candidate)) {
-        dominators.push(other.key);
-      }
-    }
-    dominators.sort();
-    const isFrontier = dominators.length === 0;
-    result.set(candidate.key, {
-      key: candidate.key,
-      status: isFrontier ? "frontier" : "dominated",
-      is_frontier: isFrontier,
-      dominated_by: dominators,
-    });
-  }
-  return result;
-}
-
-interface NormalizedJob {
-  jobId: string;
-  parentJobId: string | null;
-  executor: string;
-  granularity: string;
-  profile: string;
-  strategyKey: string;
-  status: string;
-  createdAt: number;
-  durationSec: number | null;
-  inputTokens: number;
-  cachedInputTokens: number;
-  outputTokens: number;
-  totalTokens: number;
-  explicitCacheHitRate: number | null;
-  costUsd: number;
-  costSource: "reported" | "estimated" | "none";
 }
 
 interface AggregateMetrics {
@@ -326,17 +67,150 @@ interface AggregateMetrics {
   estimated_cost_jobs: number;
 }
 
+interface ParetoFields {
+  pareto_status: ParetoStatus;
+  is_pareto_frontier: boolean;
+  dominated_by: string[];
+}
+
+export interface DelegationStrategySummary extends AggregateMetrics, ParetoFields {
+  key: string;
+  executor: string;
+  granularity: string;
+  profile: string;
+}
+
+export interface GranularityCurvePoint extends ParetoFields {
+  granularity: string;
+  total_jobs: number;
+  task_chains: number;
+  first_pass_success_rate: number;
+  overall_success_rate: number;
+  rework_rate: number;
+  median_duration_sec: number | null;
+  p90_duration_sec: number | null;
+  total_tokens: number;
+  cache_hit_rate: number | null;
+  total_cost_usd: number;
+  mean_cost_usd: number;
+}
+
+export interface DelegationBenchmarkTotals {
+  scanned_jobs: number;
+  included_jobs: number;
+  excluded_jobs: number;
+  task_chains: number;
+  strategy_count: number;
+  frontier_count: number;
+  dominated_count: number;
+  insufficient_data_count: number;
+}
+
+export interface DelegationBenchmarkReport {
+  totals: DelegationBenchmarkTotals;
+  latency_metric: "median" | "p90";
+  min_samples: number;
+  strategies: DelegationStrategySummary[];
+  frontier: DelegationStrategySummary[];
+  dominated: DelegationStrategySummary[];
+  granularity_curve: GranularityCurvePoint[];
+}
+
+const GRANULARITY_ORDER = ["coarse", "balanced", "fine"];
+const PARETO_EPS = 1e-9;
+
+const finiteNumber = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+const finiteNonNeg = (v: unknown): number | null => {
+  const n = finiteNumber(v);
+  return n !== null && n >= 0 ? n : null;
+};
+const roundTo = (value: number, decimals: number): number => {
+  const factor = 10 ** decimals;
+  return Math.round((value + Number.EPSILON) * factor) / factor;
+};
+const normalizeLabel = (value: unknown, fallback: string): string =>
+  typeof value === "string" && value.trim() ? value.trim().toLowerCase() : fallback;
+const trimmedOr = (value: unknown, fallback: string): string =>
+  typeof value === "string" && value.trim() ? value.trim() : fallback;
+
+function extractDurationSec(meta: Dict): number | null {
+  const explicit = finiteNonNeg(meta.wall_duration_sec) ?? finiteNonNeg(meta.duration_sec) ?? finiteNonNeg(meta.elapsed_sec);
+  if (explicit !== null) return explicit;
+  const end = finiteNumber(meta.finished_at) ?? finiteNumber(meta.ended_at);
+  const start = finiteNumber(meta.started_at) ?? finiteNumber(meta.created_at);
+  return end !== null && start !== null && end >= start ? end - start : null;
+}
+
+/** Linear-interpolated percentile (R-7) for a numeric sequence, or `null` when empty. */
+export function percentile(values: readonly number[], p: number): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  if (sorted.length === 1) return sorted[0];
+  const index = Math.max(0, Math.min(1, p)) * (sorted.length - 1);
+  const lower = Math.floor(index);
+  const upper = Math.ceil(index);
+  return lower === upper ? sorted[lower] : sorted[lower] + (index - lower) * (sorted[upper] - sorted[lower]);
+}
+
+function compareMetric(a: number, b: number): -1 | 0 | 1 {
+  if (a === b) return 0;
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return a < b ? -1 : 1;
+  const diff = a - b;
+  return Math.abs(diff) <= PARETO_EPS ? 0 : diff < 0 ? -1 : 1;
+}
+
+function dominates(a: ParetoPoint, b: ParetoPoint): boolean {
+  const q = compareMetric(a.quality, b.quality);
+  const c = compareMetric(a.cost, b.cost);
+  const l = compareMetric(a.latency, b.latency);
+  return q >= 0 && c <= 0 && l <= 0 && (q > 0 || c < 0 || l < 0);
+}
+
+/** Classify candidate strategy points into Pareto-frontier vs dominated. */
+export function classifyParetoFrontier(points: readonly ParetoPoint[]): Map<string, ParetoClassification> {
+  const result = new Map<string, ParetoClassification>();
+  for (const candidate of points) {
+    const dominatedBy = points
+      .filter((other) => other.key !== candidate.key && dominates(other, candidate))
+      .map((other) => other.key)
+      .sort();
+    const isFrontier = dominatedBy.length === 0;
+    result.set(candidate.key, {
+      key: candidate.key,
+      status: isFrontier ? "frontier" : "dominated",
+      is_frontier: isFrontier,
+      dominated_by: dominatedBy,
+    });
+  }
+  return result;
+}
+
+interface NormalizedJob {
+  jobId: string;
+  parentJobId: string | null;
+  executor: string;
+  granularity: string;
+  profile: string;
+  strategyKey: string;
+  status: string;
+  createdAt: number;
+  durationSec: number | null;
+  inputTokens: number;
+  cachedInputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  explicitCacheHitRate: number | null;
+  costUsd: number;
+  costSource: "reported" | "estimated" | "none";
+}
+
 function buildChainIndex(jobs: readonly NormalizedJob[]): {
   rootByJobId: Map<string, string>;
   hasResumedDescendant: Set<string>;
 } {
-  const byId = new Map<string, NormalizedJob>();
-  for (const job of jobs) {
-    byId.set(job.jobId, job);
-  }
+  const byId = new Map(jobs.map((job) => [job.jobId, job]));
   const rootByJobId = new Map<string, string>();
   const hasResumedDescendant = new Set<string>();
-
   for (const job of jobs) {
     const visited = new Set<string>();
     let current: NormalizedJob | undefined = job;
@@ -345,16 +219,11 @@ function buildChainIndex(jobs: readonly NormalizedJob[]): {
     while (current && !visited.has(current.jobId)) {
       visited.add(current.jobId);
       rootId = current.jobId;
-      if (current.parentJobId !== null) {
-        sawResume = true;
-      }
-      const parentId: string | null = current.parentJobId;
-      current = parentId ? byId.get(parentId) : undefined;
+      if (current.parentJobId !== null) sawResume = true;
+      current = current.parentJobId ? byId.get(current.parentJobId) : undefined;
     }
     rootByJobId.set(job.jobId, rootId);
-    if (sawResume) {
-      hasResumedDescendant.add(rootId);
-    }
+    if (sawResume) hasResumedDescendant.add(rootId);
   }
   return { rootByJobId, hasResumedDescendant };
 }
@@ -380,24 +249,15 @@ function aggregateBucket(
   const chains = new Map<string, NormalizedJob[]>();
 
   for (const job of jobs) {
-    if (job.status === "completed") {
-      completedJobs += 1;
-    } else {
-      failedJobs += 1;
-    }
-    if (job.parentJobId !== null) {
-      resumedJobs += 1;
-    }
-    if (job.durationSec !== null) {
-      durations.push(job.durationSec);
-    }
+    if (job.status === "completed") completedJobs += 1;
+    else failedJobs += 1;
+    if (job.parentJobId !== null) resumedJobs += 1;
+    if (job.durationSec !== null) durations.push(job.durationSec);
     totalTokens += job.totalTokens;
     inputTokens += job.inputTokens;
     cachedInputTokens += job.cachedInputTokens;
     outputTokens += job.outputTokens;
-    if (job.explicitCacheHitRate !== null) {
-      explicitCacheRates.push(job.explicitCacheHitRate);
-    }
+    if (job.explicitCacheHitRate !== null) explicitCacheRates.push(job.explicitCacheHitRate);
     totalCostUsd += job.costUsd;
     if (job.costSource === "reported") reportedCostJobs += 1;
     else if (job.costSource === "estimated") estimatedCostJobs += 1;
@@ -408,62 +268,32 @@ function aggregateBucket(
     else chains.set(rootId, [job]);
   }
 
-  const taskChains = chains.size;
   let firstPassSuccessCount = 0;
   let overallSuccessCount = 0;
   let reworkedChains = 0;
-
   for (const [rootId, chainJobs] of chains.entries()) {
     const chainReworked =
-      hasResumedDescendant.has(rootId) ||
-      chainJobs.length > 1 ||
-      chainJobs.some((item) => item.parentJobId !== null);
-    if (chainReworked) {
-      reworkedChains += 1;
-    }
-    const sortedAttempts = [...chainJobs].sort((a, b) => {
+      hasResumedDescendant.has(rootId) || chainJobs.length > 1 || chainJobs.some((item) => item.parentJobId !== null);
+    if (chainReworked) reworkedChains += 1;
+    const sorted = [...chainJobs].sort((a, b) => {
       if (a.createdAt !== b.createdAt) return a.createdAt - b.createdAt;
-      if ((a.parentJobId === null) !== (b.parentJobId === null)) {
-        return a.parentJobId === null ? -1 : 1;
-      }
+      if ((a.parentJobId === null) !== (b.parentJobId === null)) return a.parentJobId === null ? -1 : 1;
       return a.jobId.localeCompare(b.jobId);
     });
-    const latest = sortedAttempts[sortedAttempts.length - 1];
-    if (latest.status === "completed") {
-      overallSuccessCount += 1;
-    }
-    if (!chainReworked && sortedAttempts[0].status === "completed") {
-      firstPassSuccessCount += 1;
-    }
+    if (sorted[sorted.length - 1].status === "completed") overallSuccessCount += 1;
+    if (!chainReworked && sorted[0].status === "completed") firstPassSuccessCount += 1;
   }
 
+  const taskChains = chains.size;
   const medianRaw = percentile(durations, 0.5);
   const p90Raw = percentile(durations, 0.9);
-  const meanRaw =
-    durations.length > 0
-      ? durations.reduce((acc, value) => acc + value, 0) / durations.length
-      : null;
-
-  let cacheHitRate: number | null = null;
-  if (inputTokens > 0) {
-    cacheHitRate = roundTo(
-      Math.max(0, Math.min(1, cachedInputTokens / inputTokens)),
-      4,
-    );
-  } else if (explicitCacheRates.length > 0) {
-    const avg =
-      explicitCacheRates.reduce((acc, value) => acc + value, 0) /
-      explicitCacheRates.length;
-    cacheHitRate = roundTo(Math.max(0, Math.min(1, avg)), 4);
-  }
-
-  const firstPassRate = taskChains > 0 ? roundTo(firstPassSuccessCount / taskChains, 4) : 0;
-  const overallRate = taskChains > 0 ? roundTo(overallSuccessCount / taskChains, 4) : 0;
-  const reworkRate = taskChains > 0 ? roundTo(reworkedChains / taskChains, 4) : 0;
-  const resumeRate = totalJobs > 0 ? roundTo(resumedJobs / totalJobs, 4) : 0;
-  const meanCostUsd = totalJobs > 0 ? roundTo(totalCostUsd / totalJobs, 6) : 0;
-  const costPerFirstPass =
-    firstPassSuccessCount > 0 ? roundTo(totalCostUsd / firstPassSuccessCount, 6) : null;
+  const meanRaw = durations.length > 0 ? durations.reduce((a, b) => a + b, 0) / durations.length : null;
+  const rawCacheRate =
+    inputTokens > 0
+      ? cachedInputTokens / inputTokens
+      : explicitCacheRates.length > 0
+        ? explicitCacheRates.reduce((a, b) => a + b, 0) / explicitCacheRates.length
+        : null;
 
   return {
     total_jobs: totalJobs,
@@ -472,10 +302,10 @@ function aggregateBucket(
     failed_jobs: failedJobs,
     resumed_jobs: resumedJobs,
     first_pass_success_count: firstPassSuccessCount,
-    first_pass_success_rate: firstPassRate,
-    overall_success_rate: overallRate,
-    rework_rate: reworkRate,
-    resume_rate: resumeRate,
+    first_pass_success_rate: taskChains > 0 ? roundTo(firstPassSuccessCount / taskChains, 4) : 0,
+    overall_success_rate: taskChains > 0 ? roundTo(overallSuccessCount / taskChains, 4) : 0,
+    rework_rate: taskChains > 0 ? roundTo(reworkedChains / taskChains, 4) : 0,
+    resume_rate: totalJobs > 0 ? roundTo(resumedJobs / totalJobs, 4) : 0,
     median_duration_sec: medianRaw !== null ? roundTo(medianRaw, 2) : null,
     p90_duration_sec: p90Raw !== null ? roundTo(p90Raw, 2) : null,
     mean_duration_sec: meanRaw !== null ? roundTo(meanRaw, 2) : null,
@@ -484,30 +314,51 @@ function aggregateBucket(
     cached_input_tokens: Math.trunc(cachedInputTokens),
     output_tokens: Math.trunc(outputTokens),
     mean_tokens_per_job: totalJobs > 0 ? Math.round(totalTokens / totalJobs) : 0,
-    cache_hit_rate: cacheHitRate,
+    cache_hit_rate: rawCacheRate !== null ? roundTo(Math.max(0, Math.min(1, rawCacheRate)), 4) : null,
     total_cost_usd: roundTo(totalCostUsd, 6),
-    mean_cost_usd: meanCostUsd,
-    cost_per_first_pass_success_usd: costPerFirstPass,
+    mean_cost_usd: totalJobs > 0 ? roundTo(totalCostUsd / totalJobs, 6) : 0,
+    cost_per_first_pass_success_usd:
+      firstPassSuccessCount > 0 ? roundTo(totalCostUsd / firstPassSuccessCount, 6) : null,
     reported_cost_jobs: reportedCostJobs,
     estimated_cost_jobs: estimatedCostJobs,
   };
 }
 
+function classifyBuckets(
+  items: ReadonlyArray<{ key: string; agg: AggregateMetrics }>,
+  minSamples: number,
+  latencyMetric: "median" | "p90",
+): (key: string) => ParetoFields {
+  const eligible: ParetoPoint[] = [];
+  for (const { key, agg } of items) {
+    if (agg.task_chains < minSamples) continue;
+    const latency =
+      latencyMetric === "p90"
+        ? (agg.p90_duration_sec ?? Number.POSITIVE_INFINITY)
+        : (agg.median_duration_sec ?? Number.POSITIVE_INFINITY);
+    eligible.push({ key, quality: agg.first_pass_success_rate, cost: agg.mean_cost_usd, latency });
+  }
+  const classified = classifyParetoFrontier(eligible);
+  return (key: string): ParetoFields => {
+    const entry = classified.get(key);
+    return entry
+      ? { pareto_status: entry.status, is_pareto_frontier: entry.is_frontier, dominated_by: entry.dominated_by }
+      : { pareto_status: "insufficient_data", is_pareto_frontier: false, dominated_by: [] };
+  };
+}
+
+const PARETO_RANK: Record<ParetoStatus, number> = { frontier: 0, dominated: 1, insufficient_data: 2 };
+
 function strategySort(a: DelegationStrategySummary, b: DelegationStrategySummary): number {
-  const rank = (status: ParetoStatus): number =>
-    status === "frontier" ? 0 : status === "dominated" ? 1 : 2;
-  const statusDiff = rank(a.pareto_status) - rank(b.pareto_status);
+  const statusDiff = PARETO_RANK[a.pareto_status] - PARETO_RANK[b.pareto_status];
   if (statusDiff !== 0) return statusDiff;
   if (a.first_pass_success_rate !== b.first_pass_success_rate) {
     return b.first_pass_success_rate - a.first_pass_success_rate;
   }
-  if (a.mean_cost_usd !== b.mean_cost_usd) {
-    return a.mean_cost_usd - b.mean_cost_usd;
-  }
+  if (a.mean_cost_usd !== b.mean_cost_usd) return a.mean_cost_usd - b.mean_cost_usd;
   const latA = a.median_duration_sec ?? Number.POSITIVE_INFINITY;
   const latB = b.median_duration_sec ?? Number.POSITIVE_INFINITY;
-  if (latA !== latB) return latA - latB;
-  return a.key.localeCompare(b.key);
+  return latA !== latB ? latA - latB : a.key.localeCompare(b.key);
 }
 
 function granularitySort(a: GranularityCurvePoint, b: GranularityCurvePoint): number {
@@ -519,47 +370,25 @@ function granularitySort(a: GranularityCurvePoint, b: GranularityCurvePoint): nu
   return a.granularity.localeCompare(b.granularity);
 }
 
-/**
- * Analyze job `meta.json` records into Quality × Cost × Latency summaries
- * grouped by `(executor, granularity, profile)` plus a granularity curve and
- * Pareto-frontier classification.
- */
+/** Analyze job `meta.json` records into Quality × Cost × Latency summaries and Pareto frontier. */
 export function analyzeDelegationBenchmark(
   metas: readonly Dict[],
   options: DelegationBenchmarkOptions = {},
 ): DelegationBenchmarkReport {
   const includeRunning = options.includeRunning === true;
   const includeCanceled = options.includeCanceled === true;
-  const projectFilter =
-    typeof options.projectRoot === "string" && options.projectRoot.trim()
-      ? options.projectRoot.trim()
-      : null;
-  const roleFilter =
-    typeof options.role === "string" && options.role.trim()
-      ? options.role.trim().toLowerCase()
-      : null;
+  const projectFilter = trimmedOr(options.projectRoot, "") || null;
+  const roleFilter = normalizeLabel(options.role, "") || null;
   const sinceDays =
-    typeof options.sinceDays === "number" &&
-    Number.isFinite(options.sinceDays) &&
-    options.sinceDays > 0
+    typeof options.sinceDays === "number" && Number.isFinite(options.sinceDays) && options.sinceDays > 0
       ? options.sinceDays
       : null;
-  const nowSec =
-    typeof options.nowSec === "number" && Number.isFinite(options.nowSec)
-      ? options.nowSec
-      : Date.now() / 1000;
-  const cutoffSec = sinceDays !== null ? nowSec - sinceDays * 24 * 60 * 60 : null;
+  const nowSec = finiteNumber(options.nowSec) ?? Date.now() / 1000;
+  const cutoffSec = sinceDays !== null ? nowSec - sinceDays * 86_400 : null;
   const minSamples = Math.max(1, Math.trunc(options.minSamples ?? 1));
-  const latencyMetric: "median" | "p90" =
-    options.latencyMetric === "p90" ? "p90" : "median";
-  const defaultGranularity = normalizeLabel(
-    options.defaultGranularity,
-    "unspecified",
-  );
-  const defaultProfile =
-    typeof options.defaultProfile === "string" && options.defaultProfile.trim()
-      ? options.defaultProfile.trim()
-      : "default";
+  const latencyMetric: "median" | "p90" = options.latencyMetric === "p90" ? "p90" : "median";
+  const defaultGranularity = normalizeLabel(options.defaultGranularity, "unspecified");
+  const defaultProfile = trimmedOr(options.defaultProfile, "default");
 
   const included: NormalizedJob[] = [];
   let syntheticId = 0;
@@ -567,197 +396,109 @@ export function analyzeDelegationBenchmark(
   for (const raw of metas) {
     if (!isRecord(raw)) continue;
     const status = normalizeLabel(raw.status, "unknown");
-    if (!includeRunning && RUNNING_STATUSES.has(status)) continue;
-    if (!includeCanceled && CANCELED_STATUSES.has(status)) continue;
-    if (projectFilter !== null && String(raw.project_root ?? "").trim() !== projectFilter) {
-      continue;
-    }
-    if (roleFilter !== null && normalizeLabel(raw.role, "") !== roleFilter) {
-      continue;
-    }
+    if (!includeRunning && ACTIVE_TASK_STATUSES.has(status)) continue;
+    if (!includeCanceled && SILENT_TERMINAL_STATUSES.has(status)) continue;
+    if (projectFilter !== null && String(raw.project_root ?? "").trim() !== projectFilter) continue;
+    if (roleFilter !== null && normalizeLabel(raw.role, "") !== roleFilter) continue;
     if (cutoffSec !== null) {
       const jobTime =
         finiteNumber(raw.finished_at) ??
         finiteNumber(raw.ended_at) ??
         finiteNumber(raw.created_at) ??
         finiteNumber(raw.started_at);
-      if (jobTime !== null && jobTime < cutoffSec) {
-        continue;
-      }
+      if (jobTime !== null && jobTime < cutoffSec) continue;
     }
 
-    const jobId =
-      typeof raw.job_id === "string" && raw.job_id.trim()
-        ? raw.job_id.trim()
-        : `job-${++syntheticId}`;
-    const parentJobId =
-      typeof raw.parent_job_id === "string" && raw.parent_job_id.trim()
-        ? raw.parent_job_id.trim()
-        : null;
     const executor = normalizeLabel(raw.executor, "unknown");
-    const granularity = extractGranularity(raw, defaultGranularity);
-    const profile = extractProfile(raw, defaultProfile);
-    const strategyKey = `${executor}::${granularity}::${profile}`;
-
+    const granularity = normalizeLabel(
+      raw.delegation_granularity ?? raw.granularity ?? (isRecord(raw.settings) ? raw.settings.delegation_granularity : undefined),
+      defaultGranularity,
+    );
+    const profile = trimmedOr(raw.profile ?? raw.agent_profile, defaultProfile);
     const tele = isRecord(raw.telemetry) ? raw.telemetry : {};
     const inputTokens = finiteNonNeg(tele.input_tokens) ?? 0;
     const cachedInputTokens = finiteNonNeg(tele.cached_input_tokens) ?? 0;
     const outputTokens = finiteNonNeg(tele.output_tokens) ?? 0;
-    const totalTokens =
-      finiteNonNeg(tele.total_tokens) ?? inputTokens + outputTokens;
-    const explicitCacheHitRate = finiteNonNeg(tele.cache_hit_rate);
+    const explicitRate = finiteNonNeg(tele.cache_hit_rate);
     const costInfo = estimateJobCostUsd(raw, options.pricing);
 
     included.push({
-      jobId,
-      parentJobId,
+      jobId: trimmedOr(raw.job_id, "") || `job-${++syntheticId}`,
+      parentJobId: trimmedOr(raw.parent_job_id, "") || null,
       executor,
       granularity,
       profile,
-      strategyKey,
+      strategyKey: `${executor}::${granularity}::${profile}`,
       status,
       createdAt: finiteNumber(raw.created_at) ?? 0,
       durationSec: extractDurationSec(raw),
       inputTokens,
       cachedInputTokens,
       outputTokens,
-      totalTokens,
-      explicitCacheHitRate:
-        explicitCacheHitRate !== null && explicitCacheHitRate <= 1
-          ? explicitCacheHitRate
-          : null,
+      totalTokens: finiteNonNeg(tele.total_tokens) ?? inputTokens + outputTokens,
+      explicitCacheHitRate: explicitRate !== null && explicitRate <= 1 ? explicitRate : null,
       costUsd: costInfo.cost_usd,
       costSource: costInfo.source,
     });
   }
 
   const { rootByJobId, hasResumedDescendant } = buildChainIndex(included);
-
-  // Group by (executor, granularity, profile)
-  const byStrategy = new Map<
-    string,
-    { executor: string; granularity: string; profile: string; jobs: NormalizedJob[] }
-  >();
+  const byStrategy = new Map<string, { executor: string; granularity: string; profile: string; jobs: NormalizedJob[] }>();
   const byGranularity = new Map<string, NormalizedJob[]>();
   const allChains = new Set<string>();
 
   for (const job of included) {
     allChains.add(rootByJobId.get(job.jobId) ?? job.jobId);
-    const existing = byStrategy.get(job.strategyKey);
-    if (existing) {
-      existing.jobs.push(job);
-    } else {
-      byStrategy.set(job.strategyKey, {
-        executor: job.executor,
-        granularity: job.granularity,
-        profile: job.profile,
-        jobs: [job],
-      });
-    }
-    const granList = byGranularity.get(job.granularity);
-    if (granList) granList.push(job);
+    const strat = byStrategy.get(job.strategyKey);
+    if (strat) strat.jobs.push(job);
+    else byStrategy.set(job.strategyKey, { executor: job.executor, granularity: job.granularity, profile: job.profile, jobs: [job] });
+    const gran = byGranularity.get(job.granularity);
+    if (gran) gran.push(job);
     else byGranularity.set(job.granularity, [job]);
   }
 
-  const rawStrategies: Array<
-    Omit<DelegationStrategySummary, "pareto_status" | "is_pareto_frontier" | "dominated_by">
-  > = [];
-  const eligibleStrategyPoints: ParetoPoint[] = [];
-
-  for (const [key, bucket] of byStrategy.entries()) {
-    const agg = aggregateBucket(bucket.jobs, rootByJobId, hasResumedDescendant);
-    rawStrategies.push({
+  const strategyBuckets = [...byStrategy.entries()].map(([key, bucket]) => ({
+    key,
+    bucket,
+    agg: aggregateBucket(bucket.jobs, rootByJobId, hasResumedDescendant),
+  }));
+  const strategyPareto = classifyBuckets(strategyBuckets, minSamples, latencyMetric);
+  const strategies: DelegationStrategySummary[] = strategyBuckets
+    .map(({ key, bucket, agg }) => ({
       key,
       executor: bucket.executor,
       granularity: bucket.granularity,
       profile: bucket.profile,
       ...agg,
-    });
-    if (agg.task_chains >= minSamples) {
-      const latency =
-        latencyMetric === "p90"
-          ? (agg.p90_duration_sec ?? Number.POSITIVE_INFINITY)
-          : (agg.median_duration_sec ?? Number.POSITIVE_INFINITY);
-      eligibleStrategyPoints.push({
-        key,
-        quality: agg.first_pass_success_rate,
-        cost: agg.mean_cost_usd,
-        latency,
-      });
-    }
-  }
-
-  const strategyPareto = classifyParetoFrontier(eligibleStrategyPoints);
-  const strategies: DelegationStrategySummary[] = rawStrategies
-    .map((item) => {
-      const classification = strategyPareto.get(item.key);
-      if (!classification) {
-        return {
-          ...item,
-          pareto_status: "insufficient_data" as const,
-          is_pareto_frontier: false,
-          dominated_by: [],
-        };
-      }
-      return {
-        ...item,
-        pareto_status: classification.status,
-        is_pareto_frontier: classification.is_frontier,
-        dominated_by: classification.dominated_by,
-      };
-    })
+      ...strategyPareto(key),
+    }))
     .sort(strategySort);
 
-  // Build granularity roll-up curve
-  const rawCurve: Array<{ granularity: string; agg: AggregateMetrics }> = [];
-  const eligibleCurvePoints: ParetoPoint[] = [];
-
-  for (const [granularity, bucketJobs] of byGranularity.entries()) {
-    const agg = aggregateBucket(bucketJobs, rootByJobId, hasResumedDescendant);
-    rawCurve.push({ granularity, agg });
-    if (agg.task_chains >= minSamples) {
-      const latency =
-        latencyMetric === "p90"
-          ? (agg.p90_duration_sec ?? Number.POSITIVE_INFINITY)
-          : (agg.median_duration_sec ?? Number.POSITIVE_INFINITY);
-      eligibleCurvePoints.push({
-        key: granularity,
-        quality: agg.first_pass_success_rate,
-        cost: agg.mean_cost_usd,
-        latency,
-      });
-    }
-  }
-
-  const curvePareto = classifyParetoFrontier(eligibleCurvePoints);
-  const granularityCurve: GranularityCurvePoint[] = rawCurve
-    .map(({ granularity, agg }): GranularityCurvePoint => {
-      const classification = curvePareto.get(granularity);
-      return {
-        granularity,
-        total_jobs: agg.total_jobs,
-        task_chains: agg.task_chains,
-        first_pass_success_rate: agg.first_pass_success_rate,
-        overall_success_rate: agg.overall_success_rate,
-        rework_rate: agg.rework_rate,
-        median_duration_sec: agg.median_duration_sec,
-        p90_duration_sec: agg.p90_duration_sec,
-        total_tokens: agg.total_tokens,
-        cache_hit_rate: agg.cache_hit_rate,
-        total_cost_usd: agg.total_cost_usd,
-        mean_cost_usd: agg.mean_cost_usd,
-        pareto_status: classification ? classification.status : "insufficient_data",
-        is_pareto_frontier: classification ? classification.is_frontier : false,
-        dominated_by: classification ? classification.dominated_by : [],
-      };
-    })
+  const curveBuckets = [...byGranularity.entries()].map(([key, jobs]) => ({
+    key,
+    agg: aggregateBucket(jobs, rootByJobId, hasResumedDescendant),
+  }));
+  const curvePareto = classifyBuckets(curveBuckets, minSamples, latencyMetric);
+  const granularityCurve: GranularityCurvePoint[] = curveBuckets
+    .map(({ key: granularity, agg }) => ({
+      granularity,
+      total_jobs: agg.total_jobs,
+      task_chains: agg.task_chains,
+      first_pass_success_rate: agg.first_pass_success_rate,
+      overall_success_rate: agg.overall_success_rate,
+      rework_rate: agg.rework_rate,
+      median_duration_sec: agg.median_duration_sec,
+      p90_duration_sec: agg.p90_duration_sec,
+      total_tokens: agg.total_tokens,
+      cache_hit_rate: agg.cache_hit_rate,
+      total_cost_usd: agg.total_cost_usd,
+      mean_cost_usd: agg.mean_cost_usd,
+      ...curvePareto(granularity),
+    }))
     .sort(granularitySort);
 
   const frontier = strategies.filter((item) => item.pareto_status === "frontier");
   const dominated = strategies.filter((item) => item.pareto_status === "dominated");
-  const insufficientDataCount =
-    strategies.length - frontier.length - dominated.length;
-
   return {
     totals: {
       scanned_jobs: metas.length,
@@ -767,7 +508,7 @@ export function analyzeDelegationBenchmark(
       strategy_count: strategies.length,
       frontier_count: frontier.length,
       dominated_count: dominated.length,
-      insufficient_data_count: insufficientDataCount,
+      insufficient_data_count: strategies.length - frontier.length - dominated.length,
     },
     latency_metric: latencyMetric,
     min_samples: minSamples,

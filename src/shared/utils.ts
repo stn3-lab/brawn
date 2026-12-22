@@ -1,13 +1,28 @@
 // Formatting, filesystem, and process helpers shared by the runtime.
 //
 // The implementations pin these contracts: banker's rounding, local-time ISO
-// timestamps, `realpath` for not-yet-created paths, `shlex.split`, atomic
-// writes, and process-group termination.
+// timestamps, `realpath` for not-yet-created paths, atomic writes, bounded
+// file reads, and process-group termination.
 
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { execFile, spawnSync } from "node:child_process";
+
+/** True for non-null, non-array object values. */
+export function isDict(value: unknown): value is Record<string, any> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Narrow unknown values to a plain string-keyed record. */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return isDict(value);
+}
+
+/** Return a trimmed string, or `""` for non-string values. */
+export function asString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
 
 /** Owner-only directory mode for plugin state (ignored by Node on Windows). */
 export const PRIVATE_DIR_MODE = 0o700;
@@ -167,15 +182,6 @@ function lockOwnerPid(contents: string): number | null {
   return Number.isInteger(pid) && pid > 0 ? pid : null;
 }
 
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 /** Create the short-lived stale-reclaim guard; returns its owner token. */
 function acquireReclaimGuard(guardPath: string): string | null {
   const token = `${process.pid}:${Date.now()}:${Math.random().toString(16).slice(2)}`;
@@ -196,7 +202,7 @@ function acquireReclaimGuard(guardPath: string): string | null {
       if (Date.now() - stat.mtimeMs > RECLAIM_GUARD_STALE_MS) {
         const contents = fs.readFileSync(guardPath, "utf8");
         const pid = lockOwnerPid(contents);
-        if (pid === null || !isProcessAlive(pid)) {
+        if (pid === null || !isPidAlive(pid)) {
           fs.unlinkSync(guardPath);
         }
       }
@@ -245,7 +251,7 @@ function reclaimStaleLock(lockPath: string, observed: fs.Stats): boolean {
     }
     const owner = lockOwnerPid(contents);
     // Empty means the writer crashed between O_EXCL create and token write.
-    if (owner !== null && isProcessAlive(owner)) return false;
+    if (owner !== null && isPidAlive(owner)) return false;
     try {
       fs.unlinkSync(lockPath);
       return true;
@@ -265,7 +271,7 @@ export function __testReclaimStaleLock(
   return reclaimStaleLock(lockPath, observed);
 }
 
-export interface WithFileLockOptions {
+interface WithFileLockOptions {
   /** Bound the wait so a hook hot path can fail open instead of stalling. */
   maxWaitMs?: number;
 }
@@ -312,7 +318,7 @@ export function withFileLock<T>(
           const owner = lockOwnerPid(contents);
           // Empty locks and dead owners are reclaimable; a live owner is
           // never evicted just because its critical section is long.
-          if (owner === null || !isProcessAlive(owner)) {
+          if (owner === null || !isPidAlive(owner)) {
             if (reclaimStaleLock(lockPath, stat)) continue;
           }
         }
@@ -372,88 +378,6 @@ export function atomicWriteText(filePath: string, content: string): void {
 /** Write JSON atomically with two-space indentation and a trailing newline. */
 export function atomicWriteJson(filePath: string, data: unknown): void {
   atomicWriteText(filePath, `${JSON.stringify(data, null, 2)}\n`);
-}
-
-/**
- * POSIX-compatible `shlex.split` for the subset this project needs.
- * Handles single/double quotes and backslash escapes; throws on unclosed quotes
- * or a dangling escape.
- */
-export function shlexSplit(input: string): string[] {
-  const tokens: string[] = [];
-  let token = "";
-  let started = false;
-  let quote: "'" | '"' | null = null;
-
-  const flush = (): void => {
-    if (started) {
-      tokens.push(token);
-      token = "";
-      started = false;
-    }
-  };
-
-  for (let i = 0; i < input.length; i += 1) {
-    const ch = input[i];
-    if (quote === "'") {
-      if (ch === "'") {
-        quote = null;
-      } else {
-        token += ch;
-      }
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '"') {
-        quote = null;
-      } else if (ch === "\\") {
-        const next = input[i + 1];
-        if (next === undefined) {
-          throw new Error("No escaped character");
-        }
-        if (next === "\n") {
-          // line continuation
-        } else if (next === '"' || next === "\\" || next === "$" || next === "`") {
-          token += next;
-        } else {
-          token += "\\" + next;
-        }
-        i += 1;
-      } else {
-        token += ch;
-      }
-      continue;
-    }
-    if (ch === "\\") {
-      const next = input[i + 1];
-      if (next === undefined) {
-        throw new Error("No escaped character");
-      }
-      if (next !== "\n") {
-        token += next;
-        started = true;
-      }
-      i += 1;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      started = true;
-      continue;
-    }
-    if (/\s/.test(ch)) {
-      flush();
-      continue;
-    }
-    token += ch;
-    started = true;
-  }
-
-  if (quote !== null) {
-    throw new Error("No closing quotation");
-  }
-  flush();
-  return tokens;
 }
 
 /** A fully resolved child-process invocation. */
@@ -617,7 +541,7 @@ function isTransientFsError(error: unknown): boolean {
   return TRANSIENT_FS_CODES.has((error as NodeJS.ErrnoException)?.code ?? "");
 }
 
-export interface FsRetryOptions {
+interface FsRetryOptions {
   retries?: number;
   delayMs?: number;
 }
@@ -827,6 +751,65 @@ export function fileStatSig(filePath: string): { size: number; mtimeNs: bigint }
   }
 }
 
+function readFdSlice(fd: number, start: number, length: number): Buffer {
+  const buffer = Buffer.alloc(length);
+  let offset = 0;
+  while (offset < length) {
+    const read = fs.readSync(fd, buffer, offset, length - offset, start + offset);
+    if (read <= 0) break;
+    offset += read;
+  }
+  return buffer.subarray(0, offset);
+}
+
+/** Read at most `maxBytes` from the start of a regular file. */
+export function readHeadBytes(
+  filePath: string,
+  maxBytes: number,
+): { text: string; fileSize: number } | null {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile()) return null;
+    const toRead = Math.min(Math.max(0, maxBytes), stat.size);
+    const text = toRead > 0 ? readFdSlice(fd, 0, toRead).toString("utf8") : "";
+    return { text, fileSize: stat.size };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+/** Read an entire regular file only if its size is at most `maxBytes`. */
+export function readBoundedFile(filePath: string, maxBytes: number): string | null {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(filePath, "r");
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > maxBytes) return null;
+    const slice = readFdSlice(fd, 0, maxBytes + 1);
+    return slice.length > maxBytes ? null : slice.toString("utf8");
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
 /**
  * Read at most `maxBytes` from the end of a file.
  *
@@ -839,6 +822,7 @@ export function fileStatSig(filePath: string): { size: number; mtimeNs: bigint }
 export function readTailBytes(
   filePath: string,
   maxBytes: number,
+  options: { dropPartialFirstLine?: boolean | "strict" } = {},
 ): { text: string; truncatedFromStart: number } | null {
   const signature = fileStatSig(filePath);
   if (!signature) {
@@ -852,23 +836,18 @@ export function readTailBytes(
   let fd: number | undefined;
   try {
     fd = fs.openSync(filePath, "r");
-    const buffer = Buffer.alloc(length);
-    let offset = 0;
-    while (offset < length) {
-      const read = fs.readSync(fd, buffer, offset, length - offset, start + offset);
-      if (read <= 0) {
-        break;
-      }
-      offset += read;
-    }
-    let text = buffer.subarray(0, offset).toString("utf8");
+    let text = readFdSlice(fd, start, length).toString("utf8");
     let truncatedFromStart = start;
-    if (start > 0) {
+    const dropMode = options.dropPartialFirstLine ?? true;
+    if (start > 0 && dropMode !== false) {
       // Drop the partial first line/character boundary.
       const newline = text.indexOf("\n");
       if (newline >= 0) {
         truncatedFromStart += Buffer.byteLength(text.slice(0, newline + 1));
         text = text.slice(newline + 1);
+      } else if (dropMode === "strict") {
+        truncatedFromStart += Buffer.byteLength(text);
+        text = "";
       }
     }
     return { text, truncatedFromStart };
@@ -883,4 +862,17 @@ export function readTailBytes(
       }
     }
   }
+}
+
+/** Read up to the last `maxBytes` of a file as UTF-8, returning `""` on error. */
+export function readBoundedTail(
+  filePath: string,
+  maxBytes: number,
+  dropPartialFirstLine = false,
+): string {
+  return (
+    readTailBytes(filePath, maxBytes, {
+      dropPartialFirstLine: dropPartialFirstLine ? "strict" : false,
+    })?.text ?? ""
+  );
 }

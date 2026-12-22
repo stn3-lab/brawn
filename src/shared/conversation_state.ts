@@ -7,11 +7,10 @@
 // `panel_pill_shown`.
 
 import * as fs from "node:fs";
-import * as path from "node:path";
 
 import { conversationIdlePath } from "./constants";
 import { normalizeConversationId } from "./conversation_id";
-import { withFileLock } from "./utils";
+import { atomicWriteText, withFileLock } from "./utils";
 
 export type ConversationStateDocument = Record<string, unknown>;
 
@@ -60,14 +59,7 @@ export function updateConversationState(
         const document = readConversationState(id, stateDir);
         const patch = update(document);
         if (patch === null) return false;
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        const tmp = `${target}.${process.pid}.tmp`;
-        fs.writeFileSync(
-          tmp,
-          `${JSON.stringify({ ...document, ...patch })}\n`,
-          { mode: 0o600 },
-        );
-        fs.renameSync(tmp, target);
+        atomicWriteText(target, `${JSON.stringify({ ...document, ...patch })}\n`);
         return true;
       },
       { maxWaitMs: CONVERSATION_STATE_LOCK_WAIT_MS },

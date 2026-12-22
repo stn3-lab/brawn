@@ -6,7 +6,6 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import type { DaemonMode } from "./types";
 
 export const SESSION_COOKIE_NAME = "brawn_session";
-export const SESSION_COOKIE_HEADER = `${SESSION_COOKIE_NAME}=`;
 export const DAEMON_TOKEN_HEADER = "x-brawn-token";
 export const SIDECAR_TOKEN_HEADER = "x-sidecar-token";
 
@@ -15,7 +14,7 @@ export interface DaemonAuthOptions {
   sidecarToken?: string | null;
 }
 
-function headerValue(
+export function headerValue(
   headers: IncomingMessage["headers"],
   name: string,
 ): string {
@@ -95,7 +94,7 @@ export function presentedSidecarToken(
   return url.searchParams.get("token") ?? "";
 }
 
-function tokenMatches(candidate: string, expected: string | null | undefined): boolean {
+export function tokenMatches(candidate: string, expected: string | null | undefined): boolean {
   if (!candidate || !expected) return false;
   return constantTimeTokenEqual(candidate, expected);
 }

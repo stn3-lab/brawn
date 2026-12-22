@@ -144,6 +144,4 @@ export const ENV_LOCKED_KEYS: Record<string, keyof SettingsEnvOverrides> = {
   session_activation_mode: "session_activation_mode",
 };
 
-export function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export { isDict } from "../utils";

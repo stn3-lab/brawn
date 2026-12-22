@@ -78,7 +78,6 @@ export {
   resolveStrictDelegate,
   resolveUpdateCheckEnabled,
   setDefaultExecutor,
-  setDelegationGranularity,
   settingsEnvOverrides,
   updateUnifiedSettings,
   validateSettingsPatch,

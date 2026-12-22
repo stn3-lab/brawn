@@ -14,6 +14,7 @@ import type { ContextMonitor } from "../cockpit/context_monitor";
 import { JobManager } from "../jobs/jobs";
 import { startDaemon } from "./index";
 import { createDaemonServer, type DaemonServer } from "./server";
+import { assertMutationScope, pickBody, pickString } from "./routes/shared";
 import type { DaemonEventType } from "./types";
 import {
   addPendingCompletion,
@@ -2314,4 +2315,26 @@ test("graceful shutdown refuses active jobs and closes when idle", async () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   assert.equal(fixture.server.address(), null);
+});
+
+test("pickBody and pickString fall through on explicit null like ??", () => {
+  assert.equal(pickBody({ conversation_id: null, conversationId: "conv-1" }, "conversation_id", "conversationId"), "conv-1");
+  assert.equal(pickBody({ timeout_sec: 0, timeoutSec: 60 }, "timeout_sec", "timeoutSec"), 0);
+  assert.equal(pickString({ project_root: null, projectRoot: "/tmp/proj" }, "project_root", "projectRoot"), "/tmp/proj");
+  assert.throws(
+    () =>
+      assertMutationScope(
+        { origin_conversation_id: "conv-owner", project_root: "/tmp/owner" },
+        { conversation_id: null, origin_conversation_id: "conv-other" },
+      ),
+    /different conversation/,
+  );
+  assert.throws(
+    () =>
+      assertMutationScope(
+        { origin_conversation_id: "conv-owner", project_root: "/tmp/owner" },
+        { project_root: null, projectRoot: "/tmp/other" },
+      ),
+    /different project/,
+  );
 });

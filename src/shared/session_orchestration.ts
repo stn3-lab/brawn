@@ -13,6 +13,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { normalizeConversationId } from "./conversation_id";
+import { readBoundedTail } from "./utils";
 import {
   readConversationState,
   updateConversationState,
@@ -162,52 +163,29 @@ export function parseBrawnSlashDirective(rawText: string): BrawnSlashDirective |
 export function readLatestUserInputFromTranscript(
   transcriptPath: string,
 ): { content: string; stepIndex: number | null } | null {
-  let fd: number | undefined;
-  try {
-    const stat = fs.statSync(transcriptPath);
-    if (!stat.isFile() || stat.size === 0) return null;
-    fd = fs.openSync(transcriptPath, "r");
-    const start = Math.max(0, stat.size - TRANSCRIPT_TAIL_BYTES);
-    const length = stat.size - start;
-    const buffer = Buffer.alloc(length);
-    const read = fs.readSync(fd, buffer, 0, length, start);
-    let raw = buffer.subarray(0, read).toString("utf8");
-    if (start > 0) {
-      const nl = raw.indexOf("\n");
-      raw = nl >= 0 ? raw.slice(nl + 1) : "";
+  const raw = readBoundedTail(transcriptPath, TRANSCRIPT_TAIL_BYTES, true);
+  if (!raw) return null;
+  const lines = raw.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]?.trim();
+    if (!line || !line.startsWith("{")) continue;
+    let event: Record<string, unknown>;
+    try {
+      event = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      continue;
     }
-    const lines = raw.split(/\r?\n/);
-    for (let i = lines.length - 1; i >= 0; i -= 1) {
-      const line = lines[i]?.trim();
-      if (!line || !line.startsWith("{")) continue;
-      let event: Record<string, unknown>;
-      try {
-        event = JSON.parse(line) as Record<string, unknown>;
-      } catch {
-        continue;
-      }
-      if (event.type !== "USER_INPUT") continue;
-      if (event.source === "SYSTEM") continue;
-      const content = typeof event.content === "string" ? event.content : "";
-      if (!content.trim()) continue;
-      const stepIndex =
-        typeof event.step_index === "number" && Number.isFinite(event.step_index)
-          ? Math.trunc(event.step_index)
-          : null;
-      return { content, stepIndex };
-    }
-    return null;
-  } catch {
-    return null;
-  } finally {
-    if (fd !== undefined) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // ignore
-      }
-    }
+    if (event.type !== "USER_INPUT") continue;
+    if (event.source === "SYSTEM") continue;
+    const content = typeof event.content === "string" ? event.content : "";
+    if (!content.trim()) continue;
+    const stepIndex =
+      typeof event.step_index === "number" && Number.isFinite(event.step_index)
+        ? Math.trunc(event.step_index)
+        : null;
+    return { content, stepIndex };
   }
+  return null;
 }
 
 /**

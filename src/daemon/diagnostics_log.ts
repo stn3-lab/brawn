@@ -17,7 +17,7 @@ import {
   type CockpitDoctorWire,
 } from "../cockpit/doctor";
 import type { CockpitBuildInfoWire } from "../../shared/contracts/cockpit";
-import { applyPrivateDirMode, applyPrivateFileMode, isPidAlive } from "../shared/utils";
+import { applyPrivateDirMode, applyPrivateFileMode, isPidAlive, readTailBytes } from "../shared/utils";
 import type { DaemonMode } from "./types";
 
 const LOGS_DIR_NAME = "logs";
@@ -214,32 +214,9 @@ export function readDiagnosticsLogTail(
   const maxLines = Math.max(1, Math.trunc(options.maxLines ?? DEFAULT_TAIL_MAX_LINES));
   const maxBytes = Math.max(64, Math.trunc(options.maxBytes ?? DEFAULT_TAIL_MAX_BYTES));
   const logFile = path.join(logsDirPath(stateDir), DAEMON_LOG_FILE);
-  let raw = "";
-  let fd: number | null = null;
-  try {
-    const stat = fs.statSync(logFile);
-    if (!stat.isFile() || stat.size === 0) return [];
-    const readWindow = Math.min(stat.size, Math.max(maxBytes * 2, 32 * 1024));
-    const offset = Math.max(0, stat.size - readWindow);
-    const buffer = Buffer.allocUnsafe(readWindow);
-    fd = fs.openSync(logFile, "r");
-    const bytesRead = fs.readSync(fd, buffer, 0, readWindow, offset);
-    raw = buffer.subarray(0, bytesRead).toString("utf8");
-    if (offset > 0) {
-      const firstNewline = raw.indexOf("\n");
-      raw = firstNewline >= 0 ? raw.slice(firstNewline + 1) : raw;
-    }
-  } catch {
-    return [];
-  } finally {
-    if (fd !== null) {
-      try {
-        fs.closeSync(fd);
-      } catch {
-        // Ignore close errors on read-only handle.
-      }
-    }
-  }
+  const readWindow = Math.max(maxBytes * 2, 32 * 1024);
+  const raw = readTailBytes(logFile, readWindow)?.text ?? "";
+  if (!raw) return [];
 
   const scrubOptions: ScrubOptions = {
     homeDir: options.homeDir,
@@ -271,6 +248,27 @@ export function readDiagnosticsLogTail(
   }
   kept.reverse();
   return kept;
+}
+
+/** Fail-safe single-entry append to `<stateDir>/logs/daemon.log` (never throws). */
+export function appendDiagnosticRecord(
+  stateDir: string,
+  category: string,
+  message: string,
+  options: ScrubOptions & { maxBytes?: number; now?: () => Date } = {},
+): void {
+  const stamp = (options.now ?? (() => new Date()))().toISOString();
+  const safeCategory = String(category || "daemon").replace(/[^a-zA-Z0-9._-]/g, "_");
+  try {
+    appendLogLine(
+      stateDir,
+      `${stamp} [${safeCategory}] ${message}`,
+      options.maxBytes ?? DEFAULT_MAX_LOG_BYTES,
+      options,
+    );
+  } catch {
+    // Diagnostics logging is strictly best-effort and must never throw.
+  }
 }
 
 /**

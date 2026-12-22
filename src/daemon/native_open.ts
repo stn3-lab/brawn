@@ -12,16 +12,13 @@ import * as path from "node:path";
 import { findExecutable } from "../jobs/capabilities";
 import { resolveDshBin } from "../jobs/dsh";
 import { resolveAgyBin } from "../jobs/executors/agy";
-import { ACTIVE_TASK_STATUSES } from "../jobs/status";
+import { ACTIVE_TASK_STATUSES, statusText } from "../jobs/status";
 import { lookupWindowsEnv, pathFallbacksEnabled } from "../shared/executable";
+import { asString, isDict as isRecord } from "../shared/utils";
 
 export type NativeOpenMode = "open" | "command";
-export type NativeOpenExecutor = "claude" | "codex" | "agy" | "dsh";
-export type NativeLaunchTarget =
-  | "terminal"
-  | "iterm2"
-  | "deepseek_harness_app"
-  | "command";
+type NativeOpenExecutor = "claude" | "codex" | "agy" | "dsh";
+type NativeLaunchTarget = "terminal" | "iterm2" | "deepseek_harness_app" | "command";
 
 export interface NativeLaunchRequest {
   target: NativeLaunchTarget;
@@ -31,18 +28,16 @@ export interface NativeLaunchRequest {
   command: string;
 }
 
-export type NativeLauncher = (
-  request: NativeLaunchRequest,
-) => boolean | Promise<boolean>;
+export type NativeLauncher = (request: NativeLaunchRequest) => boolean | Promise<boolean>;
 
-export type NativeExecFileImpl = (
+type NativeExecFileImpl = (
   file: string,
   args: readonly string[],
   options: { timeout?: number; windowsHide?: boolean },
   callback: (error: Error | null, stdout: string, stderr: string) => void,
 ) => unknown;
 
-export interface NativeOpenOptions {
+interface NativeOpenOptions {
   mode?: NativeOpenMode;
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
@@ -56,7 +51,7 @@ export interface NativeOpenOptions {
   timeoutMs?: number;
 }
 
-export interface NativeOpenResult {
+interface NativeOpenResult {
   ok: true;
   launched: boolean;
   mode: NativeOpenMode;
@@ -82,21 +77,11 @@ type Dict = Record<string, unknown>;
 
 const SUPPORTED_EXECUTORS = new Set<string>(["claude", "codex", "agy", "dsh"]);
 const DEFAULT_LAUNCH_TIMEOUT_MS = 5_000;
-
-function isRecord(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
-}
+const POWERSHELL_PREFIX = ["-NoProfile", "-NonInteractive", "-Command"] as const;
 
 /** POSIX single-quote escaping so copyable commands never interpret metacharacters. */
 export function shellQuote(value: string): string {
-  if (/^[A-Za-z0-9_./:@%+=,-]+$/.test(value)) {
-    return value;
-  }
-  return `'${value.replace(/'/g, `'\\''`)}'`;
+  return /^[A-Za-z0-9_./:@%+=,-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
 function powershellSingleQuote(value: string): string {
@@ -105,118 +90,52 @@ function powershellSingleQuote(value: string): string {
 
 /** PowerShell single-quote escaping so copyable commands never expand metacharacters. */
 export function powershellQuote(value: string): string {
-  if (/^[A-Za-z0-9_.-]+$/.test(value)) {
-    return value;
-  }
-  return powershellSingleQuote(value);
+  return /^[A-Za-z0-9_.-]+$/.test(value) ? value : powershellSingleQuote(value);
 }
 
-/**
- * Format an argv list into a copyable shell command for the target platform.
- *
- * PowerShell treats a quoted executable path like `'C:\...\dsh.CMD' --profile ...`
- * as a string literal (ParserError: UnexpectedToken) unless prefixed with `& `.
- */
+/** Format an argv list into a copyable shell command for the target platform. */
 export function formatNativeCommand(
   argv: readonly string[],
   platform: NodeJS.Platform = process.platform,
 ): string {
-  if (argv.length === 0) {
-    return "";
-  }
-  if (platform !== "win32") {
-    return argv.map(shellQuote).join(" ");
-  }
+  if (argv.length === 0) return "";
+  if (platform !== "win32") return argv.map(shellQuote).join(" ");
   const quoted = argv.map(powershellQuote);
   const head = argv[0];
-  const needsCallOp =
-    quoted[0] !== head || /[\s\\/]/.test(head) || !/^[A-Za-z0-9_.-]+$/.test(head);
+  const needsCallOp = quoted[0] !== head || /[\s\\/]/.test(head) || !/^[A-Za-z0-9_.-]+$/.test(head);
   return needsCallOp ? `& ${quoted.join(" ")}` : quoted.join(" ");
 }
 
-/** Candidate Windows desktop executable locations for DeepSeek Harness. */
-export function windowsDshDesktopCandidates(
-  env: Record<string, string | undefined> = process.env,
-  homeDir = os.homedir(),
+function windowsDshDesktopCandidates(
+  env: Record<string, string | undefined>,
+  homeDir: string,
 ): string[] {
-  const windowsHome =
-    lookupWindowsEnv(env, "USERPROFILE") || homeDir || os.homedir();
+  const windowsHome = lookupWindowsEnv(env, "USERPROFILE") || homeDir || os.homedir();
   const localAppData =
     lookupWindowsEnv(env, "LOCALAPPDATA") ||
     (windowsHome ? path.win32.join(windowsHome, "AppData", "Local") : "");
-  const allowHostDefaults = pathFallbacksEnabled(env);
-  const programFiles =
-    lookupWindowsEnv(env, "ProgramFiles") ||
-    (allowHostDefaults ? "C:\\Program Files" : "");
-  const programFilesX86 =
-    lookupWindowsEnv(env, "ProgramFiles(x86)") ||
-    (allowHostDefaults ? "C:\\Program Files (x86)" : "");
-
-  const candidates: string[] = [];
+  const allowDefaults = pathFallbacksEnabled(env);
+  const bases = [
+    localAppData ? path.win32.join(localAppData, "Programs") : "",
+    lookupWindowsEnv(env, "ProgramFiles") || (allowDefaults ? "C:\\Program Files" : ""),
+    lookupWindowsEnv(env, "ProgramFiles(x86)") || (allowDefaults ? "C:\\Program Files (x86)" : ""),
+  ];
   const seen = new Set<string>();
-  const push = (candidate: string): void => {
-    const trimmed = candidate.trim();
-    if (!trimmed) {
-      return;
-    }
-    const key = trimmed.toLowerCase();
+  const out: string[] = [];
+  for (const base of bases) {
+    if (!base.trim()) continue;
+    const candidate = path.win32.join(base.trim(), "DeepSeek Harness", "DeepSeek Harness.exe");
+    const key = candidate.toLowerCase();
     if (!seen.has(key)) {
       seen.add(key);
-      candidates.push(trimmed);
+      out.push(candidate);
     }
-  };
-
-  if (localAppData) {
-    push(
-      path.win32.join(
-        localAppData,
-        "Programs",
-        "DeepSeek Harness",
-        "DeepSeek Harness.exe",
-      ),
-    );
   }
-  if (programFiles) {
-    push(
-      path.win32.join(
-        programFiles,
-        "DeepSeek Harness",
-        "DeepSeek Harness.exe",
-      ),
-    );
-  }
-  if (programFilesX86) {
-    push(
-      path.win32.join(
-        programFilesX86,
-        "DeepSeek Harness",
-        "DeepSeek Harness.exe",
-      ),
-    );
-  }
-  return candidates;
+  return out;
 }
 
-function buildWindowsTerminalLaunchArgs(cwd: string, command: string): string[] {
-  const script = cwd
-    ? `Set-Location -LiteralPath ${powershellSingleQuote(cwd)}; ${command}`
-    : command;
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  return [
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    `Start-Process -FilePath 'powershell.exe' -WindowStyle Normal -ErrorAction Stop -ArgumentList @('-NoExit', '-EncodedCommand', '${encoded}')`,
-  ];
-}
-
-function buildWindowsDesktopLaunchArgs(appExe: string): string[] {
-  return [
-    "-NoProfile",
-    "-NonInteractive",
-    "-Command",
-    `Start-Process -FilePath ${powershellSingleQuote(appExe)} -WindowStyle Normal -ErrorAction Stop`,
-  ];
+function windowsStartProcessArgs(fileExpr: string, extra = ""): string[] {
+  return [...POWERSHELL_PREFIX, `Start-Process -FilePath ${fileExpr} -WindowStyle Normal -ErrorAction Stop${extra}`];
 }
 
 /** Escape backslashes, double quotes, and line breaks for an AppleScript string literal. */
@@ -234,46 +153,21 @@ function defaultResolveBin(
   platform: NodeJS.Platform,
   homeDir: string,
 ): string {
-  if (executor === "dsh") {
-    return resolveDshBin({ env, platform, homeDir }) || "dsh";
-  }
-  if (executor === "agy") {
-    return resolveAgyBin(env, platform) || "agy";
-  }
+  if (executor === "dsh") return resolveDshBin({ env, platform, homeDir }) || "dsh";
+  if (executor === "agy") return resolveAgyBin(env, platform) || "agy";
   return findExecutable(executor, env, platform) || executor;
 }
 
-function defaultTerminalApp(
-  env: Record<string, string | undefined>,
-): "terminal" | "iterm2" {
-  const termProgram = asString(env.TERM_PROGRAM).toLowerCase();
-  if (termProgram === "iterm.app" || termProgram === "iterm2") {
-    return "iterm2";
-  }
-  return "terminal";
+function defaultTerminalApp(env: Record<string, string | undefined>): "terminal" | "iterm2" {
+  const term = asString(env.TERM_PROGRAM).toLowerCase();
+  return term === "iterm.app" || term === "iterm2" ? "iterm2" : "terminal";
 }
 
-function buildMacTerminalAppleScript(
-  terminal: "terminal" | "iterm2",
-  cwd: string,
-  command: string,
-): string {
-  const shellLine = cwd ? `cd -- ${shellQuote(cwd)} && ${command}` : command;
-  const escaped = escapeAppleScriptString(shellLine);
-  if (terminal === "iterm2") {
-    return (
-      `tell application "iTerm"\n` +
-      `  activate\n` +
-      `  create window with default profile command "${escaped}"\n` +
-      `end tell`
-    );
-  }
-  return (
-    `tell application "Terminal"\n` +
-    `  activate\n` +
-    `  do script "${escaped}"\n` +
-    `end tell`
-  );
+function buildMacTerminalAppleScript(terminal: "terminal" | "iterm2", cwd: string, command: string): string {
+  const escaped = escapeAppleScriptString(cwd ? `cd -- ${shellQuote(cwd)} && ${command}` : command);
+  return terminal === "iterm2"
+    ? `tell application "iTerm"\n  activate\n  create window with default profile command "${escaped}"\nend tell`
+    : `tell application "Terminal"\n  activate\n  do script "${escaped}"\nend tell`;
 }
 
 function runExecFile(
@@ -284,14 +178,7 @@ function runExecFile(
 ): Promise<boolean> {
   return new Promise<boolean>((resolve) => {
     try {
-      execFileImpl(
-        file,
-        args,
-        { timeout: timeoutMs, windowsHide: true },
-        (error) => {
-          resolve(error === null);
-        },
-      );
+      execFileImpl(file, args, { timeout: timeoutMs, windowsHide: true }, (error) => resolve(error === null));
     } catch {
       resolve(false);
     }
@@ -316,10 +203,11 @@ function resolveTargetDir(
     asString(meta.cwd) ||
     asString(meta.original_cwd) ||
     asString(meta.effective_cwd);
-  const worktreeStatus = asString(meta.worktree_status).toLowerCase();
-  const hadWorktree =
-    Boolean(worktreePath) || (worktreeStatus !== "" && worktreeStatus !== "none");
-  return { cwd: fallback, worktreeFallback: hadWorktree };
+  const wtStatus = statusText(meta.worktree_status);
+  return {
+    cwd: fallback,
+    worktreeFallback: Boolean(worktreePath) || (wtStatus !== "" && wtStatus !== "none"),
+  };
 }
 
 function buildNativeCommand(
@@ -327,48 +215,67 @@ function buildNativeCommand(
   sessionId: string,
   bin: string,
   hasDshTui: boolean,
-  platform: NodeJS.Platform,
-  terminalApp: "terminal" | "iterm2",
-): { argv: string[]; launchTarget: NativeLaunchTarget; desktopApp: boolean } {
-  switch (executor) {
-    case "claude":
-      return {
-        argv: [bin, "--resume", sessionId],
-        launchTarget: terminalApp,
-        desktopApp: false,
-      };
-    case "codex":
-      return {
-        argv: [bin, "resume", sessionId],
-        launchTarget: terminalApp,
-        desktopApp: false,
-      };
-    case "agy":
-      return {
-        argv: [bin, "--conversation", sessionId],
-        launchTarget: terminalApp,
-        desktopApp: false,
-      };
-    case "dsh":
-      if (hasDshTui) {
-        return {
-          argv: [bin, "tui", "--resume", sessionId],
-          launchTarget: terminalApp,
-          desktopApp: false,
-        };
-      }
-      return {
-        argv: [bin, "--profile", "headless", "--session-id", sessionId],
-        launchTarget: platform === "darwin" ? "deepseek_harness_app" : "command",
-        desktopApp: true,
-      };
-  }
+): { argv: string[]; desktopApp: boolean } {
+  if (executor === "claude") return { argv: [bin, "--resume", sessionId], desktopApp: false };
+  if (executor === "codex") return { argv: [bin, "resume", sessionId], desktopApp: false };
+  if (executor === "agy") return { argv: [bin, "--conversation", sessionId], desktopApp: false };
+  return hasDshTui
+    ? { argv: [bin, "tui", "--resume", sessionId], desktopApp: false }
+    : { argv: [bin, "--profile", "headless", "--session-id", sessionId], desktopApp: true };
 }
 
-/**
- * Resolve the native resume command for a task and optionally launch it in a
- * local terminal or desktop app.
- */
+function buildLaunchRequest(
+  desktopApp: boolean,
+  platform: NodeJS.Platform,
+  terminalApp: "terminal" | "iterm2",
+  cwd: string,
+  command: string,
+  env: Record<string, string | undefined>,
+  homeDir: string,
+  existsSync: (target: string) => boolean,
+): NativeLaunchRequest | null {
+  if (desktopApp) {
+    if (platform === "darwin") {
+      return { target: "deepseek_harness_app", file: "open", args: ["-a", "DeepSeek Harness"], cwd, command };
+    }
+    if (platform === "win32") {
+      const appExe = windowsDshDesktopCandidates(env, homeDir).find(existsSync);
+      if (appExe) {
+        return {
+          target: "deepseek_harness_app",
+          file: "powershell.exe",
+          args: windowsStartProcessArgs(powershellSingleQuote(appExe)),
+          cwd,
+          command,
+        };
+      }
+    }
+    return null;
+  }
+  if (platform === "darwin") {
+    return {
+      target: terminalApp,
+      file: "osascript",
+      args: ["-e", buildMacTerminalAppleScript(terminalApp, cwd, command)],
+      cwd,
+      command,
+    };
+  }
+  if (platform === "win32") {
+    const script = cwd ? `Set-Location -LiteralPath ${powershellSingleQuote(cwd)}; ${command}` : command;
+    const encoded = Buffer.from(script, "utf16le").toString("base64");
+    return {
+      target: "terminal",
+      file: "powershell.exe",
+      args: windowsStartProcessArgs("'powershell.exe'", ` -ArgumentList @('-NoExit', '-EncodedCommand', '${encoded}')`),
+      cwd,
+      command,
+    };
+  }
+  return null;
+}
+
+/** Resolve the native resume command for a task and optionally launch it locally. */
 export async function openTaskNative(
   meta: Dict,
   options: NativeOpenOptions = {},
@@ -377,29 +284,17 @@ export async function openTaskNative(
   if (mode !== "open" && mode !== "command") {
     throw new NativeOpenError(400, 'mode must be "open" or "command"');
   }
-
-  const status = asString(meta.status).toLowerCase();
-  if (ACTIVE_TASK_STATUSES.has(status)) {
-    throw new NativeOpenError(
-      409,
-      "cannot open native session while task is still active",
-    );
+  if (ACTIVE_TASK_STATUSES.has(statusText(meta.status))) {
+    throw new NativeOpenError(409, "cannot open native session while task is still active");
   }
-
   const sessionId = asString(meta.session_id);
-  if (!sessionId) {
-    throw new NativeOpenError(400, "task has no session_id");
-  }
+  if (!sessionId) throw new NativeOpenError(400, "task has no session_id");
   if (/[\0\r\n]/.test(sessionId)) {
     throw new NativeOpenError(400, "session_id contains invalid control characters");
   }
-
-  const rawExecutor = asString(meta.executor).toLowerCase();
+  const rawExecutor = statusText(meta.executor);
   if (!SUPPORTED_EXECUTORS.has(rawExecutor)) {
-    throw new NativeOpenError(
-      400,
-      `unsupported executor '${rawExecutor || "unknown"}' for native open`,
-    );
+    throw new NativeOpenError(400, `unsupported executor '${rawExecutor || "unknown"}' for native open`);
   }
   const executor = rawExecutor as NativeOpenExecutor;
 
@@ -412,102 +307,46 @@ export async function openTaskNative(
     throw new NativeOpenError(400, "working directory contains invalid control characters");
   }
 
-  const bin =
-    options.resolveBin?.(executor) ||
-    defaultResolveBin(executor, env, platform, homeDir);
+  const bin = options.resolveBin?.(executor) || defaultResolveBin(executor, env, platform, homeDir);
+  const pathApi = platform === "win32" ? path.win32 : path;
   const hasDshTui =
     executor === "dsh"
       ? options.hasDshTuiProfile
         ? options.hasDshTuiProfile()
-        : existsSync(
-            (platform === "win32" ? path.win32 : path).join(
-              homeDir,
-              ".dsh",
-              "profiles",
-              "tui",
-            ),
-          )
+        : existsSync(pathApi.join(homeDir, ".dsh", "profiles", "tui"))
       : false;
   const terminalApp = options.terminalApp ?? defaultTerminalApp(env);
-
-  const built = buildNativeCommand(
-    executor,
-    sessionId,
-    bin,
-    hasDshTui,
-    platform,
-    terminalApp,
-  );
+  const built = buildNativeCommand(executor, sessionId, bin, hasDshTui);
   const command = formatNativeCommand(built.argv, platform);
 
+  const baseResult = {
+    ok: true as const,
+    mode,
+    executor,
+    session_id: sessionId,
+    cwd,
+    worktree_fallback: worktreeFallback,
+    command,
+  };
   if (mode === "command") {
-    return {
-      ok: true,
-      launched: false,
-      mode,
-      executor,
-      session_id: sessionId,
-      cwd,
-      worktree_fallback: worktreeFallback,
-      command,
-      launch_target: "command",
-    };
+    return { ...baseResult, launched: false, launch_target: "command" };
   }
 
   const timeoutMs = Math.max(100, options.timeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS);
-  const execFileImpl: NativeExecFileImpl =
-    options.execFileImpl ?? (execFile as unknown as NativeExecFileImpl);
+  const execFileImpl = options.execFileImpl ?? (execFile as unknown as NativeExecFileImpl);
   const launcher: NativeLauncher =
-    options.launcher ??
-    ((request) => runExecFile(execFileImpl, request.file, request.args, timeoutMs));
-
-  let launchRequest: NativeLaunchRequest | null = null;
-  if (built.desktopApp) {
-    if (platform === "darwin") {
-      launchRequest = {
-        target: "deepseek_harness_app",
-        file: "open",
-        args: ["-a", "DeepSeek Harness"],
-        cwd,
-        command,
-      };
-    } else if (platform === "win32") {
-      const appExe = windowsDshDesktopCandidates(env, homeDir).find((candidate) =>
-        existsSync(candidate),
-      );
-      if (appExe) {
-        launchRequest = {
-          target: "deepseek_harness_app",
-          file: "powershell.exe",
-          args: buildWindowsDesktopLaunchArgs(appExe),
-          cwd,
-          command,
-        };
-      }
-    }
-  } else if (platform === "darwin") {
-    const script = buildMacTerminalAppleScript(terminalApp, cwd, command);
-    launchRequest = {
-      target: terminalApp,
-      file: "osascript",
-      args: ["-e", script],
-      cwd,
-      command,
-    };
-  } else if (platform === "win32") {
-    launchRequest = {
-      target: "terminal",
-      file: "powershell.exe",
-      args: buildWindowsTerminalLaunchArgs(cwd, command),
-      cwd,
-      command,
-    };
-  }
-
+    options.launcher ?? ((req) => runExecFile(execFileImpl, req.file, req.args, timeoutMs));
+  const launchRequest = buildLaunchRequest(
+    built.desktopApp,
+    platform,
+    terminalApp,
+    cwd,
+    command,
+    env,
+    homeDir,
+    existsSync,
+  );
   let launched = false;
-  let launchTarget: NativeLaunchTarget = launchRequest
-    ? launchRequest.target
-    : "command";
   if (launchRequest !== null) {
     try {
       launched = (await launcher(launchRequest)) === true;
@@ -515,16 +354,5 @@ export async function openTaskNative(
       launched = false;
     }
   }
-
-  return {
-    ok: true,
-    launched,
-    mode,
-    executor,
-    session_id: sessionId,
-    cwd,
-    worktree_fallback: worktreeFallback,
-    command,
-    launch_target: launchTarget,
-  };
+  return { ...baseResult, launched, launch_target: launchRequest ? launchRequest.target : "command" };
 }

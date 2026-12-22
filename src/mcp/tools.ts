@@ -9,6 +9,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { normalizeConversationId } from "../shared/conversation_id";
+import { isRecord } from "../shared/utils";
 import { DaemonClient, DaemonHttpError, DaemonUnavailableError } from "./daemon_client";
 
 export const TOOL_NAMES = [
@@ -170,10 +171,6 @@ export function resolveConversationId(
     if (normalized !== null) return normalized;
   }
   return fallback;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 const TASK_LAUNCH_FIELDS = [

@@ -11,8 +11,6 @@ import { fileURLToPath } from "node:url";
 import { expandHomePath, safeRealpath } from "./utils";
 
 export const PACKAGE_ID = "com.stn3.brawn";
-export const PLUGIN_ID = "brawn";
-export const DISPLAY_NAME = "Brawn";
 export const SERVER_NAME = "brawn";
 export const SERVER_VERSION = "0.2.5-beta";
 
@@ -79,24 +77,6 @@ export function conversationIdlePath(
   stateDir: string = DEFAULT_STATE_DIR,
 ): string {
   return path.join(stateDir, "conversation_state", `${conversationId}.json`);
-}
-
-/**
- * Resolve the first non-empty value between two environment variable names.
- *
- * `resolveEnv("BRAWN_GRANULARITY", "BRAWN_GRANULARITY_FALLBACK")`
- * prefers the primary variable and may consult an optional fallback. Values
- * that still contain an unexpanded `${...}` placeholder are ignored.
- */
-export function resolveEnv(primary: string, fallback?: string | null): string | null {
-  for (const key of [primary, fallback]) {
-    if (!key) continue;
-    const value = process.env[key];
-    if (value && !value.includes("${")) {
-      return value;
-    }
-  }
-  return null;
 }
 
 /** Resolve the persisted state directory, honouring explicit overrides. */

@@ -6,8 +6,10 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { PLUGIN_ROOT, SERVER_VERSION } from "../shared/constants";
-import { applyPrivateDirMode, applyPrivateFileMode } from "../shared/utils";
+import { applyPrivateDirMode, applyPrivateFileMode, atomicWriteJson, isPidAlive } from "../shared/utils";
 import type { DaemonMetadata, DaemonMode } from "./types";
+
+export { isPidAlive };
 
 export const DAEMON_META_FILE = "daemon.json";
 export const DAEMON_LOCK_FILE = "daemon.lock";
@@ -111,26 +113,7 @@ export function writeDaemonMetadata(
   dataDir: string,
   meta: DaemonMetadata,
 ): void {
-  fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  applyPrivateDirMode(dataDir);
-  const target = daemonMetaPath(dataDir);
-  const temp = `${target}.${process.pid}.${crypto.randomBytes(6).toString("hex")}.tmp`;
-  try {
-    fs.writeFileSync(temp, `${JSON.stringify(meta, null, 2)}\n`, {
-      encoding: "utf8",
-      mode: 0o600,
-    });
-    applyPrivateFileMode(temp);
-    fs.renameSync(temp, target);
-    applyPrivateFileMode(target);
-  } catch (error) {
-    try {
-      fs.rmSync(temp, { force: true });
-    } catch {
-      // The temp file may never have been created.
-    }
-    throw error;
-  }
+  atomicWriteJson(daemonMetaPath(dataDir), meta);
 }
 
 export function readDaemonMetadata(dataDir: string): DaemonMetadata | null {
@@ -155,16 +138,6 @@ export function removeDaemonMetadata(dataDir: string, pid?: number): boolean {
     return true;
   } catch {
     return false;
-  }
-}
-
-export function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
   }
 }
 

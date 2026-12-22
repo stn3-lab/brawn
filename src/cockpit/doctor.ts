@@ -18,6 +18,7 @@ import {
 import { inspectStorage, type DiskUsageSummary } from "../jobs/retention";
 import { resolveStateDir } from "../shared/constants";
 import {
+  normalizeExecutor,
   resolveDefaultExecutorSafe,
   type ExecutorName,
 } from "../shared/settings";
@@ -97,12 +98,8 @@ function cloneSnapshot(value: CockpitDoctorWire): CockpitDoctorWire {
   return { ...value, executors: value.executors.map((item) => ({ ...item })) };
 }
 
-function homeDirFor(
-  env: Record<string, string | undefined>,
-  platform: string,
-): string {
-  const explicit = env.HOME || env.USERPROFILE || "";
-  return explicit || os.homedir();
+function homeDirFor(env: Record<string, string | undefined>): string {
+  return env.HOME || env.USERPROFILE || os.homedir();
 }
 
 function defaultDaemonDir(appDataDir: string): string {
@@ -316,19 +313,14 @@ function executorSnapshot(
   });
 }
 
-function normalizeExecutor(value: string | null | undefined): ExecutorName | null {
-  const text = String(value ?? "").trim().toLowerCase();
-  return EXECUTOR_ORDER.includes(text as ExecutorName) ? (text as ExecutorName) : null;
-}
-
-/** Build a snapshot with async probes. Prefer the cached/async APIs below. */
-export async function buildDoctorSnapshotAsync(
+/** Build a snapshot with async probes. Internal to the cached/async APIs below. */
+async function buildDoctorSnapshotAsync(
   options: DoctorOptions = {},
 ): Promise<CockpitDoctorWire> {
   const env = options.env ?? (process.env as Record<string, string | undefined>);
   const platform = options.platform ?? process.platform;
   const arch = options.arch ?? process.arch;
-  const homeDir = options.homeDir ?? homeDirFor(env, platform);
+  const homeDir = options.homeDir ?? homeDirFor(env);
   const stateDir = options.stateDir ?? resolveStateDir(env);
   const jobsDir = options.jobsDir ?? path.join(stateDir, "jobs");
   const worktreesDir = options.worktreesDir ?? path.join(stateDir, "worktrees");

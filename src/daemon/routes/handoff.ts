@@ -9,7 +9,7 @@ export function proxyToHandoff(
   ctx: RouteContext,
   handoff: DaemonMetadata,
 ): Promise<void> {
-  const { req, res, deps, url } = ctx;
+  const { req, res, deps } = ctx;
   const timeoutMs = Math.max(1, deps.proxyTimeoutMs ?? DEFAULT_PROXY_TIMEOUT_MS);
   return new Promise<void>((resolve) => {
     let settled = false;

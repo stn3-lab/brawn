@@ -13,7 +13,7 @@ import * as stream_parser from "../telemetry/stream_parser";
 import {
   PLUGIN_ROOT,
   PACKAGE_ID,
-  canonicalDefaultStateDir,
+  resolveStateDir,
 } from "../shared/constants";
 import {
   normalizeGranularity as normalizeGranularitySetting,
@@ -21,7 +21,6 @@ import {
   resolveDefaultExecutorSafe as resolveDefaultExecutorSafeSetting,
   resolveGranularity,
   setDefaultExecutor as setDefaultExecutorSetting,
-  setDelegationGranularity as setDelegationGranularitySetting,
 } from "../shared/settings";
 import {
   WALL_TIMEOUT_DEFAULT_SEC,
@@ -37,6 +36,7 @@ import {
   applyPrivateDirMode,
   applyPrivateFileMode,
   expandHomePath,
+  isDict,
   parseIsoTimestamp,
   safeRealpath,
 } from "../shared/utils";
@@ -54,16 +54,14 @@ import {
 // Small helpers
 // ---------------------------------------------------------------------------
 
-export function isDict(value: unknown): value is Dict {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
+export { isDict, resolveStateDir };
 
 export function delayMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 export function expandUser(value: string): string {
-  return expandHomePath(value, os.homedir());
+  return expandHomePath(value);
 }
 
 /** Count Unicode code points rather than UTF-16 code units. */
@@ -170,17 +168,6 @@ export function ensureStateDir(stateDir: string): string {
 // State directory / granularity resolution
 // ---------------------------------------------------------------------------
 
-/** Resolve the persisted state directory honouring `PLUGIN_DATA > BRAWN_STATE_DIR`. */
-export function resolveStateDir(env: Record<string, string | undefined> = process.env): string {
-  for (const key of ["PLUGIN_DATA", "BRAWN_STATE_DIR"]) {
-    const value = env[key];
-    if (value && !value.includes("${")) {
-      return safeRealpath(expandUser(value));
-    }
-  }
-  return canonicalDefaultStateDir();
-}
-
 export function normalizeDelegationGranularity(value: unknown): string | null {
   return normalizeGranularitySetting(value);
 }
@@ -221,18 +208,6 @@ export function setDefaultExecutor(
   options: { pluginRoot?: string; env?: Record<string, string | undefined> } = {},
 ): (typeof VALID_EXECUTORS)[number] {
   return setDefaultExecutorSetting(stateDir, executor, {
-    pluginRoot: options.pluginRoot ?? PLUGIN_ROOT,
-    env: options.env ?? {},
-  });
-}
-
-/** Persist the user's delegation granularity choice into `<stateDir>/config.json`. */
-export function setDelegationGranularity(
-  stateDir: string,
-  granularity: string,
-  options: { pluginRoot?: string; env?: Record<string, string | undefined> } = {},
-): string {
-  return setDelegationGranularitySetting(stateDir, granularity, {
     pluginRoot: options.pluginRoot ?? PLUGIN_ROOT,
     env: options.env ?? {},
   });

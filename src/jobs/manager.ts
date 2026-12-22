@@ -66,7 +66,6 @@ import {
   normalizeDelegationGranularity,
   resolveDefaultExecutorSafe,
   setDefaultExecutor as persistDefaultExecutor,
-  setDelegationGranularity as persistDelegationGranularity,
 } from "./helpers";
 import {
   ensureProjectIdentity,
@@ -691,24 +690,6 @@ export class JobManager implements JobManagerHost {
     return updated;
   }
 
-  /**
-   * @deprecated Granularity is now env-only (`BRAWN_GRANULARITY`). Validates
-   * the input and returns the normalized value without writing ghost keys.
-   */
-  setDelegationGranularity(granularity: string): string {
-    const normalized = normalizeDelegationGranularity(granularity);
-    if (normalized === null) {
-      throw new Error(
-        `Invalid granularity '${String(granularity)}'. Expected one of ${JSON.stringify(
-          VALID_DELEGATION_GRANULARITIES,
-        )}.`,
-      );
-    }
-    return persistDelegationGranularity(this.stateDir, normalized, {
-      pluginRoot: this.pluginRoot,
-      env: {},
-    });
-  }
 
   /** Dedicated writer for the unified default executor. */
   setDefaultExecutor(executor: string): (typeof VALID_EXECUTORS)[number] {

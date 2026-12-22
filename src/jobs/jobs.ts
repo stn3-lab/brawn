@@ -67,7 +67,6 @@ export {
   resolveProjectIdentity,
   resolveStateDir,
   setDefaultExecutor,
-  setDelegationGranularity,
   shellQuote,
   validateCwd,
   vendor,

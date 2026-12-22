@@ -13,11 +13,12 @@ import { writePanelPresence, type PanelPresenceSnapshot } from "../shared/panel_
 import type { DaemonMetadata, DaemonMode } from "./types";
 import { createDaemonToken } from "./lifecycle";
 import {
-  constantTimeTokenEqual,
   DAEMON_TOKEN_HEADER,
+  headerValue,
   isLoopbackAddress,
   readSessionCookie,
   SIDECAR_TOKEN_HEADER,
+  tokenMatches,
 } from "./auth";
 import {
   DaemonEventBus,
@@ -96,14 +97,6 @@ export interface PanelOpenerOptions {
   address: () => DaemonAddress | null;
   /** Deterministic test seam; replaces the platform browser opener. */
   openBrowser?: (url: string) => void;
-  /** Deterministic test seam for `POST /api/tasks/:id/open-native`. */
-  nativeOpenLauncher?: NativeLauncher;
-  /** Deterministic test seam for update checks, self-upgrade, and migration. */
-  updater?: DaemonUpdaterHooks;
-  /** Local-only black-box diagnostics logger for the running daemon. */
-  diagnosticsLog?: DiagnosticsLogger;
-  /** Deterministic test seam for `POST /api/actions/open-logs`. */
-  openLogsDir?: LogsDirOpener;
 }
 
 /**
@@ -153,17 +146,6 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function headerValue(req: http.IncomingMessage, name: string): string {
-  const raw = req.headers[name.toLowerCase()];
-  if (Array.isArray(raw)) return raw[0]?.trim() ?? "";
-  return typeof raw === "string" ? raw.trim() : "";
-}
-
-function tokenMatches(candidate: string, expected: string | null | undefined): boolean {
-  if (!candidate || !expected) return false;
-  return constantTimeTokenEqual(candidate, expected);
-}
-
 interface UpgradeDecision {
   ok: boolean;
   status?: number;
@@ -183,15 +165,15 @@ function authorizeUpgrade(
 ): UpgradeDecision {
   const expected = [token, sidecarToken ?? ""];
   const queryToken = url.searchParams.get("token") ?? "";
-  const authorization = headerValue(req, "authorization");
+  const authorization = headerValue(req.headers, "authorization");
   const bearer = /^bearer\s+/i.test(authorization)
     ? authorization.replace(/^bearer\s+/i, "").trim()
     : "";
   const explicit = [
     queryToken,
     bearer,
-    headerValue(req, DAEMON_TOKEN_HEADER),
-    headerValue(req, SIDECAR_TOKEN_HEADER),
+    headerValue(req.headers, DAEMON_TOKEN_HEADER),
+    headerValue(req.headers, SIDECAR_TOKEN_HEADER),
   ];
   if (explicit.some((candidate) => expected.some((value) => tokenMatches(candidate, value)))) {
     return { ok: true };

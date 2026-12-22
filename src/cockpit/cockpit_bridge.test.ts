@@ -187,27 +187,6 @@ function seedJob(
 }
 
 // ---------------------------------------------------------------------------
-// Granularity compatibility shim (env-only)
-// ---------------------------------------------------------------------------
-
-test("setDelegationGranularity validates values and preserves unrelated config keys", () => {
-  const fixture = setup();
-  try {
-    const configPath = path.join(fixture.state, "config.json");
-    const original = { cockpit_api: { enabled: true, port: 45678 }, other: "keep" };
-    fs.writeFileSync(configPath, JSON.stringify(original), "utf8");
-    assert.equal(fixture.manager.setDelegationGranularity("  FINE "), "fine");
-    for (const value of ["", "unbounded", "BALANCED-ish", "  "]) {
-      assert.throws(() => fixture.manager.setDelegationGranularity(value), /Invalid granularity/);
-    }
-    assert.deepEqual(JSON.parse(fs.readFileSync(configPath, "utf8")), original);
-    assert.equal(fixture.manager.getDashboardState().delegation_granularity, "balanced");
-  } finally {
-    cleanup(fixture.base);
-  }
-});
-
-// ---------------------------------------------------------------------------
 // Unified payload builder
 // ---------------------------------------------------------------------------
 

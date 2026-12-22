@@ -20,6 +20,7 @@ import {
 } from "../wake/attention";
 import { readPendingCompletions } from "../wake/pending_completions";
 import { readConversationState } from "../shared/conversation_state";
+import { asString } from "../shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -28,13 +29,6 @@ export interface ConversationTitleCounts {
   failed: number;
   pending: number;
   failedJobIds: string[];
-}
-
-const RUNNING_STATUSES = ACTIVE_TASK_STATUSES;
-const FAILED_STATUSES = ABNORMAL_FAILURE_STATUSES;
-
-function asString(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
 }
 
 function emptyCounts(): ConversationTitleCounts {
@@ -101,10 +95,10 @@ export function conversationTitleStates(
     if (!conversationId) continue;
     const status = statusText(meta.status);
     const bucket = counts.get(conversationId) ?? emptyCounts();
-    if (RUNNING_STATUSES.has(status)) {
+    if (ACTIVE_TASK_STATUSES.has(status)) {
       bucket.running += 1;
     } else if (
-      FAILED_STATUSES.has(status) &&
+      ABNORMAL_FAILURE_STATUSES.has(status) &&
       !isTaskResolved(meta, allTasks, resumedParents)
     ) {
       const jobId = asString(meta.job_id);

@@ -394,7 +394,6 @@ export interface JobManagerHost {
   environment(): Record<string, string | undefined>;
   getSettings(): UnifiedSettings;
   updateSettings(patch: Dict): UnifiedSettings;
-  setDelegationGranularity(granularity: string): string;
   setDefaultExecutor(executor: string): (typeof VALID_EXECUTORS)[number];
   getDefaultExecutor(): (typeof VALID_EXECUTORS)[number];
   setCockpitStateBuilder(builder: ((options: Dict) => Dict) | null): void;

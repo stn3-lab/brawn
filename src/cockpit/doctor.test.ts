@@ -5,7 +5,6 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
-  buildDoctorSnapshotAsync,
   formatHostDiagnostics,
   formatSanitizedDiagnostics,
   getCachedDoctor,
@@ -27,7 +26,8 @@ test("doctor snapshot exposes the compact environment contract", async () => {
   try {
     const stateDir = path.join(root, "state");
     fs.mkdirSync(stateDir, { recursive: true });
-    const snapshot = await buildDoctorSnapshotAsync({
+    const snapshot = await getDoctorSnapshotAsync({
+      forceRefresh: true,
       stateDir,
       appDataDir: path.join(root, "antigravity"),
       env: { HOME: "/Users/alice", PATH: "/Users/alice/bin" },
@@ -195,7 +195,8 @@ test("sanitized diagnostics redact bearer tokens, JSON secrets and tainted versi
   try {
     const stateDir = path.join(root, "state");
     fs.mkdirSync(stateDir, { recursive: true });
-    const snapshot = await buildDoctorSnapshotAsync({
+    const snapshot = await getDoctorSnapshotAsync({
+      forceRefresh: true,
       stateDir,
       appDataDir: path.join(root, "antigravity"),
       env: { HOME: "/Users/alice" },
@@ -320,7 +321,8 @@ test("doctor survives unwritable/missing paths without throwing", async () => {
   const root = tempDir();
   try {
     const missing = path.join(root, "missing-state");
-    const snapshot = await buildDoctorSnapshotAsync({
+    const snapshot = await getDoctorSnapshotAsync({
+      forceRefresh: true,
       stateDir: missing,
       appDataDir: path.join(root, "missing-agy"),
       env: {},
