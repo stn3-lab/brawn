@@ -7,11 +7,7 @@ import {
   parseDshAgentDefaultModelConfig,
   readBoundedDshProfileFile,
 } from "../../jobs/executors/dsh_impl/config";
-import {
-  resolveAntigravityBrainDir,
-  resolveAntigravityCliDataDir,
-  transcriptPathInBrainDir,
-} from "../../adapters/agy/platform_discovery";
+import { createHostAdapter } from "../../adapters";
 import { lookupWindowsEnv } from "../../shared/executable";
 import { expandHomePath, readBoundedTail, readHeadBytes } from "../../shared/utils";
 import { type Dict, firstTruthy, isDict, iterJsonEvents, toStr } from "./helpers";
@@ -312,8 +308,10 @@ function extractModelFromTranscriptFile(transcriptPath: string): string | null {
 }
 
 function readAgyConfiguredDefaultModel(homeDir: string): string | null {
+  const adapter = createHostAdapter({ host: "agy", homeDir });
+  const cliDataDir = adapter.resolveCliDataDir?.({ homeDir });
   const candidates = [
-    path.join(resolveAntigravityCliDataDir({ homedir: homeDir }), "settings.json"),
+    ...(cliDataDir ? [path.join(cliDataDir, "settings.json")] : []),
     path.join(homeDir, ".gemini", "config", "config.json"),
   ];
   for (const target of candidates) {
@@ -380,13 +378,17 @@ export function extractAgyTranscriptModel(
     if (envAppData) {
       pushUnique(path.join(envAppData, "brain"));
     }
+    const adapter = createHostAdapter({ host: "agy", homeDir });
     if (homeDir) {
-      pushUnique(path.join(resolveAntigravityCliDataDir({ homedir: homeDir }), "brain"));
-      pushUnique(resolveAntigravityBrainDir({ homedir: homeDir }));
+      const cliDataDir = adapter.resolveCliDataDir?.({ homeDir });
+      if (cliDataDir) pushUnique(path.join(cliDataDir, "brain"));
+      const dataDir = adapter.resolveDataDir?.({ homeDir });
+      if (dataDir) pushUnique(path.join(dataDir, "brain"));
     }
 
     for (const brainDir of brainDirs) {
-      const transcriptPath = transcriptPathInBrainDir(brainDir, cleanSessionId);
+      const transcriptPath = adapter.getTranscriptPathInBrainDir?.(brainDir, cleanSessionId);
+      if (!transcriptPath) continue;
       const model = extractModelFromTranscriptFile(transcriptPath);
       if (model) {
         return model;

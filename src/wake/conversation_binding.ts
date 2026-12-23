@@ -10,12 +10,8 @@ import * as path from "node:path";
 
 import { conversationBindingPath } from "../shared/constants";
 import { atomicWriteText, isDict, withFileLock } from "../shared/utils";
-import {
-  defaultAgyDataDir,
-  defaultDaemonDir,
-  resolveLsIdentity,
-  type LsIdentity,
-} from "../adapters/agy/ls_hub";
+import { getDefaultHostAdapter } from "../adapters";
+import type { HostAdapter, LsIdentity } from "../adapters/types";
 
 export interface ConversationBinding {
   conversation_id: string;
@@ -47,6 +43,7 @@ export interface ResolveBindingScopeOptions {
   identity?: Partial<LsIdentity> | null;
   lockOwnerResolver?: (lockFile: string) => number | number[] | null;
   isPidAlive?: (pid: number) => boolean;
+  adapter?: HostAdapter;
 }
 
 function canonicalRoot(value: unknown): string | null {
@@ -86,8 +83,11 @@ export function resolveBindingScope(
         : Number.isInteger(options.identity?.pid)
           ? `pid:${options.identity?.pid}`
           : null;
+  const adapter = options.adapter ?? getDefaultHostAdapter(options.env);
+  const resolvedDataDir =
+    options.agyDataDir ?? adapter.resolveDataDir?.({ env: options.env }) ?? "";
   const daemonDir =
-    options.daemonDir ?? path.join(options.agyDataDir ?? defaultAgyDataDir(), "daemon");
+    options.daemonDir ?? (resolvedDataDir ? path.join(resolvedDataDir, "daemon") : undefined);
   const projectRoot = canonicalRoot(options.projectRoot);
   if (explicitScope) {
     return {
@@ -100,7 +100,7 @@ export function resolveBindingScope(
       projectRoot,
     };
   }
-  const identity = resolveLsIdentity({
+  const identity = adapter.resolveWindowIdentity?.({
     env: options.env,
     conversationId: options.conversationId,
     projectRoot,
@@ -110,7 +110,14 @@ export function resolveBindingScope(
     ppid: options.ppid,
     isPidAlive: options.isPidAlive,
     lockOwnerResolver: options.lockOwnerResolver,
-  });
+  }) ?? {
+    scopeKey: "ls:unknown",
+    pid: null,
+    httpPort: null,
+    httpsPort: null,
+    lsVersion: null,
+    hubFile: null,
+  };
   return { ...identity, projectRoot };
 }
 
@@ -267,5 +274,3 @@ export function recordScopedConversationBinding(
     lsPort: options.lsPort ?? identity.httpPort,
   });
 }
-
-export { defaultDaemonDir };

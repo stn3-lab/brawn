@@ -17,54 +17,27 @@ import * as path from "node:path";
 import { loadNodeSqlite, type NodeSqliteModule } from "../../shared/sqlite_loader";
 import { readBoundedTail } from "../../shared/utils";
 import {
+  conversationHeadAdvanced,
+  type ConversationDbHead,
+  type ConversationDbState,
+  type ConversationStepHead,
+  type ConversationStepHeadOptions,
+  type ConversationTranscriptHead,
+} from "../types";
+import {
   resolveAntigravityDataDir,
   resolveAntigravityTranscriptPath,
 } from "./platform_discovery";
 
-export type ConversationDbState = "absent" | "unreadable" | "available";
+export {
+  conversationHeadAdvanced,
+  type ConversationDbHead,
+  type ConversationDbState,
+  type ConversationStepHead,
+  type ConversationTranscriptHead,
+};
 
-export interface ConversationDbHead {
-  path: string;
-  state: ConversationDbState;
-  /** `node:sqlite`, the read-only CLI fallback, or null. */
-  reader: "node:sqlite" | "sqlite3" | null;
-  available: boolean;
-  stepCount: number;
-  maxStepIndex: number;
-  /** Newest mtime of the DB and its WAL file, epoch seconds. */
-  activityAt: number;
-  error: string | null;
-}
-
-export interface ConversationTranscriptHead {
-  path: string;
-  available: boolean;
-  size: number;
-  mtime: number;
-}
-
-export interface ConversationStepHead {
-  conversationId: string;
-  db: ConversationDbHead;
-  transcript: ConversationTranscriptHead;
-  /** DB is the authoritative baseline; transcript alone is informational. */
-  authoritative: boolean;
-}
-
-export interface ConversationHeadOptions {
-  /** Antigravity data root (`~/.gemini/antigravity`). */
-  agyDataDir?: string | null;
-  antigravityDir?: string | null;
-  /** Explicit DB/transcript overrides (unit tests). */
-  dbPath?: string | null;
-  transcriptPath?: string | null;
-  /** Skip the DB probe entirely (synthetic tests / restricted hosts). */
-  readDb?: boolean;
-  /** Exercise the read-only `sqlite3` fallback (unit tests). */
-  forceSqlite3?: boolean;
-  /** Test/diagnostic override that ignores `node:sqlite`. */
-  disableNodeSqlite?: boolean;
-}
+export type ConversationHeadOptions = ConversationStepHeadOptions;
 
 export interface WakeMarkerOptions extends ConversationHeadOptions {
   /** How many trailing step rows to scan in the DB. */
@@ -401,24 +374,4 @@ export function findWakeMarker(
   return readTail(transcript, options.transcriptTailBytes ?? 96 * 1024).includes(
     marker,
   );
-}
-
-/** True when the DB or transcript moved past the captured baseline. */
-export function conversationHeadAdvanced(
-  baseline: ConversationStepHead,
-  current: ConversationStepHead,
-): boolean {
-  if (baseline.db.available && current.db.available) {
-    return (
-      current.db.stepCount > baseline.db.stepCount ||
-      current.db.maxStepIndex > baseline.db.maxStepIndex
-    );
-  }
-  if (baseline.transcript.available && current.transcript.available) {
-    return (
-      current.transcript.size > baseline.transcript.size ||
-      current.transcript.mtime > baseline.transcript.mtime + 0.001
-    );
-  }
-  return false;
 }

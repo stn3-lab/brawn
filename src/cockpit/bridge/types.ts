@@ -4,6 +4,7 @@
 // the cockpit panel cannot drift. This file is intentionally re-export-only
 // apart from the backend call options, which are not part of the wire payload.
 
+import type { HostAdapter } from "../../adapters/types";
 import type { EnvironmentCapabilities } from "../../jobs/capability_types";
 import type { PanelConversationScope } from "../../shared/panel_session";
 
@@ -91,7 +92,9 @@ export interface BuildCockpitStateOptions {
   scope?: "session" | "project" | null;
   /** Override context-monitor telemetry scans for non-AGY hosts. */
   supportsContextTelemetry?: boolean;
-  /** Authoritative async verdict from `AgyHostAdapter.getBrainState()`. */
+  /** Optional host adapter override; defaults to `jobManager.hostAdapter`. */
+  hostAdapter?: HostAdapter;
+  /** Authoritative async verdict from `HostAdapter.getBrainState()`. */
   rpcBrainActive?: boolean | null;
   limit?: number;
   selectedJobId?: string | null;

@@ -7,6 +7,9 @@ import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
 
 import * as notifier from "../../src/wake/notifier";
+import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
+import { sendWake } from "../../src/adapters/agy/agentapi";
+import { conversationTranscriptPath } from "../../src/adapters/agy/conversation_store";
 import { consumeWakeInflight } from "../../src/shared/panel_session";
 
 const require = createRequire(import.meta.url);
@@ -242,7 +245,7 @@ test.skipIf(!DatabaseSyncCtor)("a correlation marker in the transcript also veri
   try {
     createConversationDb(appDataDir);
     const { metaPath } = writeJob(stateDir);
-    const transcript = notifier.conversationTranscriptPath(CONVERSATION, appDataDir);
+    const transcript = conversationTranscriptPath(CONVERSATION, appDataDir);
     fs.mkdirSync(path.dirname(transcript), { recursive: true });
     fs.writeFileSync(transcript, "");
     const result = await notifier.runNotifierTick({
@@ -515,7 +518,7 @@ test("sendWake redacts a child process echoing the CSRF token", async () => {
   fake.stdout = new EventEmitter();
   fake.stderr = new EventEmitter();
   fake.kill = () => undefined;
-  const result = await notifier.sendWake(CONVERSATION, "hello", {
+  const result = await sendWake(CONVERSATION, "hello", {
     hub: { httpPort: 6555, csrfToken: "super-secret-csrf" },
     spawnImpl: (() => {
       process.nextTick(() => {
@@ -531,4 +534,70 @@ test("sendWake redacts a child process echoing the CSRF token", async () => {
   assert.equal(result.ok, true);
   assert.ok(!result.detail.includes("super-secret-csrf"));
   assert.match(result.detail, /\[redacted\]/);
+});
+
+test("verifyWakeDelivery awaits async readMarker and rejects Promise.resolve(false)", async () => {
+  const baseline = {
+    conversationId: CONVERSATION,
+    db: {
+      path: "",
+      state: "absent" as const,
+      reader: null,
+      available: false,
+      stepCount: 0,
+      maxStepIndex: -1,
+      activityAt: 0,
+      error: null,
+    },
+    transcript: { path: "", available: false, size: 0, mtime: 0 },
+    authoritative: false,
+  };
+  const miss = await notifier.verifyWakeDelivery({
+    conversationId: CONVERSATION,
+    wakeToken: "brw-async-false",
+    baseline,
+    agyDataDir: "",
+    adapter: new GenericHostAdapter(),
+    timeoutMs: 10,
+    pollMs: 5,
+    readMarker: async () => false,
+  });
+  assert.equal(miss.verified, false);
+
+  const hit = await notifier.verifyWakeDelivery({
+    conversationId: CONVERSATION,
+    wakeToken: "brw-async-true",
+    baseline,
+    agyDataDir: "",
+    adapter: new GenericHostAdapter(),
+    timeoutMs: 10,
+    pollMs: 5,
+    readMarker: async () => true,
+  });
+  assert.equal(hit.verified, true);
+  assert.equal(hit.reason, "marker_observed");
+});
+
+test("runNotifierTick skips AGY transcript reads under GenericHostAdapter or BRAWN_HOST=generic", async () => {
+  const stateDir = tmp();
+  const appDataDir = tmp();
+  try {
+    // Seed an AGY transcript that already contains [Brawn] <job_id>; under AGY this would mark notified.
+    const jobId = "job-generic-skip";
+    const { metaPath } = writeJob(stateDir, { jobId });
+    const transcript = conversationTranscriptPath(CONVERSATION, appDataDir);
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(transcript, `[Brawn] ${jobId} 完成\n`, "utf8");
+
+    const res = await notifier.runNotifierTick({
+      stateDir,
+      appDataDir,
+      env: { BRAWN_HOST: "generic" },
+    });
+    assert.equal(res.sent.length, 0);
+    assert.equal(res.skipped[0]?.reason, "host does not support native wake");
+    assert.equal(readMeta(metaPath).notified_at, null);
+  } finally {
+    cleanup(stateDir, appDataDir);
+  }
 });

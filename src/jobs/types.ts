@@ -11,10 +11,9 @@ import type {
   CapabilityProbeOptions,
   EnvironmentCapabilities,
 } from "./capability_types";
-import type { HostAdapter } from "../adapters/types";
+import type { HostAdapter, LsIdentity, OriginLs } from "../adapters/types";
 import type { PanelConversationScope } from "../shared/panel_session";
 import type { UnifiedSettings } from "../shared/settings";
-import type { LsIdentity, OriginLs } from "../adapters/agy/ls_hub";
 import type * as fs from "node:fs";
 import { TERMINAL_FAILURE_STATUSES } from "./status";
 

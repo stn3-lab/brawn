@@ -8,6 +8,8 @@ import * as pending from "./pending_completions";
 import * as jobs from "../jobs/jobs";
 import * as dsh from "../jobs/dsh";
 import * as wake from "../adapters/agy/wake_anchor";
+import { conversationTranscriptPath } from "../adapters/agy/conversation_store";
+import { resolveAgentapiInvocation, sendWake } from "../adapters/agy/agentapi";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
 
@@ -85,7 +87,7 @@ function writeConversationTranscript(
   conversation: string,
   userTimestamps: number[],
 ): string {
-  const target = notifier.conversationTranscriptPath(conversation, appDataDir);
+  const target = conversationTranscriptPath(conversation, appDataDir);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   const rows: Array<Record<string, any>> = [];
   for (const stamp of userTimestamps) {
@@ -299,7 +301,7 @@ test("does not interrupt a conversation that is still writing", async () => {
   const appDataDir = tmpRoot();
   const conversation = "d79b531f-be8f-47c2-a059-3f963d045bff";
   writeJob(stateDir, { jobId: "codex-010208-dddd", conversation });
-  const transcript = notifier.conversationTranscriptPath(conversation, appDataDir);
+  const transcript = conversationTranscriptPath(conversation, appDataDir);
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
   fs.writeFileSync(transcript, "{}\n");
 
@@ -338,7 +340,7 @@ test("a Stop hook verdict overrides transcript quiet-time guessing", async () =>
   const appDataDir = tmpRoot();
   const conversation = "0a1b2c3d-1111-4222-8333-444455556666";
   writeJob(stateDir, { jobId: "codex-010210-idle", conversation });
-  const transcript = notifier.conversationTranscriptPath(conversation, appDataDir);
+  const transcript = conversationTranscriptPath(conversation, appDataDir);
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
   // Freshly written transcript: a read-time heuristic would call this busy.
   fs.writeFileSync(transcript, "{}\n");
@@ -371,7 +373,7 @@ test("a Stop hook saying still-busy suppresses the wake-up", async () => {
   const appDataDir = tmpRoot();
   const conversation = "0a1b2c3d-2222-4222-8333-444455556666";
   writeJob(stateDir, { jobId: "codex-010211-busy", conversation });
-  const transcript = notifier.conversationTranscriptPath(conversation, appDataDir);
+  const transcript = conversationTranscriptPath(conversation, appDataDir);
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
   fs.writeFileSync(transcript, "{}\n");
   fs.utimesSync(transcript, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000));
@@ -404,7 +406,7 @@ test("a bare job id in the transcript is not treated as an acknowledgement", asy
   const appDataDir = tmpRoot();
   const conversation = "abf1e048-edf9-4d41-b69a-2f0567078944";
   const jobDir = writeJob(stateDir, { jobId: "codex-010209-eeee", conversation });
-  const transcript = notifier.conversationTranscriptPath(conversation, appDataDir);
+  const transcript = conversationTranscriptPath(conversation, appDataDir);
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
   // This is what dispatch_task itself returns, long before the job finishes.
   fs.writeFileSync(transcript, `{"content":"dispatched codex-010209-eeee","status":"running"}\n`);
@@ -431,7 +433,7 @@ test("skips jobs whose wake-up line is already in the transcript", async () => {
   const appDataDir = tmpRoot();
   const conversation = "abf1e048-edf9-4d41-b69a-2f0567078944";
   const jobDir = writeJob(stateDir, { jobId: "codex-010209-eeee", conversation });
-  const transcript = notifier.conversationTranscriptPath(conversation, appDataDir);
+  const transcript = conversationTranscriptPath(conversation, appDataDir);
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
   fs.writeFileSync(
     transcript,
@@ -808,7 +810,7 @@ test("conversationIdle preserves transcript fallback for hook-idle and rejects f
   const appDataDir = tmpRoot();
   const conversation = "11223344-5555-4666-8777-888899990000";
   const nowSec = 1_700_005_000;
-  const transcript = notifier.conversationTranscriptPath(conversation, appDataDir);
+  const transcript = conversationTranscriptPath(conversation, appDataDir);
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
   fs.writeFileSync(transcript, "{}\n", "utf8");
   // Fresh transcript activity (1s ago < 8s grace).
@@ -1161,7 +1163,7 @@ test("resolveAgentapiInvocation unwraps Windows agentapi.bat to language_server.
   const multiLineMsg = '[Brawn] 「修复 Windows 唤醒」完成\nline 2 with "quotes" & | %PATH%';
   const args = ["send-message", "conv-1", multiLineMsg];
 
-  const unwrapped = notifier.resolveAgentapiInvocation(args, {
+  const unwrapped = resolveAgentapiInvocation(args, {
     platform: "win32",
     env,
     existsSync: (target) => target === batPath || target === lsExe,
@@ -1180,7 +1182,7 @@ test("resolveAgentapiInvocation unwraps Windows agentapi.bat to language_server.
   // Unquoted language_server.exe in agentapi.cmd also unwraps directly.
   const cmdPath = `${home}\\.gemini\\antigravity\\bin\\agentapi.cmd`;
   const unquotedLs = "C:\\antigravity\\resources\\bin\\language_server.exe";
-  const unwrappedCmd = notifier.resolveAgentapiInvocation(args, {
+  const unwrappedCmd = resolveAgentapiInvocation(args, {
     platform: "win32",
     env,
     existsSync: (target) => target === cmdPath || target === unquotedLs,
@@ -1194,7 +1196,7 @@ test("resolveAgentapiInvocation unwraps Windows agentapi.bat to language_server.
   });
 
   // Unwrappable batch wrapper falls back to resolveSpawnCommand (cmd.exe).
-  const fallback = notifier.resolveAgentapiInvocation(
+  const fallback = resolveAgentapiInvocation(
     ["send-message", "conv-1", "single-line"],
     {
       platform: "win32",
@@ -1224,7 +1226,7 @@ test("resolveAgentapiInvocation probes Windows install dirs, PATH, and preserves
   const args = ["send-message", "conv-2", "hi"];
 
   assert.deepEqual(
-    notifier.resolveAgentapiInvocation(args, {
+    resolveAgentapiInvocation(args, {
       platform: "win32",
       env: baseEnv,
       existsSync: (target) => target === localLs,
@@ -1238,7 +1240,7 @@ test("resolveAgentapiInvocation probes Windows install dirs, PATH, and preserves
   );
 
   assert.deepEqual(
-    notifier.resolveAgentapiInvocation(args, {
+    resolveAgentapiInvocation(args, {
       platform: "win32",
       env: baseEnv,
       existsSync: (target) => target === pfLs,
@@ -1252,7 +1254,7 @@ test("resolveAgentapiInvocation probes Windows install dirs, PATH, and preserves
   );
 
   assert.deepEqual(
-    notifier.resolveAgentapiInvocation(args, {
+    resolveAgentapiInvocation(args, {
       platform: "win32",
       env: baseEnv,
       existsSync: (target) => target === pathExe,
@@ -1268,7 +1270,7 @@ test("resolveAgentapiInvocation probes Windows install dirs, PATH, and preserves
   // POSIX checks ~/.gemini/antigravity/bin/agentapi then falls back to bare "agentapi".
   const posixBin = "/home/alice/.gemini/antigravity/bin/agentapi";
   assert.deepEqual(
-    notifier.resolveAgentapiInvocation(args, {
+    resolveAgentapiInvocation(args, {
       platform: "linux",
       homeDir: "/home/alice",
       existsSync: (target) => target === posixBin,
@@ -1276,7 +1278,7 @@ test("resolveAgentapiInvocation probes Windows install dirs, PATH, and preserves
     { command: posixBin, args, shell: false },
   );
   assert.deepEqual(
-    notifier.resolveAgentapiInvocation(args, {
+    resolveAgentapiInvocation(args, {
       platform: "darwin",
       homeDir: "/home/alice",
       existsSync: () => false,
@@ -1295,7 +1297,7 @@ test("sendWake passes windowsHide: true and unwrapped language_server.exe on win
   fake.stderr = new EventEmitter();
   fake.kill = () => undefined;
 
-  const result = await notifier.sendWake("conv-win", "line1\nline2 & 中文", {
+  const result = await sendWake("conv-win", "line1\nline2 & 中文", {
     platform: "win32",
     homeDir: home,
     env: { USERPROFILE: home, LOCALAPPDATA: `${home}\\AppData\\Local` },

@@ -11,71 +11,41 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 
-import { asString, isDict, isPidAlive } from "../../shared/utils";
+import { asString, isDict, isPidAlive, normalizeLoopbackUrl } from "../../shared/utils";
 import { loopbackRequest } from "../../wake/loopback_http";
 import {
-  normalizeLoopbackUrl,
+  BRAIN_RPC_CACHE_MS,
+  BRAIN_RPC_TIMEOUT_MS,
+  normalizeHub,
+  type ConversationRunStateQueryOptions,
+  type HubResolutionReason,
+  type HubTargetResolution,
+  type LsHubInfo,
+  type LsHubInput,
+  type LsIdentity,
+  type OriginLs,
+} from "../types";
+import {
   resolveAntigravityDaemonDir,
   resolveAntigravityDataDir,
   resolveFileOwnerPids,
   type ProbeCommandRunner,
 } from "./platform_discovery";
 
-export interface LsHubInfo {
-  httpPort: number;
-  csrfToken: string;
-  pid: number | null;
-  httpsPort: number | null;
-  lsVersion: string | null;
-  hubFile: string | null;
-  projectId: string | null;
-  workspace: string | null;
-}
-
-/** Minimal hub shape accepted from tests/embedding hosts. */
-export type LsHubInput = Pick<LsHubInfo, "httpPort" | "csrfToken"> &
-  Partial<Omit<LsHubInfo, "httpPort" | "csrfToken">>;
+export {
+  BRAIN_RPC_CACHE_MS,
+  BRAIN_RPC_TIMEOUT_MS,
+  normalizeHub,
+  type HubTargetResolution,
+  type LsHubInfo,
+  type LsHubInput,
+  type LsIdentity,
+  type OriginLs,
+};
 
 export interface LsConnection {
   address: string;
   token: string;
-}
-
-/** The exact shape persisted in a job's `origin_ls` (never a CSRF token). */
-export interface OriginLs {
-  pid: number | null;
-  http_port: number | null;
-  https_port: number | null;
-  hub_file: string | null;
-  ls_version: string | null;
-  project_id: string | null;
-  workspace: string | null;
-  captured_at: number;
-}
-
-type HubResolutionReason =
-  | "presence_lock"
-  | "origin_ls"
-  | "workspace"
-  | "single_live"
-  | "ambiguous"
-  | "no_live_hub"
-  | "owner_hub_missing"
-  | "owner_unknown";
-
-export interface HubTargetResolution {
-  /** The one hub that may be used; null means "queue as pending". */
-  hub: LsHubInfo | null;
-  /** Alias kept for callers that treat this as a list. */
-  hubs: LsHubInfo[];
-  target: LsHubInfo | null;
-  reason: HubResolutionReason;
-  /** Pid holding the presence lock (may be dead). */
-  ownerPid: number | null;
-  /** True when a *live* hub was proven to hold the presence lock. */
-  lockedByLiveHub: boolean;
-  liveHubCount: number;
-  detail: string | null;
 }
 
 interface LsHubDiscoveryOptions {
@@ -120,15 +90,6 @@ interface ResolveHubTargetOptions extends LsHubDiscoveryOptions, LsPresenceOptio
   ancestorHops?: number;
 }
 
-export interface LsIdentity {
-  scopeKey: string;
-  pid: number | null;
-  httpPort: number | null;
-  httpsPort: number | null;
-  lsVersion: string | null;
-  hubFile: string | null;
-}
-
 type PresenceLockState =
   | "absent"
   | "unheld"
@@ -151,23 +112,6 @@ interface PresenceLockInspection {
   degraded: boolean;
   error: string | null;
 }
-
-interface ConversationRunStateQueryOptions {
-  stateDir?: string | null;
-  env?: Record<string, string | undefined>;
-  rpcResult?: boolean | null;
-  agyDataDir?: string | null;
-  agy_data_dir?: string | null;
-  antigravityDir?: string | null;
-  antigravity_dir?: string | null;
-  daemonDir?: string | null;
-  presenceDir?: string | null;
-  lockOwnerResolver?: (lockFile: string) => number | number[] | null;
-  isPidAlive?: (pid: number) => boolean;
-}
-
-export const BRAIN_RPC_TIMEOUT_MS = 400;
-export const BRAIN_RPC_CACHE_MS = 1_500;
 
 function positiveInt(value: unknown): number | null {
   const parsed = Number(value);
@@ -893,20 +837,6 @@ export async function queryConversationRunState(
   }
   rpcCache = { key: cacheKey, at: Date.now(), value: result };
   return result;
-}
-
-/** Fill in optional hub metadata for a minimal `{httpPort, csrfToken}` input. */
-export function normalizeHub(hub: LsHubInput): LsHubInfo {
-  return {
-    httpPort: positiveInt(hub.httpPort) ?? 0,
-    csrfToken: asString(hub.csrfToken),
-    pid: positiveInt(hub.pid),
-    httpsPort: positiveInt(hub.httpsPort),
-    lsVersion: asString(hub.lsVersion) || null,
-    hubFile: asString(hub.hubFile) || null,
-    projectId: asString(hub.projectId) || null,
-    workspace: asString(hub.workspace) || null,
-  };
 }
 
 /** Re-read a hub descriptor (fresh CSRF) and verify its pid is still alive. */

@@ -48,6 +48,7 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
       asString(url.searchParams.get("scope")) || (unbound ? "session" : null),
     limit: numberFrom(url.searchParams.get("limit"), 40),
     selectedJobId: asString(url.searchParams.get("selected_job_id")) || null,
+    hostAdapter: deps.adapter,
     unbound,
   };
   if (!deps.cockpitStateBuilder) {

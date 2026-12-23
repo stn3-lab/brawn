@@ -10,9 +10,15 @@ import {
   lookupWindowsEnv,
   pathFallbacksEnabled,
 } from "../../shared/executable";
-import { readHeadBytes, resolveSpawnCommand, type SpawnCommand } from "../../shared/utils";
+import {
+  normalizeLoopbackUrl,
+  readHeadBytes,
+  resolveSpawnCommand,
+  type SpawnCommand,
+} from "../../shared/utils";
+import type { WakeSendResult } from "../types";
 import { readHub, refreshHub, type LsHubInfo, type LsHubInput } from "./ls_hub";
-import { normalizeLoopbackUrl, resolveAntigravityDataDir } from "./platform_discovery";
+import { resolveAntigravityDataDir } from "./platform_discovery";
 
 const AGENTAPI_WRAPPER_MAX_BYTES = 4096;
 const AGENTAPI_WINDOWS_BIN_NAMES = [
@@ -38,10 +44,7 @@ export interface ResolveAgentapiOptions {
   readFileSync?: (filePath: string, encoding: "utf8") => string;
 }
 
-export interface SendResult {
-  ok: boolean;
-  detail: string;
-}
+export type SendResult = WakeSendResult;
 
 function readAgentapiWrapper(
   filePath: string,

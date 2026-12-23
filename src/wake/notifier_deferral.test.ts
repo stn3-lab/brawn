@@ -8,6 +8,7 @@ import * as notifier from "./notifier";
 import { checkQuietIdleDebounce, confirmedIdleSinceSec } from "./notification_builder";
 import * as pending from "./pending_completions";
 import { clearWakeAnchorCache } from "../adapters/agy/wake_anchor";
+import { conversationTranscriptPath } from "../adapters/agy/conversation_store";
 
 function tmpRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-wake-debounce-"));
@@ -43,7 +44,7 @@ function writeTranscript(
   conversation: string,
   userTimestamps: number[],
 ): string {
-  const target = notifier.conversationTranscriptPath(conversation, appDataDir);
+  const target = conversationTranscriptPath(conversation, appDataDir);
   fs.mkdirSync(path.dirname(target), { recursive: true });
   fs.writeFileSync(
     target,
@@ -432,7 +433,7 @@ test("confirmedIdleSinceSec fails closed on missing last_user_ts, stat failure, 
   const appDataDir = tmpRoot();
   try {
     const now = 1_700_001_500;
-    const transcript = notifier.conversationTranscriptPath(CONVERSATION, appDataDir);
+    const transcript = conversationTranscriptPath(CONVERSATION, appDataDir);
     fs.mkdirSync(path.dirname(transcript), { recursive: true });
     // Transcript rows with NO created_at -> readWakeAnchor yields last_user_ts: null.
     fs.writeFileSync(
@@ -488,7 +489,7 @@ test("stale pre-job last_user_ts and pre-dispatch idle proof never skip quiet-id
   const appDataDir = tmpRoot();
   try {
     const now = 1_700_001_800;
-    const transcript = notifier.conversationTranscriptPath(CONVERSATION, appDataDir);
+    const transcript = conversationTranscriptPath(CONVERSATION, appDataDir);
     fs.mkdirSync(path.dirname(transcript), { recursive: true });
     // Turn 1 had an old timestamp; turn 2 omitted created_at so currentAnchor.last_user_ts
     // stays stuck at the pre-job timestamp while user_turns advanced from 1 -> 2.

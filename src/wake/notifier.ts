@@ -1,10 +1,8 @@
 // Zero-token completion notifier for Brawn executor jobs.
 //
-// Thin re-export barrel preserving every public notifier symbol while
+// Thin re-export barrel preserving public host-agnostic notifier symbols while
 // delegating implementation to cohesive submodules under `src/wake/`.
 
-export { readHub } from "../adapters/agy/ls_hub";
-export { conversationTranscriptPath } from "../adapters/agy/conversation_store";
 export {
   TERMINAL_STATUSES,
   RUNNING_STATUSES,
@@ -15,13 +13,7 @@ export {
   readSummary,
   type JobSnapshot,
 } from "./snapshot";
-export {
-  resolveAgentapiInvocation,
-  scrubWakeDetail,
-  sendWake,
-  type ResolveAgentapiOptions,
-  type SendResult,
-} from "./agentapi";
+export type { WakeSendResult as SendResult } from "../adapters/types";
 export {
   reconcileOrphanedJob,
   terminateJobProcess,

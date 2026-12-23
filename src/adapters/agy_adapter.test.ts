@@ -21,13 +21,18 @@ import {
 import {
   createHostAdapter,
   DEFAULT_HOST_CAPABILITIES,
+  getDefaultHostAdapter,
   getHostCapabilities,
   registerHostAdapterFactory,
+  resolveHostKind,
 } from "./index";
 import type { HostAdapter } from "./types";
 import { readConversationState } from "../shared/conversation_state";
 import { JobManager } from "../jobs/jobs";
 import { ContextMonitor } from "../cockpit/context_monitor";
+import { buildCockpitState } from "../cockpit/cockpit_bridge";
+import { createDaemonServer } from "../daemon/server";
+import { addPendingCompletion } from "../wake/pending_completions";
 import { checkEdit, setGuardHostAdapter } from "../guard/path_rules";
 import { setSessionOrchestrationMode } from "../shared/session_orchestration";
 
@@ -1104,6 +1109,173 @@ test("HostAdapter injection decouples JobManager, dispatch, path_rules, and Cont
   } finally {
     setGuardHostAdapter(null);
     registerHostAdapterFactory("codex", () => new GenericHostAdapter());
+    cleanup(root);
+  }
+});
+
+test("getDefaultHostAdapter respects BRAWN_HOST and env switching without stale AGY caching", () => {
+  assert.equal(resolveHostKind({ BRAWN_HOST: "generic", ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:4321" }), "generic");
+  assert.equal(resolveHostKind({}), "generic");
+  assert.equal(resolveHostKind({ ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:4321" }), "agy");
+  assert.equal(resolveHostKind({ BRAWN_HOST: "agy" }), "agy");
+
+  const agy = getDefaultHostAdapter({ BRAWN_HOST: "agy" });
+  assert.equal(agy.name, "agy");
+  assert.ok(agy instanceof AgyHostAdapter);
+
+  const genericExplicit = getDefaultHostAdapter({
+    BRAWN_HOST: "generic",
+    ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:4321",
+  });
+  assert.equal(genericExplicit.name, "generic");
+  assert.ok(genericExplicit instanceof GenericHostAdapter);
+
+  const genericEmpty = getDefaultHostAdapter({});
+  assert.equal(genericEmpty.name, "generic");
+  assert.ok(genericEmpty instanceof GenericHostAdapter);
+
+  const agyDetected = getDefaultHostAdapter({ ANTIGRAVITY_SIDECAR_WEB_PORT: "62044" });
+  assert.equal(agyDetected.name, "agy");
+  assert.ok(agyDetected instanceof AgyHostAdapter);
+
+  // (a) registerHostAdapterFactory("generic", ...) takes effect immediately on getDefaultHostAdapter().
+  const customGeneric = new GenericHostAdapter();
+  try {
+    registerHostAdapterFactory("generic", () => customGeneric);
+    assert.equal(getDefaultHostAdapter({ BRAWN_HOST: "generic" }), customGeneric);
+    assert.equal(getDefaultHostAdapter({}), customGeneric);
+  } finally {
+    registerHostAdapterFactory("generic", () => new GenericHostAdapter());
+  }
+
+  // (b) Live process.env mutations are reflected on subsequent getDefaultHostAdapter() calls.
+  const prevBrawnHost = process.env.BRAWN_HOST;
+  const prevLsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const prevSidecarPort = process.env.ANTIGRAVITY_SIDECAR_WEB_PORT;
+  const prevAgentApiExe = process.env.ANTIGRAVITY_AGENTAPI_EXE;
+  try {
+    delete process.env.BRAWN_HOST;
+    delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    delete process.env.ANTIGRAVITY_SIDECAR_WEB_PORT;
+    delete process.env.ANTIGRAVITY_AGENTAPI_EXE;
+    assert.equal(getDefaultHostAdapter().name, "generic");
+
+    process.env.ANTIGRAVITY_LS_ADDRESS = "127.0.0.1:44444";
+    const agyFromEnv = getDefaultHostAdapter();
+    assert.equal(agyFromEnv.name, "agy");
+    assert.equal(agyFromEnv.isAvailable(), true);
+
+    process.env.BRAWN_HOST = "generic";
+    assert.equal(getDefaultHostAdapter().name, "generic");
+  } finally {
+    if (prevBrawnHost === undefined) delete process.env.BRAWN_HOST;
+    else process.env.BRAWN_HOST = prevBrawnHost;
+    if (prevLsAddr === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    else process.env.ANTIGRAVITY_LS_ADDRESS = prevLsAddr;
+    if (prevSidecarPort === undefined) delete process.env.ANTIGRAVITY_SIDECAR_WEB_PORT;
+    else process.env.ANTIGRAVITY_SIDECAR_WEB_PORT = prevSidecarPort;
+    if (prevAgentApiExe === undefined) delete process.env.ANTIGRAVITY_AGENTAPI_EXE;
+    else process.env.ANTIGRAVITY_AGENTAPI_EXE = prevAgentApiExe;
+  }
+});
+
+test("buildCockpitState and /api/actions/report-pending isolate GenericHostAdapter from AGY paths and hubs", async () => {
+  const root = tmp();
+  const stateDir = path.join(root, "state");
+  const agyDir = path.join(root, "agy");
+  const conversationId = "cccccccc-3333-4333-8333-333333333333";
+  const nowSec = Math.floor(Date.now() / 1000);
+  try {
+    // Seed an AGY-shaped pending transcript AND a live AGY hub descriptor under agyDir.
+    const transcriptPath = path.join(
+      agyDir,
+      "brain",
+      conversationId,
+      ".system_generated",
+      "logs",
+      "transcript.jsonl",
+    );
+    fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+    fs.writeFileSync(
+      transcriptPath,
+      `${JSON.stringify({ step_index: 0, type: "USER_INPUT", content: "working" })}\n`,
+      "utf8",
+    );
+    fs.mkdirSync(path.join(agyDir, "daemon"), { recursive: true });
+    fs.writeFileSync(
+      path.join(agyDir, "daemon", "hub_55555.json"),
+      JSON.stringify({ pid: process.pid, httpPort: 55555, csrfToken: "leak-csrf" }),
+      "utf8",
+    );
+
+    const generic = new GenericHostAdapter();
+    const manager = new JobManager(stateDir, {
+      env: { BRAWN_HOST: "generic" },
+      hostAdapter: generic,
+      appDataDir: agyDir,
+    });
+    const monitor = new ContextMonitor({
+      stateDir,
+      jobManager: manager,
+      hostAdapter: generic,
+      antigravityDir: agyDir,
+      supportsContextTelemetry: true,
+    });
+
+    // 1. Even with supportsContextTelemetry forced true, GenericHostAdapter must not read AGY transcripts.
+    const cockpit = buildCockpitState(manager, monitor, {
+      conversationId,
+      supportsContextTelemetry: true,
+      hostAdapter: generic,
+    });
+    assert.equal(cockpit.brain.brain_active, false);
+    assert.equal(cockpit.brain.source, "none");
+
+    // 2. POST /api/actions/report-pending routes through deps.adapter (GenericHostAdapter) and never discovers AGY hubs.
+    addPendingCompletion(stateDir, {
+      id: "pend-generic-1",
+      job_id: "job-generic-1",
+      conversation_id: conversationId,
+      batch_id: null,
+      task_title: "Generic pending",
+      status: "completed",
+      summary: "done",
+      message: "[Brawn] done",
+      created_at: nowSec - 10,
+      wake_deferred_at: nowSec - 5,
+      wake_deferred_reason: "user_moved_on",
+      confirmed_at: null,
+      confirmed_by: null,
+      hold_manual: false,
+      hold_reason: null,
+      auto_return_at: null,
+    });
+    const srv = createDaemonServer({
+      manager,
+      monitor,
+      adapter: generic,
+      mode: "standalone",
+      token: "generic-route-token",
+    });
+    const bound = await srv.start(0);
+    try {
+      const response = await fetch(`${bound.url}/api/actions/report-pending`, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer generic-route-token",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ conversation_id: conversationId, pending_id: "pend-generic-1" }),
+      });
+      assert.equal(response.status, 200);
+      const body = (await response.json()) as { ok: boolean; detail: string };
+      assert.equal(body.ok, false);
+      assert.match(body.detail, /no_live_hub/);
+    } finally {
+      await srv.stop();
+      manager.dispose();
+    }
+  } finally {
     cleanup(root);
   }
 });

@@ -1,7 +1,6 @@
 // Plan A auto-return pass: drive deferred completions toward a quiet-idle
 // wake-up once the main brain has finished answering any user interjection.
 
-import { conversationTranscriptPath } from "../adapters/agy/conversation_store";
 import {
   conversationTopicSwitched,
   latestConversationFinishedMs,
@@ -11,7 +10,6 @@ import {
   readPendingCompletions,
   type PendingCompletion,
 } from "./pending_completions";
-import { readWakeAnchor } from "../adapters/agy/wake_anchor";
 import {
   DEFAULT_INTERJECTED_WAKE_MODE,
   resolveInterjectedWakeGraceSec,
@@ -22,6 +20,7 @@ import { conversationQuietNow, transcriptActivityMs } from "./notification_build
 import {
   isOrchestrationPaused,
   reportPendingCompletions,
+  resolveWakeAdapter,
   resolveWakeRuntime,
   runBoundedConcurrency,
   WAKE_GROUP_CONCURRENCY,
@@ -42,6 +41,7 @@ export async function runAutoReturnTick(
   options: NotifierOptions = {},
 ): Promise<AutoReturnTickResult> {
   const { stateDir, appDataDir, env, nowSec } = resolveWakeRuntime(options);
+  const hostAdapter = resolveWakeAdapter(options);
   const nowMs = nowSec * 1000;
   const result: AutoReturnTickResult = { reported: [], skipped: [] };
   const mode: InterjectedWakeMode = options.interjectedWakeMode ?? DEFAULT_INTERJECTED_WAKE_MODE;
@@ -137,8 +137,8 @@ export async function runAutoReturnTick(
       return;
     }
 
-    const transcriptPath = conversationTranscriptPath(conversationId, appDataDir);
-    const anchor = readWakeAnchor(conversationId, { appDataDir, nowSec });
+    const transcriptPath = hostAdapter.getTranscriptPath?.(conversationId, appDataDir) ?? null;
+    const anchor = hostAdapter.readWakeAnchor?.(conversationId, { dataDir: appDataDir, nowSec }) ?? null;
     const spokeAgain = eligible.filter((item) => {
       if (!anchor || anchor.reliable === false) return false;
       if (typeof item.last_user_turn_count === "number" && anchor.user_turns > item.last_user_turn_count) {
@@ -181,6 +181,7 @@ export async function runAutoReturnTick(
       appDataDir,
       env: options.env,
       brainRpcResult: options.brainRpcResult,
+      adapter: options.adapter,
     });
     if (!quiet.idle) {
       const cleared = updateEach(eligible, (item) =>
@@ -282,6 +283,7 @@ export async function runAutoReturnTick(
       daemonDir: options.daemonDir,
       presenceDir: options.presenceDir,
       env: options.env,
+      adapter: options.adapter,
       onlyUnheld: true,
       deliver: options.deliver,
       resolveTarget: options.resolveTarget,

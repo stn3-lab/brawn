@@ -1,30 +1,27 @@
 // Shared wake runtime helpers, delivery verification, owner-hub resolution,
 // canonical deliver+verify pipeline, and explicit pending-completion reporting.
 
-import * as os from "node:os";
 import * as path from "node:path";
 
+import { createHostAdapter, getDefaultHostAdapter } from "../adapters";
 import {
-  captureOriginLs,
+  conversationHeadAdvanced,
+  emptyConversationStepHead,
   normalizeHub,
-  resolveTargetHubsForConversation,
+  scrubGenericWakeDetail,
+  type ConversationStepHead,
+  type HostAdapter,
   type HubTargetResolution,
   type LsHubInfo,
   type LsHubInput,
   type OriginLs,
-} from "../adapters/agy/ls_hub";
-import {
-  conversationHeadAdvanced,
-  findWakeMarker,
-  readConversationStepHead,
-  type ConversationStepHead,
-} from "../adapters/agy/conversation_store";
+  type WakeSendResult,
+} from "../adapters/types";
 import {
   confirmPendingCompletions,
   listPendingCompletions,
   type PendingCompletion,
 } from "./pending_completions";
-import type { HostAdapter } from "../adapters/types";
 import {
   beginWakeInflight,
   cancelWakeInflight,
@@ -33,13 +30,14 @@ import {
 import { readSessionOrchestrationState } from "../shared/session_orchestration";
 import type { InterjectedWakeMode } from "../shared/settings";
 import { resolveStateDir, type JobSnapshot } from "./snapshot";
-import { scrubWakeDetail, sendWake, type SendResult } from "./agentapi";
 import {
   createWakeToken,
   WAKE_VERIFY_POLL_MS,
   WAKE_VERIFY_POLL_SCHEDULE_MS,
   WAKE_VERIFY_TIMEOUT_MS,
 } from "./delivery_state";
+
+export type SendResult = WakeSendResult;
 
 export const WAKE_GROUP_CONCURRENCY = 4;
 
@@ -105,6 +103,37 @@ export interface WakeRuntimePaths {
   nowSec: number;
 }
 
+/**
+ * Resolve the host adapter for wake operations:
+ * - Explicit `options.adapter` always wins.
+ * - Explicit `BRAWN_HOST` always wins via `getDefaultHostAdapter(env)`.
+ * - Otherwise probe `env`; when no host env is present (e.g. CI unit tests),
+ *   an explicitly supplied AGY data dir selects the AGY adapter.
+ */
+export function resolveWakeAdapter(options: {
+  adapter?: HostAdapter;
+  env?: Record<string, string | undefined>;
+  appDataDir?: string | null;
+  agyDataDir?: string | null;
+  antigravityDir?: string | null;
+  daemonDir?: string | null;
+  presenceDir?: string | null;
+}): HostAdapter {
+  if (options.adapter) return options.adapter;
+  const env = options.env ?? process.env;
+  const resolved = getDefaultHostAdapter(env);
+  if (resolved.name !== "generic") return resolved;
+  if (String(env.BRAWN_HOST ?? "").trim()) return resolved;
+  const hasExplicitHostDir = Boolean(
+    options.appDataDir ||
+      options.agyDataDir ||
+      options.antigravityDir ||
+      options.daemonDir ||
+      options.presenceDir,
+  );
+  return hasExplicitHostDir ? createHostAdapter({ host: "agy", env }) : resolved;
+}
+
 /** Resolve the standard wake state/appData/daemon/presence paths and clock once. */
 export function resolveWakeRuntime(options: {
   stateDir?: string;
@@ -112,16 +141,19 @@ export function resolveWakeRuntime(options: {
   daemonDir?: string;
   presenceDir?: string;
   env?: Record<string, string | undefined>;
+  adapter?: HostAdapter;
   now?: () => number;
   nowSec?: number;
 }): WakeRuntimePaths {
-  const appDataDir = options.appDataDir ?? path.join(os.homedir(), ".gemini", "antigravity");
+  const env = options.env ?? process.env;
+  const hostAdapter = resolveWakeAdapter(options);
+  const appDataDir = options.appDataDir ?? hostAdapter.resolveDataDir?.({ env }) ?? "";
   return {
     stateDir: options.stateDir ?? resolveStateDir(),
     appDataDir,
-    daemonDir: options.daemonDir ?? path.join(appDataDir, "daemon"),
-    presenceDir: options.presenceDir ?? path.join(appDataDir, "presence"),
-    env: options.env ?? process.env,
+    daemonDir: options.daemonDir ?? (appDataDir ? path.join(appDataDir, "daemon") : ""),
+    presenceDir: options.presenceDir ?? (appDataDir ? path.join(appDataDir, "presence") : ""),
+    env,
     nowSec: options.nowSec ?? (options.now ? options.now() : Date.now() / 1000),
   };
 }
@@ -185,18 +217,20 @@ export function normalizeTargetResolution(
   return { ...resolution, hub, hubs: hub ? [hub] : [], target: hub };
 }
 
-/** Resolve the owner hub for a conversation using either an override or LS discovery. */
+/** Resolve the owner hub for a conversation using either an override or host discovery. */
 export async function resolveWakeTargetHub(options: {
   conversationId: string;
   daemonDir: string;
   presenceDir: string;
   originLs: OriginLs | OriginLs[] | null;
   jobs?: JobSnapshot[];
+  adapter?: HostAdapter;
   resolveTarget?: WakeTargetResolver;
   isPidAlive?: (pid: number) => boolean;
   lockOwnerResolver?: (lockFile: string) => number | number[] | null;
   nowSec: number;
 }): Promise<{ resolution: HubTargetResolution; error: string | null }> {
+  const hostAdapter = resolveWakeAdapter(options);
   try {
     const resolution = options.resolveTarget
       ? normalizeTargetResolution(
@@ -209,14 +243,16 @@ export async function resolveWakeTargetHub(options: {
             jobs: options.jobs ?? [],
           }),
         )
-      : await resolveTargetHubsForConversation(options.conversationId, {
-          daemonDir: options.daemonDir,
-          presenceDir: options.presenceDir,
-          originLs: options.originLs,
-          isPidAlive: options.isPidAlive,
-          lockOwnerResolver: options.lockOwnerResolver,
-          now: () => options.nowSec,
-        });
+      : hostAdapter.resolveWakeTarget
+        ? await hostAdapter.resolveWakeTarget(options.conversationId, {
+            daemonDir: options.daemonDir,
+            presenceDir: options.presenceDir,
+            originLs: options.originLs,
+            isPidAlive: options.isPidAlive,
+            lockOwnerResolver: options.lockOwnerResolver,
+            now: () => options.nowSec,
+          })
+        : normalizeTargetResolution(null);
     return { resolution, error: null };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
@@ -225,22 +261,6 @@ export async function resolveWakeTargetHub(options: {
     return { resolution: fallback, error: message };
   }
 }
-
-const EMPTY_STEP_HEAD = (conversationId: string): ConversationStepHead => ({
-  conversationId,
-  db: {
-    path: "",
-    state: "absent",
-    reader: null,
-    available: false,
-    stepCount: 0,
-    maxStepIndex: -1,
-    activityAt: 0,
-    error: null,
-  },
-  transcript: { path: "", available: false, size: 0, mtime: 0 },
-  authoritative: false,
-});
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
@@ -252,23 +272,33 @@ export async function verifyWakeDelivery(options: {
   wakeToken: string;
   baseline: ConversationStepHead;
   agyDataDir: string;
+  adapter?: HostAdapter;
   timeoutMs?: number;
   pollMs?: number;
   verifyDelivery?: boolean;
   readStepHead?: NotifierOptions["readStepHead"];
-  readMarker?: (token: string) => boolean;
+  readMarker?: (token: string) => boolean | Promise<boolean>;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<WakeVerificationResult> {
   const started = Date.now();
   if (options.verifyDelivery === false) {
     return { verified: true, reason: "verification_disabled", waited_ms: 0 };
   }
+  const hostAdapter = resolveWakeAdapter(options);
   const readHead = (): ConversationStepHead =>
     options.readStepHead?.(options.conversationId, { agyDataDir: options.agyDataDir }) ??
-    readConversationStepHead(options.conversationId, { agyDataDir: options.agyDataDir });
-  const markerSeen = (): boolean =>
-    options.readMarker?.(options.wakeToken) ??
-    findWakeMarker(options.conversationId, options.wakeToken, { agyDataDir: options.agyDataDir });
+    hostAdapter.readConversationStepHead?.(options.conversationId, { agyDataDir: options.agyDataDir }) ??
+    emptyConversationStepHead(options.conversationId);
+  const markerSeen = async (): Promise<boolean> => {
+    if (options.readMarker) return Boolean(await options.readMarker(options.wakeToken));
+    if (!hostAdapter.verifyWakeDelivery) return false;
+    const verdict = await hostAdapter.verifyWakeDelivery({
+      conversationId: options.conversationId,
+      wakeToken: options.wakeToken,
+      dataDir: options.agyDataDir,
+    });
+    return verdict.verified;
+  };
 
   const dbState =
     options.baseline.db.state ?? (options.baseline.db.available ? "available" : "absent");
@@ -298,7 +328,7 @@ export async function verifyWakeDelivery(options: {
         waited_ms: Date.now() - started,
       };
     }
-    if (markerSeen()) {
+    if (await markerSeen()) {
       return { verified: true, reason: "marker_observed", waited_ms: Date.now() - started };
     }
     const remainingMs = deadline - Date.now();
@@ -346,6 +376,7 @@ export async function deliverAndVerifyWake(options: {
     wakeToken?: string,
   ) => Promise<SendResult>;
   nowSec: number;
+  adapter?: HostAdapter;
   inflightToken?: string | null;
   shouldVerify?: boolean;
   verifyDelivery?: boolean;
@@ -354,13 +385,16 @@ export async function deliverAndVerifyWake(options: {
   readStepHead?: NotifierOptions["readStepHead"];
   extraScrubSecrets?: Array<string | null | undefined>;
 }): Promise<DeliverAndVerifyOutcome> {
+  const hostAdapter = resolveWakeAdapter(options);
   const secrets = [options.hub?.csrfToken, ...(options.extraScrubSecrets ?? [])];
-  const scrub = (value: string): string => scrubWakeDetail(value, secrets);
+  const scrub = (value: string): string =>
+    (hostAdapter.scrubWakeDetail ?? scrubGenericWakeDetail)(value, secrets);
   const shouldVerify = options.shouldVerify !== false;
   const baseline = shouldVerify
     ? options.readStepHead?.(options.conversationId, { agyDataDir: options.appDataDir }) ??
-      readConversationStepHead(options.conversationId, { agyDataDir: options.appDataDir })
-    : EMPTY_STEP_HEAD(options.conversationId);
+      hostAdapter.readConversationStepHead?.(options.conversationId, { agyDataDir: options.appDataDir }) ??
+      emptyConversationStepHead(options.conversationId)
+    : emptyConversationStepHead(options.conversationId);
   const inflightToken =
     options.inflightToken !== undefined
       ? options.inflightToken
@@ -388,6 +422,7 @@ export async function deliverAndVerifyWake(options: {
     wakeToken: options.wakeToken,
     baseline,
     agyDataDir: options.appDataDir,
+    adapter: hostAdapter,
     verifyDelivery: shouldVerify ? options.verifyDelivery : false,
     timeoutMs: options.verifyTimeoutMs,
     pollMs: options.verifyPollMs,
@@ -425,6 +460,7 @@ export async function reportPendingCompletions(options: {
   daemonDir?: string;
   presenceDir?: string;
   env?: Record<string, string | undefined>;
+  adapter?: HostAdapter;
   resolveTarget?: WakeTargetResolver;
   isPidAlive?: (pid: number) => boolean;
   lockOwnerResolver?: (lockFile: string) => number | number[] | null;
@@ -467,23 +503,31 @@ export async function reportPendingCompletions(options: {
   }
 
   let deliveredIds = items.map((item) => item.id);
+  const hostAdapter = resolveWakeAdapter(options);
   const { appDataDir, daemonDir, presenceDir, env, nowSec } = resolveWakeRuntime(options);
   const extraScrubSecrets = [env.ANTIGRAVITY_CSRF_TOKEN, process.env.ANTIGRAVITY_CSRF_TOKEN];
   const originLs = options.resolveTarget
     ? []
-    : captureOriginLs({ env, conversationId, daemonDir, agyDataDir: appDataDir });
+    : (hostAdapter.captureOriginContext?.({
+        env,
+        conversationId,
+        daemonDir,
+        agyDataDir: appDataDir,
+      }) ?? null);
   const { resolution, error: resolveError } = await resolveWakeTargetHub({
     conversationId,
     daemonDir,
     presenceDir,
     originLs,
+    adapter: hostAdapter,
     resolveTarget: options.resolveTarget,
     isPidAlive: options.isPidAlive,
     lockOwnerResolver: options.lockOwnerResolver,
     nowSec,
   });
   if (resolveError !== null) {
-    return { ok: false, reported: [], detail: scrubWakeDetail(resolveError, extraScrubSecrets) };
+    const scrub = hostAdapter.scrubWakeDetail ?? scrubGenericWakeDetail;
+    return { ok: false, reported: [], detail: scrub(resolveError, extraScrubSecrets) };
   }
   if (!resolution.hub) {
     return {
@@ -524,7 +568,9 @@ export async function reportPendingCompletions(options: {
   const deliver =
     options.deliver ??
     ((conversation: string, text: string, hub?: LsHubInfo | null) =>
-      sendWake(conversation, text, { hub }));
+      hostAdapter.sendWakeToHub
+        ? hostAdapter.sendWakeToHub(conversation, text, { hub })
+        : Promise.resolve({ ok: false, detail: "unsupported_host" }));
 
   const outcome = await deliverAndVerifyWake({
     stateDir: options.stateDir,
@@ -535,6 +581,7 @@ export async function reportPendingCompletions(options: {
     hub: resolution.hub,
     deliver,
     nowSec,
+    adapter: hostAdapter,
     inflightToken,
     verifyDelivery: options.verifyDelivery,
     verifyTimeoutMs: options.verifyTimeoutMs,

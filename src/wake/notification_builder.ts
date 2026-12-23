@@ -27,7 +27,7 @@ import {
   DEFAULT_STOP_MAX_AGE_SEC,
   markWakeIdleDebounce,
 } from "./delivery_state";
-import type { WakeAnchor } from "../adapters/agy/wake_anchor";
+import type { HostAdapter, WakeAnchor } from "../adapters/types";
 
 type Dict = Record<string, any>;
 
@@ -393,6 +393,7 @@ export async function conversationQuietNow(
     appDataDir: string;
     env?: Record<string, string | undefined>;
     brainRpcResult?: boolean | null;
+    adapter?: HostAdapter;
   },
 ): Promise<QuietVerdict> {
   const latestUserTurnMs = Number.isFinite(options.latestUserTurnMs)
@@ -410,6 +411,7 @@ export async function conversationQuietNow(
         env: options.env ?? process.env,
         antigravityDir: options.appDataDir,
         stateDir,
+        adapter: options.adapter,
       });
     } catch {
       rpcResult = null;

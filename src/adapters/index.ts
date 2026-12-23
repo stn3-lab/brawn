@@ -39,13 +39,31 @@ const HOST_FACTORIES = new Map<string, HostAdapterFactory>([
   ["generic", () => new GenericHostAdapter()],
 ]);
 
+/** Resolve the host id from explicit `host`, `BRAWN_HOST`, or AGY env probes. */
+export function resolveHostKind(
+  env: Record<string, string | undefined> = process.env,
+  explicitHost?: string | null,
+): string {
+  const requested = String(explicitHost ?? env.BRAWN_HOST ?? "")
+    .trim()
+    .toLowerCase();
+  if (requested) return requested;
+  const detected = AGY_ENV_KEYS.some((key) => {
+    const value = env[key];
+    return typeof value === "string" && value.trim() !== "";
+  });
+  return detected ? "agy" : "generic";
+}
+
 /** Register (or replace) a factory for a host id (e.g. future `codex` host). */
 export function registerHostAdapterFactory(
   hostId: string,
   factory: HostAdapterFactory,
 ): void {
   const id = hostId.trim().toLowerCase();
-  if (id) HOST_FACTORIES.set(id, factory);
+  if (id) {
+    HOST_FACTORIES.set(id, factory);
+  }
 }
 
 /** Select a host adapter by explicit id, `BRAWN_HOST`, or environment probe. */
@@ -53,19 +71,20 @@ export function createHostAdapter(
   options: CreateHostAdapterOptions = {},
 ): HostAdapter {
   const env = options.env ?? process.env;
-  const requested = String(options.host ?? env.BRAWN_HOST ?? "")
-    .trim()
-    .toLowerCase();
-  if (requested) {
-    const factory = HOST_FACTORIES.get(requested);
-    return factory ? factory(options) : new GenericHostAdapter();
-  }
-  const detected = AGY_ENV_KEYS.some((key) => {
-    const value = env[key];
-    return typeof value === "string" && value.trim() !== "";
-  });
-  const factory = HOST_FACTORIES.get(detected ? "agy" : "generic")!;
-  return factory(options);
+  const hostId = resolveHostKind(env, options.host);
+  const factory = HOST_FACTORIES.get(hostId);
+  return factory ? factory(options) : new GenericHostAdapter();
+}
+
+/**
+ * Default host adapter for core modules when no explicit `HostAdapter` is
+ * injected. Delegates directly to `createHostAdapter({ env })` so registered
+ * factories and live `env` changes always take effect without stale caching.
+ */
+export function getDefaultHostAdapter(
+  env: Record<string, string | undefined> = process.env,
+): HostAdapter {
+  return createHostAdapter({ env });
 }
 
 export type { HostAdapter, HostCapabilities, AgyAdapterOptions };

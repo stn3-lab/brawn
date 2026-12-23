@@ -19,7 +19,7 @@ import {
   applyPrivateFileMode,
   safeRealpath,
 } from "../shared/utils";
-import type { OriginLs } from "../adapters/agy/ls_hub";
+import type { OriginLs } from "../adapters/types";
 import { resolveGitCommonDirAsync } from "./executors/dsh_impl/bin";
 import {
   normalizeAllowedPaths,

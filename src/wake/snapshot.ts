@@ -10,8 +10,7 @@ import {
   TERMINAL_JOB_STATUSES,
 } from "../jobs/status";
 import { isDict, readBoundedTail } from "../shared/utils";
-import type { OriginLs } from "../adapters/agy/ls_hub";
-import type { WakeAnchor } from "../adapters/agy/wake_anchor";
+import type { OriginLs, WakeAnchor } from "../adapters/types";
 import type { WakeDeliveryAudit } from "./delivery_state";
 
 export { resolveStateDir } from "../shared/constants";

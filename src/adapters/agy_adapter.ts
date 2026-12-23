@@ -20,32 +20,52 @@ import {
 } from "./sidebar_prefix";
 import {
   captureOriginLs,
+  clearBrainRpcCache,
   conversationServiceUrl,
   findWakeMarker,
   inspectPresenceLock,
   isAntigravityArtifactPath,
   matchAntigravityBrainRoot,
   parseConversationRunState,
+  queryConversationRunState,
+  readConversationStepHead,
   readWakeAnchor,
   resolveAgentapiInvocation,
   resolveAntigravityBrainRoots,
+  resolveAntigravityCliDataDir,
   resolveAntigravityDataDir,
   resolveAntigravityTranscriptPath,
   resolveLsConnection,
+  resolveLsIdentity,
+  resolveTargetHubsForConversation,
+  scrubWakeDetail,
+  sendWake,
+  transcriptPathInBrainDir,
   type LsConnection,
 } from "./agy";
 import type {
   BrainStateSnapshot,
+  ConversationRunStateQueryOptions,
+  ConversationStepHead,
+  ConversationStepHeadOptions,
   HostAdapter,
   HostCapabilities,
   HostHookEvent,
   HostPathOptions,
   HostWakeVerifyOptions,
   HostWakeVerifyResult,
+  HubTargetResolution,
+  LsIdentity,
+  OriginLs,
+  ResolveWakeTargetOptions,
+  ResolveWindowIdentityOptions,
+  SendWakeHubOptions,
   SendWakeMessageOptions,
   SidebarTitleState,
   StartConversationOptions,
+  WakeAnchor,
   WakeDeliveryResult,
+  WakeSendResult,
 } from "./types";
 
 export const AGY_HOST_CAPABILITIES: Readonly<HostCapabilities> = Object.freeze({
@@ -328,10 +348,25 @@ export class AgyHostAdapter implements HostAdapter {
     });
   }
 
+  resolveCliDataDir(options: HostPathOptions = {}): string {
+    return resolveAntigravityCliDataDir({
+      platform: options.platform,
+      homedir: options.homeDir ?? this.homeDir,
+      env: options.env ?? this.env,
+    });
+  }
+
   getTranscriptPath(conversationId: string, dataDir?: string): string | null {
     const id = asString(conversationId);
     if (!id) return null;
     return resolveAntigravityTranscriptPath(id, dataDir ?? this.resolveDataDir());
+  }
+
+  getTranscriptPathInBrainDir(brainDir: string, conversationId: string): string | null {
+    const id = asString(conversationId);
+    const root = asString(brainDir);
+    if (!id || !root) return null;
+    return transcriptPathInBrainDir(root, id);
   }
 
   isHostArtifactPath(
@@ -373,23 +408,65 @@ export class AgyHostAdapter implements HostAdapter {
   readWakeAnchor(
     conversationId: string,
     options: { dataDir?: string; nowSec?: number } = {},
-  ): Record<string, unknown> | null {
-    const anchor = readWakeAnchor(conversationId, {
+  ): WakeAnchor | null {
+    return readWakeAnchor(conversationId, {
       appDataDir: options.dataDir ?? this.resolveDataDir(),
       nowSec: options.nowSec,
     });
-    return anchor ? { ...anchor } : null;
   }
 
   captureOriginContext(
     options: Record<string, unknown> = {},
-  ): Record<string, unknown> | null {
-    const origin = captureOriginLs({
+  ): OriginLs | null {
+    return captureOriginLs({
       env: this.env,
       agyDataDir: this.resolveDataDir(),
       ...(options as Parameters<typeof captureOriginLs>[0]),
     });
-    return origin ? { ...origin } : null;
+  }
+
+  resolveWindowIdentity(
+    options: ResolveWindowIdentityOptions = {},
+  ): LsIdentity {
+    return resolveLsIdentity({
+      env: this.env,
+      agyDataDir: this.resolveDataDir(),
+      ...options,
+    });
+  }
+
+  resolveWakeTarget(
+    conversationId: string,
+    options: ResolveWakeTargetOptions = {},
+  ): Promise<HubTargetResolution> {
+    return resolveTargetHubsForConversation(conversationId, {
+      agyDataDir: this.resolveDataDir(),
+      ...options,
+    });
+  }
+
+  readConversationStepHead(
+    conversationId: string,
+    options: ConversationStepHeadOptions = {},
+  ): ConversationStepHead {
+    return readConversationStepHead(conversationId, {
+      agyDataDir: this.resolveDataDir(),
+      ...options,
+    });
+  }
+
+  queryConversationRunState(
+    conversationId: string | null | undefined,
+    options: ConversationRunStateQueryOptions = {},
+  ): Promise<boolean | null> {
+    return queryConversationRunState(conversationId, {
+      env: this.env,
+      ...options,
+    });
+  }
+
+  clearBrainRpcCache(): void {
+    clearBrainRpcCache();
   }
 
   verifyWakeDelivery(options: HostWakeVerifyOptions): HostWakeVerifyResult {
@@ -400,6 +477,21 @@ export class AgyHostAdapter implements HostAdapter {
       verified: found,
       reason: found ? "marker_observed" : "marker_not_found",
     };
+  }
+
+  sendWakeToHub(
+    conversationId: string,
+    message: string,
+    options: SendWakeHubOptions = {},
+  ): Promise<WakeSendResult> {
+    return sendWake(conversationId, message, options);
+  }
+
+  scrubWakeDetail(
+    text: string,
+    secrets: Array<string | null | undefined> = [],
+  ): string {
+    return scrubWakeDetail(text, secrets);
   }
 
   async sendWakeMessage(opts: SendWakeMessageOptions): Promise<WakeDeliveryResult> {

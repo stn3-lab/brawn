@@ -876,3 +876,32 @@ export function readBoundedTail(
     })?.text ?? ""
   );
 }
+
+/** True when `host` names a local loopback address (`localhost`, `127.0.0.1`, `::1`). */
+export function isLoopbackHost(host: string): boolean {
+  const value = asString(host).toLowerCase().replace(/^\[|\]$/g, "");
+  return value === "localhost" || value === "127.0.0.1" || value === "::1";
+}
+
+const LOOPBACK_URL_HOST_RE =
+  /^(\s*)(?:([a-z][a-z0-9+.-]*):\/\/)?(\[::1\]|localhost|::1)(?=[:/?#]|$)/i;
+
+/**
+ * Normalize plain-HTTP `localhost` to `127.0.0.1`.
+ *
+ * Explicit IPv6 loopback is preserved so IPv6-only listeners keep working.
+ * HTTPS `localhost` is preserved as well, because the certificate and SNI are
+ * issued for that hostname.
+ */
+export function normalizeLoopbackUrl(value: string): string {
+  const text = typeof value === "string" ? value.trim() : "";
+  if (!text) return text;
+  return text.replace(
+    LOOPBACK_URL_HOST_RE,
+    (match: string, whitespace: string, scheme: string | undefined, host: string) => {
+      if (host.toLowerCase() !== "localhost") return match;
+      if (scheme && scheme.toLowerCase() !== "http") return match;
+      return `${whitespace}${scheme ? `${scheme}://` : ""}127.0.0.1`;
+    },
+  );
+}

@@ -32,11 +32,11 @@ import {
 } from "../shared/utils";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
 import { createHostAdapter, type HostAdapter } from "../adapters";
+import type { LsIdentity } from "../adapters/types";
 import {
   readConversationBinding,
   resolveBindingScope,
 } from "../wake/conversation_binding";
-import type { LsIdentity } from "../adapters/agy/ls_hub";
 import { isKnownWindowScopeKey, scopeKeyPid } from "../wake/scope";
 import {
   LOOP_CHECK_INTERVAL_SEC,
@@ -319,6 +319,7 @@ export class JobManager implements JobManagerHost {
       ppid: process.ppid,
       agyDataDir: this.appDataDir,
       identity: this.lsIdentityOverride,
+      adapter: this.hostAdapter,
     });
     const scopeKey =
       typeof identity.scopeKey === "string" && identity.scopeKey.trim()

@@ -296,6 +296,8 @@ export async function handleActions(ctx: RouteContext, action: string): Promise<
       conversationId,
       id: pendingId,
       ids: pendingIds,
+      env: manager.environment(),
+      adapter: deps.adapter,
     });
     const reported = pendingCompletionSummary(result.reported);
     publish(deps, "pending", reported, conversationId);

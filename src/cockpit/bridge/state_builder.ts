@@ -568,6 +568,7 @@ export function buildCockpitState(
         conversationId: scopedConversationId,
         antigravityDir: contextMonitor.antigravityDir,
         env: jobManager.environment(),
+        adapter: options.hostAdapter ?? jobManager.hostAdapter,
         now: asNumber(dashboard.generated_at, jobManager.now()),
       })
     : {

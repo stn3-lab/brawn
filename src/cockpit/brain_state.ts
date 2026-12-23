@@ -2,25 +2,22 @@
 //
 // Combines three signals:
 //   A. Hook lifecycle (`<stateDir>/brain_state.json`: `running` / `idle`)
-//   B. Language Server RPC `GetConversation` (authoritative, queried via `adapters/agy/ls_hub`)
+//   B. Host run-state RPC (authoritative, queried via `HostAdapter`)
 //   C. Transcript tail freshness (trailing `USER_INPUT` or pending tool call)
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { resolveStateDir } from "../shared/constants";
-import { asString, atomicWriteText, isDict, readBoundedTail } from "../shared/utils";
+import { createHostAdapter, getDefaultHostAdapter } from "../adapters";
 import {
   BRAIN_RPC_CACHE_MS,
   BRAIN_RPC_TIMEOUT_MS,
-  clearBrainRpcCache,
-  queryConversationRunState,
-} from "../adapters/agy/ls_hub";
-import {
-  conversationTranscriptPath,
-  readConversationStepHead,
-} from "../adapters/agy/conversation_store";
-import { resolveAntigravityDataDir } from "../adapters/agy/platform_discovery";
+  emptyConversationStepHead,
+  type ConversationRunStateQueryOptions,
+  type HostAdapter,
+} from "../adapters/types";
+import { resolveStateDir } from "../shared/constants";
+import { asString, atomicWriteText, isDict, readBoundedTail } from "../shared/utils";
 import type { BrainActivitySource } from "../../shared/contracts/cockpit";
 
 type Dict = Record<string, any>;
@@ -32,12 +29,58 @@ export const BRAIN_TRANSCRIPT_FRESH_SEC = 180;
  * legitimate long reasoning pause (2–4 minutes between DB/transcript writes). */
 export const BRAIN_RPC_STALE_SEC = 300;
 
-export {
-  BRAIN_RPC_CACHE_MS,
-  BRAIN_RPC_TIMEOUT_MS,
-  clearBrainRpcCache,
-  queryConversationRunState,
-};
+export { BRAIN_RPC_CACHE_MS, BRAIN_RPC_TIMEOUT_MS };
+
+function resolveBrainAdapter(options: {
+  adapter?: HostAdapter;
+  env?: Record<string, string | undefined>;
+  agyDataDir?: string | null;
+  agy_data_dir?: string | null;
+  antigravityDir?: string | null;
+  antigravity_dir?: string | null;
+  daemonDir?: string | null;
+  presenceDir?: string | null;
+}): HostAdapter {
+  if (options.adapter) return options.adapter;
+  const env = options.env ?? process.env;
+  const resolved = getDefaultHostAdapter(env);
+  if (resolved.name !== "generic") return resolved;
+  if (String(env.BRAWN_HOST ?? "").trim()) return resolved;
+  const hasExplicitHostDir = Boolean(
+    options.agyDataDir ||
+      options.agy_data_dir ||
+      options.antigravityDir ||
+      options.antigravity_dir ||
+      options.daemonDir ||
+      options.presenceDir,
+  );
+  return hasExplicitHostDir ? createHostAdapter({ host: "agy", env }) : resolved;
+}
+
+/** Clear any short-lived host run-state RPC cache. */
+export function clearBrainRpcCache(adapter?: HostAdapter): void {
+  if (adapter) {
+    adapter.clearBrainRpcCache?.();
+    return;
+  }
+  const active = getDefaultHostAdapter();
+  active.clearBrainRpcCache?.();
+  if (active.name !== "agy") {
+    createHostAdapter({ host: "agy" }).clearBrainRpcCache?.();
+  }
+}
+
+/** Query the host's authoritative conversation run state (true=running, false=idle, null=unknown). */
+export function queryConversationRunState(
+  conversationId: string | null | undefined,
+  options: ConversationRunStateQueryOptions & { adapter?: HostAdapter } = {},
+): Promise<boolean | null> {
+  const adapter = resolveBrainAdapter(options);
+  if (!adapter.queryConversationRunState) {
+    return Promise.resolve(options.rpcResult ?? null);
+  }
+  return adapter.queryConversationRunState(conversationId, options);
+}
 
 export type BrainHookStatus = "running" | "idle";
 export type { BrainActivitySource };
@@ -76,6 +119,8 @@ export interface BrainActivityOptions {
   isPidAlive?: (pid: number) => boolean;
   /** No local movement for this long downgrades a stale RUN_STATE_RUNNING. */
   rpcStaleSec?: number;
+  /** Optional host adapter override; defaults to the shared default adapter. */
+  adapter?: HostAdapter;
 }
 
 export interface TranscriptTail {
@@ -307,14 +352,16 @@ export function readTranscriptTail(
   };
 }
 
-function dataDirFor(options: BrainActivityOptions): string {
+function dataDirFor(options: BrainActivityOptions, adapter: HostAdapter): string {
   return (
     asString(
       options.agyDataDir ??
         options.agy_data_dir ??
         options.antigravityDir ??
         options.antigravity_dir,
-    ) || resolveAntigravityDataDir()
+    ) ||
+    adapter.resolveDataDir?.({ env: options.env }) ||
+    ""
   );
 }
 
@@ -355,7 +402,7 @@ function finish(
  * Synchronous payload helper for the cockpit builder.
  *
  * Never performs network I/O: the Daemon supplies the authoritative verdict
- * from `AgyHostAdapter.getBrainState()`, while hook/transcript freshness
+ * from `HostAdapter.getBrainState()`, while hook/transcript freshness
  * provides the non-blocking local fallback and stale-RPC guard.
  */
 export function detectBrainActivitySync(
@@ -375,15 +422,18 @@ export function detectBrainActivitySync(
         ? finish(false, "ls_rpc", "RUN_STATE_IDLE")
         : finish(false, "none", "no_conversation");
   }
-  const dataDir = dataDirFor(options);
+  const adapter = resolveBrainAdapter({ ...options, env });
+  const dataDir = dataDirFor(options, adapter);
   const transcriptTarget =
     asString(options.transcriptPath ?? options.transcript_path) ||
-    conversationTranscriptPath(conversationId, dataDir);
+    (dataDir ? (adapter.getTranscriptPath?.(conversationId, dataDir) ?? "") : "");
   const transcript = transcriptTarget
     ? readTranscriptTail(transcriptTarget, now)
     : null;
   const hook = hookVerdict(stateDir, conversationId, transcript, now);
-  const head = readConversationStepHead(conversationId, { agyDataDir: dataDir });
+  const head =
+    adapter.readConversationStepHead?.(conversationId, { agyDataDir: dataDir }) ??
+    emptyConversationStepHead(conversationId);
   const lastActivity = Math.max(
     transcript?.mtime ?? 0,
     head.db.activityAt,

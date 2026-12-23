@@ -12,24 +12,13 @@
 import * as fs from "node:fs";
 
 import { parseIsoTimestamp } from "../../shared/utils";
+import { wakeAnchorAdvanced, type WakeAnchor } from "../types";
 import {
   resolveAntigravityDataDir,
   resolveAntigravityTranscriptPath,
 } from "./platform_discovery";
 
-export interface WakeAnchor {
-  user_turns: number;
-  /**
-   * Latest *parsed* USER_INPUT timestamp, or null when the transcript has user
-   * turns but none of them carry a usable timestamp. Never filled with the
-   * read-time clock: a fake timestamp makes a later read look "advanced".
-   */
-  last_user_ts: number | null;
-  step_count: number;
-  captured_at: number;
-  /** False when the transcript could not be read reliably. */
-  reliable?: boolean;
-}
+export { wakeAnchorAdvanced, type WakeAnchor };
 
 interface AnchorCacheEntry {
   size: number;
@@ -168,46 +157,4 @@ export function readWakeAnchor(
     CACHE.set(target, { size, mtimeMs, anchor });
   }
   return { ...anchor };
-}
-
-/**
- * True when the user has sent a new message since `baseline` was captured.
- *
- * Missing/garbled anchors are treated as "not advanced" so jobs without a
- * usable baseline keep their wake-up behaviour instead of silently losing
- * notifications.
- */
-export function wakeAnchorAdvanced(
-  baseline: WakeAnchor | null | undefined,
-  current: WakeAnchor | null | undefined,
-): boolean {
-  if (!baseline || !current) {
-    return false;
-  }
-  // An unreliable anchor must never suppress a real wake-up.
-  if (baseline.reliable === false || current.reliable === false) {
-    return false;
-  }
-  const baselineTurns = Number(baseline.user_turns) || 0;
-  const currentTurns = Number(current.user_turns) || 0;
-  // User-turn count is the primary signal. Timestamps are only compared when
-  // both sides actually parsed one; a null timestamp is not evidence of a new
-  // turn (and must not be replaced by the read-time clock).
-  if (currentTurns > baselineTurns) {
-    return true;
-  }
-  const baselineTs =
-    typeof baseline.last_user_ts === "number" && Number.isFinite(baseline.last_user_ts)
-      ? baseline.last_user_ts
-      : null;
-  const currentTs =
-    typeof current.last_user_ts === "number" && Number.isFinite(current.last_user_ts)
-      ? current.last_user_ts
-      : null;
-  if (baselineTs !== null && currentTs !== null && currentTs > baselineTs + 0.001) {
-    // The same number of user turns but a newer timestamp still means the user
-    // edited/continued the conversation after dispatch.
-    return true;
-  }
-  return false;
 }
