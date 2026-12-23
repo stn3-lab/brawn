@@ -1,11 +1,20 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
 import { GenericHostAdapter } from "../adapters/generic_adapter";
 import type { HostAdapter } from "../adapters/types";
+import {
+  clearWarmWorktreePool,
+  createWorktree,
+  isActiveWarmWorktreeDir,
+  removeWorktree,
+  waitForWarmPoolIdle,
+  WARM_POOL_DIR_PREFIX,
+} from "../jobs/git_ops";
 import { startDaemon } from "./index";
 import { JobManager } from "../jobs/manager";
 import { readDaemonMetadata } from "./lifecycle";
@@ -586,6 +595,171 @@ test("event bridge watches brain_state.json and publishes brain events on status
     assert.ok(findIdle(), "brain_state.json transition to idle must publish a brain event");
   } finally {
     await daemon.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("event bridge evicts vanished jobs and brain conversations so re-appearing IDs emit fresh events", async () => {
+  const dir = tmp();
+  const started = await startDaemon({
+    dataDir: dir,
+    mode: "standalone",
+    port: 0,
+    token: "eviction-token",
+    env: { BRAWN_NOTIFIER_DISABLE: "true" },
+    adapter: new GenericHostAdapter(),
+    eventBridge: { intervalMs: 20 },
+  });
+  assert.equal(started.status, "started");
+  if (started.status !== "started") return;
+  const daemon = started.daemon;
+  try {
+    const jobId = "evict-job-1";
+    const convId = "eeeeeeee-5555-4555-8555-eeeeeeeeeeee";
+    const brainPath = path.join(dir, "brain_state.json");
+    const ts1 = Math.floor(Date.now() / 1000);
+
+    const countTaskEvents = () =>
+      daemon.server.eventBus.events.filter(
+        (ev) =>
+          ev.type === "task" &&
+          (ev.data as Record<string, unknown>)?.job_id === jobId,
+      ).length;
+    const countBrainEvents = () =>
+      daemon.server.eventBus.events.filter(
+        (ev) => ev.type === "brain" && ev.conversation_id === convId,
+      ).length;
+
+    // 1. Create job and brain conversation, wait for initial events.
+    daemon.manager.saveMeta({
+      job_id: jobId,
+      executor: "codex",
+      role: "implementer",
+      status: "completed",
+      effective_cwd: dir,
+      origin_conversation_id: convId,
+      created_at: ts1,
+      finished_at: ts1,
+    });
+    fs.writeFileSync(
+      brainPath,
+      JSON.stringify({
+        version: 1,
+        conversation_id: convId,
+        status: "running",
+        updated_at: ts1,
+        conversations: {
+          [convId]: { conversation_id: convId, status: "running", updated_at: ts1 },
+        },
+      }),
+    );
+
+    const seedDeadline = Date.now() + 3_000;
+    while ((countTaskEvents() < 1 || countBrainEvents() < 1) && Date.now() < seedDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(countTaskEvents(), 1);
+    assert.equal(countBrainEvents(), 1);
+
+    // 2. Delete job dir (simulating retention) and remove conversation from brain_state.json.
+    fs.rmSync(path.join(daemon.manager.jobsDir, jobId), { recursive: true, force: true });
+    fs.writeFileSync(
+      brainPath,
+      JSON.stringify({
+        version: 1,
+        conversations: {},
+      }),
+    );
+    // Allow at least one full scan cycle to observe the removals and evict stale keys.
+    await new Promise((resolve) => setTimeout(resolve, 350));
+
+    // 3. Re-appear with the exact same job status and brain (status, updated_at).
+    daemon.manager.saveMeta({
+      job_id: jobId,
+      executor: "codex",
+      role: "implementer",
+      status: "completed",
+      effective_cwd: dir,
+      origin_conversation_id: convId,
+      created_at: ts1,
+      finished_at: ts1,
+    });
+    fs.writeFileSync(
+      brainPath,
+      JSON.stringify({
+        version: 1,
+        conversation_id: convId,
+        status: "running",
+        updated_at: ts1,
+        conversations: {
+          [convId]: { conversation_id: convId, status: "running", updated_at: ts1 },
+        },
+      }),
+    );
+
+    const reappearDeadline = Date.now() + 3_000;
+    while ((countTaskEvents() < 2 || countBrainEvents() < 2) && Date.now() < reappearDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.equal(countTaskEvents(), 2, "re-appearing job ID must emit a fresh task event after eviction");
+    assert.equal(countBrainEvents(), 2, "re-appearing brain conversation must emit a fresh brain event after eviction");
+  } finally {
+    await daemon.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("daemon shutdown clears pooled warm worktrees", async () => {
+  const dir = tmp();
+  const repo = path.join(dir, "repo");
+  const worktreesDir = path.join(dir, "worktrees");
+  fs.mkdirSync(repo, { recursive: true });
+  fs.mkdirSync(worktreesDir, { recursive: true });
+  const git = (...args: string[]) => {
+    const res = spawnSync("git", args, { cwd: repo, encoding: "utf8" });
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+  };
+  git("init");
+  git("config", "user.email", "test@example.com");
+  git("config", "user.name", "Tester");
+  fs.writeFileSync(path.join(repo, "README.md"), "base\n", "utf8");
+  git("add", "README.md");
+  git("commit", "-m", "init");
+
+  let created: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  try {
+    created = await createWorktree(repo, path.join(worktreesDir, "job-1"), "brawn/job-1", {
+      BRAWN_WORKTREE_WARM_POOL: "1",
+      BRAWN_WORKTREE_WARMUP: "0",
+    });
+    await waitForWarmPoolIdle(created.repo_root);
+    const warmName = fs
+      .readdirSync(worktreesDir)
+      .find((name) => name.startsWith(WARM_POOL_DIR_PREFIX));
+    assert.ok(warmName, "expected a pooled warm worktree directory");
+    const warmDir = path.join(worktreesDir, warmName);
+    assert.equal(fs.existsSync(warmDir), true);
+    assert.equal(isActiveWarmWorktreeDir(warmDir), true);
+
+    const started = await startDaemon({
+      dataDir: path.join(dir, "state"),
+      mode: "standalone",
+      port: 0,
+      token: "warm-shutdown-token",
+      env: { BRAWN_NOTIFIER_DISABLE: "true" },
+      adapter: new GenericHostAdapter(),
+    });
+    assert.equal(started.status, "started");
+    if (started.status !== "started") return;
+    await started.daemon.close();
+
+    assert.equal(fs.existsSync(warmDir), false, "daemon shutdown must remove pooled warm worktrees");
+    assert.equal(isActiveWarmWorktreeDir(warmDir), false, "daemon shutdown must clear warm pool state");
+  } finally {
+    if (created) {
+      await removeWorktree(created.repo_root, created.worktree_root, created.branch).catch(() => {});
+    }
+    await clearWarmWorktreePool();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

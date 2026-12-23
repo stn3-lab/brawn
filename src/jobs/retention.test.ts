@@ -500,6 +500,60 @@ test("active warm pool slots survive retention while dead-PID brawn-warm leftove
   }
 });
 
+test("dead-PID clean warm slots on rebased non-ancestor commits are reclaimed while dirty or live-PID warm slots are preserved", async () => {
+  const root = tempDir();
+  try {
+    const jobsDir = path.join(root, "jobs");
+    const worktreesDir = path.join(root, "worktrees");
+    fs.mkdirSync(jobsDir, { recursive: true });
+    fs.mkdirSync(worktreesDir, { recursive: true });
+    const repo = initRepo(root);
+
+    // Create a second commit that we will later rewrite away (simulating rebase/reset).
+    fs.writeFileSync(path.join(repo, "old.txt"), "before rebase\n", "utf8");
+    git(repo, "add", "old.txt");
+    git(repo, "commit", "-m", "pre-rebase commit");
+
+    const deadPid = spawnSync(process.execPath, ["-e", ""]).pid;
+    assert.ok(typeof deadPid === "number" && deadPid > 0);
+    assert.equal(isPidAlive(deadPid), false);
+
+    const deadCleanName = `${WARM_POOL_DIR_PREFIX}${deadPid}-rebased1`;
+    const deadCleanDir = path.join(worktreesDir, deadCleanName);
+    git(repo, "worktree", "add", "--detach", deadCleanDir, "HEAD");
+
+    const deadDirtyName = `${WARM_POOL_DIR_PREFIX}${deadPid}-dirty001`;
+    const deadDirtyDir = path.join(worktreesDir, deadDirtyName);
+    git(repo, "worktree", "add", "--detach", deadDirtyDir, "HEAD");
+    fs.writeFileSync(path.join(deadDirtyDir, "user-edit.txt"), "keep me\n", "utf8");
+
+    const liveName = `${WARM_POOL_DIR_PREFIX}${process.pid}-live0001`;
+    const liveDir = path.join(worktreesDir, liveName);
+    git(repo, "worktree", "add", "--detach", liveDir, "HEAD");
+
+    // Rewrite main branch history so the detached warm slots' commit is no longer an ancestor of HEAD.
+    git(repo, "reset", "--hard", "HEAD~1");
+    fs.writeFileSync(path.join(repo, "rebased.txt"), "after rebase\n", "utf8");
+    git(repo, "add", "rebased.txt");
+    git(repo, "commit", "-m", "rebased commit");
+
+    const report = await runRetention({
+      jobsDir,
+      worktreesDir,
+      nowSec: Math.floor(Date.now() / 1000),
+      immediate: true,
+    });
+    assert.deepEqual(report.removedWorktreeIds, [deadCleanName]);
+    assert.deepEqual(report.skippedWorktrees, [deadDirtyName]);
+    assert.equal(fs.existsSync(deadCleanDir), false, "clean dead-PID warm slot must be reclaimed after rebase");
+    assert.equal(fs.existsSync(deadDirtyDir), true, "dirty dead-PID warm slot must be preserved");
+    assert.equal(fs.existsSync(liveDir), true, "live-PID warm slot must stay protected");
+  } finally {
+    await clearWarmWorktreePool();
+    removeDir(root);
+  }
+});
+
 test("JobManager auto retention is throttled and applies env policy", async () => {
   const root = tempDir();
   try {

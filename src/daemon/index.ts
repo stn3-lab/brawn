@@ -15,6 +15,7 @@ import {
 } from "../cockpit/brain_state";
 import { buildCockpitState } from "../cockpit/bridge/state_builder";
 import { ContextMonitor } from "../cockpit/context/monitor";
+import { clearWarmWorktreePool } from "../jobs/git_ops";
 import { ensureStateDir } from "../jobs/helpers";
 import { JobManager } from "../jobs/manager";
 import { ACTIVE_TASK_STATUSES } from "../jobs/status";
@@ -204,11 +205,17 @@ function startEventBridge(
     const statKeyValue = statKey(brainPath);
     if (!statKeyValue) {
       lastBrainStatKey = "";
+      brainEntries.clear();
       return;
     }
     if (statKeyValue === lastBrainStatKey) return;
     lastBrainStatKey = statKeyValue;
     const current = readAllBrainHookStates(manager.stateDir);
+    for (const conversationId of brainEntries.keys()) {
+      if (!current.has(conversationId)) {
+        brainEntries.delete(conversationId);
+      }
+    }
     for (const [conversationId, entry] of current) {
       const previous = brainEntries.get(conversationId);
       const changed =
@@ -264,10 +271,12 @@ function startEventBridge(
     }
     lastFullScanAt = nowMs;
     activeJobIds.clear();
+    const seenJobIds = new Set<string>();
     const states = conversationTitleStates(metas, { stateDir: manager.stateDir });
     for (const meta of metas) {
       const jobId = String(meta.job_id ?? "");
       if (!jobId) continue;
+      seenJobIds.add(jobId);
       const status = String(meta.status ?? "").trim().toLowerCase();
       if (ACTIVE_TASK_STATUSES.has(status)) {
         activeJobIds.add(jobId);
@@ -284,6 +293,11 @@ function startEventBridge(
         lastSeenEventId = Math.max(lastSeenEventId, published.id);
       }
       statuses.set(jobId, status);
+    }
+    for (const jobId of statuses.keys()) {
+      if (!seenJobIds.has(jobId)) {
+        statuses.delete(jobId);
+      }
     }
     lastFingerprint = computeFingerprint();
 
@@ -459,6 +473,11 @@ export async function startDaemon(
       await syncConversationTitles(manager, adapter, { gapMs: 0, flush: true });
     } catch {
       // Sidebar decoration is cosmetic; shutdown must still complete.
+    }
+    try {
+      await clearWarmWorktreePool(undefined, { timeoutMs: 5_000, background: true });
+    } catch {
+      // Warm worktree pool cleanup is best-effort; shutdown must never hang or fail.
     }
     await Promise.resolve(adapter.dispose()).catch(() => undefined);
     if (!deferred) {

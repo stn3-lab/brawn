@@ -536,13 +536,37 @@ export async function waitForWarmPoolIdle(repoRoot?: string): Promise<void> {
   }
 }
 
-/** Remove pooled warm worktrees and forget in-memory pool state (tests). */
-export async function clearWarmWorktreePool(repoRoot?: string): Promise<void> {
-  await waitForWarmPoolIdle(repoRoot);
-  for (const [key, slot] of [...WARM_POOL.entries()]) {
-    if (repoRoot !== undefined && key !== repoRoot) continue;
-    if (slot.dir) await discardWarmWorktree(key, slot.dir, null);
-    WARM_POOL.delete(key);
+/** Remove pooled warm worktrees and forget in-memory pool state. */
+export async function clearWarmWorktreePool(
+  repoRoot?: string,
+  options?: { timeoutMs?: number; background?: boolean },
+): Promise<void> {
+  const background = options?.background === true;
+  const work = (async () => {
+    await waitForWarmPoolIdle(repoRoot);
+    for (const [key, slot] of [...WARM_POOL.entries()]) {
+      if (repoRoot !== undefined && key !== repoRoot) continue;
+      if (slot.dir) await discardWarmWorktree(key, slot.dir, null, background);
+      WARM_POOL.delete(key);
+    }
+  })();
+  const timeoutMs = options?.timeoutMs;
+  if (typeof timeoutMs !== "number" || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    await work;
+    return;
+  }
+  work.catch(() => {});
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      work,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, timeoutMs);
+        timer.unref?.();
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
   }
 }
 

@@ -752,8 +752,15 @@ function repoRootForWorktree(dir: string, meta: Dict | null): string | null {
 /**
  * A missing job's worktree is only disposable when Git proves it is clean and
  * its HEAD is already contained in the repo's current branch.
+ *
+ * Dead-PID warm-pool slots (`brawn-warm-<pid>-*`) are created detached and
+ * never hold user commits, so a clean warm slot is disposable even after
+ * branch history rewrites (rebases/resets).
  */
-async function auditOrphanWorktree(dir: string): Promise<{ safe: boolean; reason: string }> {
+async function auditOrphanWorktree(
+  dir: string,
+  options?: { isDeadWarmSlot?: boolean },
+): Promise<{ safe: boolean; reason: string }> {
   const repoRoot = repoRootForWorktree(dir, null);
   if (repoRoot === null) {
     return { safe: false, reason: "repo root unknown" };
@@ -761,12 +768,15 @@ async function auditOrphanWorktree(dir: string): Promise<{ safe: boolean; reason
   if (!fs.existsSync(path.join(repoRoot, ".git"))) {
     return { safe: false, reason: "repository missing" };
   }
-  const status = await runGit(dir, ["status", "--porcelain"], 10_000);
+  const status = await runGit(dir, ["status", "--porcelain", "--untracked-files=all"], 10_000);
   if (status.returncode !== 0) {
     return { safe: false, reason: "git status failed" };
   }
   if (status.stdout.trim()) {
     return { safe: false, reason: "uncommitted changes" };
+  }
+  if (options?.isDeadWarmSlot === true) {
+    return { safe: true, reason: "" };
   }
   const head = await runGit(dir, ["rev-parse", "HEAD"], 10_000);
   if (head.returncode !== 0 || !head.stdout.trim()) {
@@ -909,7 +919,9 @@ async function inspectOrphanWorktrees(
     }
     if (precheck.action === "ignore") continue;
     if (precheck.action === "audit" && auditOrphans) {
-      const audit = await auditOrphanWorktree(dir);
+      const audit = await auditOrphanWorktree(dir, {
+        isDeadWarmSlot: warmPoolDirPid(name) !== null,
+      });
       if (!audit.safe) {
         skipped.push({ jobId: name, reason: audit.reason });
         continue;
