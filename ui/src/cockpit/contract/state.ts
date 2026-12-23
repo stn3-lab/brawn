@@ -1,329 +1,268 @@
 /**
- * Top-level cockpit payload normalization plus user-facing copy.
+ * Top-level cockpit payload hydration and empty first-paint defaults.
  */
 
-import { hasDispatchExecutor } from "../../executorRegistry";
 import { t } from "../../i18n";
 import { emptyScorecard } from "../scorecardMath";
-import { normalizeContext, normalizeLedger, normalizeUsage } from "./context";
-import { readJob } from "./jobs";
-import { lifecycleFor } from "./lifecycle";
-import { hotspotFromPayload, progressFor, pulseFor } from "./pulse";
 import {
-  CANONICAL_EXECUTORS, bool, firstText, getBool, getNum, hasKeys, mapList,
-  nn, normalizeGranularity, normalizeLifecycle, oneOf, oneOfNull, pick, posInt, rec, text,
-} from "./schemas";
-import type { Json } from "./schemas";
-import { normalizePendingCompletions, normalizeScorecard, normalizeSession } from "./session";
+  arr, camelObj, clamp, clampContextThresholds, CONTEXT_WARN_MAX, CONTEXT_WARN_MIN,
+  nn, num, obj, str, toPct, toStamp, type Dict,
+} from "./lifecycle";
 import { normalizeBrain, normalizeExecutorStatuses, normalizeHostCapabilities, normalizeSettings } from "./settings";
-import { normalizeTopology } from "./topology";
+import { deriveLifecycleFromJobs, normalizeTopology } from "./topology";
 import type {
-  CockpitBuildInfo, CockpitCapabilities, CockpitDoctorWire,
-  CockpitSegmentKey, CockpitState, CockpitUpdate,
+  CockpitBuildInfo, CockpitCapabilities, CockpitComparisonMain, CockpitComparisonSubagents,
+  CockpitContext, CockpitContextBucket, CockpitDoctorWire, CockpitGranularity, CockpitLifecycle,
+  CockpitPendingAutoReturnStatus, CockpitPendingCompletion, CockpitRecentSession, CockpitSession,
+  CockpitSessionScorecard, CockpitSessionScorecardExecutor, CockpitSessionSource, CockpitState,
+  CockpitUpdate, ExecutorName,
 } from "./types";
 
-const SQLITE_MODES = ["node:sqlite", "sqlite3-cli", "degraded"] as const;
-const WAKE_STATUSES = ["ready", "degraded", "unavailable"] as const;
-const INSTALL_SOURCES = ["marketplace", "dev_repo", "github"] as const;
-const URGENCIES = ["critical", "normal"] as const;
+const LIFECYCLES = new Set<CockpitLifecycle>(["tripped", "warn", "running", "done", "idle"]);
+const SESSION_SOURCES = new Set<CockpitSessionSource>(["explicit", "host", "hook_active", "monitor", "bound", "unbound", "none"]);
+const AUTO_RETURN = new Set<CockpitPendingAutoReturnStatus>(["counting_down", "waiting_idle", "manual_held", "manual_mode", "manual_topic_switched", "manual_paused"]);
+const HOLD_REASONS = new Set(["user_held", "topic_switched", "manual_mode", "orchestration_paused"] as const);
+const EMPTY_MAIN: CockpitComparisonMain = {
+  totalTokens: 0, cachedTokens: 0, uncachedInputTokens: 0, outputTokens: 0, cacheHitRate: null, calls: 0, hasData: false,
+};
 
-function normalizeDoctor(value: unknown): CockpitDoctorWire | null {
-  const raw = rec(value);
-  const platform = text(raw, "platform");
-  const nodeVersion = text(raw, "node_version");
-  if (!platform && !nodeVersion) return null;
-  const storage = rec(raw.storage);
-  return {
-    platform,
-    arch: text(raw, "arch"),
-    node_version: nodeVersion,
-    git_available: getBool(raw, "git_available"),
-    git_version: text(raw, "git_version") || null,
-    sqlite_mode: oneOf(pick(raw, "sqlite_mode"), SQLITE_MODES, "degraded"),
-    data_dir_writable: getBool(raw, "data_dir_writable"),
-    wake_status: oneOf(pick(raw, "wake_status"), WAKE_STATUSES, "unavailable"),
-    wake_detail: text(raw, "wake_detail"),
-    default_executor: oneOfNull(pick(raw, "default_executor"), CANONICAL_EXECUTORS),
-    executors: mapList(raw.executors, (entry) => {
-      const item = rec(entry);
-      const name = oneOfNull(item.name, CANONICAL_EXECUTORS);
-      return name
-        ? { name, available: getBool(item, "available"), version: text(item, "version") || null, path_redacted: text(item, "path_redacted") || null }
-        : null;
-    }),
-    storage: { total_bytes: nn(storage, "total_bytes"), jobs_count: nn(storage, "jobs_count"), orphan_worktrees_count: nn(storage, "orphan_worktrees_count") },
-    checked_at: text(raw, "checked_at"),
-  };
+function isNormalizedState(raw: unknown): raw is CockpitState {
+  const r = obj(raw);
+  return typeof r.lifecycle === "string" && Array.isArray(r.nodes) && "brainActive" in obj(r.brain) && "tasksTotal" in obj(r.scorecard);
 }
 
 export function normalizeUpdate(value: unknown): CockpitUpdate | null {
-  const raw = rec(value);
-  if (!hasKeys(raw)) return null;
+  const u = camelObj<CockpitUpdate>(value);
+  if (Object.keys(u).length === 0) return null;
+  const checkedAt = num(u.checkedAt);
   return {
-    currentVersion: text(raw, "current_version"),
-    latestVersion: text(raw, "latest_version") || null,
-    available: getBool(raw, "available"),
-    urgency: oneOf(raw.urgency, URGENCIES, "normal"),
-    summary: text(raw, "summary") || null,
-    releaseUrl: text(raw, "release_url") || null,
-    checkedAt: posInt(pick(raw, "checked_at")),
-    installSource: oneOf(pick(raw, "install_source"), INSTALL_SOURCES, "github"),
-    canSelfUpgrade: getBool(raw, "can_self_upgrade"),
-    dismissed: getBool(raw, "dismissed"),
-    marketplaceId: text(raw, "marketplace_id") || null,
-    marketplaceUrl: text(raw, "marketplace_url") || null,
-    upgradeCommand: text(raw, "upgrade_command"),
+    currentVersion: str(u.currentVersion), latestVersion: str(u.latestVersion) || null,
+    available: u.available === true, urgency: u.urgency === "critical" ? "critical" : "normal",
+    summary: str(u.summary) || null, releaseUrl: str(u.releaseUrl) || null,
+    checkedAt: checkedAt !== null && checkedAt > 0 ? Math.trunc(checkedAt) : null,
+    installSource: u.installSource === "marketplace" || u.installSource === "dev_repo" ? u.installSource : "github",
+    canSelfUpgrade: u.canSelfUpgrade === true, dismissed: u.dismissed === true,
+    marketplaceId: str(u.marketplaceId) || null, marketplaceUrl: str(u.marketplaceUrl) || null,
+    upgradeCommand: str(u.upgradeCommand),
   };
 }
 
-function normalizeBuildInfo(value: unknown): CockpitBuildInfo | null {
-  const raw = rec(value);
-  const version = text(raw, "version");
-  const gitSha = text(raw, "git_sha");
-  const builtAt = text(raw, "built_at");
-  const buildId = text(raw, "build_id");
-  return version || gitSha || builtAt || buildId ? { version, gitSha, builtAt, buildId } : null;
+function readComparison(value: unknown) {
+  const c = camelObj<CockpitComparisonMain & CockpitComparisonSubagents>(value);
+  const total = nn(c.totalTokens), cached = nn(c.cachedTokens);
+  const uncached = Math.max(0, num(c.uncachedInputTokens) ?? Math.max(0, total - cached));
+  const output = Math.max(0, num(c.outputTokens) ?? Math.max(0, total - cached - uncached));
+  const inputTotal = cached + uncached;
+  return {
+    totalTokens: total || cached + uncached + output, cachedTokens: cached,
+    uncachedInputTokens: uncached, outputTokens: output,
+    cacheHitRate: toPct(c.cacheHitRate) ?? (inputTotal > 0 ? (cached / inputTotal) * 100 : null),
+    calls: nn(c.calls), jobCount: nn(c.jobCount), toolCalls: nn(c.toolCalls),
+    hasData: c.hasData === true || total > 0,
+  };
+}
+
+const readMain = (v: unknown): CockpitComparisonMain => {
+  const { jobCount: _, toolCalls: __, ...main } = readComparison(v);
+  return { ...main, hasData: main.hasData || main.calls > 0 };
+};
+const readSubagents = (v: unknown): CockpitComparisonSubagents => {
+  const { calls: _, ...sub } = readComparison(v);
+  return sub;
+};
+
+function normalizeContext(contextRaw: unknown, source: Dict, hasJobs: boolean): CockpitContext {
+  const ctx = obj(contextRaw);
+  const windowLimit = Math.max(1, num(ctx.window_limit) ?? 512_000);
+  const tokens = nn(ctx.total_used_tokens ?? ctx.total_tokens);
+  const idleSec = num(ctx.idle_sec);
+  const ttlWindowSec = Math.max(60, num(ctx.ttl_window_sec) ?? 300);
+  const { warn: warnPct, critical: criticalPct } = clampContextThresholds(clamp(num(ctx.warn_pct) ?? 60, CONTEXT_WARN_MIN, CONTEXT_WARN_MAX), num(ctx.critical_pct) ?? 80);
+  const buckets: CockpitContextBucket[] = arr(ctx.buckets)
+    .map((entry): CockpitContextBucket | null => {
+      const b = obj(entry), key = str(b.key), label = str(b.label) || key;
+      return key || label ? { key: key || label, label: label || key, tokens: nn(b.tokens), pct: clamp(num(b.pct) ?? 0, 0, 100), kind: str(b.kind) || "bucket" } : null;
+    })
+    .filter((b): b is CockpitContextBucket => b !== null);
+  const mainSessionUsage = readMain(ctx.main_session_usage ?? ctx.session_usage);
+  const sessionUsage = readMain(ctx.session_usage);
+  return {
+    conversationId: str(ctx.conversation_id), hasData: tokens > 0 || buckets.length > 0 || hasJobs,
+    tokens, totalUsedTokens: Math.max(0, num(ctx.total_used_tokens) ?? tokens), windowLimit,
+    usedPct: clamp(num(ctx.used_pct) ?? (tokens / windowLimit) * 100, 0, 100), warnPct, criticalPct,
+    ttlRisk: ctx.ttl_risk === true || source.ttl_risk === true,
+    ttlWarningEnabled: typeof ctx.ttl_warning_enabled === "boolean" ? ctx.ttl_warning_enabled : true,
+    ttlWindowSec, ttlRemainingSec: Math.max(0, num(ctx.ttl_remaining_sec) ?? (idleSec === null ? 0 : ttlWindowSec - idleSec)),
+    idleSec, buckets, activeProjectRoot: str(ctx.active_project_root),
+    sessionUsage: sessionUsage.hasData ? sessionUsage : mainSessionUsage, mainSessionUsage,
+  };
+}
+
+function normalizeSession(source: Dict, context: CockpitContext): CockpitSession {
+  const s = obj(source.session);
+  const resolvedSource: CockpitSessionSource = SESSION_SOURCES.has(s.source as CockpitSessionSource) ? (s.source as CockpitSessionSource) : "none";
+  const unbound = s.unbound === true || resolvedSource === "unbound";
+  const recentSessions: CockpitRecentSession[] = arr(s.recent_sessions).slice(0, 20)
+    .map((entry): CockpitRecentSession | null => {
+      const r = obj(entry), id = str(r.conversation_id ?? r.id);
+      return id ? {
+        conversationId: id, title: str(r.title) || id.slice(0, 8), updatedAt: toStamp(r.updated_at) ?? 0,
+        jobCount: nn(r.job_count), active: r.active === true, projectRoot: str(r.project_root),
+        projectName: str(r.project_name), runningCount: nn(r.running_count), attentionCount: nn(r.attention_count),
+      } : null;
+    })
+    .filter((item): item is CockpitRecentSession => item !== null);
+  return {
+    conversationId: unbound ? "" : str(s.conversation_id) || context.conversationId,
+    title: unbound ? "" : str(s.title) || str(obj(source.context).title),
+    scoped: s.scoped === true, source: resolvedSource, pinned: !unbound && s.pinned === true,
+    unbound, openedAt: unbound ? toStamp(s.opened_at) : null,
+    ...(typeof s.orchestration_enabled === "boolean" ? { orchestrationEnabled: s.orchestration_enabled } : {}),
+    ...(typeof s.orchestration_explicit === "boolean" || s.orchestration_explicit === null ? { orchestrationExplicit: s.orchestration_explicit } : {}),
+    recentSessions,
+  };
+}
+
+function normalizePendingCompletions(source: Dict): CockpitPendingCompletion[] {
+  return arr(source.pending_completions)
+    .map((entry): CockpitPendingCompletion | null => {
+      const r = obj(entry), jobId = str(r.job_id ?? r.id);
+      if (!jobId) return null;
+      const holdManual = r.hold_manual === true;
+      const holdReason = HOLD_REASONS.has(r.hold_reason as never) ? (r.hold_reason as CockpitPendingCompletion["holdReason"]) : null;
+      const rawStatus = r.auto_return_status as CockpitPendingAutoReturnStatus;
+      const autoReturnStatus: CockpitPendingAutoReturnStatus = AUTO_RETURN.has(rawStatus)
+        ? rawStatus
+        : holdManual && holdReason === "topic_switched" ? "manual_topic_switched"
+          : holdManual && holdReason === "orchestration_paused" ? "manual_paused" : "manual_held";
+      const autoReturnAt = num(r.auto_return_at);
+      return {
+        id: str(r.id) || jobId, jobId, title: str(r.task_title ?? r.title) || t("cockpit.completedTask"),
+        executor: str(r.executor), completedAt: num(r.completed_at ?? r.finished_at), wakeDeferredAt: num(r.wake_deferred_at),
+        autoReturnStatus, autoReturnAt: autoReturnStatus === "counting_down" && autoReturnAt !== null ? autoReturnAt : null,
+        graceSec: Math.round(clamp(num(r.grace_sec) ?? 15, 0, 300)), holdManual, holdReason,
+      };
+    })
+    .filter((item): item is CockpitPendingCompletion => item !== null);
+}
+
+function normalizeScorecard(source: Dict, jobs: readonly Dict[], context: CockpitContext, pendingCount: number): CockpitSessionScorecard {
+  const raw = obj(source.session_scorecard ?? source.scorecard), empty = emptyScorecard();
+  if (Object.keys(raw).length === 0) {
+    let tokens = 0, cached = 0, input = 0, output = 0, netNew = 0, toolCalls = 0;
+    for (const j of jobs) {
+      const tel = obj(j.telemetry);
+      tokens += nn(tel.total_tokens); cached += nn(tel.cached_input_tokens); input += nn(tel.input_tokens);
+      output += nn(tel.output_tokens); netNew += nn(tel.net_new_input_tokens); toolCalls += nn(tel.tool_calls);
+    }
+    return {
+      ...empty, tasksTotal: jobs.length, subagentTokensTotal: tokens, subagentCachedTokens: cached, subagentToolCalls: toolCalls,
+      brainContextTokens: context.tokens, brainContextLimit: context.windowLimit, brainUsedPct: context.usedPct, pendingCompletionsCount: pendingCount,
+      comparison: {
+        // Never fabricate a main-session row from subagent telemetry.
+        main: context.mainSessionUsage.hasData ? { ...context.mainSessionUsage } : { ...EMPTY_MAIN },
+        subagents: {
+          totalTokens: tokens, cachedTokens: cached, uncachedInputTokens: netNew || Math.max(0, input - cached),
+          outputTokens: output || Math.max(0, tokens - input),
+          cacheHitRate: input > 0 ? Math.round((cached / input) * 10_000) / 100 : null,
+          jobCount: jobs.length, toolCalls, hasData: jobs.length > 0 && tokens > 0,
+        },
+      },
+    };
+  }
+  const byExecRaw = obj(raw.by_executor), comp = obj(raw.comparison);
+  const execRow = (name: ExecutorName): CockpitSessionScorecardExecutor => {
+    const e = obj(byExecRaw[name]);
+    return { tasks: nn(e.tasks), tokens: nn(e.tokens), tokenShare: toPct(e.token_share) ?? 0 };
+  };
+  return {
+    ...empty, ...camelObj<CockpitSessionScorecard>(raw),
+    subagentCacheHitRate: toPct(raw.subagent_cache_hit_rate) ?? 0,
+    byExecutor: { dsh: execRow("dsh"), claude: execRow("claude"), codex: execRow("codex"), agy: execRow("agy") },
+    brainContextTokens: nn(raw.brain_context_tokens ?? context.tokens),
+    brainContextLimit: num(raw.brain_context_limit) || context.windowLimit,
+    brainUsedPct: clamp(num(raw.brain_used_pct) ?? context.usedPct, 0, 100),
+    offloadRatio: clamp(num(raw.offload_ratio) ?? 0, 0, 100),
+    pendingCompletionsCount: nn(raw.pending_completions_count ?? pendingCount),
+    comparison: {
+      main: Object.keys(obj(comp.main)).length > 0 ? readMain(comp.main) : context.mainSessionUsage,
+      subagents: Object.keys(obj(comp.subagents)).length > 0 ? readSubagents(comp.subagents) : empty.comparison.subagents,
+    },
+  };
 }
 
 export function normalizeCockpitState(raw: unknown): CockpitState {
-  const root = rec(raw);
-  const nested = rec(pick(root, "dashboard_state", "dashboard", "state", "data"));
-  const source: Json = hasKeys(nested) ? { ...nested, ...root } : root;
-  const jobs = mapList(pick(source, "jobs", "tasks", "workers"), readJob);
-  const topology = rec(pick(source, "topology", "topology_state"));
-  const scopeBatchId = text(source, "focus_batch_id") || text(topology, "batch_id");
-  for (const job of jobs) if (!job.batchId) job.batchId = scopeBatchId;
-
-  const priority = rec(pick(source, "priority_state"));
-  const lifecycle =
-    normalizeLifecycle(pick(source, "priority_state")) ??
-    normalizeLifecycle(pick(priority, "lifecycle", "state", "tone", "level")) ??
-    normalizeLifecycle(pick(source, "lifecycle", "status")) ??
-    lifecycleFor(jobs);
-
+  if (isNormalizedState(raw)) return raw;
+  const root = obj(raw), nested = obj(root.dashboard_state ?? root.dashboard ?? root.state ?? root.data);
+  const source: Dict = Object.keys(nested).length > 0 ? { ...nested, ...root } : root;
+  const topology = obj(source.topology), scopeBatchId = str(source.focus_batch_id) || str(topology.batch_id);
+  const jobs = arr(source.jobs).map((j) => { const r = obj(j); return scopeBatchId && !r.batch_id ? { ...r, batch_id: scopeBatchId } : r; });
+  const rawLife = str(source.priority_state ?? source.lifecycle).toLowerCase() as CockpitLifecycle;
+  const lifecycle: CockpitLifecycle = LIFECYCLES.has(rawLife) ? rawLife : deriveLifecycleFromJobs(jobs);
   const { nodes, edges } = normalizeTopology(topology, jobs, lifecycle);
-  const computedPulse = pulseFor(lifecycle, jobs, nodes);
-  const contextRaw = rec(pick(source, "context", "context_breakdown"));
-  const context = normalizeContext(contextRaw, source, jobs);
+  const context = normalizeContext(source.context, source, jobs.length > 0);
   const pendingCompletions = normalizePendingCompletions(source);
-  const pendingCompletionsCount = Math.max(0, getNum(source, "pending_completions_count") ?? pendingCompletions.length);
+  const pendingCompletionsCount = Math.max(0, num(source.pending_completions_count) ?? pendingCompletions.length);
   const settings = normalizeSettings(source, context);
-  const openNodeAttention = nodes.filter((n) => n.attention.active).length;
-  const rawAttentionCount = getNum(source, "attention_open_count");
-  const executors = normalizeExecutorStatuses(source.executors, text(source, "default_executor") || settings.defaultExecutor);
-  const capsRaw = rec(source.capabilities);
-  const hasCaps = hasKeys(capsRaw);
+  const executors = normalizeExecutorStatuses(source.executors, str(source.default_executor) || settings.defaultExecutor);
+
+  const capsRaw = obj(source.capabilities), hasCaps = Object.keys(capsRaw).length > 0;
   const capabilities: CockpitCapabilities = {
-    dsh: hasCaps ? getBool(capsRaw, "dsh") : true,
-    claude: hasCaps ? getBool(capsRaw, "claude") : true,
-    codex: hasCaps ? getBool(capsRaw, "codex") : true,
-    agy: hasCaps ? getBool(capsRaw, "agy") : false,
-    agentapi: hasCaps ? getBool(capsRaw, "agentapi") : true,
+    dsh: hasCaps ? capsRaw.dsh === true : true, claude: hasCaps ? capsRaw.claude === true : true,
+    codex: hasCaps ? capsRaw.codex === true : true, agy: hasCaps ? capsRaw.agy === true : false,
+    agentapi: hasCaps ? capsRaw.agentapi === true : true,
   };
-  const rawDshTui = pick(capsRaw, "dsh_tui_available");
-  const dshTui = typeof rawDshTui === "boolean" ? rawDshTui : executors.find((e) => e.name === "dsh")?.nativeOpenSupported;
+  const dshTui = typeof capsRaw.dsh_tui_available === "boolean" ? capsRaw.dsh_tui_available : executors.find((e) => e.name === "dsh")?.nativeOpenSupported;
   if (typeof dshTui === "boolean") {
     for (const exec of executors) if (exec.name === "dsh" && exec.nativeOpenSupported === undefined) exec.nativeOpenSupported = dshTui;
     for (const node of nodes) if (node.id !== "brain" && node.vendor === "dsh" && node.nativeOpenSupported === undefined) node.nativeOpenSupported = dshTui;
   }
-  const hostCapabilities = normalizeHostCapabilities(pick(source, "host_capabilities"));
-  const onboardingRaw = rec(source.onboarding);
+
+  const openNodeAttention = nodes.filter((n) => n.attention.active).length;
+  const rawAttentionCount = num(source.attention_open_count);
+  const hostCapabilities = normalizeHostCapabilities(source.host_capabilities ?? source.hostCapabilities);
+  const onboardingRaw = obj(source.onboarding), completedAt = num(onboardingRaw.completed_at);
+  const doctorRaw = obj(source.doctor);
+  const b = camelObj<CockpitBuildInfo>(source.build_info ?? source.buildInfo);
+  const buildInfo: CockpitBuildInfo | null =
+    str(b.version) || str(b.gitSha) || str(b.builtAt) || str(b.buildId)
+      ? { version: str(b.version), gitSha: str(b.gitSha), builtAt: str(b.builtAt), buildId: str(b.buildId) } : null;
+  const rawGran = str(source.delegation_granularity ?? source.granularity).toLowerCase();
 
   return {
-    lifecycle,
-    pulseText: computedPulse.text,
-    pulseTip: computedPulse.tip,
-    granularity: normalizeGranularity(pick(source, "delegation_granularity", "granularity")),
-    projectName: text(rec(pick(source, "active_project", "project")), "project_name") || text(source, "project_name") || t("cockpit.currentProject"),
-    progress: firstText(source.progress, progressFor(lifecycle, nodes)),
-    capabilities,
-    nodes,
-    edges,
-    hotspot: hotspotFromPayload(rec(pick(source, "pulse", "priority_pulse")), jobs, nodes),
-    context,
-    ledger: normalizeLedger(source, jobs, context),
-    usage: normalizeUsage(source, contextRaw, jobs),
-    degraded: bool(pick(source, "degraded", "offline")),
-    session: normalizeSession(source, context),
-    pendingCompletions,
-    pendingCompletionsCount,
+    lifecycle, granularity: rawGran === "coarse" || rawGran === "fine" ? (rawGran as CockpitGranularity) : "balanced",
+    projectName: str(obj(source.active_project).project_name) || str(source.project_name) || t("cockpit.currentProject"),
+    capabilities, nodes, edges, context,
+    degraded: source.degraded === true || source.offline === true,
+    session: normalizeSession(source, context), pendingCompletions, pendingCompletionsCount,
     scorecard: normalizeScorecard(source, jobs, context, pendingCompletionsCount),
     brain: normalizeBrain(source, {
-      lifecycle,
-      activeSubagents: nodes.filter((n) => n.id !== "brain" && n.tone === "run").length,
-      usedPct: context.usedPct,
-      warnPct: context.warnPct,
-      ttlRisk: context.ttlRisk,
-      pendingCount: pendingCompletionsCount,
-      attentionOpenCount: Math.max(rawAttentionCount ?? 0, openNodeAttention),
+      lifecycle, activeSubagents: nodes.filter((n) => n.id !== "brain" && n.tone === "run").length,
+      usedPct: context.usedPct, warnPct: context.warnPct, criticalPct: context.criticalPct, ttlRisk: context.ttlRisk,
+      pendingCount: pendingCompletionsCount, attentionOpenCount: Math.max(rawAttentionCount ?? 0, openNodeAttention),
     }),
-    settings,
-    buildInfo: normalizeBuildInfo(pick(source, "build_info")),
-    doctor: normalizeDoctor(source.doctor),
-    onboarding: { needed: getBool(onboardingRaw, "needed"), completedAt: posInt(pick(onboardingRaw, "completed_at")) },
+    settings, buildInfo,
+    doctor: str(doctorRaw.platform) || str(doctorRaw.node_version) ? (doctorRaw as unknown as CockpitDoctorWire) : null,
+    onboarding: { needed: onboardingRaw.needed === true, completedAt: completedAt !== null && completedAt > 0 ? Math.trunc(completedAt) : null },
     update: normalizeUpdate(source.update),
     ...(hostCapabilities ? { hostCapabilities } : {}),
     executors,
     attentionOpenCount: Math.max(0, rawAttentionCount ?? openNodeAttention),
-    projectRoot: text(source, "project_root") || context.activeProjectRoot,
-  };
-}
-
-export const standaloneReadinessHint = (state: Pick<CockpitState, "lifecycle" | "capabilities">): string | null =>
-  state.lifecycle === "idle" && !hasDispatchExecutor(state.capabilities) ? t("cockpit.standalone") : null;
-
-export const TAKEOVER_LABEL = t("cockpit.takeoverLabel");
-export const TAKEOVER_TITLE = t("cockpit.takeoverTitle");
-
-export const COCKPIT_SEGMENT_LABELS: Record<CockpitSegmentKey, string> = {
-  system: t("cockpit.system"),
-  tools: t("cockpit.tools"),
-  mcp: t("cockpit.mcp"),
-  rules: t("cockpit.rules"),
-  history: t("cockpit.history"),
-};
-
-function emptyContext(): CockpitState["context"] {
-  return {
-    conversationId: "",
-    hasData: false,
-    tokens: 0,
-    windowLimit: 512_000,
-    usedPct: 0,
-    warnLine: 150_000,
-    reservePct: 5,
-    cacheHit: null,
-    cacheDrop: false,
-    latestColdStart: false,
-    ttlRisk: false,
-    ttlLeftSec: 0,
-    idleSec: null,
-    segments: [],
-    turns: [],
-    turnSource: "none",
-    compactAt: null,
-    compactionCount: 0,
-    settings: {},
-    totalUsedTokens: 0,
-    buckets: [],
-    turnSummary: {},
-    ttlWarningEnabled: true,
-    ttlWindowSec: 300,
-    ttlRemainingSec: 0,
-    warnPct: 60,
-    criticalPct: 80,
-    activeProjectRoot: "",
-    sessionUsage: {
-      totalTokens: 0,
-      cachedTokens: 0,
-      uncachedInputTokens: 0,
-      outputTokens: 0,
-      cacheHitRate: null,
-      calls: 0,
-      hasData: false,
-    },
-    mainSessionUsage: {
-      totalTokens: 0,
-      cachedTokens: 0,
-      uncachedInputTokens: 0,
-      outputTokens: 0,
-      cacheHitRate: null,
-      calls: 0,
-      hasData: false,
-    },
+    projectRoot: str(source.project_root) || context.activeProjectRoot,
   };
 }
 
 export function emptyState(): CockpitState {
+  const base = normalizeCockpitState({ degraded: true });
   return {
-    lifecycle: "idle",
-    pulseText: t("live.idle"),
-    pulseTip: "",
-    granularity: "balanced",
+    ...base,
     projectName: "",
-    progress: "",
-    capabilities: { dsh: true, claude: true, codex: true, agy: false, agentapi: true },
-    nodes: [],
-    edges: [],
-    hotspot: null,
-    context: emptyContext(),
-    ledger: {
-      brainTokens: null,
-      brainTurns: null,
-      localTokens: 0,
-      localTurns: 0,
-      localCost: null,
-      offloadPct: null,
-      savedTokens: null,
-      savedNote: "",
-    },
-    usage: { fiveHour: { tokens: 0, cost: null }, sinceReset: { tokens: 0, cost: null } },
-    degraded: true,
-    session: {
-      conversationId: "",
-      title: "",
-      scoped: false,
-      source: "none",
-      pinned: false,
-      unbound: false,
-      openedAt: null,
-      recentSessions: [],
-    },
-    pendingCompletions: [],
-    pendingCompletionsCount: 0,
-    scorecard: emptyScorecard(),
-    brain: {
-      state: "idle",
-      brain_active: false,
-      brainActive: false,
-      subagent_active: false,
-      subagentActive: false,
-      active_subagents: 0,
-      activeSubagents: 0,
-      source: "idle",
-      reason: null,
-      cache_ttl_alert: false,
-      health_summary: {
-        context_used_pct: 0,
-        context_warn_pct: 60,
-        context_critical_pct: 80,
-        cache_ttl_alert: false,
-        cache_ttl_warning_enabled: true,
-        active_subagents: 0,
-        attention_open_count: 0,
-        pending_completions_count: 0,
-      },
-    },
     settings: {
-      sessionActivationMode: "opt_in",
-      delegationGranularity: "balanced",
-      defaultExecutor: "dsh",
-      disabledExecutors: [],
-      strictDelegate: true,
-      pollGuardEnabled: true,
-      contextWarnPct: 60,
-      contextCriticalPct: 80,
-      ttlWarningEnabled: true,
-      ttlWarningMinutes: 5,
-      language: "auto",
-      theme: "auto",
-      sidebarTitleStatus: true,
-      sidebarTitleStyle: "emoji",
-      dshReasoningEffort: "inherit",
-      dshExplorerReasoningEffort: "inherit",
-      autoOpenPanel: true,
-      updateCheckEnabled: true,
-      envOverrides: {},
+      ...base.settings,
+      delegationGranularity: "balanced", strictDelegate: true, pollGuardEnabled: true,
+      contextWarnPct: 60, contextCriticalPct: 80, ttlWarningEnabled: true, ttlWarningMinutes: 5,
+      theme: "auto", sidebarTitleStyle: "emoji", dshReasoningEffort: "inherit",
+      dshExplorerReasoningEffort: "inherit", autoOpenPanel: true, updateCheckEnabled: true,
     },
-    executors: [],
-    attentionOpenCount: 0,
-    projectRoot: "",
-    buildInfo: null,
-    doctor: null,
-    onboarding: {
-      needed: false,
-      completedAt: null,
-    },
-    update: null,
   };
 }

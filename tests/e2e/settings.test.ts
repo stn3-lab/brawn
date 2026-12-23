@@ -711,9 +711,7 @@ test("cockpit and settings render with zero leftover Chinese in EN mode", () => 
       },
     });
     const visibleCockpit = JSON.stringify({
-      pulseText: cockpitState.pulseText,
-      pulseTip: cockpitState.pulseTip,
-      progress: cockpitState.progress,
+      projectName: cockpitState.projectName,
       nodes: cockpitState.nodes.map((node) => ({
         title: node.title,
         subtitle: node.subtitle,
@@ -721,8 +719,6 @@ test("cockpit and settings render with zero leftover Chinese in EN mode", () => 
         activity: node.activity,
         note: node.note,
       })),
-      segments: cockpitState.context.segments.map((segment) => segment.label),
-      savedNote: cockpitState.ledger.savedNote,
     });
     assert.doesNotMatch(visibleCockpit, /[\u4e00-\u9fff]/u, "Cockpit copy leaked Chinese in EN mode");
 

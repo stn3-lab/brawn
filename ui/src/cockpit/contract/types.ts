@@ -1,55 +1,25 @@
 /**
  * Cockpit contract types consumed by the panel.
  *
- * Wire shapes are imported/derived from `shared/contracts/cockpit.ts` via
- * `CamelKeys<T>` so wire and panel contracts stay aligned without duplication.
+ * Wire shapes are imported/derived directly from `shared/contracts/cockpit.ts`
+ * via `CamelKeys<T>` so wire and panel contracts stay aligned without duplication.
  */
 
 import type {
-  Brain,
-  BrainHealthSummary,
-  CockpitAttentionWire,
-  CockpitBuildInfoWire,
-  CockpitCapabilitiesWire,
-  CockpitChangedFileStat,
-  CockpitDoctorWire,
-  CockpitExecutorWire,
-  CockpitFailureDiagnostics,
-  CockpitHotspotWire,
-  CockpitLifecycle,
-  CockpitOnboardingWire,
-  CockpitRecentSessionWire,
-  CockpitSessionMainComparisonWire,
-  CockpitSessionScorecardExecutorWire,
-  CockpitSessionScorecardWire,
-  CockpitSessionSubagentComparisonWire,
-  CockpitSessionWire,
-  CockpitSettingsWire,
-  CockpitUpdateWire,
-  ExecutorName,
+  Brain, BrainHealthSummary, CockpitAttentionWire, CockpitBuildInfoWire, CockpitCapabilitiesWire,
+  CockpitChangedFileStat, CockpitDoctorWire, CockpitExecutorWire, CockpitFailureDiagnostics,
+  CockpitLifecycle, CockpitOnboardingWire, CockpitRecentSessionWire, CockpitSessionMainComparisonWire,
+  CockpitSessionScorecardExecutorWire, CockpitSessionScorecardWire, CockpitSessionSubagentComparisonWire,
+  CockpitSessionWire, CockpitSettingsWire, CockpitUpdateWire, ExecutorName,
 } from "../../../../shared/contracts/cockpit";
 import type { OrbModel } from "../../orbFamily";
 import type { OrbState, OrbVendor } from "../../orbs";
 
 export type {
-  Brain,
-  BrainHealthSummary,
-  CockpitBrainHealthSummary,
-  CockpitBrainState,
-  CockpitDoctorExecutorWire,
-  CockpitDoctorSqliteMode,
-  CockpitDoctorStorageWire,
-  CockpitDoctorWakeStatus,
-  CockpitDoctorWire,
-  CockpitFailureCode,
-  CockpitFailureDiagnostics,
-  CockpitLifecycle,
-  CockpitSessionSource,
-  ExecutorName,
-  ExecutorReadiness,
-  ExecutorReadinessReason,
-  FailureCode,
-  FailureDiagnostics,
+  Brain, BrainHealthSummary, CockpitBrainHealthSummary, CockpitBrainState, CockpitDoctorExecutorWire,
+  CockpitDoctorSqliteMode, CockpitDoctorStorageWire, CockpitDoctorWakeStatus, CockpitDoctorWire,
+  CockpitFailureCode, CockpitFailureDiagnostics, CockpitLifecycle, CockpitSessionSource, ExecutorName,
+  ExecutorReadiness, ExecutorReadinessReason, FailureCode, FailureDiagnostics,
 } from "../../../../shared/contracts/cockpit";
 
 type StripIndex<T> = { [K in keyof T as string extends K ? never : number extends K ? never : K]: T[K] };
@@ -59,27 +29,14 @@ type CamelKeys<T> = { [K in keyof StripIndex<T> as K extends string ? SnakeToCam
 export type CockpitGranularity = "coarse" | "balanced" | "fine";
 export type CockpitTone = "run" | "pass" | "warn" | "fail" | "queued" | "verify";
 export type CockpitReviewStatus = "none" | "pending" | "approved" | "rejected";
-export type CockpitUsageWindow = "5h" | "reset";
-export type CockpitSegmentKey = "system" | "tools" | "mcp" | "rules" | "history";
 export type CockpitNativeOpenMode = "open" | "command";
 export type CockpitPendingAutoReturnStatus =
-  | "counting_down"
-  | "waiting_idle"
-  | "manual_held"
-  | "manual_mode"
-  | "manual_topic_switched"
-  | "manual_paused";
+  | "counting_down" | "waiting_idle" | "manual_held" | "manual_mode" | "manual_topic_switched" | "manual_paused";
 
 /** Panel view model: shared wire brain plus camelCase aliases consumed by views. */
-export interface CockpitBrain extends Omit<Brain, "source" | "active_subagents"> {
-  brainActive: boolean;
-  subagent_active: boolean;
-  subagentActive: boolean;
-  active_subagents: number;
-  activeSubagents: number;
-  source: string;
-  health_summary: BrainHealthSummary;
-}
+export type CockpitBrain = Omit<Brain, "source"> & {
+  brainActive: boolean; subagentActive: boolean; activeSubagents: number; source: string; health_summary: BrainHealthSummary;
+};
 
 export type CockpitFile = CockpitChangedFileStat & { outside: boolean };
 export type CockpitBuildInfo = CamelKeys<CockpitBuildInfoWire>;
@@ -89,262 +46,109 @@ export type CockpitCapabilities = CamelKeys<Omit<CockpitCapabilitiesWire, "execu
 export type CockpitSessionScorecardExecutor = CamelKeys<CockpitSessionScorecardExecutorWire>;
 export type CockpitComparisonMain = Omit<CamelKeys<CockpitSessionMainComparisonWire>, "inputTotalTokens">;
 export type CockpitComparisonSubagents = CamelKeys<CockpitSessionSubagentComparisonWire>;
-export type CockpitHotspot = Omit<CamelKeys<CockpitHotspotWire>, "severity" | "message"> & { danger: boolean; text: string };
 export type CockpitAttention = Omit<CamelKeys<CockpitAttentionWire>, "code" | "sourceJobId" | "resolvedBy" | "resolvedByJobId"> & {
-  code: string;
-  sourceJobId: string;
-  resolvedBy: string;
-  resolvedByJobId: string;
+  code: string; sourceJobId: string; resolvedBy: string; resolvedByJobId: string;
 };
 export type CockpitExecutorStatus = Omit<CamelKeys<CockpitExecutorWire>, "name" | "path" | "version"> & {
-  name: string;
-  path: string;
-  version: string;
+  name: string; path: string; version: string;
 };
 export type CockpitRecentSession = Omit<CamelKeys<CockpitRecentSessionWire>, "title" | "projectRoot" | "projectName"> & {
-  title: string;
-  projectRoot: string;
-  projectName: string;
+  title: string; projectRoot: string; projectName: string;
 };
 export type CockpitSession = Omit<CamelKeys<CockpitSessionWire>, "conversationId" | "title" | "recentSessions"> & {
-  conversationId: string;
-  title: string;
-  recentSessions: CockpitRecentSession[];
+  conversationId: string; title: string; recentSessions: CockpitRecentSession[];
 };
-export interface CockpitSessionComparison {
-  main: CockpitComparisonMain;
-  subagents: CockpitComparisonSubagents;
-}
+export interface CockpitSessionComparison { main: CockpitComparisonMain; subagents: CockpitComparisonSubagents }
 export type CockpitSessionScorecard = Omit<CamelKeys<CockpitSessionScorecardWire>, "byExecutor" | "comparison" | "inputs"> & {
   byExecutor: {
-    dsh: CockpitSessionScorecardExecutor;
-    claude: CockpitSessionScorecardExecutor;
-    codex: CockpitSessionScorecardExecutor;
-    agy?: CockpitSessionScorecardExecutor;
+    dsh: CockpitSessionScorecardExecutor; claude: CockpitSessionScorecardExecutor;
+    codex: CockpitSessionScorecardExecutor; agy?: CockpitSessionScorecardExecutor;
   };
   comparison: CockpitSessionComparison;
 };
 
 export interface CockpitReview {
-  status: CockpitReviewStatus;
-  summary: string;
-  implementer: string;
-  reviewer: string;
+  status: CockpitReviewStatus; summary: string; implementer: string; reviewer: string;
   /** True only when the backend recorded a genuinely cross-engine review. */
   crossReviewed: boolean;
 }
 
 export interface CockpitPendingCompletion {
-  id: string;
-  jobId: string;
-  title: string;
-  executor: string;
-  completedAt: number | null;
-  wakeDeferredAt: number | null;
-  autoReturnStatus?: CockpitPendingAutoReturnStatus;
-  autoReturnAt?: number | null;
-  graceSec?: number;
-  holdManual?: boolean;
-  holdReason?: "user_held" | "topic_switched" | "manual_mode" | "orchestration_paused" | null;
+  id: string; jobId: string; title: string; executor: string;
+  completedAt: number | null; wakeDeferredAt: number | null;
+  autoReturnStatus?: CockpitPendingAutoReturnStatus; autoReturnAt?: number | null; graceSec?: number;
+  holdManual?: boolean; holdReason?: "user_held" | "topic_switched" | "manual_mode" | "orchestration_paused" | null;
 }
 
 export interface CockpitTaskFields extends CockpitFailureDiagnostics {
-  jobId: string;
-  status: string;
-  tone: CockpitTone;
-  pill: string;
-  orbState: OrbState;
-  vendor: OrbVendor;
-  provider: OrbModel | "";
-  model: string;
-  elapsedSec: number;
-  startedAt: number | null;
-  finishedAt: number | null;
-  activity: string;
-  summary: string;
-  diffStat: string;
-  review: CockpitReview | null;
-  files: CockpitFile[];
-  logTail: string[];
-  tokens: number;
-  cacheHit: number | null;
-  sessionId?: string;
-  nativeOpenSupported?: boolean;
+  jobId: string; status: string; tone: CockpitTone; pill: string; orbState: OrbState;
+  vendor: OrbVendor; provider: OrbModel | ""; model: string;
+  elapsedSec: number; startedAt: number | null; finishedAt: number | null;
+  activity: string; summary: string; diffStat: string; review: CockpitReview | null;
+  files: CockpitFile[]; logTail: string[]; tokens: number; cacheHit: number | null;
+  sessionId?: string; nativeOpenSupported?: boolean;
 }
 
-export interface CockpitAttempt extends CockpitTaskFields {
-  attemptIndex: number;
-}
+export interface CockpitAttempt extends CockpitTaskFields { attemptIndex: number }
 
 export interface CockpitNode extends CockpitTaskFields {
-  id: string;
-  title: string;
-  subtitle: string;
-  col: 0 | 1 | 2;
-  row: number;
-  attemptCount: number;
-  attempts: CockpitAttempt[];
-  note: string;
-  effectiveCwd: string;
-  projectRoot: string;
-  attention: CockpitAttention;
-  dependsOn: string[];
-  createdAt: number | null;
-  endedAt: number | null;
-  batchId: string;
+  id: string; title: string; subtitle: string; col: 0 | 1 | 2; row: number;
+  attemptCount: number; attempts: CockpitAttempt[]; note: string;
+  effectiveCwd: string; projectRoot: string; attention: CockpitAttention; dependsOn: string[];
+  createdAt: number | null; endedAt: number | null; batchId: string;
 }
 
 export interface CockpitEdge { from: string; to: string; tone: CockpitTone }
-export interface CockpitTurn { hit: number; gapSec: number | null; newTokens: number; cold: boolean; expected: boolean; label: string }
-export interface CockpitSegment { key: CockpitSegmentKey; label: string; pct: number; tokens: number }
 export interface CockpitContextBucket { key: string; label: string; tokens: number; pct: number; kind: string }
 
 export interface CockpitContext {
-  conversationId: string;
-  hasData: boolean;
-  tokens: number;
-  windowLimit: number;
-  usedPct: number;
-  warnLine: number;
-  reservePct: number;
-  cacheHit: number | null;
-  cacheDrop: boolean;
-  latestColdStart: boolean;
-  ttlRisk: boolean;
-  ttlLeftSec: number;
-  idleSec: number | null;
-  segments: CockpitSegment[];
-  turns: CockpitTurn[];
-  turnSource: "session" | "executors" | "none";
-  compactAt: number | null;
-  compactionCount: number;
-  settings: Record<string, unknown>;
-  totalUsedTokens: number;
-  buckets: CockpitContextBucket[];
-  turnSummary: Record<string, unknown>;
-  ttlWarningEnabled: boolean;
-  ttlWindowSec: number;
-  ttlRemainingSec: number;
-  warnPct: number;
-  criticalPct: number;
-  activeProjectRoot: string;
-  sessionUsage: CockpitComparisonMain;
-  mainSessionUsage: CockpitComparisonMain;
+  conversationId: string; hasData: boolean; tokens: number; totalUsedTokens: number;
+  windowLimit: number; usedPct: number; warnPct: number; criticalPct: number;
+  ttlRisk: boolean; ttlWarningEnabled: boolean; ttlWindowSec: number; ttlRemainingSec: number;
+  idleSec: number | null; buckets: CockpitContextBucket[]; activeProjectRoot: string;
+  sessionUsage: CockpitComparisonMain; mainSessionUsage: CockpitComparisonMain;
 }
 
 type EnvOverrideKey =
-  | "defaultExecutor"
-  | "sidebarTitleStatus"
-  | "sessionActivationMode"
-  | "delegationGranularity"
-  | "strictDelegate"
-  | "pollGuardEnabled"
-  | "sidebarTitleStyle"
-  | "dshReasoningEffort"
-  | "dshExplorerReasoningEffort"
-  | "autoOpenPanel"
-  | "updateCheckEnabled";
+  | "defaultExecutor" | "sidebarTitleStatus" | "sessionActivationMode" | "delegationGranularity"
+  | "strictDelegate" | "pollGuardEnabled" | "sidebarTitleStyle" | "dshReasoningEffort"
+  | "dshExplorerReasoningEffort" | "autoOpenPanel" | "updateCheckEnabled";
 
 export type CockpitEnvOverrides = Partial<Record<EnvOverrideKey, string>>;
 
 export type CockpitUiSettings = Omit<CamelKeys<CockpitSettingsWire>, "defaultExecutor" | "disabledExecutors" | "envOverrides"> & {
-  defaultExecutor: string;
-  disabledExecutors: ExecutorName[];
-  envOverrides: CockpitEnvOverrides;
+  defaultExecutor: string; disabledExecutors: ExecutorName[]; envOverrides: CockpitEnvOverrides;
   theme?: "auto" | "light" | "dark";
 };
 
 export interface CockpitSettingsSaveResult { settings?: Partial<CockpitUiSettings>; state?: CockpitState | null }
 export interface CockpitStorageCleanupResult {
-  removedJobs: number;
-  removedWorktrees: number;
-  reclaimedBytes: number;
-  partial?: boolean;
-  status?: "complete" | "partial";
-  errors?: string[];
-  skippedWorktrees?: string[];
+  removedJobs: number; removedWorktrees: number; reclaimedBytes: number;
+  partial?: boolean; status?: "complete" | "partial"; errors?: string[]; skippedWorktrees?: string[];
   state?: CockpitState | null;
 }
-
-export interface CockpitLedger {
-  brainTokens: number | null;
-  brainTurns: number | null;
-  localTokens: number;
-  localTurns: number;
-  localCost: number | null;
-  offloadPct: number | null;
-  savedTokens: number | null;
-  savedNote: string;
-}
-
-export interface CockpitUsageBucket {
-  tokens: number;
-  cost: number | null;
-  inputTokens?: number;
-  outputTokens?: number;
-  cacheHitRate?: number | null;
-  coldStartCount?: number;
-  localTokens?: number;
-  localCost?: number | null;
-  totalJobs?: number;
-}
-
-export interface CockpitUsage { fiveHour: CockpitUsageBucket; sinceReset: CockpitUsageBucket }
-
 export interface CockpitHostCapabilities {
-  supportsSidecar: boolean;
-  supportsNativeWake: boolean;
-  supportsContextTelemetry: boolean;
-  supportsSidebarTitle: boolean;
-  supportsHookInjection: boolean;
+  supportsSidecar: boolean; supportsNativeWake: boolean; supportsContextTelemetry: boolean;
+  supportsSidebarTitle: boolean; supportsHookInjection: boolean;
 }
-
 export interface CockpitSelfUpgradeResult { ok: boolean; version?: string; requiresReload?: boolean; error?: string }
 export interface CockpitMarketplaceMigrationResult { ok: boolean; deepLink?: string; cliCommand?: string; error?: string }
 
 export interface CockpitState {
-  lifecycle: CockpitLifecycle;
-  pulseText: string;
-  pulseTip: string;
-  granularity: CockpitGranularity;
-  projectName: string;
-  progress: string;
-  capabilities: CockpitCapabilities;
-  nodes: CockpitNode[];
-  edges: CockpitEdge[];
-  hotspot: CockpitHotspot | null;
-  context: CockpitContext;
-  ledger: CockpitLedger;
-  usage: CockpitUsage;
-  degraded: boolean;
-  session: CockpitSession;
-  pendingCompletions: CockpitPendingCompletion[];
-  pendingCompletionsCount: number;
-  scorecard: CockpitSessionScorecard;
-  brain: CockpitBrain;
-  settings: CockpitUiSettings;
-  buildInfo: CockpitBuildInfo | null;
-  doctor: CockpitDoctorWire | null;
-  onboarding?: CockpitOnboarding;
-  update?: CockpitUpdate | null;
-  hostCapabilities?: CockpitHostCapabilities;
-  executors: CockpitExecutorStatus[];
-  attentionOpenCount: number;
-  projectRoot: string;
+  lifecycle: CockpitLifecycle; granularity: CockpitGranularity; projectName: string;
+  capabilities: CockpitCapabilities; nodes: CockpitNode[]; edges: CockpitEdge[];
+  context: CockpitContext; degraded: boolean; session: CockpitSession;
+  pendingCompletions: CockpitPendingCompletion[]; pendingCompletionsCount: number;
+  scorecard: CockpitSessionScorecard; brain: CockpitBrain; settings: CockpitUiSettings;
+  buildInfo: CockpitBuildInfo | null; doctor: CockpitDoctorWire | null;
+  onboarding?: CockpitOnboarding; update?: CockpitUpdate | null; hostCapabilities?: CockpitHostCapabilities;
+  executors: CockpitExecutorStatus[]; attentionOpenCount: number; projectRoot: string;
 }
 
 export interface CockpitJobDetails { summary?: string; stdout_tail?: string; stderr_tail?: string; changed_files?: string[] }
-
 export interface CockpitNativeOpenResult {
-  ok: boolean;
-  launched: boolean;
-  mode: CockpitNativeOpenMode;
-  executor: string;
-  session_id: string;
-  cwd: string;
-  worktree_fallback: boolean;
-  command: string;
-  launch_target: string;
+  ok: boolean; launched: boolean; mode: CockpitNativeOpenMode; executor: string;
+  session_id: string; cwd: string; worktree_fallback: boolean; command: string; launch_target: string;
 }
 
 /** Actions the cockpit can perform without spending a brain turn. */

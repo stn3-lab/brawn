@@ -1,10 +1,7 @@
 import { test } from "vitest";
 import {
   normalizeCockpitState,
-  standaloneReadinessHint,
   filterBenignLogLines,
-  TAKEOVER_LABEL,
-  TAKEOVER_TITLE,
 } from "./cockpitContract";
 import type {
   CockpitPendingCompletion,
@@ -87,7 +84,6 @@ test("normalizeCockpitState preserves server percentage fields without rescaling
         window_limit: 1_000_000,
         total_tokens: 5_000,
         used_pct: usedPct,
-        cache_hit_rate: 0.42,
         buckets: [
           { key: "system_prompt", label: "系统提示", tokens: 4_000, pct: 0.4 },
           { key: "system_tools", label: "系统工具", tokens: 1_000, pct: 40 },
@@ -96,26 +92,12 @@ test("normalizeCockpitState preserves server percentage fields without rescaling
     });
 
     assert.equal(state.context.usedPct, usedPct);
-    assert.equal(state.context.segments.find((segment) => segment.key === "system")?.pct, 0.4);
-    assert.equal(state.context.segments.find((segment) => segment.key === "tools")?.pct, 40);
-    // `cache_hit_rate` is a 0..1 ratio and must still be scaled to a percentage.
-    assert.equal(state.context.cacheHit, 42);
+    assert.equal(state.context.buckets.find((bucket) => bucket.key === "system_prompt")?.pct, 0.4);
+    assert.equal(state.context.buckets.find((bucket) => bucket.key === "system_tools")?.pct, 40);
   }
 });
 
-test("normalizeCockpitState honors context.warn_tokens and settings thresholds", () => {
-  const fromContext = normalizeCockpitState({
-    context: { warn_tokens: 234_000 },
-  });
-  assert.equal(fromContext.context.warnLine, 234_000);
-
-  const fromSettings = normalizeCockpitState({
-    context: { settings: { compact_warn_tokens: 123_000 } },
-  });
-  assert.equal(fromSettings.context.warnLine, 123_000);
-});
-
-test("normalizeCockpitState exposes CLI capabilities and standby readiness", () => {
+test("normalizeCockpitState exposes CLI capabilities", () => {
   const state = normalizeCockpitState({
     priority_state: "idle",
     dashboard: {
@@ -130,23 +112,12 @@ test("normalizeCockpitState exposes CLI capabilities and standby readiness", () 
     agentapi: true,
   });
   assert.equal(state.lifecycle, "idle");
-  assert.equal(
-    standaloneReadinessHint(state),
-    "仅上下文监控 · 未检测到 dsh / claude / codex / agy CLI",
-  );
 
   const dshOnly = normalizeCockpitState({
     lifecycle: "idle",
     capabilities: { dsh: true, claude: false, codex: false, agentapi: false },
   });
   assert.equal(dshOnly.capabilities.dsh, true);
-  assert.equal(standaloneReadinessHint(dshOnly), null);
-
-  const available = normalizeCockpitState({
-    lifecycle: "idle",
-    capabilities: { dsh: false, claude: true, codex: false, agentapi: false },
-  });
-  assert.equal(standaloneReadinessHint(available), null);
 });
 
 test("normalizeCockpitState defaults a missing or empty executor to dsh", () => {
@@ -357,7 +328,6 @@ test("verification payload is objective evidence only, with no gate state machin
     assert.equal("gates" in (attempt as object), false);
   }
   assert.equal(state.lifecycle, "done");
-  assert.doesNotMatch(state.pulseText, /门禁提醒/);
 });
 
 test("changes_requested review surfaces the reviewer summary, not a scope hint", () => {
@@ -489,40 +459,8 @@ test("B2 frontend fallback folds retried loop-guard chains", () => {
     },
   });
   assert.equal(state.lifecycle, "done");
-  assert.equal(state.hotspot, null);
   const node = state.nodes.find((candidate) => candidate.id === "loop-root");
   assert.equal(node?.tone, "pass");
-});
-
-test("M3 per-turn newTokens is uncached input, never input minus cache reads", () => {
-  const state = normalizeCockpitState({
-    context: {
-      turns: [
-        {
-          turn_number: 1,
-          input_tokens: 1_000,
-          cache_read_tokens: 900,
-          total_prompt_tokens: 1_900,
-          cache_hit_rate: 0.9,
-        },
-      ],
-    },
-  });
-  assert.equal(state.context.turns[0]?.newTokens, 1_000);
-
-  const legacy = normalizeCockpitState({
-    context: {
-      turns: [
-        {
-          turn_number: 1,
-          cache_read_tokens: 900,
-          total_prompt_tokens: 1_900,
-          cache_hit_rate: 0.9,
-        },
-      ],
-    },
-  });
-  assert.equal(legacy.context.turns[0]?.newTokens, 1_000);
 });
 
 test("M4 scorecard fallback never mixes subagent cache into the brain row", () => {
@@ -552,6 +490,79 @@ test("M4 scorecard fallback never mixes subagent cache into the brain row", () =
   assert.equal(main.uncachedInputTokens, 0);
   assert.equal(main.cacheHitRate, null);
   assert.equal(state.scorecard.comparison.subagents.hasData, true);
+});
+
+test("contract parity: context tokens, logs, chain-attempt hydration, folded logTail, and 20 recent sessions", () => {
+  // 1. Prefer total_used_tokens over total_tokens.
+  const ctxState = normalizeCockpitState({
+    context: { total_used_tokens: 42_000, total_tokens: 10_000, window_limit: 512_000 },
+  });
+  assert.equal(ctxState.context.tokens, 42_000);
+  assert.equal(ctxState.context.totalUsedTokens, 42_000);
+
+  // 2. Hydrate logTail from logs.stdout / logs.stderr even when entry.logs is empty.
+  const logState = normalizeCockpitState({
+    topology: {
+      nodes: [{ id: "job-log", kind: "worker", job_id: "job-log", status: "failed", logs: {} }],
+    },
+    dashboard: {
+      jobs: [{ job_id: "job-log", status: "failed", logs: { stdout: ["line-out"], stderr: ["line-err"] } }],
+    },
+  });
+  assert.deepEqual(logState.nodes.find((n) => n.id === "job-log")?.logTail, ["line-out", "line-err"]);
+
+  // 3. Folded duplicate topology nodes preserve logTail from the latest attempt.
+  const foldedState = normalizeCockpitState({
+    dashboard: {
+      jobs: [
+        { job_id: "f-root", status: "failed", created_at: 1, logs: { stderr: ["attempt-1-err"] } },
+        { job_id: "f-retry", parent_job_id: "f-root", root_job_id: "f-root", status: "failed", created_at: 2 },
+      ],
+    },
+    topology: {
+      nodes: [
+        { id: "f-root", kind: "worker", job_id: "f-root", status: "failed", attempts: [{ job_id: "f-root", attempt_index: 0, status: "failed", log_tail: ["attempt-1-err"] }] },
+        { id: "f-retry", kind: "worker", job_id: "f-retry", status: "failed", attempts: [{ job_id: "f-retry", attempt_index: 1, status: "failed", log_tail: ["attempt-2-err"] }] },
+      ],
+    },
+  });
+  assert.deepEqual(foldedState.nodes.find((n) => n.id === "f-root")?.logTail, ["attempt-2-err"]);
+
+  // 4. chain.attempts fallback hydrates omitted duplicated fields on the latest attempt from parent node.
+  const chainState = normalizeCockpitState({
+    dashboard: {
+      jobs: [
+        { job_id: "c-root", status: "failed", created_at: 1 },
+        { job_id: "c-retry", parent_job_id: "c-root", root_job_id: "c-root", status: "completed", created_at: 2 },
+      ],
+    },
+    topology: {
+      nodes: [
+        {
+          id: "c-root",
+          kind: "worker",
+          job_id: "c-retry",
+          status: "completed",
+          summary_excerpt: "Parent summary",
+          diff_stat: "1 file changed",
+          changed_files: ["src/a.ts"],
+          review: { status: "approved", reviewer_executor: "codex", cross_reviewed: true },
+          attempts: [],
+        },
+      ],
+    },
+  });
+  const latestAttempt = chainState.nodes.find((n) => n.id === "c-root")?.attempts[1];
+  assert.equal(latestAttempt?.summary, "Parent summary");
+  assert.equal(latestAttempt?.diffStat, "1 file changed");
+  assert.deepEqual(latestAttempt?.files.map((f) => f.path), ["src/a.ts"]);
+  assert.equal(latestAttempt?.review?.status, "approved");
+
+  // 5. recent_sessions preserves up to 20 entries.
+  const recent = Array.from({ length: 25 }, (_, i) => ({ conversation_id: `conv-${i}`, title: `S${i}`, updated_at: i }));
+  const sessState = normalizeCockpitState({ session: { recent_sessions: recent } });
+  assert.equal(sessState.session.recentSessions.length, 20);
+  assert.equal(sessState.session.recentSessions[19]?.conversationId, "conv-19");
 });
 })();
 
@@ -820,8 +831,6 @@ test("#3 out-of-scope diff stays informational evidence, never a gate badge", ()
   // reported as evidence only; they never manufacture a warning badge or a
   // gate-pill state machine.
   assert.equal(state.lifecycle, "done");
-  assert.doesNotMatch(state.pulseText, /门禁提醒|验收未通过/);
-  assert.doesNotMatch(state.pulseTip, /0 秒|没有新的输出/);
 
   const node = state.nodes.find((candidate) => candidate.jobId === "scope-warn");
   assert.equal(node?.tone, "pass");
@@ -906,13 +915,8 @@ test("#6 elapsed timer formatting and live detection", () => {
 });
 
 /* ------------------------------------------------------------------ *
- * #4 / #7 copy and collapsed context drawer
+ * #7 collapsed context drawer
  * ------------------------------------------------------------------ */
-
-test("#4 takeover copy constants are defined for the graph", () => {
-  assert.equal(TAKEOVER_LABEL, "交由大脑修复");
-  assert.match(TAKEOVER_TITLE, /AGY 主大脑/);
-});
 
 test("#7 context drawer defaults to closed", () => {
   assert.equal(CONTEXT_DRAWER_DEFAULT_OPEN, false);
