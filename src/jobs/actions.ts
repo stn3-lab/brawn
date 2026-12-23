@@ -5,6 +5,7 @@
 import * as fs from "node:fs";
 
 import * as git_ops from "./git_ops";
+import { listJobRows } from "../shared/state_db";
 import { extractExecutedCommands, type ExecutedCommandRecord } from "../telemetry/parsers/commands";
 import { parseStdout } from "../telemetry/parsers/tracker";
 import * as telemetry from "../telemetry/telemetry";
@@ -645,17 +646,10 @@ export async function manageJob(
   if (action === "list") {
     const byId = new Map<string, Dict>();
     const order = new Map<string, number>();
-    for (const source of host.metaSources()) {
-      let meta: Dict;
-      try {
-        meta = host.reconcileLiveness(JSON.parse(fs.readFileSync(source, "utf8")));
-      } catch {
-        continue;
-      }
+    for (const row of listJobRows(host.stateDir, { readOnly: host.readOnly })) {
+      const meta = row.status === "running" ? host.reconcileLiveness(row.meta) : row.meta;
       const id = meta.job_id;
-      if (!id || byId.has(id)) {
-        continue;
-      }
+      if (!id || byId.has(id)) continue;
       byId.set(id, {
         job_id: id,
         executor: meta.executor ?? null,
@@ -664,11 +658,7 @@ export async function manageJob(
         effective_cwd: meta.effective_cwd ?? null,
         session_id: meta.session_id ?? null,
       });
-      try {
-        order.set(id, fs.statSync(source).mtimeMs / 1000);
-      } catch {
-        order.set(id, 0.0);
-      }
+      order.set(id, row.updated_at);
     }
     const ranked = Array.from(byId.keys()).sort((a, b) => (order.get(b) ?? 0) - (order.get(a) ?? 0));
     return { jobs: ranked.slice(0, limit).map((id) => byId.get(id)) };

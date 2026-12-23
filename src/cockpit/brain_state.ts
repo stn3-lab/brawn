@@ -1,12 +1,11 @@
 // Live Main Brain activity detection for the cockpit.
 //
 // Combines three signals:
-//   A. Hook lifecycle (`<stateDir>/brain_state.json`: `running` / `idle`)
+//   A. Hook lifecycle (`brain_states` table in `<stateDir>/brawn.db`: `running` / `idle`)
 //   B. Host run-state RPC (authoritative, queried via `HostAdapter`)
 //   C. Transcript tail freshness (trailing `USER_INPUT` or pending tool call)
 
 import * as fs from "node:fs";
-import * as path from "node:path";
 
 import { createHostAdapter, getDefaultHostAdapter } from "../adapters";
 import {
@@ -17,12 +16,16 @@ import {
   type HostAdapter,
 } from "../adapters/types";
 import { resolveStateDir } from "../shared/constants";
-import { asString, atomicWriteText, isDict, readBoundedTail } from "../shared/utils";
+import {
+  getBrainStateRow,
+  listBrainStateRows,
+  upsertBrainStateRow,
+} from "../shared/state_db";
+import { asString, isDict, readBoundedTail } from "../shared/utils";
 import type { BrainActivitySource } from "../../shared/contracts/cockpit";
 
 type Dict = Record<string, any>;
 
-export const BRAIN_STATE_FILE = "brain_state.json";
 export const BRAIN_HOOK_FRESH_SEC = 10 * 60;
 export const BRAIN_TRANSCRIPT_FRESH_SEC = 180;
 /** LS may keep reporting RUNNING after a cancelled/stale turn. Kept above a
@@ -151,51 +154,33 @@ function nowSec(options: { now?: number }): number {
     : Date.now() / 1000;
 }
 
-/** `<stateDir>/brain_state.json` — the hook's per-conversation activity file. */
-export function brainStatePath(stateDir: string): string {
-  return path.join(stateDir, BRAIN_STATE_FILE);
-}
-
-function readJsonObject(target: string): Dict {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(target, "utf8"));
-    return isDict(parsed) ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
-function normalizeHookState(
-  raw: unknown,
-  conversationId: string | null,
-): BrainHookState | null {
-  if (!isDict(raw)) return null;
-  const id = asString(raw.conversation_id ?? raw.conversationId);
-  if (!id || (conversationId && id !== conversationId)) return null;
-  const statusText = asString(raw.status).toLowerCase();
-  if (statusText !== "running" && statusText !== "idle") return null;
+function rowToHookState(row: {
+  conversation_id: string;
+  status: string;
+  updated_at: number;
+}): BrainHookState | null {
+  const id = asString(row.conversation_id);
+  const statusText = asString(row.status).toLowerCase();
+  if (!id || (statusText !== "running" && statusText !== "idle")) return null;
   return {
     conversation_id: id,
     status: statusText,
-    updated_at: asTimestamp(raw.updated_at ?? raw.updatedAt ?? raw.at),
+    updated_at: asTimestamp(row.updated_at),
   };
 }
 
-/** Read every per-conversation hook record stored in `brain_state.json`. */
+/** Read every per-conversation hook record stored in `brain_states`. */
 export function readAllBrainHookStates(
   stateDir: string,
 ): Map<string, BrainHookState> {
   const result = new Map<string, BrainHookState>();
-  const document = readJsonObject(brainStatePath(stateDir));
-  if (!isDict(document.conversations)) return result;
-  for (const [key, value] of Object.entries(document.conversations)) {
-    if (!isDict(value)) continue;
-    const candidate = normalizeHookState({ conversation_id: key, ...value }, null);
-    if (!candidate) continue;
-    const existing = result.get(candidate.conversation_id);
-    if (!existing || candidate.updated_at >= existing.updated_at) {
-      result.set(candidate.conversation_id, candidate);
+  try {
+    for (const row of listBrainStateRows(stateDir)) {
+      const state = rowToHookState(row);
+      if (state) result.set(state.conversation_id, state);
     }
+  } catch {
+    // Hooks and cockpit readers fail open on storage errors.
   }
   return result;
 }
@@ -205,16 +190,12 @@ export function readBrainHookState(
   stateDir: string,
   conversationId?: string | null,
 ): BrainHookState | null {
-  const id = asString(conversationId) || null;
-  const all = readAllBrainHookStates(stateDir);
-  if (id) return all.get(id) ?? null;
-  let latest: BrainHookState | null = null;
-  for (const candidate of all.values()) {
-    if (latest === null || candidate.updated_at > latest.updated_at) {
-      latest = candidate;
-    }
+  try {
+    const row = getBrainStateRow(stateDir, asString(conversationId) || null);
+    return row ? rowToHookState(row) : null;
+  } catch {
+    return null;
   }
-  return latest;
 }
 
 /** Atomically record per-conversation hook activity. Never throws: hooks fail open. */
@@ -226,16 +207,14 @@ export function writeBrainHookState(
 ): boolean {
   const id = asString(conversationId);
   if (!id) return false;
-  const target = brainStatePath(stateDir);
   const updatedAt =
     typeof now === "number" && Number.isFinite(now) ? now : Date.now() / 1000;
   try {
-    const existing = readJsonObject(target);
-    const conversations = isDict(existing.conversations)
-      ? { ...existing.conversations }
-      : {};
-    conversations[id] = { conversation_id: id, status, updated_at: updatedAt };
-    atomicWriteText(target, `${JSON.stringify({ version: 1, conversations })}\n`);
+    upsertBrainStateRow(stateDir, id, status, updatedAt, {
+      conversation_id: id,
+      status,
+      updated_at: updatedAt,
+    });
     return true;
   } catch {
     return false;

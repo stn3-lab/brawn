@@ -12,10 +12,12 @@ import {
   clearBrainRpcCache,
   detectBrainActivitySync,
   queryConversationRunState,
+  readAllBrainHookStates,
   readBrainHookState,
   recordBrainIdle,
   recordBrainRunning,
 } from "./brain_state";
+import { stateDbPath } from "../shared/state_db";
 import { ContextMonitor } from "./context/monitor";
 import { CLAUDE_CONTEXT_WINDOW, DEFAULT_CONTEXT_WINDOW } from "./context/types";
 import { reconcileContextBuckets, windowLimitFor } from "./context/helpers";
@@ -194,14 +196,10 @@ test("PreInvocation -> Stop hook lifecycle makes the brain working with zero sub
   const conversationId = "11111111-1111-4111-8111-111111111111";
   try {
     assert.equal(recordBrainRunning(fixture.state, conversationId, NOW_SEC), true);
-    const rawOnDisk = JSON.parse(
-      fs.readFileSync(path.join(fixture.state, "brain_state.json"), "utf8"),
-    ) as Dict;
-    assert.deepEqual(Object.keys(rawOnDisk).sort(), ["conversations", "version"]);
-    assert.equal(rawOnDisk.version, 1);
-    assert.equal("conversation_id" in rawOnDisk, false);
-    assert.equal("status" in rawOnDisk, false);
-    assert.equal("updated_at" in rawOnDisk, false);
+    assert.equal(fs.existsSync(stateDbPath(fixture.state)), true);
+    assert.equal(fs.existsSync(path.join(fixture.state, "brain_state.json")), false);
+    const allStates = readAllBrainHookStates(fixture.state);
+    assert.deepEqual([...allStates.keys()], [conversationId]);
     assert.equal(readBrainHookState(fixture.state, "other-conversation"), null);
     const running = readBrainHookState(fixture.state, conversationId);
     assert.equal(running?.status, "running");

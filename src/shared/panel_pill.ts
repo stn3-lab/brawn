@@ -11,12 +11,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { ACTIVE_TASK_STATUSES, statusText } from "../jobs/status";
+import { ACTIVE_TASK_STATUSES } from "../jobs/status";
 import { normalizeConversationId } from "./conversation_id";
 import {
   readConversationState,
   updateConversationState,
 } from "./conversation_state";
+import { listActiveJobMetas } from "./state_db";
 import { atomicWriteJson, isPidAlive } from "./utils";
 
 /** Exact markdown pill the sidecar understands. */
@@ -192,8 +193,8 @@ export function connectedPanelClientCount(
 }
 
 /**
- * True when `<stateDir>/jobs` contains at least one active Brawn job belonging
- * to `conversationId`. Local disk read only; fails closed on unreadable files.
+ * True when `<stateDir>/brawn.db` contains at least one active Brawn job
+ * belonging to `conversationId`. Local read only; fails closed on errors.
  */
 export function hasActiveJobForConversation(
   conversationId: string,
@@ -201,34 +202,18 @@ export function hasActiveJobForConversation(
 ): boolean {
   const id = normalizeConversationId(conversationId);
   if (id === null || !stateDir) return false;
-  const jobsDir = path.join(stateDir, "jobs");
-  let entries: fs.Dirent[];
   try {
-    entries = fs.readdirSync(jobsDir, { withFileTypes: true });
-  } catch {
-    return false;
-  }
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    try {
-      const raw: unknown = JSON.parse(
-        fs.readFileSync(path.join(jobsDir, entry.name, "meta.json"), "utf8"),
-      );
-      if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
-      const meta = raw as Record<string, unknown>;
-      if (!ACTIVE_TASK_STATUSES.has(statusText(meta.status))) continue;
+    for (const meta of listActiveJobMetas(stateDir, ACTIVE_TASK_STATUSES)) {
       const origin =
         typeof meta.origin_conversation_id === "string"
           ? meta.origin_conversation_id.trim()
           : "";
       const fallback =
         typeof meta.conversation_id === "string" ? meta.conversation_id.trim() : "";
-      if (origin === id || fallback === id) {
-        return true;
-      }
-    } catch {
-      // Ignore unreadable or partially written job metadata.
+      if (origin === id || fallback === id) return true;
     }
+  } catch {
+    // Ignore unreadable state; fail closed.
   }
   return false;
 }

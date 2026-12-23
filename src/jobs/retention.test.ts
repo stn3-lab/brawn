@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 
 import { isPidAlive } from "../shared/utils";
+import { getJobMeta, openStateDb, stateDbPath, upsertJobMeta } from "../shared/state_db";
 import {
   clearWarmWorktreePool,
   createWorktree,
@@ -25,7 +26,6 @@ import {
   readConversationRollup,
   readRetentionRollups,
   resolveRetentionPolicy,
-  retentionRollupPath,
   runRetention,
 } from "./retention";
 
@@ -84,7 +84,7 @@ function writeJobAt(
 ): string {
   const dir = path.join(jobsDir, dirName);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify(meta, null, 2), "utf8");
+  upsertJobMeta(path.dirname(jobsDir), dirName, meta);
   fs.writeFileSync(path.join(dir, "stdout.log"), "x".repeat(bytes), "utf8");
   return dir;
 }
@@ -166,7 +166,7 @@ test("old isolated worktrees and their job metadata survive automatic and immedi
     assert.equal(automatic?.removedJobs, 0);
     assert.equal(fs.existsSync(wt), true);
     assert.equal(fs.existsSync(jobDir), true);
-    assert.equal(fs.existsSync(path.join(jobDir, "meta.json")), true);
+    assert.ok(getJobMeta(stateDir, "isolated-job"));
     assert.notEqual(gitBranch(repo, branch), "", "the unmerged branch must survive");
 
     const manual = await manager.appJobAction({
@@ -395,7 +395,8 @@ test("job pruning trusts the directory entry name, never meta.job_id", async () 
     });
     assert.deepEqual(report.removedJobIds, ["dirA"]);
     assert.equal(fs.existsSync(path.join(jobsDir, "dirA")), false);
-    assert.equal(fs.existsSync(path.join(jobsDir, "dirB", "meta.json")), true);
+    assert.equal(getJobMeta(root, "dirA"), null);
+    assert.ok(getJobMeta(root, "dirB"));
   } finally {
     removeDir(root);
   }
@@ -662,7 +663,12 @@ test.skipIf(process.platform === "win32")(
 
       const jobDir = path.join(manager.jobsDir, String(job.job_id));
       assert.equal(fs.statSync(jobDir).mode & 0o777, 0o700);
-      for (const name of ["meta.json", "prompt.txt", "stdout.log", "stderr.log"]) {
+      assert.equal(
+        fs.statSync(stateDbPath(stateDir)).mode & 0o777,
+        0o600,
+        "brawn.db must be owner-only",
+      );
+      for (const name of ["prompt.txt", "stdout.log", "stderr.log"]) {
         assert.equal(
           fs.statSync(path.join(jobDir, name)).mode & 0o777,
           0o600,
@@ -904,8 +910,10 @@ test("retention recovers safely from corrupt or missing rollup summary files", a
     assert.equal(readConversationRollup(stateDir, conv), null);
     assert.deepEqual(readRetentionRollups(stateDir).conversations, {});
 
-    // Corrupt JSON does not throw on read or on retention sweep, and heals cleanly.
-    fs.writeFileSync(retentionRollupPath(stateDir), "{not valid json", "utf8");
+    // Corrupt JSON in kv_store does not throw on read or on retention sweep, and heals cleanly.
+    const db = openStateDb(stateDir, { create: true })!;
+    db.prepare("INSERT OR REPLACE INTO kv_store (key, value_json, updated_at) VALUES (?, ?, ?)")
+      .run("retention_rollups", "{not valid json", now);
     assert.equal(readConversationRollup(stateDir, conv), null);
 
     writeJob(jobsDir, {
@@ -1043,6 +1051,64 @@ test("inspectStorage with auditOrphans: false still respects orphanGraceSec for 
       auditOrphans: false,
     });
     assert.equal(pastGrace.orphanWorktreeCount, 1);
+  } finally {
+    removeDir(root);
+  }
+});
+
+test("retention reconciles old disk-only orphan jobs/* log dirs while protecting fresh in-flight dirs even on immediate cleanup", async () => {
+  const root = tempDir();
+  try {
+    const stateDir = path.join(root, "state");
+    const jobsDir = path.join(stateDir, "jobs");
+    const worktreesDir = path.join(stateDir, "worktrees");
+    fs.mkdirSync(jobsDir, { recursive: true });
+    fs.mkdirSync(worktreesDir, { recursive: true });
+    const now = 1_000_000_000;
+
+    // Seed one DB-backed active job plus two disk-only dirs (one old orphan, one fresh in-flight dispatch).
+    writeJob(jobsDir, { job_id: "active-db-job", status: "running", created_at: now - 10 });
+    const oldOrphan = path.join(jobsDir, "orphan-old-logs");
+    const freshInFlight = path.join(jobsDir, "inflight-dispatch-dir");
+    fs.mkdirSync(oldOrphan, { recursive: true });
+    fs.mkdirSync(freshInFlight, { recursive: true });
+    fs.writeFileSync(path.join(oldOrphan, "stdout.log"), "y".repeat(512), "utf8");
+    fs.writeFileSync(path.join(freshInFlight, "stdout.log"), "z".repeat(512), "utf8");
+    fs.utimesSync(oldOrphan, now - 3 * DAY, now - 3 * DAY);
+    fs.utimesSync(freshInFlight, now - 60, now - 60);
+
+    // Even under immediate: true, old orphan is removed while fresh meta===null dir survives.
+    const immediate = await runRetention({
+      stateDir,
+      jobsDir,
+      worktreesDir,
+      nowSec: now,
+      policy: { maxJobs: 10, maxDays: 14, orphanGraceSec: DAY },
+      immediate: true,
+    });
+    assert.deepEqual(immediate.removedJobIds, ["orphan-old-logs"]);
+    assert.equal(immediate.removedJobs, 1);
+    assert.ok(immediate.reclaimedBytes >= 512);
+    assert.equal(fs.existsSync(oldOrphan), false);
+    assert.equal(
+      fs.existsSync(freshInFlight),
+      true,
+      "fresh meta===null in-flight dispatch dir must survive immediate cleanup",
+    );
+    assert.equal(fs.existsSync(path.join(jobsDir, "active-db-job")), true);
+
+    // Explicitly passing orphanGraceSec: 0 allows removing the unreferenced dir.
+    const zeroGrace = await runRetention({
+      stateDir,
+      jobsDir,
+      worktreesDir,
+      nowSec: now,
+      policy: { maxJobs: 10, maxDays: 14, orphanGraceSec: 0 },
+      immediate: true,
+    });
+    assert.deepEqual(zeroGrace.removedJobIds, ["inflight-dispatch-dir"]);
+    assert.equal(fs.existsSync(freshInFlight), false);
+    assert.ok(getJobMeta(stateDir, "active-db-job"));
   } finally {
     removeDir(root);
   }

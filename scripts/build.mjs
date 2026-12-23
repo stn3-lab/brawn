@@ -87,6 +87,7 @@ async function buildEntrypoints() {
       platform: "node",
       format: "esm",
       target: "node22",
+      external: ["node:sqlite"],
       sourcemap: false,
       minify: true,
       legalComments: "none",

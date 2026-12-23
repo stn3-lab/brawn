@@ -9,6 +9,7 @@ import { lifecycleFor } from "./bridge/jobs_view";
 import { dismissAttention } from "../wake/attention";
 import { ContextMonitor } from "./context/monitor";
 import { sessionUsageFromSteps } from "./context/helpers";
+import { deleteJobMetas, listJobIds } from "../shared/state_db";
 import { JobManager } from "../jobs/manager";
 import {
   addPendingCompletion,
@@ -686,6 +687,7 @@ test("priority precedence is tripped > warn > running > done > idle", () => {
       ["idle", [], "idle"],
     ];
     for (const [name, jobsInput, expected] of cases) {
+      deleteJobMetas(fixture.state, listJobIds(fixture.state));
       for (const dir of fs.readdirSync(fixture.manager.jobsDir)) {
         fs.rmSync(path.join(fixture.manager.jobsDir, dir), { recursive: true, force: true });
       }

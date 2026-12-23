@@ -5,11 +5,13 @@
 // after a quiet grace window; the user can hold auto-return or report/dismiss
 // entries explicitly at any time.
 
-import * as fs from "node:fs";
-import * as path from "node:path";
-
-import { DEFAULT_STATE_DIR, pendingCompletionsPath } from "../shared/constants";
-import { atomicWriteJson, isDict as isRecord, withFileLock } from "../shared/utils";
+import { DEFAULT_STATE_DIR } from "../shared/constants";
+import {
+  listJobRows,
+  openStateDb,
+  withStateDbTransaction,
+} from "../shared/state_db";
+import { isDict as isRecord } from "../shared/utils";
 
 export type PendingHoldReason =
   | "user_held"
@@ -56,7 +58,6 @@ const VALID_HOLD_REASONS = new Set<string>([
   "manual_mode",
   "orchestration_paused",
 ]);
-const PENDING_LOCK_WAIT_MS = 5_000;
 
 function asString(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
@@ -125,35 +126,45 @@ export function pendingAutoReturnStatus(
   return item.auto_return_at != null ? "counting_down" : "waiting_idle";
 }
 
-/** Read all inbox entries. Missing/corrupt files degrade to an empty inbox. */
-export function readPendingCompletions(stateDir: string = DEFAULT_STATE_DIR): PendingCompletion[] {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(fs.readFileSync(pendingCompletionsPath(stateDir), "utf8"));
-  } catch {
-    return [];
-  }
-  const items = isRecord(raw) && Array.isArray(raw.items) ? raw.items : Array.isArray(raw) ? raw : [];
+function readPendingFromDb(db: ReturnType<typeof openStateDb>): PendingCompletion[] {
+  if (!db) return [];
+  const rows = db
+    .prepare("SELECT payload_json FROM pending_completions ORDER BY sort_order ASC")
+    .all() as Array<{ payload_json: string }>;
   const result: PendingCompletion[] = [];
-  for (const item of items) {
-    const normalized = normalizeItem(item);
-    if (normalized) result.push(normalized);
+  for (const row of rows) {
+    try {
+      const normalized = normalizeItem(JSON.parse(row.payload_json));
+      if (normalized) result.push(normalized);
+    } catch { /* skip corrupt row */ }
   }
   return result;
 }
 
-/** Atomically replace the inbox (temp file + rename, mode 0600). */
+function replacePendingInDb(db: NonNullable<ReturnType<typeof openStateDb>>, items: PendingCompletion[]): void {
+  db.exec("DELETE FROM pending_completions");
+  const insert = db.prepare(
+    "INSERT OR REPLACE INTO pending_completions (id, conversation_id, sort_order, payload_json) VALUES (?, ?, ?, ?)",
+  );
+  items.forEach((item, index) => {
+    insert.run(item.id, item.conversation_id, index, JSON.stringify(item));
+  });
+}
+
+/** Read all inbox entries. Missing/corrupt state degrades to an empty inbox. */
+export function readPendingCompletions(stateDir: string = DEFAULT_STATE_DIR): PendingCompletion[] {
+  try {
+    return readPendingFromDb(openStateDb(stateDir));
+  } catch {
+    return [];
+  }
+}
+
+/** Atomically replace the inbox inside a SQLite write transaction. */
 export function writePendingCompletions(stateDir: string, items: PendingCompletion[]): void {
-  atomicWriteJson(pendingCompletionsPath(stateDir), { version: 1, items });
-}
-
-/** Path of the `O_EXCL` lock guarding the inbox read-modify-write cycle. */
-export function pendingCompletionsLockPath(stateDir: string = DEFAULT_STATE_DIR): string {
-  return `${pendingCompletionsPath(stateDir)}.lock`;
-}
-
-function withPendingLock<T>(stateDir: string, fn: () => T): T {
-  return withFileLock(pendingCompletionsPath(stateDir), fn, { maxWaitMs: PENDING_LOCK_WAIT_MS });
+  withStateDbTransaction(stateDir, (db) => {
+    replacePendingInDb(db, items);
+  });
 }
 
 /** Add a completion once; an existing unconfirmed entry is refreshed in place. */
@@ -161,8 +172,8 @@ export function addPendingCompletion(
   stateDir: string,
   item: PendingCompletion,
 ): PendingCompletion {
-  return withPendingLock(stateDir, () => {
-    const items = readPendingCompletions(stateDir);
+  return withStateDbTransaction(stateDir, (db) => {
+    const items = readPendingFromDb(db);
     const index = items.findIndex((entry) => entry.id === item.id || entry.job_id === item.job_id);
     if (index >= 0) {
       const existing = items[index];
@@ -190,7 +201,7 @@ export function addPendingCompletion(
     } else {
       items.push({ ...item, confirmed_at: null, confirmed_by: null });
     }
-    writePendingCompletions(stateDir, items);
+    replacePendingInDb(db, items);
     return items.find((entry) => entry.id === item.id || entry.job_id === item.job_id) ?? item;
   });
 }
@@ -223,30 +234,19 @@ export function readConversationJobs(
 ): ConversationJobMeta[] {
   const id = asString(conversationId).trim();
   if (!id) return [];
-  const jobsDir = path.join(stateDir, "jobs");
-  let names: string[];
-  try {
-    names = fs.readdirSync(jobsDir);
-  } catch {
-    return [];
-  }
   const metas: ConversationJobMeta[] = [];
-  for (const name of names) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(path.join(jobsDir, name, "meta.json"), "utf8"));
-      if (!isRecord(raw) || asString(raw.origin_conversation_id).trim() !== id) continue;
-      const created = posNumOrNull(raw.created_at);
-      if (created === null) continue;
-      metas.push({
-        job_id: asString(raw.job_id) || name,
-        conversation_id: id,
-        batch_id: asString(raw.batch_id).trim() || null,
-        created_at: created,
-        finished_at: posNumOrNull(raw.finished_at),
-      });
-    } catch {
-      // Half-written job dirs are retried on the next refresh.
-    }
+  for (const row of listJobRows(stateDir)) {
+    const raw = row.meta;
+    if (asString(raw.origin_conversation_id).trim() !== id) continue;
+    const created = posNumOrNull(raw.created_at);
+    if (created === null) continue;
+    metas.push({
+      job_id: asString(raw.job_id) || row.job_id,
+      conversation_id: id,
+      batch_id: asString(raw.batch_id).trim() || null,
+      created_at: created,
+      finished_at: posNumOrNull(raw.finished_at),
+    });
   }
   return metas;
 }
@@ -461,7 +461,7 @@ function matchesSelector(item: PendingCompletion, sel: NormalizedSelector): bool
   );
 }
 
-/** Shared locked RMW for patching or confirming unconfirmed inbox entries. */
+/** Shared transactional RMW for patching or confirming unconfirmed inbox entries. */
 function mutatePendingCompletions(
   stateDir: string,
   selector: PendingCompletionSelector,
@@ -469,8 +469,8 @@ function mutatePendingCompletions(
   onMatch: (item: PendingCompletion) => boolean,
 ): PendingCompletion[] {
   const sel = normalizeSelector(selector, action);
-  return withPendingLock(stateDir, () => {
-    const items = readPendingCompletions(stateDir);
+  return withStateDbTransaction(stateDir, (db) => {
+    const items = readPendingFromDb(db);
     const affected: PendingCompletion[] = [];
     const remaining: PendingCompletion[] = [];
     for (const item of items) {
@@ -486,7 +486,7 @@ function mutatePendingCompletions(
       affected.push({ ...item });
       if (keep) remaining.push(item);
     }
-    if (affected.length > 0) writePendingCompletions(stateDir, remaining);
+    if (affected.length > 0) replacePendingInDb(db, remaining);
     return affected;
   });
 }

@@ -7,6 +7,8 @@ import * as path from "node:path";
 import { readJobSnapshot } from "./snapshot";
 import { type NotifierTickResult, runNotifierTick } from "./tick";
 import { checkQuietIdleDebounce, confirmedIdleSinceSec } from "./notification_builder";
+import { recordBrainRunning } from "../cockpit/brain_state";
+import { deleteBrainStateRow, getJobMeta, jobIdFromDir, upsertJobMeta } from "../shared/state_db";
 import * as pending from "./pending_completions";
 import { clearWakeAnchorCache } from "../adapters/agy/wake_anchor";
 import { conversationTranscriptPath } from "../adapters/agy/conversation_store";
@@ -93,33 +95,26 @@ interface JobOpts {
 function writeJob(stateDir: string, opts: JobOpts): string {
   const jobDir = path.join(stateDir, "jobs", opts.jobId);
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    JSON.stringify(
-      {
-        job_id: opts.jobId,
-        status: opts.status ?? "completed",
-        task_title: opts.title ?? opts.jobId,
-        batch_id: opts.batchId ?? null,
-        exit_code: (opts.status ?? "completed") === "completed" ? 0 : 1,
-        pid: process.pid,
-        origin_conversation_id: CONVERSATION,
-        created_at: 1_700_000_000,
-        finished_at: 1_700_000_100,
-        notified_at: null,
-        wake_anchor: opts.wakeAnchor ?? null,
-      },
-      null,
-      2,
-    ),
-    "utf8",
-  );
+  upsertJobMeta(stateDir, opts.jobId, {
+    job_id: opts.jobId,
+    status: opts.status ?? "completed",
+    task_title: opts.title ?? opts.jobId,
+    batch_id: opts.batchId ?? null,
+    exit_code: (opts.status ?? "completed") === "completed" ? 0 : 1,
+    pid: process.pid,
+    origin_conversation_id: CONVERSATION,
+    created_at: 1_700_000_000,
+    finished_at: 1_700_000_100,
+    notified_at: null,
+    wake_anchor: opts.wakeAnchor ?? null,
+  });
   fs.writeFileSync(path.join(jobDir, "last_message.md"), `${opts.jobId} done`, "utf8");
   return jobDir;
 }
 
 function readMeta(jobDir: string): Record<string, any> {
-  return JSON.parse(fs.readFileSync(path.join(jobDir, "meta.json"), "utf8"));
+  const { stateDir, jobId } = jobIdFromDir(jobDir);
+  return getJobMeta(stateDir, jobId) ?? {};
 }
 
 async function tick(
@@ -252,11 +247,10 @@ test("a same-batch normal completion waits for running siblings before one conso
     );
 
     // The sibling finishes in the same tick -> one consolidated message.
-    const metaPath = path.join(stateDir, "jobs", "batch-running", "meta.json");
-    const running = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    const running = getJobMeta(stateDir, "batch-running")!;
     running.status = "completed";
     running.exit_code = 0;
-    fs.writeFileSync(metaPath, JSON.stringify(running), "utf8");
+    upsertJobMeta(stateDir, "batch-running", running);
     const settled = await tick(stateDir, appDataDir, now + 1, sends, { idleDebounceSec: 0 });
     assert.equal(settled.sent.length, 1);
     assert.equal(sends.length, 1);
@@ -367,21 +361,8 @@ test("already-idle brain past debounce threshold wakes immediately while respect
     // Brain finished answering the interjection 20s ago (>= 5s debounce).
     writeIdleState(stateDir, CONVERSATION, true, now - 20);
 
-    // 1) A newer running hook in brain_state.json still defers safely.
-    fs.writeFileSync(
-      path.join(stateDir, "brain_state.json"),
-      JSON.stringify({
-        version: 1,
-        conversations: {
-          [CONVERSATION]: {
-            conversation_id: CONVERSATION,
-            status: "running",
-            updated_at: now - 2,
-          },
-        },
-      }),
-      "utf8",
-    );
+    // 1) A newer running hook in brain_states still defers safely.
+    recordBrainRunning(stateDir, CONVERSATION, now - 2);
     writeJob(stateDir, {
       jobId: "already-idle-job",
       wakeAnchor: { user_turns: 1, last_user_ts: now - 60, step_count: 1, captured_at: now - 60 },
@@ -392,7 +373,7 @@ test("already-idle brain past debounce threshold wakes immediately while respect
     assert.ok(busy.skipped.some((item) => /conversation busy/.test(item.reason)));
 
     // Remove the running hook: brain has been confirmed idle for 20s.
-    fs.rmSync(path.join(stateDir, "brain_state.json"));
+    deleteBrainStateRow(stateDir, CONVERSATION);
 
     // 2) An explicit env override longer than 20s (e.g. 30s) still holds for remaining 10s.
     const envHeld = await runNotifierTick({
@@ -465,11 +446,10 @@ test("confirmedIdleSinceSec fails closed on missing last_user_ts, stat failure, 
       jobId: "missing-user-ts-job",
       wakeAnchor: { user_turns: 1, last_user_ts: null, step_count: 1, captured_at: now - 60 },
     });
-    const metaPath = path.join(jobDir, "meta.json");
-    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    const meta = readMeta(jobDir);
     meta.created_at = now - 60;
     meta.finished_at = now - 2;
-    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
+    upsertJobMeta(stateDir, "missing-user-ts-job", meta);
 
     const sends: string[] = [];
     const held = await tick(stateDir, appDataDir, now, sends, {
@@ -510,11 +490,10 @@ test("stale pre-job last_user_ts and pre-dispatch idle proof never skip quiet-id
       jobId: "stale-user-ts-job",
       wakeAnchor: { user_turns: 1, last_user_ts: now - 100, step_count: 1, captured_at: now - 60 },
     });
-    const metaPath = path.join(jobDir, "meta.json");
-    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    const meta = readMeta(jobDir);
     meta.created_at = now - 60;
     meta.finished_at = now - 2;
-    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2), "utf8");
+    upsertJobMeta(stateDir, "stale-user-ts-job", meta);
 
     const sends: string[] = [];
     const held = await tick(stateDir, appDataDir, now, sends, {
@@ -531,11 +510,10 @@ test("stale pre-job last_user_ts and pre-dispatch idle proof never skip quiet-id
       jobId: "direct-stale-idle-proof",
       wakeAnchor: { user_turns: 1, last_user_ts: now - 100, step_count: 1, captured_at: now - 60 },
     });
-    const directMetaPath = path.join(directDir, "meta.json");
-    const directMeta = JSON.parse(fs.readFileSync(directMetaPath, "utf8"));
+    const directMeta = readMeta(directDir);
     directMeta.created_at = now - 60;
     directMeta.finished_at = now - 2;
-    fs.writeFileSync(directMetaPath, JSON.stringify(directMeta, null, 2), "utf8");
+    upsertJobMeta(stateDir, "direct-stale-idle-proof", directMeta);
     const directSnapshot = readJobSnapshot(directDir)!;
     const directReason = checkQuietIdleDebounce(
       directDir,

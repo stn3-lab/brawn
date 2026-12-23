@@ -13,6 +13,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { performance } from "node:perf_hooks";
+import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 import WebSocket from "ws";
@@ -468,34 +469,39 @@ async function runCheckMode(stateDir, workspaceDir, meta, child, preloadMarker) 
     `WS initial frame took ${wsResult.ms.toFixed(1)}ms (SLA < ${WS_FRAME_SLA_MS}ms)`,
   );
 
-  // 3. Cross-process JobMetaIndex freshness: empty dir -> poll -> external meta.json -> immediate next poll
+  // 3. Cross-process SQLite WAL freshness: poll -> external brawn.db insert -> immediate next poll
   const freshId = "perc-fresh-99";
-  const freshDir = path.join(stateDir, "jobs", freshId);
-  fs.mkdirSync(freshDir, { recursive: true });
   const beforePoll = await timedFetch(cockpitUrl, auth);
   assert.equal(beforePoll.res.status, 200);
   const nowSec = Math.floor(Date.now() / 1000);
-  fs.writeFileSync(
-    path.join(freshDir, "meta.json"),
-    `${JSON.stringify({
-      job_id: freshId,
-      origin_conversation_id: CONV_ALPHA,
-      task_title: "Cross-process freshness probe",
-      executor: "dsh",
-      role: "implementer",
-      phase: "execute",
-      mode: "workspace_write",
-      status: "completed",
-      exit_code: 0,
-      created_at: nowSec - 2,
-      started_at: nowSec - 2,
-      finished_at: nowSec - 1,
-      effective_cwd: workspaceDir,
-      project_root: workspaceDir,
-      project_name: "perception-demo",
-    })}\n`,
-    "utf8",
-  );
+  const freshMeta = {
+    job_id: freshId,
+    origin_conversation_id: CONV_ALPHA,
+    task_title: "Cross-process freshness probe",
+    executor: "dsh",
+    role: "implementer",
+    phase: "execute",
+    mode: "workspace_write",
+    status: "completed",
+    exit_code: 0,
+    created_at: nowSec - 2,
+    started_at: nowSec - 2,
+    finished_at: nowSec - 1,
+    effective_cwd: workspaceDir,
+    project_root: workspaceDir,
+    project_name: "perception-demo",
+  };
+  const externalDb = new DatabaseSync(path.join(stateDir, "brawn.db"));
+  try {
+    externalDb.exec("PRAGMA busy_timeout = 5000;");
+    externalDb
+      .prepare(
+        "INSERT OR REPLACE INTO jobs (job_id, status, updated_at, meta_json) VALUES (?, ?, ?, ?)",
+      )
+      .run(freshId, "completed", nowSec, JSON.stringify(freshMeta));
+  } finally {
+    externalDb.close();
+  }
   const afterPoll = await timedFetch(cockpitUrl, auth);
   assert.equal(afterPoll.res.status, 200);
   assert.ok(
@@ -504,7 +510,7 @@ async function runCheckMode(stateDir, workspaceDir, meta, child, preloadMarker) 
   );
   const afterJson = JSON.parse(afterPoll.text);
   const visible = (afterJson.dashboard?.jobs ?? []).some((job) => job.job_id === freshId);
-  assert.ok(visible, `External meta.json for ${freshId} was not visible on the very next cockpit poll`);
+  assert.ok(visible, `External brawn.db insert for ${freshId} was not visible on the very next cockpit poll`);
 
   // 4. Clean SIGTERM shutdown
   const daemonPid = child.pid;

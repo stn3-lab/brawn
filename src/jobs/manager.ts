@@ -30,6 +30,7 @@ import {
   applyPrivateDirMode,
   safeRealpath,
 } from "../shared/utils";
+import { closeStateDb, listActiveJobIds } from "../shared/state_db";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
 import { createHostAdapter, type HostAdapter } from "../adapters";
 import type { LsIdentity } from "../adapters/types";
@@ -49,8 +50,6 @@ import {
   type DoneEvent,
   type JobManagerHost,
   type JobManagerOptions,
-  type JobMetaIndex,
-  type MetaCacheEntry,
   type ResumeTaskOptions,
   type TaskDetailsOptions,
 } from "./types";
@@ -62,10 +61,7 @@ import {
   resolveDefaultExecutorSafe,
 } from "./helpers";
 import {
-  createJobMetaIndex,
-  disposeJobMetaIndex,
   ensureProjectIdentity,
-  evictJobIndexEntries,
   loadActiveContext,
   loadAllMetas,
   loadCockpitMetaSnapshot,
@@ -115,7 +111,6 @@ export class JobManager implements JobManagerHost {
   readonly pluginRoot: string;
   readonly appDataDir: string;
   readonly hostAdapter: HostAdapter;
-  readonly watchJobsDir: boolean;
   readonly lsIdentityOverride: Partial<LsIdentity> | null;
   readonly hostConversationId: string | null;
   private readonly presenceLockInspector:
@@ -145,11 +140,10 @@ export class JobManager implements JobManagerHost {
   readonly procs = new Map<string, ChildProcess>();
   readonly doneEvents = new Map<string, DoneEvent>();
   readonly finalizing = new Set<string>();
-  /** meta.json parsed values keyed by path, backed by the write-through job index. */
-  readonly metaCache = new Map<string, MetaCacheEntry>();
-  readonly metaIndex: JobMetaIndex = createJobMetaIndex();
   get activeJobIds(): Set<string> {
-    return this.metaIndex.activeJobIds;
+    return new Set(
+      listActiveJobIds(this.stateDir, ["running"], { readOnly: this.readOnly }),
+    );
   }
   diagnosticsLog: { log(category: string, message: string): void } | null;
   cockpitStateBuilder: ((options: Dict) => Dict) | null = null;
@@ -170,7 +164,6 @@ export class JobManager implements JobManagerHost {
         env: this.env,
         ...(this.env.BRAWN_HOST ? {} : { host: "agy" }),
       });
-    this.watchJobsDir = options.watchJobsDir === true;
     this.diagnosticsLog = options.diagnosticsLog ?? null;
     this.appDataDir =
       options.appDataDir ??
@@ -557,7 +550,6 @@ export class JobManager implements JobManagerHost {
       policy,
       immediate: options.immediate === true,
     });
-    evictJobIndexEntries(this, report.removedJobIds);
     return report;
   }
 
@@ -608,11 +600,11 @@ export class JobManager implements JobManagerHost {
       clearInterval(this.retentionSweepTimer);
       this.retentionSweepTimer = null;
     }
-    disposeJobMetaIndex(this);
   }
 
   dispose(): void {
     this.stopRetentionSweeper();
+    closeStateDb(this.stateDir);
   }
 
   /** Fast disk usage summary used by the environment doctor. */

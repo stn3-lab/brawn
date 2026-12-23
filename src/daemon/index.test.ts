@@ -15,6 +15,8 @@ import {
   waitForWarmPoolIdle,
   WARM_POOL_DIR_PREFIX,
 } from "../jobs/git_ops";
+import { recordBrainIdle, recordBrainRunning } from "../cockpit/brain_state";
+import { deleteBrainStateRow, deleteJobMetas, stateDbPath } from "../shared/state_db";
 import { startDaemon } from "./index";
 import { JobManager } from "../jobs/manager";
 import { readDaemonMetadata } from "./lifecycle";
@@ -524,7 +526,7 @@ test("startup clears stale prefixes when sidebar titles are already disabled", a
   }
 });
 
-test("event bridge watches brain_state.json and publishes brain events on status or timestamp change", async () => {
+test("event bridge watches brain_states in brawn.db and publishes brain events on status or timestamp change", async () => {
   const dir = tmp();
   const started = await startDaemon({
     dataDir: dir,
@@ -540,20 +542,8 @@ test("event bridge watches brain_state.json and publishes brain events on status
   const daemon = started.daemon;
   try {
     const convId = "dddddddd-4444-4444-8444-dddddddddddd";
-    const brainPath = path.join(dir, "brain_state.json");
     const ts1 = Math.floor(Date.now() / 1000);
-    fs.writeFileSync(
-      brainPath,
-      JSON.stringify({
-        version: 1,
-        conversation_id: convId,
-        status: "running",
-        updated_at: ts1,
-        conversations: {
-          [convId]: { conversation_id: convId, status: "running", updated_at: ts1 },
-        },
-      }),
-    );
+    recordBrainRunning(dir, convId, ts1);
 
     const deadline = Date.now() + 3_500;
     const findRunning = () =>
@@ -566,21 +556,10 @@ test("event bridge watches brain_state.json and publishes brain events on status
     while (!findRunning() && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    assert.ok(findRunning(), "brain_state.json transition to running must publish a brain event");
+    assert.ok(findRunning(), "brain_states transition to running must publish a brain event");
 
     const ts2 = ts1 + 2;
-    fs.writeFileSync(
-      brainPath,
-      JSON.stringify({
-        version: 1,
-        conversation_id: convId,
-        status: "idle",
-        updated_at: ts2,
-        conversations: {
-          [convId]: { conversation_id: convId, status: "idle", updated_at: ts2 },
-        },
-      }),
-    );
+    recordBrainIdle(dir, convId, ts2);
     const idleDeadline = Date.now() + 3_500;
     const findIdle = () =>
       daemon.server.eventBus.events.find(
@@ -592,7 +571,8 @@ test("event bridge watches brain_state.json and publishes brain events on status
     while (!findIdle() && Date.now() < idleDeadline) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    assert.ok(findIdle(), "brain_state.json transition to idle must publish a brain event");
+    assert.ok(findIdle(), "brain_states transition to idle must publish a brain event");
+    assert.equal(fs.existsSync(stateDbPath(dir)), true);
   } finally {
     await daemon.close();
     fs.rmSync(dir, { recursive: true, force: true });
@@ -616,7 +596,6 @@ test("event bridge evicts vanished jobs and brain conversations so re-appearing 
   try {
     const jobId = "evict-job-1";
     const convId = "eeeeeeee-5555-4555-8555-eeeeeeeeeeee";
-    const brainPath = path.join(dir, "brain_state.json");
     const ts1 = Math.floor(Date.now() / 1000);
 
     const countTaskEvents = () =>
@@ -641,18 +620,7 @@ test("event bridge evicts vanished jobs and brain conversations so re-appearing 
       created_at: ts1,
       finished_at: ts1,
     });
-    fs.writeFileSync(
-      brainPath,
-      JSON.stringify({
-        version: 1,
-        conversation_id: convId,
-        status: "running",
-        updated_at: ts1,
-        conversations: {
-          [convId]: { conversation_id: convId, status: "running", updated_at: ts1 },
-        },
-      }),
-    );
+    recordBrainRunning(dir, convId, ts1);
 
     const seedDeadline = Date.now() + 3_000;
     while ((countTaskEvents() < 1 || countBrainEvents() < 1) && Date.now() < seedDeadline) {
@@ -661,15 +629,9 @@ test("event bridge evicts vanished jobs and brain conversations so re-appearing 
     assert.equal(countTaskEvents(), 1);
     assert.equal(countBrainEvents(), 1);
 
-    // 2. Delete job dir (simulating retention) and remove conversation from brain_state.json.
-    fs.rmSync(path.join(daemon.manager.jobsDir, jobId), { recursive: true, force: true });
-    fs.writeFileSync(
-      brainPath,
-      JSON.stringify({
-        version: 1,
-        conversations: {},
-      }),
-    );
+    // 2. Delete job row (simulating retention) and remove conversation from brain_states.
+    deleteJobMetas(dir, [jobId]);
+    deleteBrainStateRow(dir, convId);
     // Allow at least one full scan cycle to observe the removals and evict stale keys.
     await new Promise((resolve) => setTimeout(resolve, 350));
 
@@ -684,18 +646,7 @@ test("event bridge evicts vanished jobs and brain conversations so re-appearing 
       created_at: ts1,
       finished_at: ts1,
     });
-    fs.writeFileSync(
-      brainPath,
-      JSON.stringify({
-        version: 1,
-        conversation_id: convId,
-        status: "running",
-        updated_at: ts1,
-        conversations: {
-          [convId]: { conversation_id: convId, status: "running", updated_at: ts1 },
-        },
-      }),
-    );
+    recordBrainRunning(dir, convId, ts1);
 
     const reappearDeadline = Date.now() + 3_000;
     while ((countTaskEvents() < 2 || countBrainEvents() < 2) && Date.now() < reappearDeadline) {

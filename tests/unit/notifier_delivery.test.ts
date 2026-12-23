@@ -13,6 +13,7 @@ import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
 import { sendWake } from "../../src/adapters/agy/agentapi";
 import { conversationTranscriptPath } from "../../src/adapters/agy/conversation_store";
 import { consumeWakeInflight } from "../../src/shared/panel_session";
+import { getJobMeta, jobIdFromDir, upsertJobMeta } from "../../src/shared/state_db";
 
 const require = createRequire(import.meta.url);
 type DatabaseSyncCtor = typeof import("node:sqlite").DatabaseSync;
@@ -106,36 +107,33 @@ function writeJob(
   const jobDir = path.join(stateDir, "jobs", jobId);
   fs.mkdirSync(jobDir, { recursive: true });
   const metaPath = path.join(jobDir, "meta.json");
-  fs.writeFileSync(
-    metaPath,
-    JSON.stringify({
-      job_id: jobId,
-      status: "completed",
-      exit_code: 0,
-      task_title: "delivery probe",
-      origin_conversation_id: CONVERSATION,
-      origin_ls: options.withOrigin === false
-        ? null
-        : {
-            pid: HUB.pid,
-            http_port: HUB.httpPort,
-            https_port: HUB.httpsPort,
-            hub_file: null,
-            ls_version: HUB.lsVersion,
-            project_id: null,
-            workspace: null,
-            captured_at: 1000,
-          },
-      notified_at: options.notifiedAt ?? null,
-      finished_at: 1000,
-    }),
-    "utf8",
-  );
+  upsertJobMeta(stateDir, jobId, {
+    job_id: jobId,
+    status: "completed",
+    exit_code: 0,
+    task_title: "delivery probe",
+    origin_conversation_id: CONVERSATION,
+    origin_ls: options.withOrigin === false
+      ? null
+      : {
+          pid: HUB.pid,
+          http_port: HUB.httpPort,
+          https_port: HUB.httpsPort,
+          hub_file: null,
+          ls_version: HUB.lsVersion,
+          project_id: null,
+          workspace: null,
+          captured_at: 1000,
+        },
+    notified_at: options.notifiedAt ?? null,
+    finished_at: 1000,
+  });
   return { jobDir, metaPath };
 }
 
 function readMeta(metaPath: string): Record<string, any> {
-  return JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  const { stateDir, jobId } = jobIdFromDir(path.dirname(metaPath));
+  return getJobMeta(stateDir, jobId) ?? {};
 }
 
 test.skipIf(!DatabaseSyncCtor)("verified step advancement marks notified and records the target hub", async () => {
@@ -168,7 +166,7 @@ test.skipIf(!DatabaseSyncCtor)("verified step advancement marks notified and rec
     assert.equal(meta.wake_delivery.target_hub?.http_port, HUB.httpPort);
     assert.equal(meta.wake_delivery.resolution_reason, "origin_ls");
     assert.equal(meta.wake_delivery.attempts, 1);
-    assert.ok(!fs.readFileSync(metaPath, "utf8").includes("runtime-csrf"));
+    assert.ok(!JSON.stringify(meta).includes("runtime-csrf"));
   } finally {
     cleanup(stateDir, appDataDir);
   }
@@ -421,7 +419,7 @@ test.skipIf(!DatabaseSyncCtor)("permanent failures stop at MAX_WAKE_ATTEMPTS", a
       last_wake_nonce: "gmw-never",
       last_error: "still failing",
     };
-    fs.writeFileSync(metaPath, JSON.stringify(meta));
+    upsertJobMeta(stateDir, String(meta.job_id), meta);
     let deliveries = 0;
     const result = await runNotifierTick({
       stateDir,
@@ -452,17 +450,14 @@ test("independent conversations are verified concurrently", async () => {
     const write = (jobId: string, conversation: string) => {
       const jobDir = path.join(stateDir, "jobs", jobId);
       fs.mkdirSync(jobDir, { recursive: true });
-      fs.writeFileSync(
-        path.join(jobDir, "meta.json"),
-        JSON.stringify({
-          job_id: jobId,
-          status: "completed",
-          exit_code: 0,
-          origin_conversation_id: conversation,
-          notified_at: null,
-          finished_at: 1000,
-        }),
-      );
+      upsertJobMeta(stateDir, jobId, {
+        job_id: jobId,
+        status: "completed",
+        exit_code: 0,
+        origin_conversation_id: conversation,
+        notified_at: null,
+        finished_at: 1000,
+      });
     };
     write("a", a);
     write("b", b);
@@ -506,7 +501,7 @@ test.skipIf(!DatabaseSyncCtor)("CSRF tokens are scrubbed from persisted errors a
       }),
       log: (line) => logs.push(line),
     });
-    const serialized = fs.readFileSync(metaPath, "utf8");
+    const serialized = JSON.stringify(readMeta(metaPath));
     assert.ok(!serialized.includes(HUB.csrfToken));
     assert.ok(!logs.join("\n").includes(HUB.csrfToken));
     assert.match(String(readMeta(metaPath).wake_delivery.last_error), /\[redacted\]/);

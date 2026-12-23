@@ -5,7 +5,8 @@ import * as path from "node:path";
 
 import { ORPHAN_LOG_SETTLE_SEC } from "../jobs/types";
 import { ACTIVE_TASK_STATUSES } from "../jobs/status";
-import { isDict, atomicWriteJson, isPidAlive, terminateProcessGroupSync, type ProcessGroupTerminationHooks } from "../shared/utils";
+import { getJobMeta, jobIdFromDir, updateJobMetaAtomic } from "../shared/state_db";
+import { isPidAlive, terminateProcessGroupSync, type ProcessGroupTerminationHooks } from "../shared/utils";
 import { inferOutcomeFromLog, logQuietSec } from "../telemetry/outcome";
 
 type Dict = Record<string, any>;
@@ -14,22 +15,20 @@ type Dict = Record<string, any>;
  * Close out jobs whose executor died while the server was not watching.
  *
  * The worker is detached, so it usually outlives an Antigravity restart. But if
- * it was killed at the same time (or the server died mid-finalize), meta.json
+ * it was killed at the same time (or the server died mid-finalize), job state
  * would stay `running` forever and the conversation would never be woken.
  * Treating a dead pid as interrupted recovers that case; a job that actually
  * finished already has a terminal status and is untouched.
  */
 export function reconcileOrphanedJob(jobDir: string, nowSec: number): boolean {
-  const metaPath = path.join(jobDir, "meta.json");
-  let meta: Dict;
+  const { stateDir, jobId } = jobIdFromDir(jobDir);
+  let meta: Dict | null;
   try {
-    const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    if (!isDict(raw)) return false;
-    meta = raw;
+    meta = getJobMeta(stateDir, jobId);
   } catch {
     return false;
   }
-  if (!ACTIVE_TASK_STATUSES.has(String(meta.status || "").toLowerCase())) {
+  if (!meta || !ACTIVE_TASK_STATUSES.has(String(meta.status || "").toLowerCase())) {
     return false;
   }
   const startedAt = Number(meta.created_at ?? 0);
@@ -52,16 +51,24 @@ export function reconcileOrphanedJob(jobDir: string, nowSec: number): boolean {
     return false;
   }
   const inferred = inferOutcomeFromLog(jobDir, typeof meta.executor === "string" ? meta.executor : null);
-  const next = {
-    ...meta,
-    status: inferred ? inferred.status : "interrupted",
-    exit_code: inferred ? inferred.exitCode : meta.exit_code,
-    timeout_reason: inferred ? null : meta.timeout_reason ?? "worker_exited",
-    finished_at: meta.finished_at ?? nowSec,
-  };
   try {
-    atomicWriteJson(metaPath, next);
-    return true;
+    return (
+      updateJobMetaAtomic(stateDir, jobId, (current) => {
+        if (!ACTIVE_TASK_STATUSES.has(String(current.status || "").toLowerCase())) {
+          return { result: false };
+        }
+        return {
+          next: {
+            ...current,
+            status: inferred ? inferred.status : "interrupted",
+            exit_code: inferred ? inferred.exitCode : current.exit_code,
+            timeout_reason: inferred ? null : current.timeout_reason ?? "worker_exited",
+            finished_at: current.finished_at ?? nowSec,
+          },
+          result: true,
+        };
+      }) === true
+    );
   } catch {
     return false;
   }
@@ -94,16 +101,14 @@ export function terminateJobProcess(
  * and a hung executor would never be reaped.
  */
 export function superviseRunningJob(jobDir: string, nowSec: number): "ok" | "timed_out" | "skipped" {
-  const metaPath = path.join(jobDir, "meta.json");
-  let meta: Dict;
+  const { stateDir, jobId } = jobIdFromDir(jobDir);
+  let meta: Dict | null;
   try {
-    const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    if (!isDict(raw)) return "skipped";
-    meta = raw;
+    meta = getJobMeta(stateDir, jobId);
   } catch {
     return "skipped";
   }
-  if (!ACTIVE_TASK_STATUSES.has(String(meta.status || "").toLowerCase())) {
+  if (!meta || !ACTIVE_TASK_STATUSES.has(String(meta.status || "").toLowerCase())) {
     return "skipped";
   }
   const pid = Number(meta.pid);
@@ -141,7 +146,10 @@ export function superviseRunningJob(jobDir: string, nowSec: number): "ok" | "tim
     const ownerIsFresh = Number.isFinite(existing) && Math.abs(existing / 1000 - activityAt) <= 30;
     if (!ownerIsFresh && meta.last_output_at !== stamp) {
       try {
-        atomicWriteJson(metaPath, { ...meta, last_output_at: stamp, heartbeat_at: stamp });
+        updateJobMetaAtomic(stateDir, jobId, () => ({
+          patch: { last_output_at: stamp, heartbeat_at: stamp },
+          result: true,
+        }));
       } catch {
         // best effort
       }
@@ -154,15 +162,17 @@ export function superviseRunningJob(jobDir: string, nowSec: number): "ok" | "tim
     // record a timeout for a worker that was not actually stopped.
     return "skipped";
   }
-  const next = {
-    ...meta,
-    status: "timed_out",
-    timeout_reason: reason,
-    finished_at: nowSec,
-    heartbeat_at: new Date(activityAt * 1000).toISOString(),
-  };
   try {
-    atomicWriteJson(metaPath, next);
+    const updated = updateJobMetaAtomic(stateDir, jobId, () => ({
+      patch: {
+        status: "timed_out",
+        timeout_reason: reason,
+        finished_at: nowSec,
+        heartbeat_at: new Date(activityAt * 1000).toISOString(),
+      },
+      result: true,
+    }));
+    if (updated !== true) return "skipped";
   } catch {
     return "skipped";
   }

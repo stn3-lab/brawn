@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { conversationIdlePath } from "../shared/constants";
+import { getJobMeta, upsertJobMeta } from "../shared/state_db";
 import {
   cancelWakeInflight,
   claimWakeInflight,
@@ -135,19 +136,15 @@ function seedJob(
 ): void {
   const jobDir = path.join(stateDir, "jobs", meta.jobId);
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    JSON.stringify({
-      job_id: meta.jobId,
-      status: "completed",
-      origin_conversation_id: meta.conversationId,
-      batch_id: meta.batchId ?? null,
-      created_at: meta.createdAt,
-      finished_at: meta.finishedAt ?? null,
-      notified_at: meta.createdAt,
-    }),
-    "utf8",
-  );
+  upsertJobMeta(stateDir, meta.jobId, {
+    job_id: meta.jobId,
+    status: "completed",
+    origin_conversation_id: meta.conversationId,
+    batch_id: meta.batchId ?? null,
+    created_at: meta.createdAt,
+    finished_at: meta.finishedAt ?? null,
+    notified_at: meta.createdAt,
+  });
 }
 
 function addItem(
@@ -1223,21 +1220,18 @@ test("completed job is parked in the inbox and never wakes a paused orchestratio
     writeOrchestrationMode(stateDir, conversation, false);
     const jobDir = path.join(stateDir, "jobs", "paused-job");
     fs.mkdirSync(jobDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(jobDir, "meta.json"),
-      JSON.stringify({
-        job_id: "paused-job",
-        status: "completed",
-        origin_conversation_id: conversation,
-        batch_id: "batch-paused",
-        task_title: "Paused task",
-        exit_code: 0,
-        created_at: NOW - 30,
-        finished_at: NOW - 5,
-        notified_at: null,
-        worktree: { branch: "brawn/paused-job" },
-      }),
-    );
+    upsertJobMeta(stateDir, "paused-job", {
+      job_id: "paused-job",
+      status: "completed",
+      origin_conversation_id: conversation,
+      batch_id: "batch-paused",
+      task_title: "Paused task",
+      exit_code: 0,
+      created_at: NOW - 30,
+      finished_at: NOW - 5,
+      notified_at: null,
+      worktree: { branch: "brawn/paused-job" },
+    });
     fs.writeFileSync(path.join(jobDir, "last_message.md"), "implemented cleanly");
 
     const sends: Array<{ conversationId: string; message: string }> = [];
@@ -1270,7 +1264,7 @@ test("completed job is parked in the inbox and never wakes a paused orchestratio
     assert.equal(items[0].auto_return_at, null);
     assert.equal(pendingCompletionSummary(items, { mode: "auto_after_grace" })[0].auto_return_status, "manual_paused");
 
-    const meta = JSON.parse(fs.readFileSync(path.join(jobDir, "meta.json"), "utf8"));
+    const meta = getJobMeta(stateDir, "paused-job")!;
     assert.equal(meta.notified_at, NOW);
     assert.equal(meta.wake_deferred_at, NOW);
     assert.equal(meta.wake_deferred_reason, "orchestration_paused");

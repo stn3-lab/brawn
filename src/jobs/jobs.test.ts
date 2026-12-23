@@ -15,6 +15,8 @@ import * as dsh from "./dsh";
 import * as git_ops from "./git_ops";
 import { ContextMonitor } from "../cockpit/context/monitor";
 import * as pending from "../wake/pending_completions";
+import { DatabaseSync } from "node:sqlite";
+import { stateDbPath } from "../shared/state_db";
 import { safeRealpath } from "../shared/utils";
 import {
   tmp,
@@ -977,9 +979,7 @@ test("resume_task preserves parent origin_conversation_id so auto-wakeup works",
     );
     const resumed = await manager.resumeTask({ jobId: "parent-1", prompt: "Re-review" });
     try {
-      const childMeta = JSON.parse(
-        fs.readFileSync(path.join(stateDir, "jobs", resumed.job_id, "meta.json"), "utf8"),
-      );
+      const childMeta = manager.loadMeta(resumed.job_id);
       assert.equal(childMeta.origin_conversation_id, "conv-origin-999");
     } finally {
       await manager.waitOrPoll([resumed.job_id], 5, 25);
@@ -1000,7 +1000,7 @@ test("ROLE_PREAMBLES.reviewer enforces tight adversarial blast-radius audit cont
   assert.match(prompt, /file:line/);
 });
 
-test("saveMeta writes atomically without meta.json.tmp and loadMeta deep-clones cached nested objects", () => {
+test("saveMeta persists to brawn.db and loadMeta returns isolated deep clones", () => {
   const stateDir = tmp("brawn-meta-cache-");
   const projectDir = tmp("brawn-meta-proj-");
   try {
@@ -1024,30 +1024,30 @@ test("saveMeta writes atomically without meta.json.tmp and loadMeta deep-clones 
       telemetry: { total_tokens: 100 },
     });
 
-    const jobDir = path.join(manager.jobsDir, jobId);
-    assert.equal(fs.existsSync(path.join(jobDir, "meta.json")), true);
-    assert.equal(fs.existsSync(path.join(jobDir, "meta.json.tmp")), false);
+    assert.equal(fs.existsSync(stateDbPath(stateDir)), true);
+    assert.equal(fs.existsSync(path.join(manager.jobsDir, jobId, "meta.json")), false);
 
-    // Mutate nested fields on first load (cold miss -> cache populated).
+    // Mutate nested fields on first load.
     const first = manager.loadMeta(jobId);
     first.worktree.branch = "mutated-cold";
     first.telemetry.total_tokens = 999_999;
 
-    // Second load hits metaCache and must see pristine nested values.
+    // Second load must see pristine nested values.
     const second = manager.loadMeta(jobId);
     assert.equal(second.worktree.branch, `brawn/${jobId}`);
     assert.equal(second.telemetry.total_tokens, 100);
 
-    // Mutating the cache-hit object must also not pollute subsequent reads.
+    // Mutating the second object must also not pollute subsequent reads.
     second.worktree.base_commit = "corrupted";
     const third = manager.loadMeta(jobId);
     assert.equal(third.worktree.base_commit, "a".repeat(40));
+    manager.dispose();
   } finally {
     cleanup(stateDir, projectDir);
   }
 });
 
-test("write-through saveMeta populates index, detects external disk edits, and reconciles only activeJobIds", () => {
+test("saveMeta indexes activeJobIds, sees external SQLite writes/deletes, and reconciles only active jobs", () => {
   const stateDir = tmp("brawn-index-");
   const projectDir = tmp("brawn-index-proj-");
   try {
@@ -1076,13 +1076,11 @@ test("write-through saveMeta populates index, detects external disk edits, and r
       effective_cwd: projectDir,
     });
 
-    // Write-through: index and activeJobIds updated immediately without re-scanning.
-    assert.equal(manager.metaIndex.entries.has(termId), true);
-    assert.equal(manager.metaIndex.entries.has(runId), true);
+    // Indexed activeJobIds query returns only running jobs.
     assert.equal(manager.activeJobIds.has(runId), true);
     assert.equal(manager.activeJobIds.has(termId), false);
 
-    // reconcileLiveness is invoked ONLY for activeJobIds, never for terminal jobs.
+    // reconcileLiveness is invoked ONLY for running jobs, never for terminal jobs.
     const reconciled: string[] = [];
     const origReconcile = manager.reconcileLiveness.bind(manager);
     manager.reconcileLiveness = (meta) => {
@@ -1093,114 +1091,55 @@ test("write-through saveMeta populates index, detects external disk edits, and r
     assert.equal(firstAll.length, 2);
     assert.deepEqual(reconciled, [runId]);
 
-    // External in-place overwrite on disk is detected on next read/scan.
-    const termMetaFile = path.join(manager.jobsDir, termId, "meta.json");
-    const edited = JSON.parse(fs.readFileSync(termMetaFile, "utf8"));
-    edited.task_title = "externally-updated-title";
-    edited.status = "failed";
-    fs.writeFileSync(termMetaFile, JSON.stringify(edited, null, 2), "utf8");
+    // External SQLite connection edits & inserts are visible immediately.
+    const extDb = new DatabaseSync(stateDbPath(stateDir));
+    try {
+      const row = extDb
+        .prepare("SELECT meta_json FROM jobs WHERE job_id = ?")
+        .get(termId) as { meta_json: string };
+      const edited = JSON.parse(row.meta_json);
+      edited.task_title = "externally-updated-title";
+      edited.status = "failed";
+      extDb
+        .prepare("UPDATE jobs SET status = ?, meta_json = ? WHERE job_id = ?")
+        .run("failed", JSON.stringify(edited), termId);
 
-    // External new job directory creation on disk is detected on next scan.
-    const extId = "dsh-external-1";
-    const extDir = path.join(manager.jobsDir, extId);
-    fs.mkdirSync(extDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(extDir, "meta.json"),
-      JSON.stringify({
-        job_id: extId,
-        executor: "dsh",
-        role: "explorer",
-        mode: "read_only",
-        status: "completed",
-        created_at: 1_700_000_003,
-        original_cwd: projectDir,
-        effective_cwd: projectDir,
-      }),
-      "utf8",
-    );
+      const extId = "dsh-external-1";
+      extDb
+        .prepare(
+          "INSERT INTO jobs (job_id, status, updated_at, meta_json) VALUES (?, ?, ?, ?)",
+        )
+        .run(
+          extId,
+          "completed",
+          1_700_000_003,
+          JSON.stringify({
+            job_id: extId,
+            executor: "dsh",
+            role: "explorer",
+            mode: "read_only",
+            status: "completed",
+            created_at: 1_700_000_003,
+            original_cwd: projectDir,
+            effective_cwd: projectDir,
+          }),
+        );
 
-    const afterExternal = manager.loadAllMetas();
-    assert.equal(afterExternal.length, 3);
-    assert.equal(afterExternal.find((m) => m.job_id === termId)?.task_title, "externally-updated-title");
-    assert.equal(afterExternal.find((m) => m.job_id === termId)?.status, "failed");
-    assert.ok(afterExternal.some((m) => m.job_id === extId));
+      const afterExternal = manager.loadAllMetas();
+      assert.equal(afterExternal.length, 3);
+      assert.equal(afterExternal.find((m) => m.job_id === termId)?.task_title, "externally-updated-title");
+      assert.equal(afterExternal.find((m) => m.job_id === termId)?.status, "failed");
+      assert.ok(afterExternal.some((m) => m.job_id === extId));
 
-    // External deletion is reflected immediately as well.
-    fs.rmSync(extDir, { recursive: true, force: true });
-    assert.equal(manager.loadAllMetas().some((m) => m.job_id === extId), false);
+      // External deletion is reflected immediately as well.
+      extDb.prepare("DELETE FROM jobs WHERE job_id = ?").run(extId);
+      assert.equal(manager.loadAllMetas().some((m) => m.job_id === extId), false);
+    } finally {
+      extDb.close();
+    }
     manager.dispose();
   } finally {
     cleanup(stateDir, projectDir);
-  }
-});
-
-test("job index picks up meta.json created later inside a pre-existing empty job directory", () => {
-  const stateDir = tmp("brawn-pending-dir-");
-  const projectDir = tmp("brawn-pending-proj-");
-  try {
-    const manager = new JobManager(stateDir);
-    const pendingId = "dsh-preexisting-empty";
-    const pendingDir = path.join(manager.jobsDir, pendingId);
-    fs.mkdirSync(pendingDir, { recursive: true });
-
-    // Initial scan sees the empty directory and tracks it in pendingDirs.
-    assert.equal(manager.loadAllMetas().length, 0);
-    assert.equal(manager.metaIndex.pendingDirs.has(pendingId), true);
-
-    // Another process later writes meta.json inside the pre-existing directory
-    // (jobsDir's own stat signature does not change).
-    fs.writeFileSync(
-      path.join(pendingDir, "meta.json"),
-      JSON.stringify({
-        job_id: pendingId,
-        executor: "dsh",
-        role: "explorer",
-        mode: "read_only",
-        status: "completed",
-        created_at: 1_700_000_010,
-        original_cwd: projectDir,
-        effective_cwd: projectDir,
-      }),
-      "utf8",
-    );
-
-    const metas = manager.loadAllMetas();
-    assert.equal(metas.length, 1);
-    assert.equal(metas[0]?.job_id, pendingId);
-    assert.equal(manager.metaIndex.pendingDirs.has(pendingId), false);
-    manager.dispose();
-  } finally {
-    cleanup(stateDir, projectDir);
-  }
-});
-
-test("jobsDir watcher recovers from error and is never recreated after dispose", () => {
-  const stateDir = tmp("brawn-watcher-lifecycle-");
-  try {
-    const manager = new JobManager(stateDir, { watchJobsDir: true });
-    manager.loadAllMetas();
-    const firstWatcher = manager.metaIndex.watcher;
-    assert.ok(firstWatcher !== null, "expected watcher to attach when watchJobsDir is true");
-
-    // Emitting an error closes and clears the dead watcher so the next scan recreates it.
-    firstWatcher.emit("error", new Error("simulated watcher failure"));
-    assert.equal(manager.metaIndex.watcher, null);
-    assert.equal(manager.metaIndex.dirty, true);
-
-    manager.loadAllMetas();
-    const secondWatcher = manager.metaIndex.watcher;
-    assert.ok(secondWatcher !== null && secondWatcher !== firstWatcher);
-
-    // Disposing marks the index disposed so post-dispose reads (e.g. shutdown title sync)
-    // never recreate fs.watch(jobsDir).
-    manager.dispose();
-    assert.equal(manager.metaIndex.disposed, true);
-    assert.equal(manager.metaIndex.watcher, null);
-
-    manager.loadAllMetas();
-    assert.equal(manager.metaIndex.watcher, null);
-  } finally {
-    cleanup(stateDir);
   }
 });
 })();

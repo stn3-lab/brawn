@@ -3,8 +3,9 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { ACTIVE_TASK_STATUSES, statusText } from "../jobs/status";
+import { ACTIVE_TASK_STATUSES } from "../jobs/status";
 import { resolveStateDir } from "../shared/constants";
+import { getJobStatus, hasActiveJobs } from "../shared/state_db";
 import { atomicWriteText } from "../shared/utils";
 import {
   type Dict,
@@ -68,27 +69,11 @@ function scheduleReason(sample: string): string {
 
 /** True when any Brawn job under this state dir is still running. */
 function hasRunningJobs(stateDir: string): boolean {
-  const jobsDir = path.join(stateDir, "jobs");
-  let entries: fs.Dirent[];
   try {
-    entries = fs.readdirSync(jobsDir, { withFileTypes: true });
+    return hasActiveJobs(stateDir, ACTIVE_TASK_STATUSES);
   } catch {
     return false;
   }
-  for (const entry of entries) {
-    if (!entry.isDirectory()) {
-      continue;
-    }
-    try {
-      const meta = JSON.parse(fs.readFileSync(path.join(jobsDir, entry.name, "meta.json"), "utf8"));
-      if (isDict(meta) && ACTIVE_TASK_STATUSES.has(statusText(meta.status))) {
-        return true;
-      }
-    } catch {
-      // A job without readable metadata cannot be reasoned about; ignore it.
-    }
-  }
-  return false;
 }
 
 /**
@@ -181,8 +166,7 @@ function inspectTaskId(args: Dict): string | null {
 
 function jobStatus(stateDir: string, jobId: string): string | null {
   try {
-    const meta = JSON.parse(fs.readFileSync(path.join(stateDir, "jobs", jobId, "meta.json"), "utf8"));
-    return isDict(meta) && typeof meta.status === "string" ? meta.status.toLowerCase() : null;
+    return getJobStatus(stateDir, jobId);
   } catch {
     return null;
   }

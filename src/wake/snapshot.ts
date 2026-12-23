@@ -9,6 +9,7 @@ import {
   ACTIVE_TASK_STATUSES,
   TERMINAL_JOB_STATUSES,
 } from "../jobs/status";
+import { getJobMeta, jobIdFromDir, listJobIds } from "../shared/state_db";
 import { isDict, readBoundedTail } from "../shared/utils";
 import type { OriginLs, WakeAnchor } from "../adapters/types";
 import type { WakeDeliveryAudit } from "./delivery_state";
@@ -77,14 +78,13 @@ export interface JobSnapshot {
   wake_delivery?: WakeDeliveryAudit | null;
 }
 
-/** Read the fields the notifier needs from one job's meta.json. */
+/** Read the fields the notifier needs from one job's stored metadata. */
 export function readJobSnapshot(jobDir: string): JobSnapshot | null {
   let meta: Dict;
   try {
-    const raw = JSON.parse(fs.readFileSync(path.join(jobDir, "meta.json"), "utf8"));
-    if (!isDict(raw)) {
-      return null;
-    }
+    const { stateDir, jobId } = jobIdFromDir(jobDir);
+    const raw = getJobMeta(stateDir, jobId);
+    if (!raw) return null;
     meta = raw;
   } catch {
     return null;
@@ -284,10 +284,7 @@ export function alreadyAcknowledged(transcriptPath: string | null, jobId: string
 export function listJobDirs(stateDir: string): string[] {
   const jobsDir = path.join(stateDir, "jobs");
   try {
-    return fs
-      .readdirSync(jobsDir, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => path.join(jobsDir, entry.name));
+    return listJobIds(stateDir).map((id) => path.join(jobsDir, id));
   } catch {
     return [];
   }

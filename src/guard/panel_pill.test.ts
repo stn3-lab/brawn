@@ -13,6 +13,7 @@ import {
   writePanelPresence,
 } from "../../src/shared/panel_pill";
 import { updateUnifiedSettings } from "../../src/shared/settings";
+import { upsertJobMeta } from "../../src/shared/state_db";
 
 const GUARD = path.join(PLUGIN_ROOT, "dist", "hook-guard.mjs");
 const PILL = PANEL_PILL_MARKDOWN;
@@ -125,16 +126,11 @@ function writeJob(
   status: string,
   conversationId: string,
 ): void {
-  const dir = path.join(stateDir, "jobs", jobId);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, "meta.json"),
-    `${JSON.stringify({
-      job_id: jobId,
-      status,
-      origin_conversation_id: conversationId,
-    })}\n`,
-  );
+  upsertJobMeta(stateDir, jobId, {
+    job_id: jobId,
+    status,
+    origin_conversation_id: conversationId,
+  });
 }
 
 function preInvocation(

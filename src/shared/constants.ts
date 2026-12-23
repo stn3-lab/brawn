@@ -56,17 +56,6 @@ export function conversationBindingPath(stateDir: string = DEFAULT_STATE_DIR): s
 }
 
 /**
- * Persistent inbox for completion summaries that were intentionally *not*
- * injected into the conversation because the user moved on to a new topic.
- *
- * Writing here instead of waking the brain prevents Antigravity from folding a
- * new user message and our system wake-up into one "Worked for Xm" turn.
- */
-export function pendingCompletionsPath(stateDir: string = DEFAULT_STATE_DIR): string {
-  return path.join(stateDir, "pending_completions.json");
-}
-
-/**
  * Per-conversation record written by the AGY `Stop` hook.
  *
  * `fullyIdle` is Antigravity's own answer to "is this conversation actually

@@ -17,6 +17,7 @@ import {
 } from "../jobs/capabilities";
 import { inspectStorage, type DiskUsageSummary } from "../jobs/retention";
 import { resolveStateDir } from "../shared/constants";
+import { countJobs } from "../shared/state_db";
 import {
   normalizeExecutor,
   resolveDefaultExecutorSafe,
@@ -271,8 +272,12 @@ async function buildStorage(input: {
     nowSec: input.nowSec,
     auditOrphans: false,
   });
-  const entries = await fs.promises.readdir(input.jobsDir, { withFileTypes: true }).catch(() => []);
-  const jobsCount = entries.filter((entry) => entry.isDirectory()).length;
+  const dbCount = countJobs(path.dirname(input.jobsDir));
+  const jobsCount =
+    dbCount > 0
+      ? dbCount
+      : (await fs.promises.readdir(input.jobsDir, { withFileTypes: true }).catch(() => []))
+          .filter((entry) => entry.isDirectory()).length;
   return {
     total_bytes: summary.totalBytes,
     jobs_count: jobsCount,

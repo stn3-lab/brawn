@@ -1,12 +1,11 @@
 // Wake delivery state persistence: correlation tokens, audit trail, retry
 // backoff, quiet-idle debounce, and deferred/notified state markers.
 
-import * as fs from "node:fs";
-import * as path from "node:path";
 import { randomBytes } from "node:crypto";
 
 import type { WakeAnchor } from "../adapters/types";
-import { atomicWriteJson, isDict } from "../shared/utils";
+import { jobIdFromDir, updateJobMetaAtomic } from "../shared/state_db";
+import { isDict } from "../shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -41,29 +40,17 @@ export const DEFAULT_WAKE_COALESCE_SEC = 45;
 export const DEFAULT_WAKE_IDLE_DEBOUNCE_SEC = 5;
 export const DEFAULT_BATCH_SETTLE_MAX_SEC = 900;
 
-/** Atomically read-modify-write `<jobDir>/meta.json`, returning `null` on I/O or parse failure. */
+/** Atomically read-modify-write a job's metadata in `brawn.db`, returning `null` on failure. */
 function updateJobMeta<T>(
   jobDir: string,
   mutate: (meta: Dict) => { patch?: Dict; result: T },
 ): T | null {
-  const metaPath = path.join(jobDir, "meta.json");
-  let meta: Dict;
   try {
-    const raw = JSON.parse(fs.readFileSync(metaPath, "utf8"));
-    if (!isDict(raw)) return null;
-    meta = raw;
+    const { stateDir, jobId } = jobIdFromDir(jobDir);
+    return updateJobMetaAtomic(stateDir, jobId, mutate);
   } catch {
     return null;
   }
-  const { patch, result } = mutate(meta);
-  if (patch) {
-    try {
-      atomicWriteJson(metaPath, { ...meta, ...patch });
-    } catch {
-      return null;
-    }
-  }
-  return result;
 }
 
 /** Short, unique wake correlation token embedded in the injected message. */

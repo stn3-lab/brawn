@@ -1,7 +1,7 @@
 // Job metadata and stdout telemetry scanning collaborator.
 
-import * as fs from "node:fs";
 import * as path from "node:path";
+import { listJobRows } from "../../shared/state_db";
 import {
   extractAgyTranscriptModel,
   extractDshProfileModel,
@@ -10,45 +10,20 @@ import {
 import { Dict } from "./types";
 import {
   epoch,
-  isDir,
   isRecord,
   sameSignature,
-  sortedEntries,
   statSignature,
   text,
 } from "./helpers";
 import { ContextMonitorState, PreloadedJobMetaEntry } from "./state";
 
 /**
- * Reads job directories under `<stateDir>/jobs` with mtime/size invalidation.
+ * Reads job metadata from `<stateDir>/brawn.db` and caches stdout telemetry.
  * Depends only on shared state, so it can be constructed and exercised on its
  * own.
  */
 export class JobTelemetryMonitor {
   constructor(readonly state: ContextMonitorState) {}
-
-  readJsonCached(target: string): Dict | null {
-    const signature = statSignature(target);
-    if (!signature) {
-      this.state._jobMetaCache.delete(target);
-      return null;
-    }
-    const cached = this.state._jobMetaCache.get(target);
-    if (cached && sameSignature(cached.signature, signature)) {
-      return cached.data;
-    }
-    let data: unknown;
-    try {
-      data = JSON.parse(fs.readFileSync(target, "utf8"));
-    } catch {
-      return null;
-    }
-    if (!isRecord(data)) {
-      return null;
-    }
-    this.state._jobMetaCache.set(target, { signature, data });
-    return data;
-  }
 
   jobTelemetry(jobDir: string, meta: Dict, executor: string): Dict {
     const tele = meta.telemetry;
@@ -113,17 +88,11 @@ export class JobTelemetryMonitor {
   }
 
   scanJobsDir(jobsDir: string): Dict[] {
-    if (!isDir(jobsDir)) {
-      return [];
-    }
+    const stateDir = path.dirname(jobsDir);
     const jobs: Dict[] = [];
-    for (const jobName of sortedEntries(jobsDir, (entry) => isDir(path.join(jobsDir, entry)))) {
-      const jobDir = path.join(jobsDir, jobName);
-      const meta = this.readJsonCached(path.join(jobDir, "meta.json"));
-      if (!meta || Object.keys(meta).length === 0) {
-        continue;
-      }
-      jobs.push(this.rowFromMeta(meta, jobDir, jobName));
+    for (const row of listJobRows(stateDir)) {
+      if (Object.keys(row.meta).length === 0) continue;
+      jobs.push(this.rowFromMeta(row.meta, path.join(jobsDir, row.job_id), row.job_id));
     }
     return jobs;
   }

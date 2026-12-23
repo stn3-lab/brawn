@@ -10,7 +10,6 @@ import {
   type HostAdapter,
 } from "../adapters/types";
 import {
-  brainStatePath,
   readAllBrainHookStates,
 } from "../cockpit/brain_state";
 import { buildCockpitState } from "../cockpit/bridge/state_builder";
@@ -18,12 +17,11 @@ import { ContextMonitor } from "../cockpit/context/monitor";
 import { clearWarmWorktreePool } from "../jobs/git_ops";
 import { ensureStateDir } from "../jobs/helpers";
 import { JobManager } from "../jobs/manager";
-import { ACTIVE_TASK_STATUSES } from "../jobs/status";
 import {
-  pendingCompletionsPath,
   resolveStateDir,
   SERVER_VERSION,
 } from "../shared/constants";
+import { stateDbRevision } from "../shared/state_db";
 import { normalizeBooleanSetting } from "../shared/settings";
 import {
   CRITICAL_CHECK_INTERVAL_SEC,
@@ -132,11 +130,8 @@ function startEventBridge(
   intervalMs = 1_000,
 ): () => void {
   const statuses = new Map<string, string>();
-  const activeJobIds = new Set<string>();
-  const brainPath = brainStatePath(manager.stateDir);
   const configPath = path.join(manager.stateDir, "config.json");
-  const pendingPath = pendingCompletionsPath(manager.stateDir);
-  let lastBrainStatKey = "";
+  let lastBrainRev = "";
   const brainEntries = new Map<string, { status: string; updated_at: number }>();
   let seeded = false;
   let syncInFlight = false;
@@ -158,19 +153,8 @@ function startEventBridge(
     }
   };
 
-  const computeFingerprint = (): string => {
-    const jobsDirKey = statKey(manager.jobsDir);
-    const configKey = statKey(configPath);
-    const pendingKey = statKey(pendingPath);
-    if (activeJobIds.size === 0) {
-      return `${jobsDirKey}|${configKey}|${pendingKey}`;
-    }
-    const activeKeys = [...activeJobIds]
-      .sort()
-      .map((id) => `${id}=${statKey(manager.metaPath(id))}`)
-      .join(",");
-    return `${jobsDirKey}|${configKey}|${pendingKey}|${activeKeys}`;
-  };
+  const computeFingerprint = (): string =>
+    `${stateDbRevision(manager.stateDir)}|${statKey(configPath)}`;
 
   const consumeExternalEventBusDirty = (): boolean => {
     const events = server.eventBus.events;
@@ -202,14 +186,14 @@ function startEventBridge(
   };
 
   const scanBrainState = (): void => {
-    const statKeyValue = statKey(brainPath);
-    if (!statKeyValue) {
-      lastBrainStatKey = "";
+    const rev = stateDbRevision(manager.stateDir);
+    if (!rev) {
+      lastBrainRev = "";
       brainEntries.clear();
       return;
     }
-    if (statKeyValue === lastBrainStatKey) return;
-    lastBrainStatKey = statKeyValue;
+    if (rev === lastBrainRev) return;
+    lastBrainRev = rev;
     const current = readAllBrainHookStates(manager.stateDir);
     for (const conversationId of brainEntries.keys()) {
       if (!current.has(conversationId)) {
@@ -270,7 +254,6 @@ function startEventBridge(
       return;
     }
     lastFullScanAt = nowMs;
-    activeJobIds.clear();
     const seenJobIds = new Set<string>();
     const states = conversationTitleStates(metas, { stateDir: manager.stateDir });
     for (const meta of metas) {
@@ -278,9 +261,6 @@ function startEventBridge(
       if (!jobId) continue;
       seenJobIds.add(jobId);
       const status = String(meta.status ?? "").trim().toLowerCase();
-      if (ACTIVE_TASK_STATUSES.has(status)) {
-        activeJobIds.add(jobId);
-      }
       const conversationId = String(meta.origin_conversation_id ?? "").trim();
       if (seeded && statuses.get(jobId) !== status) {
         const published = server.eventBus.publish({
@@ -468,12 +448,12 @@ export async function startDaemon(
     stopBridge?.();
     stopBridge = null;
     await server.stop();
-    manager.dispose();
     try {
       await syncConversationTitles(manager, adapter, { gapMs: 0, flush: true });
     } catch {
       // Sidebar decoration is cosmetic; shutdown must still complete.
     }
+    manager.dispose();
     try {
       await clearWarmWorktreePool(undefined, { timeoutMs: 5_000, background: true });
     } catch {

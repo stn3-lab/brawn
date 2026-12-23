@@ -511,48 +511,44 @@ test("M3/M5 confirm and server dismissal reject an unscoped wipe", async () => {
 });
 
 // ---------------------------------------------------------------------------
-// M4: cross-process O_EXCL lock with stale-lock takeover
+// M4: cross-process SQLite BEGIN IMMEDIATE serialization
 // ---------------------------------------------------------------------------
 
-test("M4 pending inbox lock serializes across processes and reclaims stale locks", async () => {
+test("M4 pending inbox SQLite transactions serialize safely across processes", async () => {
   const stateDir = tmp();
   try {
-    const lockPath = pending.pendingCompletionsLockPath(stateDir);
-    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+    // Seed DB so brawn.db exists in WAL mode before the child opens it.
+    pending.addPendingCompletion(stateDir, pendingItem("job-seed", "conversation-lock"));
+    const readyFlag = path.join(stateDir, "tx-held.flag");
+    const dbPath = path.join(stateDir, "brawn.db");
     const child = spawn(
       process.execPath,
       [
         "-e",
         [
           "const fs=require('fs');",
-          `const lock=${JSON.stringify(lockPath)};`,
-          "fs.writeFileSync(lock,'child',{flag:'wx'});",
-          "setTimeout(()=>{try{fs.rmSync(lock,{force:true})}catch{}},250);",
+          "const { DatabaseSync }=require('node:sqlite');",
+          `const db=new DatabaseSync(${JSON.stringify(dbPath)});`,
+          "db.exec('PRAGMA busy_timeout=5000; BEGIN IMMEDIATE');",
+          `fs.writeFileSync(${JSON.stringify(readyFlag)},'1');`,
+          "setTimeout(()=>{db.exec('COMMIT');db.close();},250);",
         ].join(""),
       ],
       { stdio: "ignore" },
     );
     try {
-      await waitForFile(lockPath);
+      await waitForFile(readyFlag);
       const started = Date.now();
       pending.addPendingCompletion(stateDir, pendingItem("job-locked", "conversation-lock"));
       const waited = Date.now() - started;
       assert.ok(
         waited >= 150,
-        `writer should wait for the live foreign lock (waited ${waited}ms)`,
+        `writer should wait for the foreign BEGIN IMMEDIATE transaction (waited ${waited}ms)`,
       );
-      assert.equal(pending.readPendingCompletions(stateDir).length, 1);
+      assert.equal(pending.readPendingCompletions(stateDir).length, 2);
     } finally {
       child.kill();
     }
-
-    // A stale lock must be atomically reclaimed instead of blocking forever.
-    fs.writeFileSync(lockPath, "stale", "utf8");
-    const old = Date.now() / 1000 - 20 * 60;
-    fs.utimesSync(lockPath, old, old);
-    pending.addPendingCompletion(stateDir, pendingItem("job-stale", "conversation-lock"));
-    assert.equal(pending.readPendingCompletions(stateDir).length, 2);
-    assert.equal(fs.existsSync(lockPath), false, "lock must be released after the write");
   } finally {
     cleanup(stateDir);
   }

@@ -14,7 +14,6 @@ import type {
 import type { HostAdapter, LsIdentity, OriginLs } from "../adapters/types";
 import type { PanelConversationScope } from "../shared/panel_session";
 import type { UnifiedSettings } from "../shared/settings";
-import type * as fs from "node:fs";
 import { TERMINAL_FAILURE_STATUSES } from "./status";
 
 export interface DiskUsageSummary {
@@ -166,8 +165,6 @@ export interface JobManagerOptions {
   hostAdapter?: HostAdapter;
   /** Optional structured diagnostics logger for abnormal job exits. */
   diagnosticsLog?: { log(category: string, message: string): void } | null;
-  /** Explicitly opt into `fs.watch(jobsDir)` even under Vitest (always unref'd). */
-  watchJobsDir?: boolean;
 }
 
 export interface DispatchTaskOptions {
@@ -318,34 +315,6 @@ export interface DoneEvent {
   done: boolean;
 }
 
-export interface MetaCacheEntry {
-  size: number;
-  mtimeNs: bigint;
-  value: Dict;
-}
-
-export interface JobMetaIndexEntry {
-  jobDir: string;
-  jobName: string;
-  source: string;
-  size: number;
-  mtimeNs: bigint;
-  ctimeNs: bigint;
-  ino: bigint;
-  value: Dict;
-}
-
-export interface JobMetaIndex {
-  entries: Map<string, JobMetaIndexEntry>;
-  activeJobIds: Set<string>;
-  pendingDirs: Set<string>;
-  dirSig: { mtimeNs: bigint; ctimeNs: bigint; nlink: bigint; size: bigint } | null;
-  seeded: boolean;
-  dirty: boolean;
-  disposed: boolean;
-  watcher: fs.FSWatcher | null;
-}
-
 /**
  * Structural view of a `JobManager` used by the implementation modules. The
  * manager owns the mutable state; modules receive it explicitly so they stay
@@ -360,7 +329,6 @@ export interface JobManagerHost {
   readonly pluginRoot: string;
   readonly appDataDir: string;
   readonly hostAdapter: HostAdapter;
-  readonly watchJobsDir: boolean;
 
   readonly clock: () => number;
   readonly cliBuilder: CliCommandBuilder;
@@ -374,9 +342,7 @@ export interface JobManagerHost {
   readonly procs: Map<string, ChildProcess>;
   readonly doneEvents: Map<string, DoneEvent>;
   readonly finalizing: Set<string>;
-  readonly metaCache: Map<string, MetaCacheEntry>;
   readonly activeJobIds: Set<string>;
-  readonly metaIndex: JobMetaIndex;
   diagnosticsLog: { log(category: string, message: string): void } | null;
   cockpitStateBuilder: ((options: Dict) => Dict) | null;
 

@@ -18,12 +18,15 @@ import { isTaskResolved, resumedParentIdsOf } from "./resolution";
 import { TERMINAL_JOB_STATUSES, statusText } from "./status";
 import { normalizeConversationId } from "../shared/conversation_id";
 import {
-  atomicWriteJson,
-  fileStatSig,
+  deleteJobMetas,
+  getKv,
+  listJobRows,
+  mutateKv,
+} from "../shared/state_db";
+import {
   isDict,
   isPidAlive,
   roundHalfEven,
-  withFileLock,
 } from "../shared/utils";
 import { analyzeStdout } from "../telemetry/telemetry";
 import type { Dict, DiskUsageSummary, RetentionReport } from "./types";
@@ -34,11 +37,10 @@ export const DEFAULT_RETENTION_MAX_JOBS = 120;
 export const DEFAULT_RETENTION_MAX_DAYS = 14;
 export const DEFAULT_ORPHAN_GRACE_SEC = 24 * 60 * 60;
 export const RETENTION_SWEEP_INTERVAL_SEC = 60 * 60;
-export const RETENTION_ROLLUP_FILENAME = "retention_rollups.json";
 export const GLOBAL_ROLLUP_KEY = "__global__";
 
+const RETENTION_ROLLUP_KV_KEY = "retention_rollups";
 const MAX_TRACKED_PRUNED_IDS = 10_000;
-const ROLLUP_LOCK_WAIT_MS = 1_000;
 const CANONICAL_EXECUTORS = ["dsh", "claude", "codex", "agy"] as const;
 type CanonicalExecutor = (typeof CANONICAL_EXECUTORS)[number];
 
@@ -311,45 +313,14 @@ function sanitizeRollupStore(raw: unknown): RetentionRollupStore {
   };
 }
 
-interface RollupCacheEntry {
-  size: number;
-  mtimeNs: bigint;
-  store: RetentionRollupStore;
-}
-
-const ROLLUP_CACHE = new Map<string, RollupCacheEntry>();
-
-/** Path to the persisted pruned-job rollup file under `<stateDir>`. */
-export function retentionRollupPath(stateDir: string): string {
-  return path.join(stateDir, RETENTION_ROLLUP_FILENAME);
-}
-
 /**
- * Read persisted pruned-job rollups from `<stateDir>/retention_rollups.json`.
- * Never throws: missing or corrupt files return a clean empty store.
+ * Read persisted pruned-job rollups from `kv_store` (`retention_rollups`).
+ * Never throws: missing or corrupt state returns a clean empty store.
  */
 export function readRetentionRollups(stateDir: string): RetentionRollupStore {
-  const target = retentionRollupPath(stateDir);
-  const signature = fileStatSig(target);
-  if (!signature) {
-    ROLLUP_CACHE.delete(target);
-    return createEmptyRollupStore();
-  }
-  const cached = ROLLUP_CACHE.get(target);
-  if (cached && cached.size === signature.size && cached.mtimeNs === signature.mtimeNs) {
-    return structuredClone(cached.store);
-  }
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(target, "utf8"));
-    const store = sanitizeRollupStore(parsed);
-    ROLLUP_CACHE.set(target, {
-      size: signature.size,
-      mtimeNs: signature.mtimeNs,
-      store,
-    });
-    return structuredClone(store);
+    return sanitizeRollupStore(getKv(stateDir, RETENTION_ROLLUP_KV_KEY));
   } catch {
-    ROLLUP_CACHE.delete(target);
     return createEmptyRollupStore();
   }
 }
@@ -536,72 +507,36 @@ function persistPrunedRollups(
   stateDir: string,
   deltas: ReadonlyArray<JobRollupDelta>,
 ): { ok: boolean; error?: string } {
-  if (deltas.length === 0) {
-    return { ok: true };
-  }
-  const target = retentionRollupPath(stateDir);
-  const writeOnce = (): void => {
-    ROLLUP_CACHE.delete(target);
-    const store = readRetentionRollups(stateDir);
-    const { changed } = applyDeltasToStore(store, deltas);
-    if (changed) {
-      atomicWriteJson(target, store);
-      const sig = fileStatSig(target);
-      if (sig) {
-        ROLLUP_CACHE.set(target, {
-          size: sig.size,
-          mtimeNs: sig.mtimeNs,
-          store: structuredClone(store),
-        });
-      } else {
-        ROLLUP_CACHE.delete(target);
-      }
-    }
-  };
+  if (deltas.length === 0) return { ok: true };
   try {
-    withFileLock(target, writeOnce, { maxWaitMs: ROLLUP_LOCK_WAIT_MS });
+    mutateKv(stateDir, RETENTION_ROLLUP_KV_KEY, (current) => {
+      const store = sanitizeRollupStore(current);
+      const { changed } = applyDeltasToStore(store, deltas);
+      return { value: store, changed, result: undefined };
+    });
     return { ok: true };
-  } catch (lockError) {
-    try {
-      writeOnce();
-      return { ok: true };
-    } catch (writeError) {
-      const detail =
-        writeError instanceof Error
-          ? writeError.message
-          : lockError instanceof Error
-            ? lockError.message
-            : String(writeError);
-      return { ok: false, error: `Could not persist retention rollups: ${detail}` };
-    }
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { ok: false, error: `Could not persist retention rollups: ${detail}` };
   }
 }
 
-/** Read every job directory and its meta asynchronously, keyed by directory entry name. */
-async function readRetentionEntries(jobsDir: string): Promise<JobEntry[]> {
-  let entries: fs.Dirent[];
+/** Read persisted jobs from `state_db` plus any unreferenced disk-only dirs under `jobs/`. */
+async function readRetentionEntries(stateDir: string, jobsDir: string): Promise<JobEntry[]> {
+  const byDir = new Map<string, JobEntry>();
   try {
-    entries = await fs.promises.readdir(jobsDir, { withFileTypes: true });
-  } catch {
-    return [];
-  }
-  const result: JobEntry[] = [];
-  for (const entry of entries) {
-    if (!entry.isDirectory() || !isSafeChildName(entry.name)) {
-      continue;
+    for (const row of listJobRows(stateDir)) {
+      if (isSafeChildName(row.job_id)) byDir.set(row.job_id, { dirName: row.job_id, meta: row.meta });
     }
-    let meta: Dict | null = null;
-    try {
-      const raw = JSON.parse(
-        await fs.promises.readFile(path.join(jobsDir, entry.name, "meta.json"), "utf8"),
-      );
-      meta = isDict(raw) ? raw : null;
-    } catch {
-      meta = null;
+  } catch { /* degrade to disk-only scan */ }
+  try {
+    for (const entry of await fs.promises.readdir(jobsDir, { withFileTypes: true })) {
+      if (entry.isDirectory() && isSafeChildName(entry.name) && !byDir.has(entry.name)) {
+        byDir.set(entry.name, { dirName: entry.name, meta: null });
+      }
     }
-    result.push({ dirName: entry.name, meta });
-  }
-  return result;
+  } catch { /* jobsDir absent */ }
+  return [...byDir.values()];
 }
 
 /** Async bounded directory size walk with entry/depth caps. */
@@ -863,7 +798,7 @@ function selectPrunableJobDirs(
     const tooOld = stamp !== null && Math.max(0, nowSec - stamp) > maxAgeSec;
     if ((!tooOld && index < policy.maxJobs) || !isSafeChildName(entry.dirName)) return;
     const dir = path.join(jobsDir, entry.dirName);
-    if (pathInside(jobsDir, dir) && fs.existsSync(dir)) {
+    if (pathInside(jobsDir, dir)) {
       prunable.push({ dirName: entry.dirName, dir, meta });
     }
   });
@@ -940,8 +875,9 @@ async function inspectOrphanWorktrees(
 
 /** Async, tolerant storage summary used by the doctor and retention UI. */
 export async function inspectStorage(input: StorageInspectionInput): Promise<DiskUsageSummary> {
+  const stateDir = path.dirname(input.jobsDir);
   const [entries, jobsDirBytes, worktreesDirBytes] = await Promise.all([
-    readRetentionEntries(input.jobsDir),
+    readRetentionEntries(stateDir, input.jobsDir),
     directoryBytes(input.jobsDir),
     directoryBytes(input.worktreesDir),
   ]);
@@ -977,7 +913,8 @@ export async function inspectStorage(input: StorageInspectionInput): Promise<Dis
  */
 export async function runRetention(input: RetentionInput): Promise<RetentionReport> {
   const policy: RetentionPolicy = { ...DEFAULT_RETENTION_POLICY, ...(input.policy ?? {}) };
-  const entries = await readRetentionEntries(input.jobsDir);
+  const stateDir = input.stateDir ?? path.dirname(input.jobsDir);
+  const entries = await readRetentionEntries(stateDir, input.jobsDir);
   const report: RetentionReport = {
     removedJobs: 0,
     removedWorktrees: 0,
@@ -1013,7 +950,6 @@ export async function runRetention(input: RetentionInput): Promise<RetentionRepo
 
   const prunable = selectPrunableJobDirs(entries, input.jobsDir, policy, input.nowSec);
   if (prunable.length > 0) {
-    const stateDir = input.stateDir ?? path.dirname(input.jobsDir);
     const allMetas = entries
       .filter((entry): entry is { dirName: string; meta: Dict } => entry.meta !== null)
       .map((entry) => entry.meta);
@@ -1026,9 +962,12 @@ export async function runRetention(input: RetentionInput): Promise<RetentionRepo
       report.errors.push(persisted.error);
     }
     if (persisted.ok) {
+      const removedDbIds: string[] = [];
       for (const { dirName, dir } of prunable) {
-        const bytes = await directoryBytes(dir);
-        if (await removeDirectory(dir)) {
+        const hasDir = fs.existsSync(dir);
+        const bytes = hasDir ? await directoryBytes(dir) : 0;
+        if (!hasDir || (await removeDirectory(dir))) {
+          removedDbIds.push(dirName);
           report.removedJobs += 1;
           report.reclaimedBytes += bytes;
           report.removedJobIds.push(dirName);
@@ -1036,6 +975,30 @@ export async function runRetention(input: RetentionInput): Promise<RetentionRepo
           report.errors.push(`Could not remove job directory ${dirName}`);
         }
       }
+      if (removedDbIds.length > 0) {
+        deleteJobMetas(stateDir, removedDbIds);
+      }
+    }
+  }
+
+  // Reconcile disk-only orphan log dirs under `jobs/` that have no DB row.
+  // Always honor `orphanGraceSec` even on `immediate: true` so an in-flight
+  // dispatch that created `jobs/<id>/` before saving its DB row is never deleted.
+  const orphanJobGraceSec = Math.max(0, Number(policy.orphanGraceSec) || 0);
+  for (const entry of entries) {
+    if (entry.meta !== null || !isSafeChildName(entry.dirName)) continue;
+    if (report.skippedWorktrees.includes(entry.dirName)) continue;
+    const dir = path.join(input.jobsDir, entry.dirName);
+    if (!pathInside(input.jobsDir, dir)) continue;
+    const ageSec = await directoryAgeSec(dir, input.nowSec);
+    if (orphanJobGraceSec > 0 && (ageSec === null || ageSec < orphanJobGraceSec)) continue;
+    const bytes = await directoryBytes(dir);
+    if (await removeDirectory(dir)) {
+      report.removedJobs += 1;
+      report.reclaimedBytes += bytes;
+      report.removedJobIds.push(entry.dirName);
+    } else {
+      report.errors.push(`Could not remove orphan job directory ${entry.dirName}`);
     }
   }
 

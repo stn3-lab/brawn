@@ -5,6 +5,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type JobSnapshot, logTail, readJobSnapshot } from "./snapshot";
 import { superviseRunningJob, terminateJobProcess } from "./reconcile";
+import { recordBrainIdle, recordBrainRunning } from "../cockpit/brain_state";
+import { getJobMeta, jobIdFromDir, upsertJobMeta } from "../shared/state_db";
 import { buildNotification, conversationIdle } from "./notification_builder";
 import { runNotifierTick, verifyWakeDelivery } from "./tick";
 import * as pending from "./pending_completions";
@@ -73,7 +75,7 @@ function writeJob(stateDir: string, opts: JobOpts): string {
     finished_at: Date.now() / 1000,
     wake_anchor: opts.wakeAnchor ?? null,
   };
-  fs.writeFileSync(path.join(jobDir, "meta.json"), JSON.stringify(meta, null, 2));
+  upsertJobMeta(stateDir, opts.jobId, meta);
   if (opts.summary) {
     fs.writeFileSync(path.join(jobDir, "last_message.md"), opts.summary);
   }
@@ -81,7 +83,8 @@ function writeJob(stateDir: string, opts: JobOpts): string {
 }
 
 function readMeta(jobDir: string): Record<string, any> {
-  return JSON.parse(fs.readFileSync(path.join(jobDir, "meta.json"), "utf8"));
+  const { stateDir, jobId } = jobIdFromDir(jobDir);
+  return getJobMeta(stateDir, jobId) ?? {};
 }
 
 function writeConversationTranscript(
@@ -511,16 +514,13 @@ test("recovers a job orphaned by a server restart", async () => {
   const appDataDir = tmpRoot();
   const jobDir = path.join(stateDir, "jobs", "codex-010212-9999");
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    JSON.stringify({
-      job_id: "codex-010212-9999",
-      status: "running",
-      pid: 999999,
-      created_at: Date.now() / 1000 - 600,
-      origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
-    }),
-  );
+  upsertJobMeta(stateDir, "codex-010212-9999", {
+    job_id: "codex-010212-9999",
+    status: "running",
+    pid: 999999,
+    created_at: Date.now() / 1000 - 600,
+    origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
+  });
   const result = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
@@ -536,16 +536,13 @@ test("leaves a healthy running job alone", async () => {
   const stateDir = tmpRoot();
   const jobDir = path.join(stateDir, "jobs", "codex-010213-8888");
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    JSON.stringify({
-      job_id: "codex-010213-8888",
-      status: "running",
-      pid: process.pid,
-      created_at: Date.now() / 1000 - 600,
-      origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
-    }),
-  );
+  upsertJobMeta(stateDir, "codex-010213-8888", {
+    job_id: "codex-010213-8888",
+    status: "running",
+    pid: process.pid,
+    created_at: Date.now() / 1000 - 600,
+    origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
+  });
   const result = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
@@ -562,17 +559,14 @@ test("an orphaned job whose log completed is reported as completed", async () =>
   const appDataDir = tmpRoot();
   const jobDir = path.join(stateDir, "jobs", "codex-010214-7777");
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    JSON.stringify({
-      job_id: "codex-010214-7777",
-      status: "running",
-      pid: 999999,
-      executor: "codex",
-      created_at: Date.now() / 1000 - 600,
-      origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
-    }),
-  );
+  upsertJobMeta(stateDir, "codex-010214-7777", {
+    job_id: "codex-010214-7777",
+    status: "running",
+    pid: 999999,
+    executor: "codex",
+    created_at: Date.now() / 1000 - 600,
+    origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
+  });
   fs.writeFileSync(
     path.join(jobDir, "stdout.log"),
     [
@@ -617,17 +611,14 @@ test("an orphaned dsh job is recovered from final or turn_end", async () => {
     const stateDir = tmpRoot();
     const jobDir = path.join(stateDir, "jobs", jobId);
     fs.mkdirSync(jobDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(jobDir, "meta.json"),
-      JSON.stringify({
-        job_id: jobId,
-        status: "running",
-        pid: 999999,
-        executor: "dsh",
-        created_at: Date.now() / 1000 - 600,
-        origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
-      }),
-    );
+    upsertJobMeta(stateDir, jobId, {
+      job_id: jobId,
+      status: "running",
+      pid: 999999,
+      executor: "dsh",
+      created_at: Date.now() / 1000 - 600,
+      origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
+    });
     fs.writeFileSync(
       path.join(jobDir, "stdout.log"),
       [
@@ -654,17 +645,14 @@ test("a mid-turn kill is never mistaken for a completed run", async () => {
   const stateDir = tmpRoot();
   const jobDir = path.join(stateDir, "jobs", "codex-010215-6666");
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    JSON.stringify({
-      job_id: "codex-010215-6666",
-      status: "running",
-      pid: 999999,
-      executor: "codex",
-      created_at: Date.now() / 1000 - 600,
-      origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
-    }),
-  );
+  upsertJobMeta(stateDir, "codex-010215-6666", {
+    job_id: "codex-010215-6666",
+    status: "running",
+    pid: 999999,
+    executor: "codex",
+    created_at: Date.now() / 1000 - 600,
+    origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
+  });
   fs.writeFileSync(
     path.join(jobDir, "stdout.log"),
     [
@@ -710,13 +698,12 @@ test("staggered completions coalesce while siblings run, then wake immediately w
     status: "running",
     conversation,
   });
-  const runningMetaPath = path.join(runningDir, "meta.json");
-  const runningMeta = JSON.parse(fs.readFileSync(runningMetaPath, "utf8"));
+  const runningMeta = readMeta(runningDir);
   runningMeta.pid = process.pid;
   // Even a long-running sibling older than batchSettleMaxSec (900s) is still
   // active and must NOT disable coalescing.
   runningMeta.created_at = Date.now() / 1000 - 1_200;
-  fs.writeFileSync(runningMetaPath, JSON.stringify(runningMeta, null, 2));
+  upsertJobMeta(stateDir, "codex-010218-cccc", runningMeta);
 
   const coalesced = await runNotifierTick({
     verifyDelivery: false,
@@ -738,7 +725,7 @@ test("staggered completions coalesce while siblings run, then wake immediately w
   // immediately without sitting through the remaining 45s coalesce window.
   runningMeta.status = "completed";
   runningMeta.exit_code = 0;
-  fs.writeFileSync(runningMetaPath, JSON.stringify(runningMeta, null, 2));
+  upsertJobMeta(stateDir, "codex-010218-cccc", runningMeta);
   const flushed = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
@@ -783,11 +770,10 @@ test("queued or pending siblings do not hold completed wakes in the coalesce win
     ["codex-020104-pending", "pending"],
   ] as const) {
     const dir = writeJob(stateDir, { jobId: id, status, conversation });
-    const metaPath = path.join(dir, "meta.json");
-    const meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+    const meta = readMeta(dir);
     meta.pid = process.pid;
     meta.created_at = Date.now() / 1000;
-    fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
+    upsertJobMeta(stateDir, id, meta);
   }
 
   const res = await runNotifierTick({
@@ -818,21 +804,8 @@ test("conversationIdle preserves transcript fallback for hook-idle and rejects f
   // Fresh transcript activity (1s ago < 8s grace).
   fs.utimesSync(transcript, nowSec - 1, nowSec - 1);
 
-  // 1) brain_state.json reporting `idle` without a Stop hook must NOT override fresh transcript activity.
-  fs.writeFileSync(
-    path.join(stateDir, "brain_state.json"),
-    JSON.stringify({
-      version: 1,
-      conversations: {
-        [conversation]: {
-          conversation_id: conversation,
-          status: "idle",
-          updated_at: nowSec - 5,
-        },
-      },
-    }),
-    "utf8",
-  );
+  // 1) hook state reporting `idle` without a Stop hook must NOT override fresh transcript activity.
+  recordBrainIdle(stateDir, conversation, nowSec - 5);
   assert.equal(
     conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
     false,
@@ -864,20 +837,7 @@ test("conversationIdle preserves transcript fallback for hook-idle and rejects f
   // Future-dated running hook must not falsely suppress an otherwise quiet transcript when Stop is absent.
   fs.rmSync(stopPath);
   fs.utimesSync(transcript, nowSec - 20, nowSec - 20);
-  fs.writeFileSync(
-    path.join(stateDir, "brain_state.json"),
-    JSON.stringify({
-      version: 1,
-      conversations: {
-        [conversation]: {
-          conversation_id: conversation,
-          status: "running",
-          updated_at: nowSec + 30,
-        },
-      },
-    }),
-    "utf8",
-  );
+  recordBrainRunning(stateDir, conversation, nowSec + 30);
   assert.equal(
     conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
     true,
@@ -962,23 +922,16 @@ test("a restarted server keeps a detached running job supervised", async () => {
     });
     const meta = readMeta(jobDir);
     const nowSec = Date.now() / 1000;
-    fs.writeFileSync(
-      path.join(jobDir, "meta.json"),
-      JSON.stringify(
-        {
-          ...meta,
-          pid: child.pid,
-          created_at: nowSec - 120,
-          finished_at: null,
-          heartbeat_at: "2026-01-01T00:00:00Z",
-          idle_timeout_sec: 1080,
-          timeout_sec: 14400,
-          status: "running",
-        },
-        null,
-        2,
-      ),
-    );
+    upsertJobMeta(stateDir, "codex-010218-cccc", {
+      ...meta,
+      pid: child.pid,
+      created_at: nowSec - 120,
+      finished_at: null,
+      heartbeat_at: "2026-01-01T00:00:00Z",
+      idle_timeout_sec: 1080,
+      timeout_sec: 14400,
+      status: "running",
+    });
     fs.writeFileSync(path.join(jobDir, "stdout.log"), "working\n");
 
     assert.equal(superviseRunningJob(jobDir, nowSec), "ok");
@@ -1138,15 +1091,12 @@ test("buildNotification includes concise failure-closure reminder for failed and
   const stateDir = tmpRoot();
   const jobDir = path.join(stateDir, "jobs", "dsh-010219-2222");
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    JSON.stringify({
-      job_id: "dsh-010219-2222",
-      status: "completed",
-      exit_code: 0,
-      verification: { review: { status: "changes_requested" } },
-    }),
-  );
+  upsertJobMeta(stateDir, "dsh-010219-2222", {
+    job_id: "dsh-010219-2222",
+    status: "completed",
+    exit_code: 0,
+    verification: { review: { status: "changes_requested" } },
+  });
   const snap = readJobSnapshot(jobDir);
   assert.equal(snap?.review_status, "changes_requested");
   assert.match(buildNotification([snap!]), /cancel_task/);
