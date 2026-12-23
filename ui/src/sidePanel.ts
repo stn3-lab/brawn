@@ -351,6 +351,7 @@ export class SidePanel {
 
   /** Re-render static chrome labels after a live language switch. */
   private syncChromeLanguage(): void {
+    this.cockpitSlot.setAttribute("aria-label", t("side.detail.cockpitAria"));
     this.settingsBtn.title = t("view.settings");
     this.settingsBtn.setAttribute("aria-label", t("view.settings"));
     if (this.lastView) {

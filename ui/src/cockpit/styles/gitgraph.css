@@ -44,13 +44,12 @@
 /*
  * Two-line row header: title on top, a wrapping metadata line below
  * (engine · status · elapsed · time · diff · retries) and the chevron
- * right-aligned beside the title. Flex + wrap keeps every pill at its natural
- * width and lets narrow 320–360px panels push surplus pills onto another meta
- * line instead of squeezing them into clipped, overlapping slivers.
+ * right-aligned beside the title. Grid locks title (col 1) and chevron (col 2)
+ * onto the first row while the wrapping meta rail spans both columns below.
  */
 .gi-graph-row-head {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 4px 6px;
   width: 100%;
@@ -73,10 +72,10 @@
   min-width: 0;
 }
 
-/* One flex row per header line: title + chevron, then the meta rail. */
+/* Wrapping metadata rail spans both columns under title + chevron. */
 .gi-graph-meta {
+  grid-column: 1 / -1;
   display: flex;
-  flex: 1 0 100%;
   flex-wrap: wrap;
   align-items: center;
   gap: 4px 6px;
@@ -103,7 +102,7 @@
 }
 
 .gi-graph-title {
-  flex: 1 1 auto;
+  grid-column: 1;
   min-width: 0;
   align-self: center;
   overflow: hidden;
@@ -243,10 +242,9 @@
 }
 
 .gi-graph-chevron {
-  flex: 0 0 auto;
+  grid-column: 2;
   align-self: center;
   justify-self: end;
-  margin-left: auto;
   color: var(--gi-p3-muted);
   font-size: var(--gi-text-xs);
 }

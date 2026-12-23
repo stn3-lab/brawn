@@ -281,10 +281,10 @@
   color: var(--gi-emerald);
 }
 
-/* Single unified top-level fixed toast: strictly above Settings (z-index 120). */
+/* Single unified bottom-center fixed toast: strictly above Settings (z-index 120) and footer. */
 .gi-toast {
   position: fixed;
-  top: 10px;
+  bottom: 52px;
   left: 50%;
   z-index: 200;
   max-width: min(360px, calc(100vw - 24px));
@@ -321,7 +321,7 @@
 }
 
 @keyframes gi-toast-in {
-  from { opacity: 0; transform: translate(-50%, -6px) scale(0.98); }
+  from { opacity: 0; transform: translate(-50%, 6px) scale(0.98); }
   to { opacity: 1; transform: translate(-50%, 0) scale(1); }
 }
 

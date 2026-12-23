@@ -10,7 +10,7 @@ import { copyText } from "../httpClient";
 import { mountOrbs, updateOrb } from "../../orbs";
 import type { OrbState, OrbVendor } from "../../orbs";
 import { brainOrbPalette, modelDisplayName } from "../../orbFamily";
-import { t } from "../../i18n";
+import { onLanguageChange, t } from "../../i18n";
 import {
   computeStarMapLayout,
   starConnectedComponent,
@@ -149,6 +149,7 @@ export class MiniTopology {
   private lastLayoutWidth = 0;
   private pendingObservedWidth: number | undefined;
   private readonly resizeObserver: ResizeObserver | null = null;
+  private readonly unsubscribeLanguage: () => void;
 
   private readonly onWindowResize = (): void => {
     this.observeWidth();
@@ -247,6 +248,10 @@ export class MiniTopology {
       this.resizeObserver.observe(this.canvasEl);
     }
     window.addEventListener("resize", this.onWindowResize);
+    this.unsubscribeLanguage = onLanguageChange(() => {
+      if (this.disposed) return;
+      this.canvasEl.setAttribute("aria-label", t("view.starMapShort"));
+    });
   }
 
   dispose(): void {
@@ -275,6 +280,7 @@ export class MiniTopology {
       this.layoutFrame = 0;
     }
     this.resizeObserver?.disconnect();
+    this.unsubscribeLanguage();
     window.removeEventListener("resize", this.onWindowResize);
     this.root.removeEventListener("keydown", this.onKey);
     document.removeEventListener("keydown", this.onKey);
@@ -306,6 +312,7 @@ export class MiniTopology {
 
   update(state: CockpitState): void {
     if (this.disposed) return;
+    this.canvasEl.setAttribute("aria-label", t("view.starMapShort"));
     const nextConversationId = (
       state.session.conversationId ||
       state.context.conversationId ||

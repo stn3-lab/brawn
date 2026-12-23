@@ -1910,3 +1910,53 @@ test("Star Map uses full-row-aligned +N / collapse orbs across widths, persists 
     dom.restore();
   }
 });
+
+test("container aria-labels for side cockpit and star canvas refresh on language switch", () => {
+  const dom = installRichDom();
+  setLanguage("zh");
+  try {
+    const root = dom.document.createElement("div");
+    dom.document.body.append(root);
+    const panel = new SidePanel(root as unknown as HTMLElement);
+    const baseState = makeBaseState();
+    panel.update({
+      activeProject: {
+        projectRoot: "/workspace/brawn",
+        projectName: "brawn",
+      },
+      hostCanMessage: true,
+      hostMode: "sidecar",
+      connectionStatus: "connected",
+      notice: "",
+      noticeKind: "info",
+      toolError: "",
+      cockpitState: {
+        ...baseState,
+        settings: { ...baseState.settings, language: "zh" },
+      },
+      cockpitAdapter: makeAdapter(),
+    });
+
+    const cockpitSlot = root.querySelector<HTMLElement>("[data-side-cockpit]")!;
+    const starCanvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
+    assert.equal(cockpitSlot.getAttribute("aria-label"), "Brawn 驾驶舱");
+    assert.equal(starCanvas.getAttribute("aria-label"), "星图");
+
+    setLanguage("en");
+    assert.equal(cockpitSlot.getAttribute("aria-label"), "Brawn cockpit");
+    assert.equal(starCanvas.getAttribute("aria-label"), "Star Map");
+
+    setLanguage("zh");
+    assert.equal(cockpitSlot.getAttribute("aria-label"), "Brawn 驾驶舱");
+    assert.equal(starCanvas.getAttribute("aria-label"), "星图");
+
+    panel.dispose();
+
+    // Disposed instances must unsubscribe their language listeners.
+    setLanguage("en");
+    assert.equal(cockpitSlot.getAttribute("aria-label"), "Brawn 驾驶舱");
+    assert.equal(starCanvas.getAttribute("aria-label"), "星图");
+  } finally {
+    dom.restore();
+  }
+});
