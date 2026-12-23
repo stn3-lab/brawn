@@ -15,6 +15,8 @@ import {
   type HostAdapter,
   type HostCapabilities,
 } from "./types";
+import { isAgyHookWirePayload } from "./agy/hook_protocol";
+import { hasAntigravityEnv } from "./agy/platform_discovery";
 import { HostAdapterRegistry } from "./registry";
 
 export type KnownHostId = "agy" | "generic" | "codex";
@@ -28,18 +30,12 @@ export type HostAdapterFactory = (
   options: CreateHostAdapterOptions,
 ) => HostAdapter;
 
-const AGY_ENV_KEYS = [
-  "ANTIGRAVITY_SIDECAR_WEB_PORT",
-  "ANTIGRAVITY_LS_ADDRESS",
-  "ANTIGRAVITY_AGENTAPI_EXE",
-] as const;
-
 const HOST_FACTORIES = new Map<string, HostAdapterFactory>([
   ["agy", (opts) => new AgyHostAdapter(opts)],
   ["generic", () => new GenericHostAdapter()],
 ]);
 
-/** Resolve the host id from explicit `host`, `BRAWN_HOST`, or AGY env probes. */
+/** Resolve the host id from explicit `host`, `BRAWN_HOST`, or host env probes. */
 export function resolveHostKind(
   env: Record<string, string | undefined> = process.env,
   explicitHost?: string | null,
@@ -48,11 +44,7 @@ export function resolveHostKind(
     .trim()
     .toLowerCase();
   if (requested) return requested;
-  const detected = AGY_ENV_KEYS.some((key) => {
-    const value = env[key];
-    return typeof value === "string" && value.trim() !== "";
-  });
-  return detected ? "agy" : "generic";
+  return hasAntigravityEnv(env) ? "agy" : "generic";
 }
 
 /** Register (or replace) a factory for a host id (e.g. future `codex` host). */
@@ -85,6 +77,32 @@ export function getDefaultHostAdapter(
   env: Record<string, string | undefined> = process.env,
 ): HostAdapter {
   return createHostAdapter({ env });
+}
+
+/**
+ * Resolve the host adapter for modules that also accept an optional legacy
+ * host data directory (e.g. `antigravityDir` / `daemonDir` in fixtures) or a
+ * raw hook payload when neither `BRAWN_HOST` nor an explicit `HostAdapter`
+ * was provided.
+ */
+export function resolveContextualHostAdapter(options: {
+  env?: Record<string, string | undefined>;
+  homeDir?: string;
+  explicitHostDir?: string | URL | null;
+  hookPayload?: Record<string, any> | null;
+} = {}): HostAdapter {
+  const env = options.env ?? process.env;
+  const resolved = createHostAdapter({ env, homeDir: options.homeDir });
+  if (resolved.name !== "generic") return resolved;
+  if (String(env.BRAWN_HOST ?? "").trim()) return resolved;
+  if (
+    options.explicitHostDir ||
+    (options.hookPayload !== undefined && isAgyHookWirePayload(options.hookPayload, env))
+  ) {
+    const factory = HOST_FACTORIES.get("agy");
+    if (factory) return factory({ env, homeDir: options.homeDir });
+  }
+  return resolved;
 }
 
 export type { HostAdapter, HostCapabilities, AgyAdapterOptions };

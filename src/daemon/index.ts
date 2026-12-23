@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { HostAdapterRegistry, createHostAdapter } from "../adapters";
+import { HostAdapterRegistry, createHostAdapter, getDefaultHostAdapter } from "../adapters";
 import {
   getHostCapabilities,
   type HostAdapter,
@@ -103,17 +103,24 @@ export type StartDaemonResult =
   | { status: "already-running"; meta: DaemonMetadata }
   | { status: "handoff-deferred"; daemon: RunningDaemon };
 
-function resolveMode(env: Record<string, string | undefined>): DaemonMode {
+function resolveMode(
+  env: Record<string, string | undefined>,
+  adapter: HostAdapter,
+): DaemonMode {
   const forced = env[DAEMON_MODE_ENV];
   if (forced === "sidecar" || forced === "standalone") return forced;
-  const sidecarPort = String(env.ANTIGRAVITY_SIDECAR_WEB_PORT ?? "").trim();
+  const sidecarPort = String(adapter.resolveSidecarConfig?.(env).webPort ?? "").trim();
   return sidecarPort ? "sidecar" : "standalone";
 }
 
-function resolvePort(env: Record<string, string | undefined>, mode: DaemonMode): number {
+function resolvePort(
+  env: Record<string, string | undefined>,
+  mode: DaemonMode,
+  adapter: HostAdapter,
+): number {
   const raw =
     mode === "sidecar"
-      ? String(env.ANTIGRAVITY_SIDECAR_WEB_PORT ?? "").trim()
+      ? String(adapter.resolveSidecarConfig?.(env).webPort ?? env.BRAWN_DAEMON_PORT ?? "").trim()
       : String(env.BRAWN_DAEMON_PORT ?? "").trim();
   if (!raw) return 0;
   const parsed = Number(raw);
@@ -348,8 +355,13 @@ export async function startDaemon(
   const env = options.env ?? process.env;
   const configuredDataDir = String(env[DAEMON_DATA_DIR_ENV] ?? "").trim();
   const dataDir = options.dataDir ?? (configuredDataDir || resolveStateDir(env));
-  const mode = options.mode ?? resolveMode(env);
-  const port = options.port ?? resolvePort(env, mode);
+  const probeAdapter =
+    options.adapter ??
+    (options.registry && options.registry.list().length > 0
+      ? options.registry.resolve()
+      : getDefaultHostAdapter(env));
+  const mode = options.mode ?? resolveMode(env, probeAdapter);
+  const port = options.port ?? resolvePort(env, mode, probeAdapter);
   const acquired = await acquireSingletonDaemon({
     dataDir,
     mode,
@@ -418,7 +430,7 @@ export async function startDaemon(
     registry,
     mode,
     token,
-    sidecarToken: String(env.ANTIGRAVITY_SIDECAR_UI_TOKEN ?? "").trim() || null,
+    sidecarToken: String(adapter.resolveSidecarConfig?.(env).uiToken ?? "").trim() || null,
     version: SERVER_VERSION,
     dataDir,
     uiDir: options.uiDir,

@@ -19,21 +19,29 @@ import {
   stripManagedPrefix,
 } from "./sidebar_prefix";
 import {
+  agyContextProvider,
+  agyHookProtocol,
   captureOriginLs,
   clearBrainRpcCache,
   conversationServiceUrl,
   findWakeMarker,
+  hasAgentapiBinary,
   inspectPresenceLock,
   isAntigravityArtifactPath,
   matchAntigravityBrainRoot,
   parseConversationRunState,
+  probeAntigravityWakeReadiness,
   queryConversationRunState,
   readConversationStepHead,
   readWakeAnchor,
   resolveAgentapiInvocation,
   resolveAntigravityBrainRoots,
   resolveAntigravityCliDataDir,
+  resolveAntigravityConversationId,
   resolveAntigravityDataDir,
+  resolveAntigravityPluginsDir,
+  resolveAntigravitySecretEnvValues,
+  resolveAntigravitySidecarConfig,
   resolveAntigravityTranscriptPath,
   resolveLsConnection,
   resolveLsIdentity,
@@ -50,8 +58,12 @@ import type {
   ConversationStepHeadOptions,
   HostAdapter,
   HostCapabilities,
+  HostContextProvider,
   HostHookEvent,
+  HostHookProtocol,
   HostPathOptions,
+  HostSidecarConfig,
+  HostWakeReadiness,
   HostWakeVerifyOptions,
   HostWakeVerifyResult,
   HubTargetResolution,
@@ -356,6 +368,58 @@ export class AgyHostAdapter implements HostAdapter {
     });
   }
 
+  resolvePluginsDir(options: HostPathOptions = {}): string {
+    return resolveAntigravityPluginsDir({
+      platform: options.platform,
+      homedir: options.homeDir ?? this.homeDir,
+      env: options.env ?? this.env,
+    });
+  }
+
+  resolveConversationId(env: Record<string, string | undefined> = this.env): string | null {
+    return resolveAntigravityConversationId(env);
+  }
+
+  resolveSidecarConfig(env: Record<string, string | undefined> = this.env): HostSidecarConfig {
+    return resolveAntigravitySidecarConfig(env, { homedir: this.homeDir });
+  }
+
+  resolveSecretEnvValues(
+    env: Record<string, string | undefined> = this.env,
+  ): Array<string | null | undefined> {
+    return resolveAntigravitySecretEnvValues(env);
+  }
+
+  probeWakeReadiness(options: {
+    hostDataDir?: string | null;
+    env?: Record<string, string | undefined>;
+  } = {}): Promise<HostWakeReadiness> {
+    const dir =
+      asString(options.hostDataDir) ||
+      this.resolveDataDir({ env: options.env ?? this.env });
+    return probeAntigravityWakeReadiness(dir);
+  }
+
+  probeNativeWakeBinary(options: HostPathOptions = {}): boolean {
+    const platform =
+      options.platform === "win32" || options.platform === "darwin" || options.platform === "linux"
+        ? options.platform
+        : process.platform;
+    return hasAgentapiBinary({
+      env: options.env ?? this.env,
+      platform,
+      homeDir: options.homeDir ?? this.homeDir,
+    });
+  }
+
+  getContextProvider(): HostContextProvider {
+    return agyContextProvider;
+  }
+
+  getHookProtocol(): HostHookProtocol {
+    return agyHookProtocol;
+  }
+
   getTranscriptPath(conversationId: string, dataDir?: string): string | null {
     const id = asString(conversationId);
     if (!id) return null;
@@ -418,9 +482,12 @@ export class AgyHostAdapter implements HostAdapter {
   captureOriginContext(
     options: Record<string, unknown> = {},
   ): OriginLs | null {
+    const opts = options as Record<string, unknown>;
+    const dataDir =
+      asString(opts.hostDataDir ?? opts.agyDataDir) || this.resolveDataDir();
     return captureOriginLs({
       env: this.env,
-      agyDataDir: this.resolveDataDir(),
+      agyDataDir: dataDir,
       ...(options as Parameters<typeof captureOriginLs>[0]),
     });
   }
@@ -430,7 +497,7 @@ export class AgyHostAdapter implements HostAdapter {
   ): LsIdentity {
     return resolveLsIdentity({
       env: this.env,
-      agyDataDir: this.resolveDataDir(),
+      agyDataDir: options.hostDataDir ?? this.resolveDataDir(),
       ...options,
     });
   }
@@ -440,7 +507,7 @@ export class AgyHostAdapter implements HostAdapter {
     options: ResolveWakeTargetOptions = {},
   ): Promise<HubTargetResolution> {
     return resolveTargetHubsForConversation(conversationId, {
-      agyDataDir: this.resolveDataDir(),
+      agyDataDir: options.hostDataDir ?? this.resolveDataDir(),
       ...options,
     });
   }
@@ -450,7 +517,7 @@ export class AgyHostAdapter implements HostAdapter {
     options: ConversationStepHeadOptions = {},
   ): ConversationStepHead {
     return readConversationStepHead(conversationId, {
-      agyDataDir: this.resolveDataDir(),
+      hostDataDir: options.hostDataDir ?? this.resolveDataDir(),
       ...options,
     });
   }

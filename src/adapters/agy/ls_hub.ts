@@ -18,6 +18,7 @@ import {
   BRAIN_RPC_TIMEOUT_MS,
   normalizeHub,
   type ConversationRunStateQueryOptions,
+  type HostWakeReadiness,
   type HubResolutionReason,
   type HubTargetResolution,
   type LsHubInfo,
@@ -58,6 +59,7 @@ interface LsHubDiscoveryOptions {
 
 interface LsPresenceOptions {
   /** Antigravity data root (`~/.gemini/antigravity`). */
+  hostDataDir?: string | null;
   agyDataDir?: string | null;
   presenceDir?: string | null;
   /** Platform override for lock-owner probes (tests). */
@@ -323,7 +325,8 @@ export function inspectPresenceLock(
 ): PresenceLockInspection {
   const id = asString(conversationId);
   const lockFile = path.join(
-    options.presenceDir || path.join(options.agyDataDir ?? defaultAgyDataDir(), "presence"),
+    options.presenceDir ||
+      path.join(options.hostDataDir ?? options.agyDataDir ?? defaultAgyDataDir(), "presence"),
     `${id}.lock`,
   );
   let exists = false;
@@ -748,8 +751,7 @@ function resolveConversationRpcTarget(
 ): { url: string; token: string; key: string } | null {
   const agyDataDir =
     asString(
-      options.agyDataDir ??
-        options.agy_data_dir ??
+      options.hostDataDir ??
         options.antigravityDir ??
         options.antigravity_dir,
     ) || resolveAntigravityDataDir();
@@ -861,4 +863,47 @@ export function refreshHub(
     projectId: null,
     workspace: null,
   };
+}
+
+/** Probe Antigravity `<hostDataDir>/daemon/hub_*.json` descriptors for doctor health. */
+export async function probeAntigravityWakeReadiness(
+  hostDataDir: string,
+): Promise<HostWakeReadiness> {
+  const daemonDir = path.join(hostDataDir, "daemon");
+  let daemonPresent = false;
+  let names: string[] = [];
+  try {
+    const stat = await fs.promises.stat(daemonDir);
+    daemonPresent = stat.isDirectory();
+    if (daemonPresent) {
+      names = (await fs.promises.readdir(daemonDir))
+        .filter((name) => name.startsWith("hub_") && name.endsWith(".json"))
+        .sort();
+    }
+  } catch {
+    daemonPresent = false;
+  }
+  let hubs = 0;
+  for (const name of names) {
+    try {
+      const raw = JSON.parse(
+        await fs.promises.readFile(path.join(daemonDir, name), "utf8"),
+      ) as Record<string, unknown>;
+      const pid = Number(raw.pid);
+      if (!Number.isInteger(pid) || pid <= 0 || isPidAlive(pid)) {
+        hubs += 1;
+      }
+    } catch {
+      // A malformed/vanishing descriptor is not a live hub.
+    }
+  }
+  if (hubs > 0) {
+    return {
+      status: "ready",
+      detail: `${hubs} live hub${hubs === 1 ? "" : "s"}`,
+    };
+  }
+  return daemonPresent
+    ? { status: "degraded", detail: "daemon directory present; no live hub" }
+    : { status: "unavailable", detail: "daemon directory not found" };
 }

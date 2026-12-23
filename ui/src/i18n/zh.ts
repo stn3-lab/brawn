@@ -69,6 +69,8 @@ export const ZH: Record<string, string> = {
 
   "scorecard.label": "省流成绩单",
   "scorecard.brain": "主脑 · AGY",
+  "scorecard.brainNamed": "主脑 · {host}",
+  "scorecard.brainGeneric": "主脑",
   "scorecard.subagents": "子代理",
   "scorecard.cacheHit": "缓存命中 {pct}%",
   "scorecard.cacheHitNone": "缓存命中 --",
@@ -385,6 +387,8 @@ export const ZH: Record<string, string> = {
   "cockpit.nodeActivity.running": "正在执行，进度会自动刷新。",
   "cockpit.nodeActivity.waiting": "等待上游任务完成后开始。",
   "cockpit.brainTitle": "AGY 大脑",
+  "cockpit.brainTitleNamed": "{host} 大脑",
+  "cockpit.brainTitleGeneric": "主脑",
   "cockpit.brainSubtitle": "规划与汇总",
   "cockpit.brainDetail.working": "产品规划与调度中枢 · 零 Token 后台等待批次结果。",
   "cockpit.brainDetail.tripped": "已停止派发新任务 · 等待你决定是否接管修复。",

@@ -1,13 +1,14 @@
 // Sidecar cockpit pill & per-conversation panel presence detection.
 //
-// Antigravity's `PreInvocationHookResult` can inject a zero-token clickable
-// markdown pill (`[Brawn](sidecar://brawn/cockpit/)`). Instead of a one-shot
-// lockout that stops working as soon as the user closes the panel, the Daemon
-// persists live connected UI clients in `<stateDir>/brawn.db` (`kv_store`).
-// On `PreInvocation` in Sidecar mode, the hook checks local SQLite only (<5ms,
+// In sidecar mode, a host's pre-invocation hook can inject a zero-token
+// clickable cockpit link pill. Instead of a one-shot lockout that stops
+// working as soon as the user closes the panel, the Daemon persists live
+// connected UI clients in `<stateDir>/brawn.db` (`kv_store`). On
+// pre-invocation in Sidecar mode, the hook checks local SQLite only (<5ms,
 // fail-open) and injects the pill whenever the current conversation has at
 // least one active Brawn job and is NOT currently open in any live panel.
 
+import { AGY_PANEL_PILL_MARKDOWN } from "../adapters/agy/hook_protocol";
 import { ACTIVE_TASK_STATUSES } from "../jobs/status";
 import { normalizeConversationId } from "./conversation_id";
 import {
@@ -18,7 +19,7 @@ import { getKv, listActiveJobMetas, setKv } from "./state_db";
 import { isPidAlive } from "./utils";
 
 /** Exact markdown pill the sidecar understands. */
-export const PANEL_PILL_MARKDOWN = "[Brawn](sidecar://brawn/cockpit/)";
+export const PANEL_PILL_MARKDOWN = AGY_PANEL_PILL_MARKDOWN;
 
 const PANEL_PRESENCE_KEY = "panel_presence";
 
@@ -317,13 +318,15 @@ export function claimSidecarPanelPillForTurn(
  * out of the model's token budget. AGY's protojson contract rejects extra
  * fields, so callers must forward this object verbatim.
  */
-export function buildPanelPillInjection(): PanelPillInjection {
+export function buildPanelPillInjection(
+  pillMarkdown: string = PANEL_PILL_MARKDOWN,
+): PanelPillInjection {
   return {
     injectSteps: [
       {
         systemMessage: {
           systemMessage: "",
-          metadata: { user_markdown: PANEL_PILL_MARKDOWN },
+          metadata: { user_markdown: pillMarkdown },
         },
       },
     ],

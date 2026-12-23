@@ -252,7 +252,7 @@ test("LS GetConversation RPC is authoritative over a stale hook file", async () 
     const rpcResult = await queryConversationRunState(conversationId, {
       // Keep hub/presence discovery inside this fixture so a live Antigravity
       // instance cannot inject a different Language Server into the probe.
-      agyDataDir: path.join(base, "agy"),
+      hostDataDir: path.join(base, "agy"),
       env: {
         ANTIGRAVITY_LS_ADDRESS: `127.0.0.1:${address.port}`,
         ANTIGRAVITY_CSRF_TOKEN: "csrf-test",
@@ -262,7 +262,7 @@ test("LS GetConversation RPC is authoritative over a stale hook file", async () 
       stateDir: state,
       conversationId,
       now: NOW_SEC,
-      agyDataDir: path.join(base, "agy"),
+      hostDataDir: path.join(base, "agy"),
       rpcResult,
     });
     assert.equal(result.brain_active, false);
@@ -323,7 +323,7 @@ test("loopback RPC normalizes localhost and bypasses proxy env", async () => {
     process.env.ALL_PROXY = "http://127.0.0.1:1";
     clearBrainRpcCache();
     const result = await queryConversationRunState(conversationId, {
-      agyDataDir: path.join(base, "agy"),
+      hostDataDir: path.join(base, "agy"),
       env: {
         ANTIGRAVITY_LS_ADDRESS: `localhost:${address.port}`,
         ANTIGRAVITY_CSRF_TOKEN: "csrf-test",

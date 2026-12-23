@@ -1,6 +1,14 @@
 // Shared constants, configuration switches, and payload/tool parsing helpers
 // for the Brawn PreToolUse and lifecycle hook guard.
 
+import {
+  createHostAdapter,
+  getDefaultHostAdapter,
+  resolveContextualHostAdapter,
+  type HostAdapter,
+} from "../adapters";
+import { genericHookProtocol } from "../adapters/generic_adapter";
+import type { HostHookProtocol } from "../adapters/types";
 import { isPidAlive, readDaemonMetadata } from "../daemon/lifecycle";
 import { resolveStateDir } from "../shared/constants";
 import { normalizeConversationId } from "../shared/conversation_id";
@@ -89,17 +97,50 @@ export function validConversationId(conversationId: string): boolean {
   return normalizeConversationId(conversationId) !== null;
 }
 
-/** Conversation id carried by a hook payload. */
-export function hookConversationId(payload: Dict): string {
-  const raw = firstNonEmpty(
-    payload.conversationId,
-    payload.conversation_id,
-    payload.sessionId,
-    payload.session_id,
-    payload.cascadeId,
-    payload.cascade_id,
-  );
-  return typeof raw === "string" ? raw.trim() : "";
+let guardHostAdapterOverride: HostAdapter | null = null;
+
+/** Override the host adapter used for artifact-path containment and hook codecs (tests/hosts). */
+export function setGuardHostAdapter(adapter: HostAdapter | null): void {
+  guardHostAdapterOverride = adapter;
+}
+
+/** Resolve the active host adapter for guard path/protocol rules. */
+export function getGuardHostAdapter(
+  env: HookEnv = process.env,
+  payload?: Dict | null,
+): HostAdapter {
+  if (guardHostAdapterOverride) return guardHostAdapterOverride;
+  if (String(env.BRAWN_HOST ?? "").trim()) {
+    return getDefaultHostAdapter(env);
+  }
+  const fromEnv = getDefaultHostAdapter(env);
+  if (fromEnv.name !== "generic") return fromEnv;
+  try {
+    const meta = readDaemonMetadata(resolveStateDir(env));
+    if (meta && isPidAlive(meta.pid) && meta.host_adapter && meta.host_adapter !== "generic") {
+      return createHostAdapter({ host: meta.host_adapter, env });
+    }
+  } catch {
+    // Fail open to contextual resolution when stateDir/metadata is unavailable.
+  }
+  return resolveContextualHostAdapter({ env, hookPayload: payload ?? null });
+}
+
+/** Resolve the active host hook protocol codec for guard decoding/encoding. */
+export function getGuardHookProtocol(
+  env: HookEnv = process.env,
+  payload?: Dict | null,
+): HostHookProtocol {
+  const adapter = getGuardHostAdapter(env, payload);
+  return adapter.getHookProtocol?.() ?? genericHookProtocol;
+}
+
+/** Conversation id carried by a hook payload, decoded through the active host protocol. */
+export function hookConversationId(
+  payload: Dict,
+  env: HookEnv = process.env,
+): string {
+  return getGuardHookProtocol(env, payload).decodeEvent(payload).conversationId;
 }
 
 function* stringValues(value: unknown): Generator<string> {

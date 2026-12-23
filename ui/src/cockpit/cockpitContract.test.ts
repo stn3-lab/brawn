@@ -11,13 +11,18 @@ import {
   shortNodeTitle,
   formatElapsed,
   isLiveNode,
+  syntheticBrain,
 } from "./miniTopo";
+import { starTierFor } from "./topoLayout";
+import { resolveOrbFamily } from "../orbFamily";
 import {
   createHappyDom,
   h,
   render,
   renderPendingCapsuleHtml as pendingCapsuleMarkup,
 } from "../../../tests/helpers/happyDom";
+import { DualBarScorecard } from "../components/DualBarScorecard";
+import { ContextPopover } from "../components/starmap/NodePopover";
 import { PendingCapsule } from "../components/starmap/PendingCapsule";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -1021,5 +1026,151 @@ test("#9 context health color follows usage thresholds", () => {
   assert.equal(contextTone(60), "warn");
   assert.equal(contextTone(79.9), "warn");
   assert.equal(contextTone(80.1), "bad");
+});
+
+test("UI derives brain identity dynamically from host_adapter and brain.provider without hardcoding agy", () => {
+  const codexState = normalizeCockpitState({
+    host_adapter: "codex",
+    brain: { state: "idle", brain_active: false, provider: "codex" },
+    jobs: [{ job_id: "j-codex", executor: "dsh", status: "running" }],
+  });
+  assert.equal(codexState.hostAdapter, "codex");
+  assert.equal(codexState.brain.provider, "codex");
+  const codexBrain = codexState.nodes.find((n) => n.id === "brain");
+  assert.equal(codexBrain?.vendor, "codex");
+  assert.equal(codexBrain?.provider, "openai");
+  assert.equal(codexBrain?.model, "codex");
+
+  const genericState = normalizeCockpitState({
+    host_adapter: "generic",
+    brain: { state: "idle", brain_active: false, provider: "generic" },
+    jobs: [{ job_id: "j-gen", executor: "dsh", status: "completed" }],
+  });
+  assert.equal(genericState.hostAdapter, "generic");
+  const genericBrain = genericState.nodes.find((n) => n.id === "brain");
+  assert.equal(genericBrain?.vendor, "generic");
+  assert.equal(genericBrain?.provider, "");
+  assert.equal(genericBrain?.model, "");
+
+  const agyState = normalizeCockpitState({
+    host_adapter: "agy",
+    brain: { state: "working", brain_active: true, provider: "agy" },
+    jobs: [{ job_id: "j-agy", executor: "dsh", status: "running" }],
+  });
+  const agyBrain = agyState.nodes.find((n) => n.id === "brain");
+  assert.equal(agyBrain?.vendor, "agy");
+  assert.equal(agyBrain?.provider, "google");
+  assert.equal(agyBrain?.model, "gemini");
+
+  assert.equal(syntheticBrain("codex").vendor, "codex");
+  assert.equal(syntheticBrain("generic").vendor, "generic");
+  assert.equal(syntheticBrain("agy").vendor, "agy");
+  assert.equal(resolveOrbFamily("queued", "generic").harness, "generic");
+  assert.equal(starTierFor({ id: "brain", kind: "brain" }), "brain");
+});
+
+test("UI brain titles, scorecard, and context popover render dynamic non-AGY labels without leaking AGY", () => {
+  const { host, cleanup } = createHappyDom();
+  try {
+    const comparison = {
+      main: {
+        totalTokens: 12_000,
+        cachedTokens: 8_000,
+        uncachedInputTokens: 3_000,
+        outputTokens: 1_000,
+        cacheHitRate: 72.7,
+        calls: 2,
+        hasData: true,
+      },
+      subagents: {
+        totalTokens: 40_000,
+        cachedTokens: 25_000,
+        uncachedInputTokens: 10_000,
+        outputTokens: 5_000,
+        cacheHitRate: 71.4,
+        jobCount: 1,
+        toolCalls: 4,
+        hasData: true,
+      },
+    };
+    const context = normalizeCockpitState({
+      context: { total_used_tokens: 102_400, window_limit: 512_000, used_pct: 20 },
+    }).context;
+
+    // English labels
+    setLanguage("en");
+    assert.equal(
+      normalizeCockpitState({
+        host_adapter: "agy",
+        jobs: [{ job_id: "j1", executor: "dsh", status: "running" }],
+      }).nodes.find((n) => n.id === "brain")?.title,
+      "AGY Brain",
+    );
+    assert.equal(
+      normalizeCockpitState({
+        host_adapter: "codex",
+        jobs: [{ job_id: "j1", executor: "dsh", status: "running" }],
+      }).nodes.find((n) => n.id === "brain")?.title,
+      "Codex Brain",
+    );
+    assert.equal(
+      normalizeCockpitState({
+        host_adapter: "generic",
+        jobs: [{ job_id: "j1", executor: "dsh", status: "running" }],
+      }).nodes.find((n) => n.id === "brain")?.title,
+      "Brain",
+    );
+    assert.equal(syntheticBrain("codex").title, "Codex Brain");
+    assert.equal(syntheticBrain("claude").title, "Claude Brain");
+    assert.equal(syntheticBrain("generic").title, "Brain");
+    assert.equal(syntheticBrain("agy").title, "AGY Brain");
+
+    render(h(DualBarScorecard, { comparison, brainProvider: "codex" }), host);
+    assert.equal(host.querySelector('[data-score-row="brain"] .gi-dual-label')?.textContent, "Brain · Codex");
+    assert.doesNotMatch(host.textContent ?? "", /\bAGY\b/);
+
+    render(h(DualBarScorecard, { comparison, brainProvider: "generic" }), host);
+    assert.equal(host.querySelector('[data-score-row="brain"] .gi-dual-label')?.textContent, "Brain");
+    assert.doesNotMatch(host.textContent ?? "", /\bAGY\b/);
+
+    render(h(DualBarScorecard, { comparison, brainProvider: "agy" }), host);
+    assert.equal(host.querySelector('[data-score-row="brain"] .gi-dual-label')?.textContent, "Brain · AGY");
+
+    render(h(ContextPopover, { context, brainProvider: "codex" }), host);
+    assert.match(host.querySelector(".gi-pop-head strong")?.textContent ?? "", /^Brain · Codex ·/);
+    assert.doesNotMatch(host.textContent ?? "", /\bAGY\b/);
+
+    render(h(ContextPopover, { context, brainProvider: "generic" }), host);
+    assert.match(host.querySelector(".gi-pop-head strong")?.textContent ?? "", /^Brain ·/);
+    assert.doesNotMatch(host.textContent ?? "", /\bAGY\b/);
+
+    render(h(ContextPopover, { context, brainProvider: "agy" }), host);
+    assert.match(host.querySelector(".gi-pop-head strong")?.textContent ?? "", /^Brain · AGY ·/);
+
+    // Chinese labels
+    setLanguage("zh");
+    assert.equal(syntheticBrain("agy").title, "AGY 大脑");
+    assert.equal(syntheticBrain("codex").title, "Codex 大脑");
+    assert.equal(syntheticBrain("claude").title, "Claude 大脑");
+    assert.equal(syntheticBrain("generic").title, "主脑");
+
+    render(h(DualBarScorecard, { comparison, brainProvider: "codex" }), host);
+    assert.equal(host.querySelector('[data-score-row="brain"] .gi-dual-label')?.textContent, "主脑 · Codex");
+    assert.doesNotMatch(host.textContent ?? "", /AGY/);
+
+    render(h(DualBarScorecard, { comparison, brainProvider: "generic" }), host);
+    assert.equal(host.querySelector('[data-score-row="brain"] .gi-dual-label')?.textContent, "主脑");
+    assert.doesNotMatch(host.textContent ?? "", /AGY/);
+
+    render(h(DualBarScorecard, { comparison, brainProvider: "agy" }), host);
+    assert.equal(host.querySelector('[data-score-row="brain"] .gi-dual-label')?.textContent, "主脑 · AGY");
+
+    render(h(ContextPopover, { context, brainProvider: "generic" }), host);
+    assert.match(host.querySelector(".gi-pop-head strong")?.textContent ?? "", /^主脑 ·/);
+    assert.doesNotMatch(host.textContent ?? "", /AGY/);
+  } finally {
+    setLanguage("zh");
+    cleanup();
+  }
 });
 })();

@@ -2,11 +2,10 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { Dict, MAX_FILES } from "./types";
+import { Dict } from "./types";
 import {
   argValue,
   estimateTokens,
-  expandUser,
   isDir,
   isFile,
   isRecord,
@@ -83,7 +82,13 @@ export class ResourcesMonitor {
   constructor(readonly state: ContextMonitorState) {}
 
   scanMcp(): Dict[] {
-    const root = path.join(this.state.antigravityDir, "mcp");
+    const provider = this.state.hostAdapter.getContextProvider?.();
+    const root =
+      provider?.getMcpSchemasDir?.(this.state.antigravityDir) ?? null;
+    if (!root) {
+      this.state._mcp = { signature: null, data: [] };
+      return [];
+    }
     const rootSignature = isDir(root) ? statSignature(root) : null;
     const signature = `${root}|${rootSignature?.mtimeNs ?? 0n}`;
     if (this.state._mcp.signature === signature) {
@@ -184,35 +189,9 @@ export class ResourcesMonitor {
   }
 
   skillPaths(): Array<[string, string]> {
-    const entries: Array<[string, string]> = [];
-    const builtin = path.join(this.state.antigravityDir, "builtin", "skills");
-    if (isDir(builtin)) {
-      for (const name of sortedEntries(builtin, (entry) => isDir(path.join(builtin, entry)))) {
-        const candidate = path.join(builtin, name, "SKILL.md");
-        if (isFile(candidate)) {
-          entries.push([candidate, "builtin"]);
-        }
-      }
-    }
-    if (isDir(this.state.pluginsDir)) {
-      for (const pluginName of sortedEntries(this.state.pluginsDir, (entry) =>
-        isDir(path.join(this.state.pluginsDir, entry)),
-      )) {
-        const skillsDir = path.join(this.state.pluginsDir, pluginName, "skills");
-        if (!isDir(skillsDir)) {
-          continue;
-        }
-        for (const skillName of sortedEntries(skillsDir, (entry) =>
-          isDir(path.join(skillsDir, entry)),
-        )) {
-          const candidate = path.join(skillsDir, skillName, "SKILL.md");
-          if (isFile(candidate)) {
-            entries.push([candidate, "plugin"]);
-          }
-        }
-      }
-    }
-    return entries;
+    const provider = this.state.hostAdapter.getContextProvider?.();
+    if (!provider?.listSkillPaths) return [];
+    return provider.listSkillPaths(this.state.antigravityDir, this.state.pluginsDir);
   }
 
   scanSkills(): Dict[] {
@@ -306,87 +285,28 @@ export class ResourcesMonitor {
   }
 
   memoryFiles(projectRoot: string | null): Dict[] {
-    const entries: Array<[string, string]> = [];
+    const provider = this.state.hostAdapter.getContextProvider?.();
+    if (!provider?.listMemoryPaths) return [];
+    const rawEntries = provider.listMemoryPaths(
+      this.state.antigravityDir,
+      this.state.pluginsDir,
+      projectRoot,
+    );
     const seen = new Set<string>();
-    const add = (target: string, kind: string): void => {
-      const key = normPath(target);
-      if (!key || seen.has(key)) {
-        return;
-      }
+    const results: Dict[] = [];
+    for (const entry of rawEntries) {
+      const key = normPath(entry.path);
+      if (!key || seen.has(key)) continue;
       seen.add(key);
-      entries.push([target, kind]);
-    };
-
-    if (isDir(this.state.pluginsDir)) {
-      for (const pluginName of sortedEntries(this.state.pluginsDir, (entry) =>
-        isDir(path.join(this.state.pluginsDir, entry)),
-      )) {
-        const rulesDir = path.join(this.state.pluginsDir, pluginName, "rules");
-        if (!isDir(rulesDir)) {
-          continue;
-        }
-        for (const name of sortedEntries(rulesDir, (entry) => {
-          const target = path.join(rulesDir, entry);
-          return isFile(target) && [".md", ".mdc"].includes(path.extname(target).toLowerCase());
-        })) {
-          add(path.join(rulesDir, name), "rule");
-        }
-      }
+      results.push({
+        name:
+          entry.name ??
+          path.basename(entry.path, path.extname(entry.path)),
+        kind: entry.kind,
+        tokens: this.cachedFileTokens(entry.path),
+        path: key,
+      });
     }
-
-    if (projectRoot) {
-      const root = expandUser(projectRoot);
-      for (const name of ["AGENTS.md", "CLAUDE.md"]) {
-        const candidate = path.join(root, name);
-        if (isFile(candidate)) {
-          add(candidate, "workspace");
-        }
-      }
-      const rulesDir = path.join(root, ".gemini", "rules");
-      if (isDir(rulesDir)) {
-        for (const name of sortedEntries(rulesDir, (entry) => {
-          const target = path.join(rulesDir, entry);
-          return entry.endsWith(".md") && isFile(target);
-        })) {
-          add(path.join(rulesDir, name), "workspace");
-        }
-      }
-    }
-
-    const knowledge = path.join(this.state.antigravityDir, "knowledge");
-    if (isDir(knowledge)) {
-      const found: string[] = [];
-      const walk = (directory: string): void => {
-        let names: string[];
-        try {
-          names = fs.readdirSync(directory);
-        } catch {
-          return;
-        }
-        names.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
-        for (const name of names) {
-          const target = path.join(directory, name);
-          if (isDir(target)) {
-            walk(target);
-          } else if (name.endsWith(".md") && isFile(target)) {
-            found.push(target);
-          }
-        }
-      };
-      walk(knowledge);
-      for (const target of found.sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)).slice(0, MAX_FILES)) {
-        add(target, "knowledge");
-      }
-    }
-
-    return entries.map(([target, kind]) => ({
-      name:
-        kind === "knowledge"
-          ? path.relative(knowledge, target)
-          : path.basename(target, path.extname(target)),
-      kind,
-      tokens: this.cachedFileTokens(target),
-      path: normPath(target),
-    }));
+    return results;
   }
 }

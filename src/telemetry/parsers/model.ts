@@ -2,15 +2,20 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { classifyModelProvider } from "../../../shared/model_provider";
+import {
+  extractAgyTranscriptModel,
+  type AgyModelLookupOptions,
+} from "../../jobs/executors/agy_model";
 import { resolveDshHomeDirs } from "../../jobs/executors/dsh_impl/bin";
 import {
   parseDshAgentDefaultModelConfig,
   readBoundedDshProfileFile,
 } from "../../jobs/executors/dsh_impl/config";
-import { createHostAdapter } from "../../adapters";
 import { lookupWindowsEnv } from "../../shared/executable";
 import { expandHomePath, readBoundedTail, readHeadBytes } from "../../shared/utils";
 import { type Dict, firstTruthy, isDict, iterJsonEvents, toStr } from "./helpers";
+
+export { extractAgyTranscriptModel, type AgyModelLookupOptions };
 
 export const MODEL_SCAN_BYTES = 64 * 1024;
 const MODEL_PREFIXES = ["auto/", "group/"];
@@ -22,12 +27,6 @@ export interface DshModelLookupOptions {
   homeDir?: string | null;
   env?: Record<string, string | undefined>;
   platform?: NodeJS.Platform;
-}
-
-export interface AgyModelLookupOptions {
-  antigravityDirs?: readonly string[];
-  homeDir?: string | null;
-  env?: Record<string, string | undefined>;
 }
 
 export interface PreloadedModelText {
@@ -280,123 +279,6 @@ export function extractDshProfileModel(options: DshModelLookupOptions = {}): str
     }
   }
   return null;
-}
-
-function extractModelFromTranscriptFile(transcriptPath: string): string | null {
-  const head = readHeadBytes(transcriptPath, MODEL_SCAN_BYTES);
-  if (head === null) return null;
-  const scanTranscript = (raw: string): string | null => {
-    let fallback: string | null = null;
-    for (const entry of iterJsonEvents(raw)) {
-      const model = normalizeModelName(entry.model ?? entry.model_id ?? entry.modelId);
-      if (!model) continue;
-      const entryType = typeof entry.type === "string" ? entry.type.trim().toUpperCase() : "";
-      if (entryType === "PLANNER_RESPONSE") return model;
-      if (!fallback) fallback = model;
-    }
-    return fallback;
-  };
-  const fromHead = scanTranscript(head.text);
-  if (fromHead) return fromHead;
-  if (head.fileSize > MODEL_SCAN_BYTES) {
-    const tail = readBoundedTail(transcriptPath, MODEL_SCAN_BYTES);
-    if (tail) {
-      return scanTranscript(tail);
-    }
-  }
-  return null;
-}
-
-function readAgyConfiguredDefaultModel(homeDir: string): string | null {
-  const adapter = createHostAdapter({ host: "agy", homeDir });
-  const cliDataDir = adapter.resolveCliDataDir?.({ homeDir });
-  const candidates = [
-    ...(cliDataDir ? [path.join(cliDataDir, "settings.json")] : []),
-    path.join(homeDir, ".gemini", "config", "config.json"),
-  ];
-  for (const target of candidates) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(target, "utf8"));
-      if (!isDict(raw)) continue;
-      const userSettings = isDict(raw.userSettings) ? raw.userSettings : {};
-      const model = normalizeModelName(
-        firstTruthy(
-          raw.model,
-          raw.defaultModel,
-          raw.default_model,
-          userSettings.defaultModel,
-          userSettings.default_model,
-          userSettings.model,
-        ),
-      );
-      if (model) return model;
-    } catch {
-      continue;
-    }
-  }
-  return null;
-}
-
-/**
- * Resolve the model used by an `agy` subagent when `stream-json` omits it.
- *
- * `agy -p --output-format stream-json` records its actual model on every
- * `PLANNER_RESPONSE` step inside `<appDataDir>/brain/<sessionId>/.system_generated/logs/transcript.jsonl`
- * (typically under `~/.gemini/antigravity-cli/brain/`). Falls back to any
- * explicitly configured default model in Antigravity settings when present.
- */
-export function extractAgyTranscriptModel(
-  sessionId: string | null | undefined,
-  options: AgyModelLookupOptions = {},
-): string | null {
-  const env = options.env ?? process.env;
-  const homeDir =
-    (options.homeDir && options.homeDir.trim()) ||
-    (env.HOME && env.HOME.trim()) ||
-    (env.USERPROFILE && env.USERPROFILE.trim()) ||
-    os.homedir();
-  const cleanSessionId = typeof sessionId === "string" ? sessionId.trim() : "";
-
-  if (cleanSessionId && !cleanSessionId.includes("/") && !cleanSessionId.includes("\\") && !cleanSessionId.includes("..")) {
-    const brainDirs: string[] = [];
-    const pushUnique = (dir: string | null | undefined): void => {
-      if (!dir || !dir.trim()) return;
-      const resolved = path.resolve(expandHomePath(dir.trim(), homeDir));
-      if (!brainDirs.includes(resolved)) brainDirs.push(resolved);
-    };
-
-    const brainOverride = (env.BRAWN_BRAIN_DIR ?? "").trim();
-    if (brainOverride) {
-      pushUnique(brainOverride);
-    }
-    for (const dir of options.antigravityDirs ?? []) {
-      if (dir && dir.trim()) {
-        pushUnique(path.join(dir.trim(), "brain"));
-      }
-    }
-    const envAppData = (env.ANTIGRAVITY_APP_DATA_DIR ?? "").trim();
-    if (envAppData) {
-      pushUnique(path.join(envAppData, "brain"));
-    }
-    const adapter = createHostAdapter({ host: "agy", homeDir });
-    if (homeDir) {
-      const cliDataDir = adapter.resolveCliDataDir?.({ homeDir });
-      if (cliDataDir) pushUnique(path.join(cliDataDir, "brain"));
-      const dataDir = adapter.resolveDataDir?.({ homeDir });
-      if (dataDir) pushUnique(path.join(dataDir, "brain"));
-    }
-
-    for (const brainDir of brainDirs) {
-      const transcriptPath = adapter.getTranscriptPathInBrainDir?.(brainDir, cleanSessionId);
-      if (!transcriptPath) continue;
-      const model = extractModelFromTranscriptFile(transcriptPath);
-      if (model) {
-        return model;
-      }
-    }
-  }
-
-  return homeDir ? readAgyConfiguredDefaultModel(homeDir) : null;
 }
 
 /** Map an executor identifier to the model vendor. */

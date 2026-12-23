@@ -7,7 +7,7 @@
 
 import * as fs from "node:fs";
 
-import { createHostAdapter, getDefaultHostAdapter } from "../adapters";
+import { getDefaultHostAdapter, resolveContextualHostAdapter } from "../adapters";
 import {
   BRAIN_RPC_CACHE_MS,
   BRAIN_RPC_TIMEOUT_MS,
@@ -37,39 +37,31 @@ export { BRAIN_RPC_CACHE_MS, BRAIN_RPC_TIMEOUT_MS };
 function resolveBrainAdapter(options: {
   adapter?: HostAdapter;
   env?: Record<string, string | undefined>;
-  agyDataDir?: string | null;
-  agy_data_dir?: string | null;
+  hostDataDir?: string | null;
   antigravityDir?: string | null;
   antigravity_dir?: string | null;
   daemonDir?: string | null;
   presenceDir?: string | null;
 }): HostAdapter {
   if (options.adapter) return options.adapter;
-  const env = options.env ?? process.env;
-  const resolved = getDefaultHostAdapter(env);
-  if (resolved.name !== "generic") return resolved;
-  if (String(env.BRAWN_HOST ?? "").trim()) return resolved;
-  const hasExplicitHostDir = Boolean(
-    options.agyDataDir ||
-      options.agy_data_dir ||
+  return resolveContextualHostAdapter({
+    env: options.env ?? process.env,
+    explicitHostDir:
+      options.hostDataDir ||
       options.antigravityDir ||
       options.antigravity_dir ||
       options.daemonDir ||
-      options.presenceDir,
-  );
-  return hasExplicitHostDir ? createHostAdapter({ host: "agy", env }) : resolved;
+      options.presenceDir ||
+      null,
+  });
 }
 
 /** Clear any short-lived host run-state RPC cache. */
 export function clearBrainRpcCache(adapter?: HostAdapter): void {
-  if (adapter) {
-    adapter.clearBrainRpcCache?.();
-    return;
-  }
-  const active = getDefaultHostAdapter();
-  active.clearBrainRpcCache?.();
-  if (active.name !== "agy") {
-    createHostAdapter({ host: "agy" }).clearBrainRpcCache?.();
+  const target = adapter ?? getDefaultHostAdapter();
+  target.clearBrainRpcCache?.();
+  if (!adapter && target.name === "generic") {
+    resolveContextualHostAdapter({ explicitHostDir: "clear" }).clearBrainRpcCache?.();
   }
 }
 
@@ -113,9 +105,8 @@ export interface BrainActivityOptions {
   now?: number;
   /** Pre-fetched authoritative RPC verdict (mainly for tests/async callers). */
   rpcResult?: boolean | null;
-  /** Antigravity data root used for hub/presence and DB freshness probes. */
-  agyDataDir?: string | null;
-  agy_data_dir?: string | null;
+  /** Host data root used for hub/presence and DB freshness probes. */
+  hostDataDir?: string | null;
   daemonDir?: string | null;
   presenceDir?: string | null;
   lockOwnerResolver?: (lockFile: string) => number | number[] | null;
@@ -237,10 +228,17 @@ export function recordBrainIdle(
   return writeBrainHookState(stateDir, conversationId, "idle", now);
 }
 
-function evaluateTranscriptEntry(entry: Dict | null): {
+function evaluateTranscriptEntry(
+  entry: Dict | null,
+  adapter?: HostAdapter,
+): {
   pending: boolean;
   reason: string | null;
 } {
+  const provider = adapter?.getContextProvider?.();
+  if (provider?.evaluateTranscriptEntryPending) {
+    return provider.evaluateTranscriptEntryPending(entry);
+  }
   if (!entry) return { pending: false, reason: null };
   const type = asString(entry.type ?? entry.step_type ?? entry.stepType).toUpperCase();
   if (type === "USER_INPUT") return { pending: true, reason: "USER_INPUT" };
@@ -248,7 +246,11 @@ function evaluateTranscriptEntry(entry: Dict | null): {
   if (PENDING_STEP_STATUSES.has(status)) {
     return { pending: true, reason: `${type || "STEP"}:${status}` };
   }
-  if (type === "PLANNER_RESPONSE" && Array.isArray(entry.tool_calls) && entry.tool_calls.length > 0) {
+  if (
+    (type === "MODEL_TURN" || type.endsWith("_RESPONSE")) &&
+    Array.isArray(entry.tool_calls) &&
+    entry.tool_calls.length > 0
+  ) {
     return { pending: true, reason: "PENDING_TOOL_CALL" };
   }
   if (
@@ -269,6 +271,7 @@ export function readTranscriptTail(
   transcriptPath: string,
   now?: number,
   maxBytes = 256 * 1024,
+  adapter?: HostAdapter,
 ): TranscriptTail {
   const fallbackNow = typeof now === "number" && Number.isFinite(now) ? now : Date.now() / 1000;
   let stat: fs.Stats;
@@ -297,7 +300,7 @@ export function readTranscriptTail(
       // Skip partially-written trailing lines.
     }
   }
-  const evaluation = evaluateTranscriptEntry(last);
+  const evaluation = evaluateTranscriptEntry(last, adapter);
   return {
     last,
     mtime,
@@ -310,8 +313,7 @@ export function readTranscriptTail(
 function dataDirFor(options: BrainActivityOptions, adapter: HostAdapter): string {
   return (
     asString(
-      options.agyDataDir ??
-        options.agy_data_dir ??
+      options.hostDataDir ??
         options.antigravityDir ??
         options.antigravity_dir,
     ) ||
@@ -383,11 +385,11 @@ export function detectBrainActivitySync(
     asString(options.transcriptPath ?? options.transcript_path) ||
     (dataDir ? (adapter.getTranscriptPath?.(conversationId, dataDir) ?? "") : "");
   const transcript = transcriptTarget
-    ? readTranscriptTail(transcriptTarget, now)
+    ? readTranscriptTail(transcriptTarget, now, undefined, adapter)
     : null;
   const hook = hookVerdict(stateDir, conversationId, transcript, now);
   const head =
-    adapter.readConversationStepHead?.(conversationId, { agyDataDir: dataDir }) ??
+    adapter.readConversationStepHead?.(conversationId, { hostDataDir: dataDir }) ??
     emptyConversationStepHead(conversationId);
   const lastActivity = Math.max(
     transcript?.mtime ?? 0,

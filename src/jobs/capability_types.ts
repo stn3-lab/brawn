@@ -3,6 +3,7 @@
 // Keeping these types free of runtime imports prevents circular dependencies
 // between `capabilities.ts`, `types.ts`, `helpers.ts`, and executor adapters.
 
+import type { HostAdapter } from "../adapters/types";
 import type { ExecutorName } from "../shared/settings";
 
 export type ExecutorReadiness = "ready" | "needs_setup";
@@ -48,6 +49,8 @@ export interface CapabilityProbeOptions {
   pluginRoot?: string;
   /** Explicit default executor (wins over env/config resolution). */
   defaultExecutor?: string | null;
+  /** Optional host adapter used to probe native host wake binaries. */
+  hostAdapter?: HostAdapter;
   /** Optional diagnostic callback invoked when an actual probe completes. */
   onProbe?: (summary: string) => void;
 }

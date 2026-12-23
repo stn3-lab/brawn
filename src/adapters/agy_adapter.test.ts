@@ -17,7 +17,11 @@ import {
 import {
   GENERIC_HOST_CAPABILITIES,
   GenericHostAdapter,
+  genericHookProtocol,
 } from "./generic_adapter";
+import { agyHookProtocol, AGY_PANEL_PILL_MARKDOWN } from "./agy/hook_protocol";
+import { getDoctorSnapshotAsync } from "../cockpit/doctor";
+import { probeEnvironmentCapabilities } from "../jobs/capabilities";
 import {
   createHostAdapter,
   DEFAULT_HOST_CAPABILITIES,
@@ -33,8 +37,13 @@ import { ContextMonitor } from "../cockpit/context/monitor";
 import { buildCockpitState } from "../cockpit/bridge/state_builder";
 import { createDaemonServer } from "../daemon/server";
 import { addPendingCompletion } from "../wake/pending_completions";
+import { hookConversationId } from "../guard/config";
+import { evaluateHook } from "../guard/hook_guard";
 import { checkEdit, setGuardHostAdapter } from "../guard/path_rules";
-import { setSessionOrchestrationMode } from "../shared/session_orchestration";
+import {
+  isSessionOrchestrationActive,
+  setSessionOrchestrationMode,
+} from "../shared/session_orchestration";
 
 interface RecordedExec {
   file: string;
@@ -1153,11 +1162,13 @@ test("getDefaultHostAdapter respects BRAWN_HOST and env switching without stale 
   const prevLsAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
   const prevSidecarPort = process.env.ANTIGRAVITY_SIDECAR_WEB_PORT;
   const prevAgentApiExe = process.env.ANTIGRAVITY_AGENTAPI_EXE;
+  const prevConvId = process.env.ANTIGRAVITY_CONVERSATION_ID;
   try {
     delete process.env.BRAWN_HOST;
     delete process.env.ANTIGRAVITY_LS_ADDRESS;
     delete process.env.ANTIGRAVITY_SIDECAR_WEB_PORT;
     delete process.env.ANTIGRAVITY_AGENTAPI_EXE;
+    delete process.env.ANTIGRAVITY_CONVERSATION_ID;
     assert.equal(getDefaultHostAdapter().name, "generic");
 
     process.env.ANTIGRAVITY_LS_ADDRESS = "127.0.0.1:44444";
@@ -1176,6 +1187,8 @@ test("getDefaultHostAdapter respects BRAWN_HOST and env switching without stale 
     else process.env.ANTIGRAVITY_SIDECAR_WEB_PORT = prevSidecarPort;
     if (prevAgentApiExe === undefined) delete process.env.ANTIGRAVITY_AGENTAPI_EXE;
     else process.env.ANTIGRAVITY_AGENTAPI_EXE = prevAgentApiExe;
+    if (prevConvId === undefined) delete process.env.ANTIGRAVITY_CONVERSATION_ID;
+    else process.env.ANTIGRAVITY_CONVERSATION_ID = prevConvId;
   }
 });
 
@@ -1277,5 +1290,208 @@ test("buildCockpitState and /api/actions/report-pending isolate GenericHostAdapt
     }
   } finally {
     cleanup(root);
+  }
+});
+
+test("GenericHostAdapter context monitor, doctor, and capabilities never probe AGY dirs or agentapi", async () => {
+  const root = tmp("brawn-generic-isolation-");
+  const homeDir = path.join(root, "home");
+  const stateDir = path.join(root, "state");
+  const agyDir = path.join(homeDir, ".gemini", "antigravity");
+  const conversationId = "dddddddd-4444-4444-8444-444444444444";
+  try {
+    // Seed every AGY artifact surface under homeDir: transcript, annotation pbtxt,
+    // knowledge, MCP schema, hub_*.json, and bundled agentapi binary.
+    const transcriptPath = path.join(
+      agyDir,
+      "brain",
+      conversationId,
+      ".system_generated",
+      "logs",
+      "transcript.jsonl",
+    );
+    fs.mkdirSync(path.dirname(transcriptPath), { recursive: true });
+    fs.writeFileSync(
+      transcriptPath,
+      `${JSON.stringify({
+        step_index: 0,
+        type: "PLANNER_RESPONSE",
+        model: "gemini-3-pro",
+        input_tokens: 5000,
+        cache_read_tokens: 2000,
+        output_tokens: 400,
+        content: "hello",
+      })}\n`,
+      "utf8",
+    );
+    fs.mkdirSync(path.join(agyDir, "annotations"), { recursive: true });
+    fs.writeFileSync(
+      path.join(agyDir, "annotations", `${conversationId}.pbtxt`),
+      'title: "Should Not Be Read"\n',
+      "utf8",
+    );
+    fs.mkdirSync(path.join(agyDir, "knowledge"), { recursive: true });
+    fs.writeFileSync(path.join(agyDir, "knowledge", "secret.md"), "# Secret\n", "utf8");
+    fs.mkdirSync(path.join(agyDir, "mcp", "srv"), { recursive: true });
+    fs.writeFileSync(path.join(agyDir, "mcp", "srv", "tool.json"), '{"name":"tool"}', "utf8");
+    fs.mkdirSync(path.join(agyDir, "daemon"), { recursive: true });
+    fs.writeFileSync(
+      path.join(agyDir, "daemon", "hub_61234.json"),
+      JSON.stringify({ pid: process.pid, httpPort: 61234, csrfToken: "csrf-leak" }),
+      "utf8",
+    );
+    fs.mkdirSync(path.join(agyDir, "bin"), { recursive: true });
+    fs.writeFileSync(path.join(agyDir, "bin", "agentapi"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    fs.mkdirSync(stateDir, { recursive: true });
+
+    const generic = new GenericHostAdapter();
+    const env = {
+      HOME: homeDir,
+      PATH: path.join(root, "empty-bin"),
+      BRAWN_HOST: "generic",
+      BRAWN_DISABLE_PATH_FALLBACKS: "1",
+    };
+
+    // 1. Capabilities probe never touches bundled agentapi.
+    const caps = await probeEnvironmentCapabilities({
+      env,
+      homeDir,
+      stateDir,
+      hostAdapter: generic,
+      cache: new Map(),
+      forceRefresh: true,
+    });
+    assert.equal(caps.agentapi, false);
+
+    // 2. Doctor never probes AGY daemon/hub_*.json.
+    const doctor = await getDoctorSnapshotAsync({
+      forceRefresh: true,
+      stateDir,
+      env,
+      homeDir,
+      hostAdapter: generic,
+      cache: new Map(),
+      getCapabilities: () => caps,
+      getGitVersion: () => "git version 2.43.0",
+      getSqliteMode: () => "node:sqlite",
+      getStorage: () => ({ totalBytes: 0, jobsCount: 0, orphanWorktreesCount: 0 }),
+      isDataDirWritable: () => true,
+    });
+    assert.equal(doctor.wake_status, "unavailable");
+    assert.match(doctor.wake_detail, /unsupported/i);
+
+    // 3. ContextMonitor never scans AGY transcripts, pbtxt annotations, MCP schemas, or knowledge.
+    const monitor = new ContextMonitor({
+      stateDir,
+      hostAdapter: generic,
+      antigravityDir: agyDir,
+      supportsContextTelemetry: true,
+      env,
+    });
+    const snapshot = monitor.snapshot(conversationId);
+    assert.deepEqual(snapshot.conversations, []);
+    assert.equal(snapshot.active_conversation_id, null);
+    assert.equal(snapshot.context.total_used_tokens, 0);
+    assert.equal(snapshot.context.details.mcp_tools.total_count, 0);
+    assert.equal(snapshot.context.details.memory_files.total_count, 0);
+    assert.equal(monitor.sessionUsage(conversationId).has_data, false);
+  } finally {
+    cleanup(root);
+  }
+});
+
+test("AGY hook protocol codec round-trips cascadeId, USER_REQUEST, injectSteps, and sidecar:// pill cleanly", () => {
+  const preInv = agyHookProtocol.decodeEvent({
+    hookEventName: "PreInvocation",
+    cascadeId: "eeeeeeee-5555-4555-8555-555555555555",
+    invocationNum: 0,
+    prompt: "<USER_REQUEST>\n  /brawn fix tests\n</USER_REQUEST>",
+    artifactDirectoryPath: "/tmp/agy/brain/eeeeeeee-5555-4555-8555-555555555555",
+  });
+  assert.equal(preInv.kind, "pre_invocation");
+  assert.equal(preInv.conversationId, "eeeeeeee-5555-4555-8555-555555555555");
+  assert.equal(agyHookProtocol.unwrapUserPrompt(preInv.promptTexts[0] ?? ""), "/brawn fix tests");
+  assert.equal(agyHookProtocol.panelPillMarkdown(), AGY_PANEL_PILL_MARKDOWN);
+  assert.match(agyHookProtocol.panelPillMarkdown() ?? "", /sidecar:\/\/brawn\/cockpit\//);
+
+  const encodedInject = agyHookProtocol.encodeDecision({
+    kind: "inject",
+    steps: [
+      { systemMessage: "Brief" },
+      { systemMessage: "", userMarkdown: AGY_PANEL_PILL_MARKDOWN },
+    ],
+  });
+  assert.deepEqual(encodedInject, {
+    injectSteps: [
+      { systemMessage: { systemMessage: "Brief" } },
+      {
+        systemMessage: {
+          systemMessage: "",
+          metadata: { user_markdown: AGY_PANEL_PILL_MARKDOWN },
+        },
+      },
+    ],
+  });
+
+  const stopEvent = agyHookProtocol.decodeEvent({
+    hookEventName: "Stop",
+    cascade_id: "ffffffff-6666-4666-8666-666666666666",
+    fullyIdle: true,
+    terminationReason: "end_turn",
+  });
+  assert.equal(stopEvent.kind, "stop");
+  assert.equal(stopEvent.conversationId, "ffffffff-6666-4666-8666-666666666666");
+  assert.equal(stopEvent.fullyIdle, true);
+  assert.deepEqual(agyHookProtocol.encodeDecision({ kind: "empty" }), {});
+  assert.deepEqual(
+    agyHookProtocol.encodeDecision({ kind: "deny", reason: "blocked" }),
+    { decision: "deny", reason: "blocked" },
+  );
+
+  // Generic hook protocol stays host-neutral: ignores AGY cascadeId, does not expose sidecar:// pill.
+  const genericEvent = genericHookProtocol.decodeEvent({
+    hookEventName: "PreInvocation",
+    cascadeId: "eeeeeeee-5555-4555-8555-555555555555",
+    prompt: "<USER_REQUEST>/brawn</USER_REQUEST>",
+  });
+  assert.equal(genericEvent.conversationId, "");
+  assert.equal(genericHookProtocol.panelPillMarkdown(), null);
+  assert.equal(genericHookProtocol.resolveTranscriptPath?.(genericEvent, {}), null);
+});
+
+test("setGuardHostAdapter(GenericHostAdapter) keeps hookConversationId and guard rules isolated from AGY cascadeId", () => {
+  const stateDir = tmp("brawn-guard-generic-cascade-");
+  const cascadeId = "12121212-3434-4567-89ab-121212121212";
+  try {
+    setSessionOrchestrationMode(cascadeId, stateDir, true);
+    setGuardHostAdapter(new GenericHostAdapter());
+    const env = { BRAWN_STATE_DIR: stateDir, BRAWN_STRICT_DELEGATE: "1" };
+    const cascadePayload = {
+      hookEventName: "PreToolUse",
+      cascadeId,
+      toolCall: { name: "write_file", args: { Path: "/repo/src/app.ts" } },
+    };
+
+    // hookConversationId honors injected GenericHostAdapter and ignores AGY-only cascadeId.
+    assert.equal(hookConversationId(cascadePayload, env), "");
+    // checkEdit sees no active conversation for AGY-only cascadeId under GenericHostAdapter.
+    assert.equal(
+      checkEdit({ Path: "/repo/src/app.ts" }, cascadePayload, env, "write_file"),
+      null,
+    );
+    // dispatch_task with AGY-only cascadeId must not activate orchestration under GenericHostAdapter.
+    const freshCascadeId = "34343434-5656-4789-89ab-343434343434";
+    evaluateHook(
+      {
+        hookEventName: "PreToolUse",
+        cascadeId: freshCascadeId,
+        toolCall: { name: "dispatch_task", args: { prompt: "noop" } },
+      },
+      env,
+    );
+    assert.equal(isSessionOrchestrationActive(freshCascadeId, stateDir, env), false);
+  } finally {
+    setGuardHostAdapter(null);
+    cleanup(stateDir);
   }
 });

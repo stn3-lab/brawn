@@ -400,7 +400,9 @@ export async function conversationQuietNow(
   const hook = readBrainHookState(stateDir, conversationId);
   const hookFresh = hook !== null && nowSec - hook.updated_at <= BRAIN_HOOK_FRESH_SEC;
   const stop = stopVerdict(conversationId, stateDir);
-  const tail = transcriptPath ? readTranscriptTail(transcriptPath, nowSec) : null;
+  const tail = transcriptPath
+    ? readTranscriptTail(transcriptPath, nowSec, undefined, options.adapter)
+    : null;
 
   let rpcResult: boolean | null = options.brainRpcResult ?? null;
   if (options.brainRpcResult === undefined) {

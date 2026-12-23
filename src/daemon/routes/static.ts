@@ -1,7 +1,6 @@
 // Static UI serving, /preload.js shim, health payload, and auto-open panel helpers.
 
 import * as fs from "node:fs";
-import * as os from "node:os";
 import * as path from "node:path";
 
 import { getHostCapabilities } from "../../adapters/types";
@@ -67,21 +66,14 @@ export function serveStaticUi(ctx: RouteContext, pathname: string): boolean {
   return true;
 }
 
-function preloadFile(deps: DaemonServerDeps): string {
+function preloadFile(deps: DaemonServerDeps): string | null {
+  const env = deps.manager.environment?.() ?? process.env;
   const configured =
     deps.preloadPath ??
     process.env.BRAWN_PRELOAD_PATH ??
-    process.env.ANTIGRAVITY_PRELOAD_PATH;
-  if (configured) return configured;
-  return path.join(
-    os.homedir(),
-    ".gemini",
-    "antigravity",
-    "lib",
-    "node_modules",
-    "sidecar_sdk",
-    "preload.js",
-  );
+    deps.adapter.resolveSidecarConfig?.(env).preloadPath ??
+    null;
+  return configured && configured.trim() ? configured.trim() : null;
 }
 
 export function servePreload(ctx: RouteContext): void {
@@ -92,13 +84,17 @@ export function servePreload(ctx: RouteContext): void {
   ctx.res.setHeader("X-Content-Type-Options", "nosniff");
   ctx.res.setHeader("Cache-Control", "no-store");
   if (ctx.deps.mode === "sidecar") {
+    const target = preloadFile(ctx.deps);
+    if (!target) {
+      throw new HttpError(404, "Host sidecar preload.js is unavailable");
+    }
     try {
-      const body = fs.readFileSync(preloadFile(ctx.deps));
+      const body = fs.readFileSync(target);
       ctx.res.statusCode = 200;
       ctx.res.end(ctx.req.method === "HEAD" ? undefined : body);
       return;
     } catch {
-      throw new HttpError(404, "Antigravity sidecar preload.js is unavailable");
+      throw new HttpError(404, "Host sidecar preload.js is unavailable");
     }
   }
   ctx.res.statusCode = 200;

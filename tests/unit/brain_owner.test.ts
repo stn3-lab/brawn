@@ -102,7 +102,7 @@ test("brain RPC queries only the presence-lock owner, never the env hub", async 
 
     clearBrainRpcCache();
     const rpcResult = await queryConversationRunState(conversation, {
-      agyDataDir: base,
+      hostDataDir: base,
       daemonDir: daemon,
       presenceDir: presence,
       env: {
@@ -115,7 +115,7 @@ test("brain RPC queries only the presence-lock owner, never the env hub", async 
     const result = detectBrainActivitySync({
       stateDir: base,
       conversationId: conversation,
-      agyDataDir: base,
+      hostDataDir: base,
       now: Date.now() / 1000,
       rpcResult,
     });
@@ -153,7 +153,7 @@ test("an indeterminate lock with one visible hub never queries LS RPC", async ()
     fs.writeFileSync(path.join(presence, `${conversation}.lock`), "");
     clearBrainRpcCache();
     const rpcResult = await queryConversationRunState(conversation, {
-      agyDataDir: base,
+      hostDataDir: base,
       daemonDir: daemon,
       presenceDir: presence,
       isPidAlive: () => true,
@@ -164,7 +164,7 @@ test("an indeterminate lock with one visible hub never queries LS RPC", async ()
     const result = detectBrainActivitySync({
       stateDir: base,
       conversationId: conversation,
-      agyDataDir: base,
+      hostDataDir: base,
       now: Date.now() / 1000,
       rpcResult,
     });

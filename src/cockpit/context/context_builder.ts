@@ -18,21 +18,27 @@ import {
   asInt,
   average,
   estimateTokens,
+  isModelTurnStep,
   iso,
   reconcileContextBuckets,
   sessionUsageFromSteps,
   windowLimitFor,
 } from "./helpers";
+import type { HostContextProvider } from "../../adapters/types";
 import { ResourcesMonitor } from "./resources";
 
 // -- contexts ----------------------------------------------------------
 
-export function measureMessages(activeSteps: Dict[], latestCheckpoint: Dict | null): number {
+export function measureMessages(
+  activeSteps: Dict[],
+  latestCheckpoint: Dict | null,
+  provider?: HostContextProvider | null,
+): number {
   let total = 0;
   for (const step of activeSteps) {
     if (step.type === "USER_INPUT") {
       total += estimateTokens(step.content);
-    } else if (step.type === "PLANNER_RESPONSE") {
+    } else if (isModelTurnStep(step, provider)) {
       total += estimateTokens(step.content);
       total += estimateTokens(step.thinking);
       if (step.tool_calls.length > 0) {
@@ -195,10 +201,11 @@ export class ContextBuilderMonitor {
     const skillsTotal = skills.index_tokens + skills.loaded_tokens;
     const mcpLoaded = mcp.loaded_tokens;
 
+    const provider = this.resources.state.hostAdapter.getContextProvider?.() ?? null;
     const firstModel =
       steps.find(
         (step) =>
-          step.type === "PLANNER_RESPONSE" &&
+          isModelTurnStep(step, provider) &&
           step.input_tokens + step.cache_read_tokens > 0,
       ) ?? null;
     const firstUser = steps.find((step) => step.type === "USER_INPUT") ?? null;
@@ -222,7 +229,7 @@ export class ContextBuilderMonitor {
     const systemPrompt = roundHalfEven(staticOverhead * 0.55);
     const systemTools = staticOverhead - systemPrompt;
 
-    const rawMessages = measureMessages(activeSteps, latestCheckpoint);
+    const rawMessages = measureMessages(activeSteps, latestCheckpoint, provider);
     const bucketTokens: Dict = {
       messages: rawMessages,
       system_prompt: systemPrompt,
@@ -234,7 +241,7 @@ export class ContextBuilderMonitor {
     };
     if (totalUsed > 0) {
       // `totalUsed` is the authoritative prompt occupancy from the latest
-      // PLANNER_RESPONSE (`input_tokens + cache_read_tokens`). The heuristic
+      // model turn (`input_tokens + cache_read_tokens`). The heuristic
       // buckets can be a few K short (host-injected instructions, tool schemas
       // we do not enumerate, attachments) or, after compaction, slightly over.
       // The helper attributes the residual to `host_context` and trims fixed
@@ -353,8 +360,8 @@ export class ContextBuilderMonitor {
       ttl_remaining_sec: roundHalfEven(ttlRemainingSec, 1),
       ttl_risk: ttlRisk,
       active_project_root: conversation.project_root ?? null,
-      session_usage: sessionUsageFromSteps(steps),
-      main_session_usage: sessionUsageFromSteps(steps),
+      session_usage: sessionUsageFromSteps(steps, provider),
+      main_session_usage: sessionUsageFromSteps(steps, provider),
     };
   }
 }

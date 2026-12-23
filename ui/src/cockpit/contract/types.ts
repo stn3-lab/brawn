@@ -136,6 +136,7 @@ export interface CockpitMarketplaceMigrationResult { ok: boolean; deepLink?: str
 
 export interface CockpitState {
   lifecycle: CockpitLifecycle; granularity: CockpitGranularity; projectName: string;
+  hostAdapter?: string;
   capabilities: CockpitCapabilities; nodes: CockpitNode[]; edges: CockpitEdge[];
   context: CockpitContext; degraded: boolean; session: CockpitSession;
   pendingCompletions: CockpitPendingCompletion[]; pendingCompletionsCount: number;

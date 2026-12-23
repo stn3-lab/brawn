@@ -11,6 +11,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { createRequire } from "node:module";
 
+import { getDefaultHostAdapter } from "../adapters";
+import type { HostAdapter } from "../adapters/types";
 import {
   probeEnvironmentCapabilities,
   type EnvironmentCapabilities,
@@ -23,7 +25,6 @@ import {
   resolveDefaultExecutorSafe,
   type ExecutorName,
 } from "../shared/settings";
-import { isPidAlive } from "../shared/utils";
 import {
   formatSanitizedDiagnostics,
   redactHomePath,
@@ -64,6 +65,7 @@ export interface DoctorOptions {
   jobsDir?: string;
   worktreesDir?: string;
   appDataDir?: string;
+  hostAdapter?: HostAdapter;
   pluginRoot?: string;
   env?: Record<string, string | undefined>;
   platform?: string;
@@ -101,10 +103,6 @@ function cloneSnapshot(value: CockpitDoctorWire): CockpitDoctorWire {
 
 function homeDirFor(env: Record<string, string | undefined>): string {
   return env.HOME || env.USERPROFILE || os.homedir();
-}
-
-function defaultDaemonDir(appDataDir: string): string {
-  return path.join(appDataDir, "daemon");
 }
 
 function probeGitVersionAsync(
@@ -194,46 +192,15 @@ async function probeSqliteModeAsync(
     : "degraded";
 }
 
-async function probeWakeAsync(appDataDir: string): Promise<DoctorWakeProbe> {
-  const daemonDir = defaultDaemonDir(appDataDir);
-  let daemonPresent = false;
-  let names: string[] = [];
-  try {
-    const stat = await fs.promises.stat(daemonDir);
-    daemonPresent = stat.isDirectory();
-    if (daemonPresent) {
-      names = (await fs.promises.readdir(daemonDir))
-        .filter((name) => name.startsWith("hub_") && name.endsWith(".json"))
-        .sort();
-    }
-  } catch {
-    daemonPresent = false;
+async function probeWakeAsync(
+  adapter: HostAdapter,
+  hostDataDir: string | null,
+  env: Record<string, string | undefined>,
+): Promise<DoctorWakeProbe> {
+  if (adapter.probeWakeReadiness) {
+    return adapter.probeWakeReadiness({ hostDataDir, env });
   }
-  let hubs = 0;
-  for (const name of names) {
-    try {
-      const raw = JSON.parse(
-        await fs.promises.readFile(path.join(daemonDir, name), "utf8"),
-      ) as Record<string, unknown>;
-      const pid = Number(raw.pid);
-      // A descriptor without a pid predates pid metadata and cannot be proven
-      // dead, so keep it (same rule as hub discovery).
-      if (!Number.isInteger(pid) || pid <= 0 || isPidAlive(pid)) {
-        hubs += 1;
-      }
-    } catch {
-      // A malformed/vanishing descriptor is not a live hub.
-    }
-  }
-  if (hubs > 0) {
-    return {
-      status: "ready",
-      detail: `${hubs} live hub${hubs === 1 ? "" : "s"}`,
-    };
-  }
-  return daemonPresent
-    ? { status: "degraded", detail: "daemon directory present; no live hub" }
-    : { status: "unavailable", detail: "daemon directory not found" };
+  return { status: "unavailable", detail: "native wake unsupported by host" };
 }
 
 async function canWriteAsync(target: string): Promise<boolean> {
@@ -329,7 +296,11 @@ async function buildDoctorSnapshotAsync(
   const stateDir = options.stateDir ?? resolveStateDir(env);
   const jobsDir = options.jobsDir ?? path.join(stateDir, "jobs");
   const worktreesDir = options.worktreesDir ?? path.join(stateDir, "worktrees");
-  const appDataDir = options.appDataDir ?? path.join(homeDir, ".gemini", "antigravity");
+  const hostAdapter = options.hostAdapter ?? getDefaultHostAdapter(env);
+  const hostDataDir =
+    options.appDataDir ??
+    hostAdapter.resolveDataDir?.({ env, homeDir, platform }) ??
+    null;
   const nowMs = options.now ? options.now() : Date.now();
   const defaultExecutor =
     normalizeExecutor(options.defaultExecutor) ??
@@ -342,6 +313,7 @@ async function buildDoctorSnapshotAsync(
           stateDir,
           pluginRoot: options.pluginRoot,
           defaultExecutor,
+          hostAdapter,
         });
     const gitVersion = options.getGitVersion
       ? await options.getGitVersion()
@@ -349,7 +321,9 @@ async function buildDoctorSnapshotAsync(
     const sqliteMode = options.getSqliteMode
       ? await options.getSqliteMode()
       : await probeSqliteModeAsync(env, platform);
-    const wake = options.getWake ? await options.getWake() : await probeWakeAsync(appDataDir);
+    const wake = options.getWake
+      ? await options.getWake()
+      : await probeWakeAsync(hostAdapter, hostDataDir, env);
     const writable = options.isDataDirWritable
       ? await options.isDataDirWritable()
       : await canWriteAsync(stateDir);
@@ -398,6 +372,7 @@ function cacheKey(options: DoctorOptions): string {
     options.jobsDir ?? "",
     options.worktreesDir ?? "",
     options.appDataDir ?? "",
+    options.hostAdapter?.name ?? "",
     options.platform ?? "",
     options.arch ?? "",
     options.homeDir ?? "",

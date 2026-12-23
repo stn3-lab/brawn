@@ -278,6 +278,7 @@ export type StarTier = "brain" | "active" | "alert" | "settled" | "bridge";
 
 export interface StarTierNode {
   id: string;
+  kind?: string;
   status?: string;
   tone?: string;
   jobId?: string;
@@ -360,7 +361,8 @@ const STAR_LIVE = /running|active|executing|working|in_progress|in-progress|star
 /** Primary Stage vs Settled Zone classification shared by layout + view. */
 export function starTierFor(node: StarTierNode): StarTier {
   const id = (node.id || "").trim();
-  if (id === "brain" || id === "agy") return "brain";
+  const kind = (node.kind || "").trim().toLowerCase();
+  if (id === "brain" || kind === "brain") return "brain";
   if (!node.jobId) {
     const tone = (node.tone || "").trim().toLowerCase();
     if (tone === "pass") return "settled";
@@ -411,7 +413,8 @@ export function starMapPartition(nodes: readonly StarTierNode[]): StarMapPartiti
   const settled: StarInputNode[] = [];
   for (const node of nodes) {
     const id = (node.id || "").trim();
-    if (id === "brain" || id === "agy") continue;
+    const kind = (node.kind || "").trim().toLowerCase();
+    if (id === "brain" || kind === "brain") continue;
     const tier = starTierFor(node);
     if (tier === "settled") settled.push({ id: node.id, tier: "settled" });
     else if (tier === "alert") {

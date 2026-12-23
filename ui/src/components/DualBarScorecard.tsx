@@ -4,6 +4,7 @@
  */
 
 import type { VNode } from "preact";
+import { brainScorecardLabel } from "../cockpit/contract/topology";
 import { t } from "../i18n";
 import {
   comparisonScaleMax,
@@ -18,6 +19,8 @@ import {
 
 export interface DualBarScorecardProps {
   comparison: CockpitSessionComparison;
+  /** Active host/brain provider driving the brain row label (e.g. `"agy"`, `"codex"`, `"generic"`). */
+  brainProvider?: string;
 }
 
 function StackedBar({ geometry }: { geometry: StackedBarGeometry }): VNode {
@@ -48,6 +51,7 @@ function StackedBar({ geometry }: { geometry: StackedBarGeometry }): VNode {
 
 interface ScorecardRowProps {
   kind: "brain" | "subagents";
+  label: string;
   total: number;
   cacheRate: number | null | undefined;
   geometry: StackedBarGeometry;
@@ -56,6 +60,7 @@ interface ScorecardRowProps {
 
 function ScorecardRow({
   kind,
+  label,
   total,
   cacheRate,
   geometry,
@@ -75,9 +80,7 @@ function ScorecardRow({
     >
       <div class="gi-dual-head">
         <span class="gi-dual-identity">
-          <span class="gi-dual-label">
-            {t(kind === "brain" ? "scorecard.brain" : "scorecard.subagents")}
-          </span>
+          <span class="gi-dual-label">{label}</span>
           <span class="gi-dual-value mono">{formatCompactTokens(total)}</span>
         </span>
         {cacheLabel ? <span class="gi-dual-cache mono">{cacheLabel}</span> : null}
@@ -89,9 +92,11 @@ function ScorecardRow({
 }
 
 function LegendTooltip({
+  brainLabel,
   main,
   sub,
 }: {
+  brainLabel: string;
   main: StackedBarGeometry;
   sub: StackedBarGeometry;
 }): VNode {
@@ -107,7 +112,7 @@ function LegendTooltip({
       </div>
       <div class="gi-dual-legend-detail mono">
         <span>
-          {`${t("scorecard.brain")}: ${formatCompactTokens(main.netTokens)} + ${formatCompactTokens(main.cachedTokens)}`}
+          {`${brainLabel}: ${formatCompactTokens(main.netTokens)} + ${formatCompactTokens(main.cachedTokens)}`}
         </span>
         <span>
           {`${t("scorecard.subagents")}: ${formatCompactTokens(sub.netTokens)} + ${formatCompactTokens(sub.cachedTokens)}`}
@@ -117,7 +122,10 @@ function LegendTooltip({
   );
 }
 
-export function DualBarScorecard({ comparison }: DualBarScorecardProps): VNode {
+export function DualBarScorecard({
+  comparison,
+  brainProvider,
+}: DualBarScorecardProps): VNode {
   const hasAny =
     comparison.main.hasData ||
     comparison.subagents.hasData ||
@@ -134,6 +142,7 @@ export function DualBarScorecard({ comparison }: DualBarScorecardProps): VNode {
       </section>
     );
   }
+  const brainLabel = brainScorecardLabel(brainProvider);
   const scaleMax = comparisonScaleMax(comparison);
   const mainGeometry = stackedBarGeometry(comparison.main, scaleMax);
   const subGeometry = stackedBarGeometry(comparison.subagents, scaleMax);
@@ -148,6 +157,7 @@ export function DualBarScorecard({ comparison }: DualBarScorecardProps): VNode {
     >
       <ScorecardRow
         kind="brain"
+        label={brainLabel}
         total={comparison.main.totalTokens}
         cacheRate={comparison.main.cacheHitRate}
         geometry={mainGeometry}
@@ -155,12 +165,13 @@ export function DualBarScorecard({ comparison }: DualBarScorecardProps): VNode {
       />
       <ScorecardRow
         kind="subagents"
+        label={t("scorecard.subagents")}
         total={comparison.subagents.totalTokens}
         cacheRate={comparison.subagents.cacheHitRate}
         geometry={subGeometry}
         meta={subagentMeta}
       />
-      <LegendTooltip main={mainGeometry} sub={subGeometry} />
+      <LegendTooltip brainLabel={brainLabel} main={mainGeometry} sub={subGeometry} />
     </section>
   );
 }

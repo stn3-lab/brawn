@@ -159,7 +159,7 @@ test("an unreadable DB with no transcript fallback is never verified", async () 
       conversationId: CONVERSATION,
       wakeToken: "gmw-feedface",
       baseline,
-      agyDataDir: base,
+      hostDataDir: base,
       timeoutMs: 20,
       pollMs: 5,
     });
@@ -197,7 +197,7 @@ test("an unreadable DB verified by transcript advancement is accepted", async ()
       conversationId: CONVERSATION,
       wakeToken: "gmw-feedface",
       baseline,
-      agyDataDir: base,
+      hostDataDir: base,
       timeoutMs: 200,
       pollMs: 10,
     });

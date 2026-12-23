@@ -204,27 +204,37 @@ export function applySessionResponseWithTransient<
   };
 }
 
+const HOST_CONVERSATION_ID_KEYS = [
+  "conversationId",
+  "conversation_id",
+  "sessionId",
+  "session_id",
+  "threadId",
+  "thread_id",
+] as const;
+
+const LEGACY_CONVERSATION_KEY_RE = /^(?:conversation|session|thread|cascade)_?id$/i;
+
 /** Host metadata may use any of these keys across MCP host versions. */
 export function hostConversationIdFromContext(
   context: unknown,
   depth = 0,
+  extraKeys: readonly string[] = [],
 ): string | null {
   if (context === null || typeof context !== "object" || depth > 4) return null;
   const record = context as Record<string, unknown>;
-  for (const key of [
-    "conversationId",
-    "conversation_id",
-    "cascadeId",
-    "cascade_id",
-    "sessionId",
-    "session_id",
-  ]) {
+  for (const key of [...HOST_CONVERSATION_ID_KEYS, ...extraKeys]) {
     const value = record[key];
     if (typeof value === "string" && value.trim()) return value.trim();
   }
+  for (const [key, value] of Object.entries(record)) {
+    if (LEGACY_CONVERSATION_KEY_RE.test(key) && typeof value === "string" && value.trim()) {
+      return value.trim();
+    }
+  }
   for (const value of Object.values(record)) {
     if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-      const nested = hostConversationIdFromContext(value, depth + 1);
+      const nested = hostConversationIdFromContext(value, depth + 1, extraKeys);
       if (nested) return nested;
     }
   }

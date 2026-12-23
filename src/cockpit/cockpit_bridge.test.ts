@@ -202,6 +202,7 @@ test("buildCockpitState exposes the unified snake_case schema", () => {
     });
     assert.deepEqual(Object.keys(state), [
       "generated_at",
+      "host_adapter",
       "project_root",
       "project_name",
       "build_info",

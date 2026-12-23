@@ -292,13 +292,14 @@ export function StarMapView({
   const pendingIds = pendingJobIds(effectivePendingCompletions);
 
   // Node partitioning & settled gem projection.
+  const brainIdentity = effectiveState.brain.provider || effectiveState.hostAdapter;
   const allNodes: readonly CockpitNode[] = effectiveState.nodes.some(
     (node) => node.id === "brain",
   )
     ? effectiveState.nodes
-    : [syntheticBrain(), ...effectiveState.nodes];
+    : [syntheticBrain(brainIdentity), ...effectiveState.nodes];
   const brain =
-    allNodes.find((node) => node.id === "brain") ?? syntheticBrain();
+    allNodes.find((node) => node.id === "brain") ?? syntheticBrain(brainIdentity);
   const partition = starMapPartition(allNodes);
   const activeIds = new Set(partition.active.map((entry) => entry.id));
   const alertIds = new Set(partition.alerts.map((entry) => entry.id));
@@ -1451,6 +1452,7 @@ export function StarMapView({
           {showPopover && hoverPopover?.id === "brain" ? (
             <ContextPopover
               context={effectiveState.context}
+              brainProvider={brainIdentity}
               standbyActivatable={canActivateBrain}
             />
           ) : showPopover && hoveredNode && hoveredAttempt ? (

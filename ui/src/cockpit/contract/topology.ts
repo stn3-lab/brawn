@@ -72,10 +72,70 @@ const signalsOf = (raw: Dict, review: CockpitTaskFields["review"], outside: read
   review,
 });
 
-function buildTaskFields(entry: Dict, job?: Dict, defaultStatus = ""): CockpitTaskFields {
-  const vendor = vendorFrom(str(entry.vendor ?? entry.executor) || str(job?.vendor ?? job?.executor) || "dsh");
-  const model = str(entry.resolved_model ?? entry.model) || str(job?.resolved_model ?? job?.model);
-  const modelProvider = str(entry.model_provider ?? entry.provider) || str(job?.model_provider ?? job?.provider);
+/** Resolve dynamic Brain Orb visuals from `brain.provider` / `host_adapter`. */
+export function resolveBrainVisuals(providerOrHost?: string): {
+  vendor: "agy" | "codex" | "claude" | "dsh" | "generic";
+  modelProvider: string;
+  model: string;
+  subtitle: string;
+} {
+  const key = (providerOrHost ?? "").trim().toLowerCase();
+  if (key === "agy" || key === "antigravity" || key === "google" || key === "gemini") {
+    return { vendor: "agy", modelProvider: "google", model: "gemini", subtitle: "AGY" };
+  }
+  if (key === "codex" || key === "openai") {
+    return { vendor: "codex", modelProvider: "openai", model: "codex", subtitle: "Codex" };
+  }
+  if (key === "claude" || key === "anthropic") {
+    return { vendor: "claude", modelProvider: "anthropic", model: "claude", subtitle: "Claude" };
+  }
+  if (key === "dsh" || key === "deepseek") {
+    return { vendor: "dsh", modelProvider: "deepseek", model: "deepseek", subtitle: "DSH" };
+  }
+  return { vendor: "generic", modelProvider: "", model: "", subtitle: t("cockpit.brainSubtitle") };
+}
+
+/** Short host badge for brain labels (`"AGY"`, `"Codex"`, `"Claude"`, `"DSH"`, or `""` for generic). */
+export function brainHostBadge(providerOrHost?: string): string {
+  const visuals = resolveBrainVisuals(providerOrHost);
+  if (visuals.vendor === "agy") return "AGY";
+  if (visuals.vendor === "codex") return "Codex";
+  if (visuals.vendor === "claude") return "Claude";
+  if (visuals.vendor === "dsh") return "DSH";
+  return "";
+}
+
+/** Localized Brain node title (`"AGY Brain"` / `"Codex Brain"` / `"Brain"`). */
+export function brainNodeTitle(providerOrHost?: string): string {
+  const badge = brainHostBadge(providerOrHost);
+  return badge
+    ? t("cockpit.brainTitleNamed", { host: badge })
+    : t("cockpit.brainTitleGeneric");
+}
+
+/** Localized Scorecard & Context Popover brain label (`"Brain · AGY"` / `"Brain · Codex"` / `"Brain"`). */
+export function brainScorecardLabel(providerOrHost?: string): string {
+  const badge = brainHostBadge(providerOrHost);
+  return badge
+    ? t("scorecard.brainNamed", { host: badge })
+    : t("scorecard.brainGeneric");
+}
+
+function buildTaskFields(entry: Dict, job?: Dict, defaultStatus = "", brainProvider?: string): CockpitTaskFields {
+  const isBrainEntry = str(entry.id) === "brain" || str(entry.kind).toLowerCase() === "brain";
+  const rawVendor = str(entry.vendor ?? entry.executor) || str(job?.vendor ?? job?.executor);
+  const brainVisuals = isBrainEntry ? resolveBrainVisuals(rawVendor || brainProvider) : null;
+  const vendor = isBrainEntry
+    ? brainVisuals!.vendor
+    : vendorFrom(rawVendor || "dsh");
+  const model =
+    str(entry.resolved_model ?? entry.model) ||
+    str(job?.resolved_model ?? job?.model) ||
+    (isBrainEntry ? brainVisuals!.model : "");
+  const modelProvider =
+    str(entry.model_provider ?? entry.provider) ||
+    str(job?.model_provider ?? job?.provider) ||
+    (isBrainEntry ? brainVisuals!.modelProvider : "");
   const effOutside = outsideOf(entry).length ? outsideOf(entry) : job ? outsideOf(job) : [];
   const review =
     parseReview(entry.review ?? obj(entry.verification).review, vendor) ??
@@ -170,14 +230,20 @@ export const deriveLifecycleFromJobs = (jobs: readonly Dict[]): CockpitLifecycle
   lifecycleFor(foldChains(jobs).chains.map((c) => jobSignals(c.latest)));
 
 /** Synthesize wire topology nodes/edges for minimal dashboard-only payloads without `topology`. */
-function synthesizeTopology(chains: readonly Chain[], originalToRoot: ReadonlyMap<string, string>, lifecycle: CockpitLifecycle): { rawNodes: Dict[]; rawEdges: Dict[] } {
+function synthesizeTopology(
+  chains: readonly Chain[],
+  originalToRoot: ReadonlyMap<string, string>,
+  lifecycle: CockpitLifecycle,
+  brainProvider?: string,
+): { rawNodes: Dict[]; rawEdges: Dict[] } {
   const rank = (c: Chain): number => { const s = jobSignals(c.latest); return isFailed(s) || isWarn(s) ? 0 : isRunning(s) ? 1 : 2; };
   const workers = [...chains].sort((a, b) => rank(a) - rank(b)).slice(0, 4);
   const workerIds = new Set(workers.map((c) => c.root));
+  const brainVisuals = resolveBrainVisuals(brainProvider);
   const rawNodes: Dict[] = [
     {
-      id: "brain", kind: "brain", col: 0, title: t("cockpit.brainTitle"), subtitle: t("cockpit.brainSubtitle"),
-      executor: "agy", model_provider: "google", model: "gemini", status: lifecycle,
+      id: "brain", kind: "brain", col: 0, title: brainNodeTitle(brainProvider), subtitle: brainVisuals.subtitle,
+      executor: brainVisuals.vendor, model_provider: brainVisuals.modelProvider, model: brainVisuals.model, status: lifecycle,
       orb_state: BRAIN_ORB[lifecycle], tone: BRAIN_TONE[lifecycle], pill: brainPillFor(lifecycle), note: t(`cockpit.brainDetail.${lifecycle}`),
     },
     ...workers.map((chain, row): Dict => {
@@ -220,11 +286,19 @@ function synthesizeTopology(chains: readonly Chain[], originalToRoot: ReadonlyMa
   return { rawNodes, rawEdges };
 }
 
-export function normalizeTopology(topology: Dict, jobs: readonly Dict[], lifecycle: CockpitLifecycle): { nodes: CockpitNode[]; edges: CockpitEdge[] } {
+export function normalizeTopology(
+  topology: Dict,
+  jobs: readonly Dict[],
+  lifecycle: CockpitLifecycle,
+  options?: { brainProvider?: string },
+): { nodes: CockpitNode[]; edges: CockpitEdge[] } {
   const { chains, originalToRoot } = foldChains(jobs);
   const provided = arr(topology.nodes);
   if (provided.length === 0 && jobs.length === 0) return { nodes: [], edges: [] };
-  const synthesized = provided.length === 0 ? synthesizeTopology(chains, originalToRoot, lifecycle) : null;
+  const synthesized =
+    provided.length === 0
+      ? synthesizeTopology(chains, originalToRoot, lifecycle, options?.brainProvider)
+      : null;
   const rawNodes = synthesized ? synthesized.rawNodes : provided;
   const rawEdges = synthesized ? synthesized.rawEdges : arr(topology.edges);
 
@@ -248,7 +322,7 @@ export function normalizeTopology(topology: Dict, jobs: readonly Dict[], lifecyc
     const col: 0 | 1 | 2 = colRaw === 0 || colRaw === 1 || colRaw === 2 ? colRaw : kind === "brain" || canonicalId === "brain" ? 0 : kind === "reviewer" ? 2 : 1;
     const isBrain = canonicalId === "brain" || (kind === "brain" && col === 0);
     const calmBrain = isBrain && lifecycle === "running";
-    const fields = buildTaskFields(raw, source);
+    const fields = buildTaskFields(raw, source, "", options?.brainProvider);
 
     const hydrateAttempt = (af: CockpitTaskFields, attemptJobId: string, attemptIndex: number): CockpitAttempt => {
       const isLatest = Boolean(fields.jobId && attemptJobId === fields.jobId);

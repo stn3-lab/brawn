@@ -255,25 +255,25 @@ export class ContextMonitor {
     if (!this.supportsContextTelemetry) {
       return sessionUsageFromSteps([]);
     }
+    const provider = this.state.hostAdapter.getContextProvider?.() ?? null;
     const id = typeof conversationId === "string" ? conversationId.trim() : "";
     if (id) {
       const target =
-        this.state.hostAdapter.getTranscriptPath?.(id, this.antigravityDir) ??
-        path.join(
-          this.antigravityDir,
-          "brain",
+        this.state.hostAdapter.getTranscriptPath?.(
           id,
-          ".system_generated",
-          "logs",
-          "transcript.jsonl",
-        );
-      return sessionUsageFromSteps(this._loadTranscript(target));
+          this.antigravityDir || undefined,
+        ) ?? null;
+      if (!target) return sessionUsageFromSteps([], provider);
+      return sessionUsageFromSteps(this._loadTranscript(target), provider);
+    }
+    if (provider === null) {
+      return sessionUsageFromSteps([]);
     }
     const now = this.state._clock();
     const jobs = this._scanJobs();
     const conversations = this._scanConversations(this._jobRoots(jobs), jobs);
     const active = this._selectActive(conversations, null, null, now);
-    return sessionUsageFromSteps(active ? active.steps : []);
+    return sessionUsageFromSteps(active ? active.steps : [], provider);
   }
 
   protected _conversationSummaries(

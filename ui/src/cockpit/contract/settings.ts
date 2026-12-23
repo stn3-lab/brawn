@@ -90,12 +90,14 @@ export function normalizeBrain(
   const state: CockpitBrainState =
     explicit === "error" || explicit === "warning" ? explicit : brainActive ? "working" : explicit === "idle" ? "idle" : derived;
   const cacheTtlAlert = typeof raw.cache_ttl_alert === "boolean" ? raw.cache_ttl_alert : fallback.ttlRisk;
+  const provider = str(raw.provider ?? source.host_adapter ?? source.hostAdapter) || undefined;
   const h = obj(raw.health_summary);
   return {
     state, brain_active: brainActive, brainActive, subagent_active: subagentActive, subagentActive,
     active_subagents: activeSubagents, activeSubagents,
     source: str(raw.source) || (brainActive ? "brain_active" : subagentActive ? "subagents" : "idle"),
     reason: str(raw.reason) || null,
+    ...(provider ? { provider } : {}),
     cache_ttl_alert: cacheTtlAlert,
     health_summary: {
       context_used_pct: num(h.context_used_pct) ?? fallback.usedPct,

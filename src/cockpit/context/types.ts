@@ -51,14 +51,12 @@ export const INTERNAL_WINDOW_OVERRIDE = 0;
 
 export const KNOWN_STEP_TYPES = new Set([
   "USER_INPUT",
-  "PLANNER_RESPONSE",
+  "MODEL_TURN",
   "CHECKPOINT",
   "SYSTEM_MESSAGE",
   "GENERIC",
   "ERROR_MESSAGE",
 ]);
-export const MODEL_TURN_TYPES = new Set(["PLANNER_RESPONSE"]);
-export const USAGE_TYPES = new Set(["PLANNER_RESPONSE", "CHECKPOINT"]);
 export const DEFAULT_STATIC_OVERHEAD = 12_000;
 /**
  * Antigravity's built-in context ring uses a 512k window
@@ -78,5 +76,4 @@ export const UUID_CONVERSATION_RE =
 export const CJK_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uac00-\ud7af]/gu;
 export const FILE_URI_RE =
   /file:\/\/(\/?[A-Za-z](?::|%3[aA])[\\/][^"'\s\]\},]+|\/[^"'\\\s\]\},]+)/g;
-export const TITLE_RE = /title:\s*"((?:\\.|[^"\\])*)"/;
 

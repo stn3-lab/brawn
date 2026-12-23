@@ -157,11 +157,59 @@ export function nodeFromJob(
   };
 }
 
+function resolveBrainNodeIdentity(hostAdapter?: string | null): {
+  title: string;
+  executor: string;
+  model_provider: string;
+  model: string;
+} {
+  const key = asString(hostAdapter).toLowerCase();
+  if (key === "agy" || key === "antigravity") {
+    return {
+      title: "AGY 大脑",
+      executor: "agy",
+      model_provider: "google",
+      model: "gemini",
+    };
+  }
+  if (key === "codex" || key === "openai") {
+    return {
+      title: "Codex 大脑",
+      executor: "codex",
+      model_provider: "openai",
+      model: "codex",
+    };
+  }
+  if (key === "claude" || key === "anthropic") {
+    return {
+      title: "Claude 大脑",
+      executor: "claude",
+      model_provider: "anthropic",
+      model: "claude",
+    };
+  }
+  if (key === "dsh" || key === "deepseek") {
+    return {
+      title: "DSH 大脑",
+      executor: "dsh",
+      model_provider: "deepseek",
+      model: "deepseek",
+    };
+  }
+  return {
+    title: "主脑",
+    executor: "generic",
+    model_provider: "",
+    model: "",
+  };
+}
+
 export function brainNode(
   jobs: Dict[],
   priority: CockpitPriorityState,
   pulse: CockpitPulse,
   brain: CockpitBrain,
+  options?: { hostAdapter?: string | null },
 ): CockpitTopologyNode {
   // The Brain Orb follows the Main Brain only. A failed/timed-out/loop-guarded
   // subagent is rendered on its worker node; it must not tint this node crimson.
@@ -189,10 +237,13 @@ export function brainNode(
       : brain.state === "idle" && brain.active_subagents > 0
         ? "主脑空闲 · 子任务运行中"
         : pulse.label;
+  const identity = resolveBrainNodeIdentity(
+    options?.hostAdapter ?? brain.provider ?? "agy",
+  );
   return {
     id: "brain",
     kind: "brain",
-    title: "AGY 大脑",
+    title: identity.title,
     job_id: "",
     parent_job_id: null,
     root_job_id: "brain",
@@ -204,9 +255,9 @@ export function brainNode(
     started_at: null,
     ended_at: null,
     batch_id: null,
-    executor: "agy",
-    model_provider: "google",
-    model: "gemini",
+    executor: identity.executor,
+    model_provider: identity.model_provider,
+    model: identity.model,
     status,
     orb_state: orbState,
     activity,
@@ -227,6 +278,8 @@ export function brainNode(
 
 export interface TopologyForOptions {
   dshTuiAvailable?: boolean;
+  /** Active host adapter id driving the Brain node identity. */
+  hostAdapter?: string | null;
   /** Node / job IDs that must never be pruned by the settled-history cap. */
   preserveNodeIds?: ReadonlySet<string>;
   /** Maximum number of settled historical chains kept in the topology view. */
@@ -440,7 +493,11 @@ export function topologyFor(
         : compactOlderSettledNode(node),
     );
 
-  const nodes = [brainNode(jobs, priority, pulse, brain), ...keptWorkers, ...keptReviewers];
+  const nodes = [
+    brainNode(jobs, priority, pulse, brain, { hostAdapter: options?.hostAdapter }),
+    ...keptWorkers,
+    ...keptReviewers,
+  ];
   const nodeById = new Map(nodes.map((node) => [node.id, node]));
   const edges: CockpitTopologyEdge[] = [];
   const seenEdges = new Set<string>();

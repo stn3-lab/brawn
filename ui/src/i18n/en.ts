@@ -69,6 +69,8 @@ export const EN: Record<string, string> = {
 
   "scorecard.label": "Session scorecard",
   "scorecard.brain": "Brain · AGY",
+  "scorecard.brainNamed": "Brain · {host}",
+  "scorecard.brainGeneric": "Brain",
   "scorecard.subagents": "Subagents",
   "scorecard.cacheHit": "Cache hit {pct}%",
   "scorecard.cacheHitNone": "Cache hit --",
@@ -385,6 +387,8 @@ export const EN: Record<string, string> = {
   "cockpit.nodeActivity.running": "Running; progress refreshes automatically.",
   "cockpit.nodeActivity.waiting": "Waiting for upstream tasks to finish.",
   "cockpit.brainTitle": "AGY Brain",
+  "cockpit.brainTitleNamed": "{host} Brain",
+  "cockpit.brainTitleGeneric": "Brain",
   "cockpit.brainSubtitle": "Planning & summary",
   "cockpit.brainDetail.working": "Product planning and dispatch hub · waiting for batch results in the background at zero tokens.",
   "cockpit.brainDetail.tripped": "Dispatch stopped · waiting for you to decide whether to take over the repair.",

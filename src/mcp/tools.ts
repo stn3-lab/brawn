@@ -8,6 +8,7 @@ import { isAbsolute } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
+import { getDefaultHostAdapter } from "../adapters";
 import { normalizeConversationId } from "../shared/conversation_id";
 import { isRecord } from "../shared/utils";
 import { DaemonClient, DaemonHttpError, DaemonUnavailableError } from "./daemon_client";
@@ -162,10 +163,11 @@ export function resolveConversationId(
   fallback: string = connectionSessionId,
   env: Record<string, string | undefined> = process.env,
 ): string {
+  const hostConversation = getDefaultHostAdapter(env).resolveConversationId?.(env);
   for (const candidate of [
     args.conversation_id,
     args.session_id,
-    env.ANTIGRAVITY_CONVERSATION_ID,
+    hostConversation,
   ]) {
     const normalized = normalizeConversationId(candidate);
     if (normalized !== null) return normalized;

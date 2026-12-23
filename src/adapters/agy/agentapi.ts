@@ -200,6 +200,31 @@ export function resolveAgentapiInvocation(
   };
 }
 
+/** Return true when an Antigravity `agentapi` executable is bundled or on PATH. */
+export function hasAgentapiBinary(options: {
+  env?: Record<string, string | undefined>;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+} = {}): boolean {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const homeDir =
+    options.homeDir?.trim() ||
+    (platform === "win32"
+      ? lookupWindowsEnv(env, "USERPROFILE", "HOME")
+      : (typeof env.HOME === "string" ? env.HOME.trim() : "")) ||
+    os.homedir();
+  const pathApi = platform === "win32" ? path.win32 : path.posix;
+  const bundled = pathApi.join(
+    resolveAntigravityDataDir({ platform, homedir: homeDir, env }),
+    "bin",
+  );
+  for (const name of ["agentapi", "agentapi.exe", "agentapi.cmd"]) {
+    if (isExecutableFile(pathApi.join(bundled, name), platform)) return true;
+  }
+  return findExecutableInPath("agentapi", env, { platform, homeDir }) !== null;
+}
+
 /** Remove CSRF material from anything that may be logged or persisted. */
 export function scrubWakeDetail(
   text: string,

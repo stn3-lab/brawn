@@ -5,10 +5,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeStdout } from "../../telemetry/telemetry";
+import { resolveStateDir } from "../../shared/constants";
 import { safeRealpath } from "../../shared/utils";
 import { Dict, Signature } from "./types";
 import { expandUser, firstNonEmpty, nowLocal } from "./helpers";
-import { createHostAdapter, type HostAdapter } from "../../adapters";
+import { resolveContextualHostAdapter, type HostAdapter } from "../../adapters";
 import type { PanelConversationScope } from "../../shared/panel_session";
 
 /**
@@ -28,8 +29,9 @@ export interface ContextMonitorOptions {
   antigravityDir?: string | URL;
   pluginsDir?: string | URL;
   stateDir?: string | URL;
+  env?: Record<string, string | undefined>;
   jobManager?: MonitorJobManagerLike;
-  /** Host adapter providing data/transcript/artifact paths (defaults to AGY). */
+  /** Host adapter providing data/transcript/artifact paths (defaults to active host). */
   hostAdapter?: HostAdapter;
   /** When false, never scan the host data root for transcripts/telemetry. */
   supportsContextTelemetry?: boolean;
@@ -139,8 +141,14 @@ export class ContextMonitorState {
       };
     }
     const home = os.homedir();
+    const env = options.env ?? process.env;
     this.hostAdapter =
-      options.hostAdapter ?? createHostAdapter({ host: "agy", homeDir: home });
+      options.hostAdapter ??
+      resolveContextualHostAdapter({
+        env,
+        homeDir: home,
+        explicitHostDir: options.antigravityDir ?? null,
+      });
     this.supportsContextTelemetry =
       options.supportsContextTelemetry !== false;
     const managerState =
@@ -150,27 +158,25 @@ export class ContextMonitorState {
     const resolvedDataDir =
       firstNonEmpty(
         options.antigravityDir,
-        process.env.ANTIGRAVITY_DIR,
-        this.hostAdapter.resolveDataDir?.({ homeDir: home }) ?? undefined,
-      ) ?? path.join(home, ".gemini", "antigravity");
-    this.antigravityDir = path.resolve(expandUser(resolvedDataDir));
-    this.pluginsDir = path.resolve(
-      expandUser(
-        firstNonEmpty(
-          options.pluginsDir,
-          process.env.ANTIGRAVITY_PLUGINS_DIR,
-          path.join(home, ".gemini", "config", "plugins"),
-        )!,
-      ),
-    );
-    const defaultStateDir = path.join(this.antigravityDir, "plugin_data", "brawn");
+        this.hostAdapter.resolveDataDir?.({ homeDir: home, env }) ?? undefined,
+      ) ?? "";
+    this.antigravityDir = resolvedDataDir ? path.resolve(expandUser(resolvedDataDir)) : "";
+    const resolvedPluginsDir =
+      firstNonEmpty(
+        options.pluginsDir,
+        this.hostAdapter.resolvePluginsDir?.({ homeDir: home, env }) ?? undefined,
+      ) ?? "";
+    this.pluginsDir = resolvedPluginsDir ? path.resolve(expandUser(resolvedPluginsDir)) : "";
+    const defaultStateDir = this.antigravityDir
+      ? path.join(this.antigravityDir, "plugin_data", "brawn")
+      : resolveStateDir(env);
     this.stateDir = path.resolve(
       expandUser(
         firstNonEmpty(
           options.stateDir,
           managerState,
-          process.env.PLUGIN_DATA,
-          process.env.BRAWN_STATE_DIR,
+          env.PLUGIN_DATA,
+          env.BRAWN_STATE_DIR,
           defaultStateDir,
         )!,
       ),

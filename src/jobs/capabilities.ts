@@ -5,8 +5,9 @@
 
 import { spawn } from "node:child_process";
 import * as os from "node:os";
-import * as path from "node:path";
 
+import { getDefaultHostAdapter } from "../adapters";
+import type { HostAdapter } from "../adapters/types";
 import { resolveStateDir } from "../shared/constants";
 import {
   clearWindowsRegistryPathCache,
@@ -67,19 +68,6 @@ export function findExecutable(
   platform: NodeJS.Platform = process.platform,
 ): string | null {
   return findExecutableInPath(command, env, { platform, homeDir: homeDirFor(env) });
-}
-
-function hasAgentapi(
-  env: Record<string, string | undefined>,
-  platform: NodeJS.Platform,
-  homeDir: string,
-): boolean {
-  const pathApi = platform === "win32" ? path.win32 : path.posix;
-  const bundled = pathApi.join(homeDir, ".gemini", "antigravity", "bin");
-  for (const name of ["agentapi", "agentapi.exe", "agentapi.cmd"]) {
-    if (isExecutableFile(pathApi.join(bundled, name), platform)) return true;
-  }
-  return findExecutable("agentapi", env, platform) !== null;
 }
 
 function resolveExecutorPath(
@@ -201,6 +189,7 @@ function buildCapabilities(
   platform: NodeJS.Platform,
   homeDir: string,
   dshTuiAvailable: boolean,
+  hostAdapter: HostAdapter,
 ): EnvironmentCapabilities {
   const byName = new Map(statuses.map((s) => [s.name, s]));
   return {
@@ -208,7 +197,7 @@ function buildCapabilities(
     codex: byName.get("codex")?.available === true,
     dsh: byName.get("dsh")?.available === true,
     agy: byName.get("agy")?.available === true,
-    agentapi: hasAgentapi(env, platform, homeDir),
+    agentapi: hostAdapter.probeNativeWakeBinary?.({ env, platform, homeDir }) === true,
     dsh_tui_available: dshTuiAvailable,
     executors: statuses.map((s) => ({ ...s })),
   };
@@ -219,6 +208,7 @@ function cacheKey(
   platform: NodeJS.Platform,
   homeDir: string,
   defaultExecutor: ExecutorName,
+  hostAdapterName: string,
 ): string {
   const pathValue = executableEnvValue(env, "PATH", "Path", "path");
   const overrides = [
@@ -231,7 +221,7 @@ function cacheKey(
     executableEnvValue(env, "DEEPSEEK_API_KEY") ? "1" : "0",
     executableEnvValue(env, "BRAWN_DISABLE_PATH_FALLBACKS") ? "1" : "0",
   ].join("\u0000");
-  return `${platform}\u0000${homeDir}\u0000${pathValue}\u0000${overrides}\u0000${defaultExecutor}`;
+  return `${platform}\u0000${homeDir}\u0000${pathValue}\u0000${overrides}\u0000${defaultExecutor}\u0000${hostAdapterName}`;
 }
 
 function cloneCapabilities(value: EnvironmentCapabilities): EnvironmentCapabilities {
@@ -270,6 +260,7 @@ interface PreparedProbe {
   platform: NodeJS.Platform;
   homeDir: string;
   defaultExecutor: ExecutorName;
+  hostAdapter: HostAdapter;
   key: string;
 }
 
@@ -284,7 +275,15 @@ function prepareProbe(options: CapabilityProbeOptions): PreparedProbe {
   });
   const homeDir = options.homeDir ?? homeDirFor(env);
   const defaultExecutor = defaultExecutorFor(options, env);
-  return { env, platform, homeDir, defaultExecutor, key: cacheKey(env, platform, homeDir, defaultExecutor) };
+  const hostAdapter = options.hostAdapter ?? getDefaultHostAdapter(env);
+  return {
+    env,
+    platform,
+    homeDir,
+    defaultExecutor,
+    hostAdapter,
+    key: cacheKey(env, platform, homeDir, defaultExecutor, hostAdapter.name),
+  };
 }
 
 async function withSingleFlight(
@@ -423,7 +422,7 @@ async function runProbeCore(
     (name) => outcomeByName.get(name)?.status ?? unavailableStatus(name, defaultExecutor, dshTuiAvailable),
   );
 
-  const value = buildCapabilities(statuses, env, platform, homeDir, dshTuiAvailable);
+  const value = buildCapabilities(statuses, env, platform, homeDir, dshTuiAvailable, view.hostAdapter);
   const ttlOverrideMs = outcomes.some((o) => o.uncachedTimeout)
     ? 0
     : outcomes.some((o) => o.shortTtl)
@@ -454,7 +453,12 @@ export function getCachedEnvironmentCapabilities(
   const homeDir = options.homeDir ?? homeDirFor(env);
   const cache = options.cache ?? defaultCache;
   const defaultExecutor = defaultExecutorFor(options, env);
-  const cached = cachedEntry(cache, cacheKey(env, platform, homeDir, defaultExecutor), options);
+  const hostAdapter = options.hostAdapter ?? getDefaultHostAdapter(env);
+  const cached = cachedEntry(
+    cache,
+    cacheKey(env, platform, homeDir, defaultExecutor, hostAdapter.name),
+    options,
+  );
   if (cached) return cloneCapabilities(cached.value);
 
   const dshTuiAvailable = hasDshTuiProfile({ env, platform, homeDir });

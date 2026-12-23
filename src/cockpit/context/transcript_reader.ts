@@ -1,23 +1,21 @@
-// Antigravity transcript and brain file parsing collaborator.
+// Host-delegated transcript parsing and conversation assembly collaborator.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { createHostAdapter, type HostAdapter } from "../../adapters";
+import { getDefaultHostAdapter, type HostAdapter } from "../../adapters";
 import { roundHalfEven } from "../../shared/utils";
-import { Dict, FILE_URI_RE, MODEL_TURN_TYPES, Signature, USAGE_TYPES } from "./types";
+import { Dict, FILE_URI_RE, Signature } from "./types";
 import {
   asInt,
   comparablePath,
   decodeUriBestEffort,
   isDir,
   isFile,
-  isRecord,
+  isModelTurnStep,
+  isUsageStep,
   iso,
   modelTier,
   normPath,
-  normalizeStepType,
-  normalizeToolCalls,
-  parseIsoLocal,
   rate,
   sameSignature,
   snippet,
@@ -26,17 +24,11 @@ import {
   toolLabel,
   turnLabel,
 } from "./helpers";
-import {
-  annotationTitle,
-  brainConversationDirs,
-} from "./sqlite_reader";
 import { ContextMonitorState } from "./state";
-
-const DEFAULT_TRANSCRIPT_ADAPTER: HostAdapter = createHostAdapter({ host: "agy" });
 
 export function projectCandidates(
   steps: Dict[],
-  hostAdapter: HostAdapter = DEFAULT_TRANSCRIPT_ADAPTER,
+  hostAdapter: HostAdapter = getDefaultHostAdapter(),
 ): string[] {
   const candidates: string[] = [];
   const scanStep = (step: Dict): void => {
@@ -81,7 +73,10 @@ export function projectCandidates(
   return candidates;
 }
 
-export function latestUsageStep(steps: Dict[]): Dict | null {
+export function latestUsageStep(
+  steps: Dict[],
+  provider?: ReturnType<NonNullable<HostAdapter["getContextProvider"]>>,
+): Dict | null {
   for (let index = steps.length - 1; index >= 0; index -= 1) {
     const step = steps[index];
     if (step.type === "CHECKPOINT") {
@@ -89,7 +84,7 @@ export function latestUsageStep(steps: Dict[]): Dict | null {
       // the summarizer, never the live post-compaction context window.
       return null;
     }
-    if (MODEL_TURN_TYPES.has(step.type) && step.input_tokens + step.cache_read_tokens > 0) {
+    if (isModelTurnStep(step, provider) && step.input_tokens + step.cache_read_tokens > 0) {
       return step;
     }
   }
@@ -124,99 +119,24 @@ export class TranscriptMonitor {
     transcript: string;
     mtimeMs: number;
   }> {
-    return brainConversationDirs(this.state.antigravityDir);
+    const provider = this.state.hostAdapter.getContextProvider?.();
+    if (!provider?.listConversationDirs || !this.state.antigravityDir) return [];
+    return provider.listConversationDirs(this.state.antigravityDir);
   }
 
   transcriptPaths(): string[] {
-    const brain = path.join(this.state.antigravityDir, "brain");
-    if (!isDir(brain)) {
-      return [];
-    }
-    let conversationIds: string[];
-    try {
-      conversationIds = fs.readdirSync(brain);
-    } catch {
-      return [];
-    }
-    const paths: string[] = [];
-    for (const conversationId of conversationIds) {
-      const candidate = this.state.hostAdapter.getTranscriptPath?.(
-        conversationId,
-        this.state.antigravityDir,
-      );
-      if (candidate && isFile(candidate)) {
-        paths.push(candidate);
-      }
-    }
-    return paths
-      .map((target, index) => {
-        const signature = statSignature(target);
-        return { target, index, mtimeNs: signature?.mtimeNs ?? 0n };
-      })
-      .sort((left, right) => {
-        if (left.mtimeNs > right.mtimeNs) return -1;
-        if (left.mtimeNs < right.mtimeNs) return 1;
-        return left.index - right.index;
-      })
-      .map((entry) => entry.target);
+    const provider = this.state.hostAdapter.getContextProvider?.();
+    if (!provider || !this.state.antigravityDir) return [];
+    return provider.listTranscriptPaths(this.state.antigravityDir);
   }
 
   parseTranscript(
     target: string,
     signature: { mtimeNs: bigint; size: number },
   ): Dict[] {
-    let content: string;
-    try {
-      content = fs.readFileSync(target, "utf8");
-    } catch {
-      return [];
-    }
-    const steps: Dict[] = [];
-    const lines = content.split(/\r\n|\n|\r/);
-    for (let offset = 0; offset < lines.length; offset += 1) {
-      const line = lines[offset].trim();
-      if (!line) {
-        continue;
-      }
-      let raw: unknown;
-      try {
-        raw = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (!isRecord(raw)) {
-        continue;
-      }
-      steps.push({
-        step_index: asInt(raw.step_index, offset),
-        source: text(raw.source),
-        type: normalizeStepType(raw.type),
-        created_at: parseIsoLocal(raw.created_at),
-        model: text(raw.model),
-        input_tokens: Math.max(0, asInt(raw.input_tokens)),
-        cache_read_tokens: Math.max(0, asInt(raw.cache_read_tokens)),
-        output_tokens: Math.max(0, asInt(raw.output_tokens)),
-        has_token_data:
-          "input_tokens" in raw ||
-          "cache_read_tokens" in raw ||
-          "output_tokens" in raw,
-        content: text(raw.content),
-        content_truncated:
-          Array.isArray(raw.truncated_fields) &&
-          raw.truncated_fields.some((entry: unknown) => text(entry) === "content"),
-        thinking: text(raw.thinking),
-        tool_calls: normalizeToolCalls(raw.tool_calls),
-        error: text(raw.error),
-      });
-    }
-    let model = "";
-    for (const step of steps) {
-      if (step.model) {
-        model = step.model;
-      } else if (step.type === "CHECKPOINT") {
-        step.model = model;
-      }
-    }
+    const provider = this.state.hostAdapter.getContextProvider?.();
+    if (!provider) return [];
+    const steps = provider.parseTranscript(target);
     this.state._transcriptCache.set(target, { signature, steps });
     return steps;
   }
@@ -240,7 +160,9 @@ export class TranscriptMonitor {
   }
 
   annotationTitle(conversationId: string): string {
-    return annotationTitle(this.state.antigravityDir, conversationId);
+    const provider = this.state.hostAdapter.getContextProvider?.();
+    if (!provider?.readAnnotationTitle || !this.state.antigravityDir) return "";
+    return provider.readAnnotationTitle(this.state.antigravityDir, conversationId);
   }
 
   inferProject(
@@ -319,9 +241,10 @@ export class TranscriptMonitor {
     const firstUser = userInputs.length > 0 ? userInputs[0] : null;
     const annotation = this.annotationTitle(conversationId);
     const projectRoot = this.inferProject(steps, jobRoots, conversationId, jobs);
+    const provider = this.state.hostAdapter.getContextProvider?.();
     let model = "";
     for (const step of steps) {
-      if (step.type === "PLANNER_RESPONSE" && step.model) {
+      if (isModelTurnStep(step, provider) && step.model) {
         model = step.model;
       }
     }
@@ -344,7 +267,7 @@ export class TranscriptMonitor {
     } else {
       title = `子代理会话 ${path.basename(conversationId).slice(0, 8)}`;
       for (const step of steps.slice(0, 8)) {
-        if (step.type === "PLANNER_RESPONSE" && step.content) {
+        if (isModelTurnStep(step, provider) && step.content) {
           const summarized = snippet(step.content);
           if (summarized) {
             title = `[子代理] ${summarized}`;
@@ -371,7 +294,7 @@ export class TranscriptMonitor {
     }
 
     const turns = this.buildTurns(steps);
-    const latestUsage = latestUsageStep(steps);
+    const latestUsage = latestUsageStep(steps, provider);
     const latestTurn =
       [...turns].reverse().find((turn) => turn.kind === "turn" && turn.in_active_window) ?? null;
     return {
@@ -425,13 +348,14 @@ export class TranscriptMonitor {
     let lastUserText = "";
     let previousModelPos = -1;
 
+    const provider = this.state.hostAdapter.getContextProvider?.();
     steps.forEach((step, position) => {
       if (step.type === "USER_INPUT") {
         lastUserPos = position;
-        lastUserText = turnLabel(step);
+        lastUserText = turnLabel(step, provider);
         return;
       }
-      if (!USAGE_TYPES.has(step.type)) {
+      if (!isUsageStep(step, provider)) {
         return;
       }
 

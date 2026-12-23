@@ -9,6 +9,7 @@
 // High-Trust Contract brief at most once so subsequent turns keep the cloud
 // prompt cache warm.
 
+import { unwrapAgyUserPrompt } from "../adapters/agy/hook_protocol";
 import { normalizeConversationId } from "./conversation_id";
 import { readBoundedTail } from "./utils";
 import {
@@ -115,7 +116,6 @@ export function isSessionOrchestrationActive(
 
 export type BrawnSlashDirective = "activate" | "pause";
 
-const USER_REQUEST_TAG_RE = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i;
 const BRAWN_SLASH_RE = /^\/brawn(?::brawn)?(?:\s+([\s\S]*))?$/i;
 const BRAWN_PAUSE_ARG_RE = /^(?:off|pause|stop|standby)(?:\s|$)/i;
 const TRANSCRIPT_TAIL_BYTES = 24 * 1024;
@@ -127,15 +127,15 @@ export interface ParsedBrawnSlashCommand {
 
 /**
  * Parse a leading `/brawn` or `/brawn off` slash directive from a user
- * message (including Antigravity's `<USER_REQUEST>` wrapper), distinguishing
- * bare `/brawn` from `/brawn <task>`.
+ * message (unwrapping any host prompt envelope), distinguishing bare `/brawn`
+ * from `/brawn <task>`.
  */
 export function parseBrawnSlashCommand(
   rawText: string,
+  unwrapPrompt: (raw: string) => string = unwrapAgyUserPrompt,
 ): ParsedBrawnSlashCommand | null {
   if (typeof rawText !== "string" || !rawText.trim()) return null;
-  const wrapped = USER_REQUEST_TAG_RE.exec(rawText);
-  const text = (wrapped ? wrapped[1] : rawText).trim();
+  const text = unwrapPrompt(rawText).trim();
   const match = BRAWN_SLASH_RE.exec(text);
   if (!match) return null;
   const rest = (match[1] ?? "").trim();
@@ -147,10 +147,13 @@ export function parseBrawnSlashCommand(
 
 /**
  * Parse a leading `/brawn` or `/brawn off` slash directive from a user
- * message (including Antigravity's `<USER_REQUEST>` wrapper).
+ * message (unwrapping any host prompt envelope).
  */
-export function parseBrawnSlashDirective(rawText: string): BrawnSlashDirective | null {
-  return parseBrawnSlashCommand(rawText)?.directive ?? null;
+export function parseBrawnSlashDirective(
+  rawText: string,
+  unwrapPrompt?: (raw: string) => string,
+): BrawnSlashDirective | null {
+  return parseBrawnSlashCommand(rawText, unwrapPrompt)?.directive ?? null;
 }
 
 /**

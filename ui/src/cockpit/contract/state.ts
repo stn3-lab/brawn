@@ -199,7 +199,9 @@ export function normalizeCockpitState(raw: unknown): CockpitState {
   const jobs = arr(source.jobs).map((j) => { const r = obj(j); return scopeBatchId && !r.batch_id ? { ...r, batch_id: scopeBatchId } : r; });
   const rawLife = str(source.priority_state ?? source.lifecycle).toLowerCase() as CockpitLifecycle;
   const lifecycle: CockpitLifecycle = LIFECYCLES.has(rawLife) ? rawLife : deriveLifecycleFromJobs(jobs);
-  const { nodes, edges } = normalizeTopology(topology, jobs, lifecycle);
+  const hostAdapter = str(source.host_adapter ?? source.hostAdapter) || undefined;
+  const brainProvider = str(obj(source.brain ?? source.brain_state).provider) || hostAdapter;
+  const { nodes, edges } = normalizeTopology(topology, jobs, lifecycle, { brainProvider });
   const context = normalizeContext(source.context, source, jobs.length > 0);
   const pendingCompletions = normalizePendingCompletions(source);
   const pendingCompletionsCount = Math.max(0, num(source.pending_completions_count) ?? pendingCompletions.length);
@@ -232,6 +234,7 @@ export function normalizeCockpitState(raw: unknown): CockpitState {
   return {
     lifecycle, granularity: rawGran === "coarse" || rawGran === "fine" ? (rawGran as CockpitGranularity) : "balanced",
     projectName: str(obj(source.active_project).project_name) || str(source.project_name) || t("cockpit.currentProject"),
+    ...(hostAdapter ? { hostAdapter } : {}),
     capabilities, nodes, edges, context,
     degraded: source.degraded === true || source.offline === true,
     session: normalizeSession(source, context), pendingCompletions, pendingCompletionsCount,

@@ -1,10 +1,14 @@
-// Hook lifecycle event classification, brain state sync, PreInvocation slash
-// directives and sidecar pill injection, Stop state, conversation bindings,
+// Hook lifecycle event classification, brain state sync, pre-invocation slash
+// directives and sidecar pill injection, stop state, conversation bindings,
 // and bounded Daemon event pushes.
+//
+// Wire-level translation (`decodeEvent` / `encodeDecision` / `unwrapUserPrompt`
+// / sidecar pill markdown) is delegated to the active `HostHookProtocol`.
 
-import * as os from "node:os";
-import * as path from "node:path";
-
+import type {
+  NeutralHookEvent,
+  NeutralHookInjectionStep,
+} from "../adapters/types";
 import {
   readBrainHookState,
   recordBrainIdle,
@@ -23,11 +27,7 @@ import {
   markOnboardingPromptIntroduced,
   readOnboardingState,
 } from "../shared/onboarding";
-import {
-  buildPanelPillInjection,
-  claimSidecarPanelPillForTurn,
-  PANEL_PILL_MARKDOWN,
-} from "../shared/panel_pill";
+import { claimSidecarPanelPillForTurn } from "../shared/panel_pill";
 import {
   clearWakeActivity,
   consumeWakeInflight,
@@ -35,7 +35,7 @@ import {
 } from "../shared/panel_session";
 import {
   applyBrawnSlashDirective,
-  buildPreInvocationInjection,
+  claimSessionOrchestrationBrief,
   HIGH_TRUST_ORCHESTRATOR_BRIEF,
   isSessionOrchestrationActive,
   parseBrawnSlashCommand,
@@ -43,7 +43,6 @@ import {
   readLatestUserInputFromTranscript,
   setSessionOrchestrationMode,
   type BrawnSlashDirective,
-  type PreInvocationHookInjection,
 } from "../shared/session_orchestration";
 import {
   EXECUTOR_NAMES,
@@ -55,8 +54,6 @@ import {
   type Dict,
   type HookEnv,
   ORCHESTRATION_TOOL_RE,
-  firstNonEmpty,
-  hookConversationId,
   isBrawnInvocation,
   isDict,
   normalizedArg,
@@ -65,7 +62,19 @@ import {
   toolParts,
   validConversationId,
 } from "./config";
-import { hookProjectRoot } from "./path_rules";
+import {
+  getGuardHookProtocol,
+  getGuardHostAdapter,
+  hookProjectRoot,
+} from "./path_rules";
+
+/** Decode a raw host hook payload into a host-neutral event via the active protocol. */
+export function decodeHookEvent(
+  payload: Dict,
+  env: HookEnv = process.env,
+): NeutralHookEvent {
+  return getGuardHookProtocol(env, payload).decodeEvent(payload);
+}
 
 /** Brawn's injected completion message always starts with this header. */
 export const WAKE_HEADER = "[Brawn]";
@@ -118,19 +127,21 @@ export function recordConversation(
   if (!ORCHESTRATION_TOOL_RE.test(brawnTool)) {
     return;
   }
-  // The host's stdin `conversationId` is authoritative; model-supplied args are
+  // The host's stdin conversation id is authoritative; model-supplied args are
   // advisory and may name a different (or stale) conversation.
-  const conversationId = hookConversationId(payload);
+  const event = decodeHookEvent(payload, env);
+  const conversationId = event.conversationId;
   if (!validConversationId(conversationId)) {
     return;
   }
-  // Scope the binding to this window's LS instance. Otherwise a tool call in
-  // another Antigravity window overwrites the wake target for every session.
+  // Scope the binding to this window's host instance. Otherwise a tool call in
+  // another window overwrites the wake target for every session.
   const stateDir = resolveStateDir(env);
   recordScopedConversationBinding(stateDir, {
     conversationId,
     at: Math.floor(Date.now() / 1000),
-    projectRoot: hookProjectRoot(payload),
+    projectRoot: hookProjectRoot(payload, env),
+    adapter: getGuardHostAdapter(env),
     env,
   });
 }
@@ -144,12 +155,13 @@ export function recordConversation(
  * stamped with a null origin.
  */
 function recordHumanPrompt(payload: Dict, env: HookEnv): void {
-  const conversationId = hookConversationId(payload);
+  const conversationId = decodeHookEvent(payload, env).conversationId;
   if (!validConversationId(conversationId)) return;
   recordScopedConversationBinding(resolveStateDir(env), {
     conversationId,
     at: Math.floor(Date.now() / 1000),
-    projectRoot: hookProjectRoot(payload),
+    projectRoot: hookProjectRoot(payload, env),
+    adapter: getGuardHostAdapter(env),
     env,
   });
 }
@@ -162,7 +174,7 @@ function recordHumanPrompt(payload: Dict, env: HookEnv): void {
  * There is no TTL and no cross-conversation lookup.
  */
 export function recordNativeBoardFocus(payload: Dict, env: HookEnv): void {
-  const conversationId = hookConversationId(payload);
+  const conversationId = decodeHookEvent(payload, env).conversationId;
   if (!validConversationId(conversationId)) return;
   mergeConversationState(conversationId, resolveStateDir(env), {
     conversation_id: conversationId,
@@ -176,53 +188,15 @@ function isNativeBoardConversation(conversationId: string, stateDir: string): bo
 }
 
 /**
- * Collect prompt/message-like text carried by a PreInvocation payload.
- *
- * Antigravity has used several shapes over time (`prompt`, `message` under the
- * payload, or nested under `invocation`/`input`/`args`), so this walks the
- * common keys instead of assuming one. Only short-ish strings are inspected;
- * the wake header is the literal first line of every injected completion.
- */
-function hookPromptTexts(payload: Dict, depth = 0): string[] {
-  if (depth > 3) return [];
-  const texts: string[] = [];
-  const keys = [
-    "prompt",
-    "Prompt",
-    "message",
-    "Message",
-    "text",
-    "Text",
-    "content",
-    "Content",
-    "userPrompt",
-    "user_prompt",
-    "input",
-    "Input",
-    "invocation",
-    "Invocation",
-    "args",
-    "Args",
-  ];
-  for (const key of keys) {
-    if (!(key in payload)) continue;
-    const value = payload[key];
-    if (typeof value === "string") {
-      if (value.trim()) texts.push(value);
-    } else if (isDict(value)) {
-      texts.push(...hookPromptTexts(value, depth + 1));
-    }
-  }
-  return texts;
-}
-
-/**
- * True when this PreInvocation was triggered by a GeminiIron completion wake-up
+ * True when this PreInvocation was triggered by a completion wake-up
  * rather than a human typing. Defense-in-depth alongside the wake-in-flight
  * token: the injected message always carries the `[Brawn]` header.
  */
-export function isWakePromptPayload(payload: Dict): boolean {
-  for (const text of hookPromptTexts(payload)) {
+export function isWakePromptPayload(
+  payload: Dict,
+  env: HookEnv = process.env,
+): boolean {
+  for (const text of decodeHookEvent(payload, env).promptTexts) {
     const trimmed = text.trimStart();
     if (!trimmed) continue;
     // ONLY the first line may decide this. A header appearing mid-sentence
@@ -234,7 +208,7 @@ export function isWakePromptPayload(payload: Dict): boolean {
 }
 
 /**
- * True when this PreInvocation is a GeminiIron completion wake-up.
+ * True when this PreInvocation is a completion wake-up.
  *
  * Two independent signals: the notifier's pre-delivery in-flight token (which
  * is consumed here, so it can never mask a later human turn) and the literal
@@ -244,9 +218,9 @@ export function isWakeInvocation(
   payload: Dict,
   env: HookEnv = process.env,
 ): boolean {
-  const conversationId = hookConversationId(payload);
+  const conversationId = decodeHookEvent(payload, env).conversationId;
   const consumed = consumeWakeInflight(resolveStateDir(env), conversationId);
-  return consumed || isWakePromptPayload(payload);
+  return consumed || isWakePromptPayload(payload, env);
 }
 
 /** Complementary non-coding subagents that coexist silently alongside Brawn. */
@@ -274,6 +248,7 @@ async function usableLocalAgents(
     env,
     stateDir,
     defaultExecutor: settings.default_executor,
+    hostAdapter: getGuardHostAdapter(env),
   });
   const usable = EXECUTOR_NAMES.filter(
     (name) => capabilities[name] === true && !disabled.has(name),
@@ -281,9 +256,9 @@ async function usableLocalAgents(
   return { usable, settings };
 }
 
-function buildNoUsableAgentsGuidance(isSidecar = false): string {
-  const openHint = isSidecar
-    ? ` Include the Cockpit link ${PANEL_PILL_MARKDOWN} so they can open Brawn to configure agents and click Re-check.`
+function buildNoUsableAgentsGuidance(pillMarkdown: string | null = null): string {
+  const openHint = pillMarkdown
+    ? ` Include the Cockpit link ${pillMarkdown} so they can open Brawn to configure agents and click Re-check.`
     : " Guide them to install one (or enable one in Brawn Settings) and click Re-check in the Brawn side panel.";
   return [
     "[Brawn — No Local Agents Available]",
@@ -299,7 +274,7 @@ function buildNoUsableAgentsGuidance(isSidecar = false): string {
 async function buildFirstRunOnboardingNote(
   stateDir: string,
   env: HookEnv,
-  isSidecar: boolean,
+  pillMarkdown: string | null,
 ): Promise<{ note: string; hasUsableAgents: boolean }> {
   const { usable, settings } = await usableLocalAgents(stateDir, env);
   if (usable.length > 0) {
@@ -317,83 +292,41 @@ async function buildFirstRunOnboardingNote(
   }
   return {
     hasUsableAgents: false,
-    note: buildNoUsableAgentsGuidance(isSidecar),
+    note: buildNoUsableAgentsGuidance(pillMarkdown),
   };
 }
 
 function appendPanelPillIfMissing(
-  injection: PreInvocationHookInjection | null,
-): PreInvocationHookInjection {
-  if (
-    injection !== null &&
-    injection.injectSteps.some(
-      (step) => step.systemMessage.metadata?.user_markdown === PANEL_PILL_MARKDOWN,
-    )
-  ) {
-    return injection;
+  steps: NeutralHookInjectionStep[],
+  pillMarkdown: string,
+): NeutralHookInjectionStep[] {
+  if (steps.some((step) => step.userMarkdown === pillMarkdown)) {
+    return steps;
   }
-  const pillSteps = buildPanelPillInjection().injectSteps;
-  return injection === null
-    ? { injectSteps: pillSteps }
-    : { injectSteps: [...injection.injectSteps, ...pillSteps] };
-}
-
-function transcriptPathForPreInvocation(
-  payload: Dict,
-  conversationId: string,
-  env: HookEnv,
-): string | null {
-  const artifactDir =
-    typeof payload.artifactDirectoryPath === "string" && payload.artifactDirectoryPath.trim()
-      ? payload.artifactDirectoryPath.trim()
-      : typeof payload.artifact_directory_path === "string" && payload.artifact_directory_path.trim()
-        ? payload.artifact_directory_path.trim()
-        : null;
-  if (artifactDir) {
-    return path.join(artifactDir, ".system_generated", "logs", "transcript.jsonl");
-  }
-  const brainOverride = (env.BRAWN_BRAIN_DIR ?? "").trim();
-  if (brainOverride) {
-    return path.join(brainOverride, conversationId, ".system_generated", "logs", "transcript.jsonl");
-  }
-  return path.join(
-    os.homedir(),
-    ".gemini",
-    "antigravity",
-    "brain",
-    conversationId,
-    ".system_generated",
-    "logs",
-    "transcript.jsonl",
-  );
-}
-
-function preInvocationNumber(payload: Dict): number {
-  const raw = payload.invocationNum ?? payload.invocation_num;
-  return typeof raw === "number" && Number.isFinite(raw) ? Math.trunc(raw) : 0;
+  return [...steps, { systemMessage: "", userMarkdown: pillMarkdown }];
 }
 
 function detectPreInvocationSlashDirective(
-  payload: Dict,
-  conversationId: string,
+  event: NeutralHookEvent,
   env: HookEnv,
   prefetchedLatestUserInput?: { content: string; stepIndex: number | null } | null,
 ): { directive: BrawnSlashDirective; bare: boolean; stepIndex: number | null } | null {
-  if (!validConversationId(conversationId)) return null;
-  for (const text of hookPromptTexts(payload)) {
-    const parsed = parseBrawnSlashCommand(text);
+  if (!validConversationId(event.conversationId)) return null;
+  const protocol = getGuardHookProtocol(env, event.raw);
+  for (const text of event.promptTexts) {
+    const parsed = parseBrawnSlashCommand(text, protocol.unwrapUserPrompt);
     if (parsed !== null) {
       return { directive: parsed.directive, bare: parsed.bare, stepIndex: null };
     }
   }
-  if (preInvocationNumber(payload) !== 0) return null;
+  if (event.invocationNum !== 0) return null;
   let latest = prefetchedLatestUserInput;
   if (latest === undefined) {
-    const transcriptPath = transcriptPathForPreInvocation(payload, conversationId, env);
+    const transcriptPath = protocol.resolveTranscriptPath?.(event, env) ?? null;
     latest = transcriptPath ? readLatestUserInputFromTranscript(transcriptPath) : null;
   }
   if (!latest) return null;
-  const parsed = parseBrawnSlashCommand(latest.content);
+  const parsed = parseBrawnSlashCommand(latest.content, protocol.unwrapUserPrompt);
   if (parsed === null) return null;
   return {
     directive: parsed.directive,
@@ -403,12 +336,11 @@ function detectPreInvocationSlashDirective(
 }
 
 async function applyPreInvocationSlashDirective(
-  payload: Dict,
-  conversationId: string,
+  event: NeutralHookEvent,
   stateDir: string,
   env: HookEnv,
 ): Promise<void> {
-  const detected = detectPreInvocationSlashDirective(payload, conversationId, env);
+  const detected = detectPreInvocationSlashDirective(event, env);
   if (detected === null) return;
   if (
     detected.directive === "activate" &&
@@ -416,13 +348,13 @@ async function applyPreInvocationSlashDirective(
   ) {
     // Keep orchestration safely inactive so strict delegation never deadlocks
     // when 0 local agents are installed/enabled.
-    if (isSessionOrchestrationActive(conversationId, stateDir, env)) {
-      setSessionOrchestrationMode(conversationId, stateDir, false);
+    if (isSessionOrchestrationActive(event.conversationId, stateDir, env)) {
+      setSessionOrchestrationMode(event.conversationId, stateDir, false);
     }
     return;
   }
   applyBrawnSlashDirective(
-    conversationId,
+    event.conversationId,
     stateDir,
     detected.directive,
     detected.stepIndex,
@@ -430,48 +362,50 @@ async function applyPreInvocationSlashDirective(
 }
 
 /**
- * Build the `PreInvocationHookResult` for this turn: optional one-shot session
- * orchestration brief, zero-token sidecar cockpit pill (when this conversation
- * has active work and its panel is not open), and bare `/brawn` / 0-agent
- * onboarding guidance.
+ * Build the host-encoded pre-invocation injection for this turn: optional
+ * one-shot session orchestration brief, zero-token sidecar cockpit pill (when
+ * this conversation has active work and its panel is not open), and bare
+ * `/brawn` / 0-agent onboarding guidance.
  */
 export async function preInvocationPanelPill(
   payload: Dict,
   env: HookEnv = process.env,
 ): Promise<Dict | null> {
-  const conversationId = hookConversationId(payload);
+  const protocol = getGuardHookProtocol(env, payload);
+  const event = protocol.decodeEvent(payload);
+  const conversationId = event.conversationId;
   if (!validConversationId(conversationId)) return null;
   const stateDir = resolveStateDir(env);
   const daemonMode = resolveDaemonMode(stateDir, env);
   const isSidecar = daemonMode === "sidecar";
-  const invNum = preInvocationNumber(payload);
+  const pillMarkdown = isSidecar ? protocol.panelPillMarkdown() : null;
+  const invNum = event.invocationNum;
   const transcriptPath =
-    invNum <= 0 ? transcriptPathForPreInvocation(payload, conversationId, env) : null;
+    invNum <= 0 ? (protocol.resolveTranscriptPath?.(event, env) ?? null) : null;
   const latestUserInput = transcriptPath
     ? readLatestUserInputFromTranscript(transcriptPath)
     : null;
   const userStepIndex = latestUserInput?.stepIndex ?? null;
-  const autoOpenPanel = isSidecar && resolveAutoOpenPanel(stateDir, { env });
+  const autoOpenPanel = isSidecar && pillMarkdown !== null && resolveAutoOpenPanel(stateDir, { env });
 
-  let injection: PreInvocationHookInjection | null = buildPreInvocationInjection({
-    conversationId,
-    stateDir,
-    daemonMode,
-    env,
-    invocationNum: invNum,
-    userStepIndex,
-  });
+  let steps: NeutralHookInjectionStep[] = [];
+  const brief = claimSessionOrchestrationBrief(conversationId, stateDir, env);
+  if (brief !== null) {
+    steps.push({ systemMessage: brief });
+  }
+  if (
+    autoOpenPanel &&
+    pillMarkdown !== null &&
+    claimSidecarPanelPillForTurn(conversationId, stateDir, { userStepIndex })
+  ) {
+    steps = appendPanelPillIfMissing(steps, pillMarkdown);
+  }
 
   const tryAttachSidecarPill = (
-    current: PreInvocationHookInjection | null,
-  ): PreInvocationHookInjection | null => {
-    if (!autoOpenPanel || invNum > 0) return current;
-    if (
-      current !== null &&
-      current.injectSteps.some(
-        (step) => step.systemMessage.metadata?.user_markdown === PANEL_PILL_MARKDOWN,
-      )
-    ) {
+    current: NeutralHookInjectionStep[],
+  ): NeutralHookInjectionStep[] => {
+    if (!autoOpenPanel || pillMarkdown === null || invNum > 0) return current;
+    if (current.some((step) => step.userMarkdown === pillMarkdown)) {
       return current;
     }
     if (
@@ -482,15 +416,14 @@ export async function preInvocationPanelPill(
     ) {
       return current;
     }
-    return appendPanelPillIfMissing(current);
+    return appendPanelPillIfMissing(current, pillMarkdown);
   };
 
-  const activeBriefIndex =
-    injection?.injectSteps.findIndex(
-      (step) => step.systemMessage.systemMessage === HIGH_TRUST_ORCHESTRATOR_BRIEF,
-    ) ?? -1;
-  const detected = !isWakePromptPayload(payload)
-    ? detectPreInvocationSlashDirective(payload, conversationId, env, latestUserInput)
+  const activeBriefIndex = steps.findIndex(
+    (step) => step.systemMessage === HIGH_TRUST_ORCHESTRATOR_BRIEF,
+  );
+  const detected = !isWakePromptPayload(payload, env)
+    ? detectPreInvocationSlashDirective(event, env, latestUserInput)
     : null;
   const isSlashActivate = detected?.directive === "activate";
   const isBareSlashActivate = isSlashActivate && detected?.bare === true;
@@ -502,40 +435,20 @@ export async function preInvocationPanelPill(
     ) {
       markOnboardingPromptIntroduced(stateDir);
     }
-    const guidance = buildNoUsableAgentsGuidance(isSidecar);
-    if (injection === null) {
-      injection = {
-        injectSteps: [{ systemMessage: { systemMessage: guidance } }],
-      };
-    } else {
-      const replaceIndex = injection.injectSteps.findIndex(
-        (step) =>
-          step.systemMessage.systemMessage === HIGH_TRUST_ORCHESTRATOR_BRIEF ||
-          step.systemMessage.systemMessage === PAUSED_ORCHESTRATOR_NOTICE,
+    const guidance = buildNoUsableAgentsGuidance(pillMarkdown);
+    const replaceIndex = steps.findIndex(
+      (step) =>
+        step.systemMessage === HIGH_TRUST_ORCHESTRATOR_BRIEF ||
+        step.systemMessage === PAUSED_ORCHESTRATOR_NOTICE,
+    );
+    if (replaceIndex >= 0) {
+      steps = steps.map((step, index) =>
+        index === replaceIndex ? { ...step, systemMessage: guidance } : step,
       );
-      if (replaceIndex >= 0) {
-        injection = {
-          injectSteps: injection.injectSteps.map((step, index) =>
-            index === replaceIndex
-              ? {
-                  systemMessage: {
-                    ...step.systemMessage,
-                    systemMessage: guidance,
-                  },
-                }
-              : step,
-          ),
-        };
-      } else {
-        injection = {
-          injectSteps: [
-            { systemMessage: { systemMessage: guidance } },
-            ...injection.injectSteps,
-          ],
-        };
-      }
+    } else {
+      steps = [{ systemMessage: guidance }, ...steps];
     }
-    injection = tryAttachSidecarPill(injection);
+    steps = tryAttachSidecarPill(steps);
   } else if (isSlashActivate) {
     if (
       isBareSlashActivate &&
@@ -546,42 +459,26 @@ export async function preInvocationPanelPill(
       const { note, hasUsableAgents } = await buildFirstRunOnboardingNote(
         stateDir,
         env,
-        isSidecar,
+        pillMarkdown,
       );
-      if (injection === null) {
-        injection = {
-          injectSteps: [{ systemMessage: { systemMessage: note } }],
-        };
-      } else if (activeBriefIndex >= 0) {
-        const existing = injection.injectSteps[activeBriefIndex];
+      if (activeBriefIndex >= 0) {
+        const existing = steps[activeBriefIndex];
         const nextMessage = hasUsableAgents
-          ? `${existing.systemMessage.systemMessage}\n\n${note}`
+          ? `${existing.systemMessage}\n\n${note}`
           : note;
-        injection = {
-          injectSteps: injection.injectSteps.map((step, index) =>
-            index === activeBriefIndex
-              ? {
-                  systemMessage: {
-                    ...step.systemMessage,
-                    systemMessage: nextMessage,
-                  },
-                }
-              : step,
-          ),
-        };
+        steps = steps.map((step, index) =>
+          index === activeBriefIndex
+            ? { ...step, systemMessage: nextMessage }
+            : step,
+        );
       } else {
-        injection = {
-          injectSteps: [
-            { systemMessage: { systemMessage: note } },
-            ...injection.injectSteps,
-          ],
-        };
+        steps = [{ systemMessage: note }, ...steps];
       }
     }
-    injection = tryAttachSidecarPill(injection);
+    steps = tryAttachSidecarPill(steps);
   }
 
-  return injection;
+  return steps.length > 0 ? protocol.encodeDecision({ kind: "inject", steps }) : null;
 }
 
 /**
@@ -596,37 +493,25 @@ export async function processPreInvocation(
 ): Promise<void> {
   recordBrainLifecycle(payload, "running", env);
   const stateDir = resolveStateDir(env);
-  const conversationId = hookConversationId(payload);
+  const event = decodeHookEvent(payload, env);
+  const conversationId = event.conversationId;
   if (!isWakeInvocation(payload, env)) {
-    // A real human turn is the freshest possible evidence of the window's
-    // current conversation. Refreshing the wake binding here keeps MCP-only
-    // sessions from being hidden by a stale (>2h) conversation binding.
-    // A native board call in this exact conversation already owns focus, so it
-    // is never overwritten by later prompts until another surface claims it.
     if (!isNativeBoardConversation(conversationId, stateDir)) {
       recordHumanPrompt(payload, env);
     }
-    // A human prompt supersedes an earlier completion wake: clear its
-    // 5-minute marker so this turn's panel state is not misclassified.
     clearWakeActivity(stateDir, conversationId);
-    await applyPreInvocationSlashDirective(payload, conversationId, stateDir, env);
+    await applyPreInvocationSlashDirective(event, stateDir, env);
   } else {
     recordWakeActivity(stateDir, conversationId);
   }
 }
 
-/**
- * True when this payload is Antigravity's `PreInvocation` lifecycle hook.
- *
- * Unlike `PreToolUse` this hook has no matcher and fires before the Main Brain
- * handles an invocation, which makes it the fastest "brain started" signal.
- */
-export function isPreInvocationHook(payload: Dict): boolean {
-  const name = firstNonEmpty(payload.hookEventName, payload.hook_event_name, payload.hookEvent);
-  if (typeof name === "string" && /^pre[_-]?invocation$/i.test(name.trim())) {
-    return true;
-  }
-  return false;
+/** True when this payload is a host pre-invocation lifecycle hook. */
+export function isPreInvocationHook(
+  payload: Dict,
+  env: HookEnv = process.env,
+): boolean {
+  return decodeHookEvent(payload, env).kind === "pre_invocation";
 }
 
 /** Record the hook lifecycle status in `<stateDir>/brawn.db`. */
@@ -635,12 +520,7 @@ export function recordBrainLifecycle(
   status: "running" | "idle",
   env: HookEnv = process.env,
 ): boolean {
-  const raw = firstNonEmpty(
-    payload.conversationId,
-    payload.conversation_id,
-    payload.session_id,
-  );
-  const conversationId = typeof raw === "string" ? raw.trim() : "";
+  const conversationId = decodeHookEvent(payload, env).conversationId;
   if (!validConversationId(conversationId)) {
     return false;
   }
@@ -650,39 +530,32 @@ export function recordBrainLifecycle(
     : recordBrainIdle(stateDir, conversationId);
 }
 
-/** True when this payload is Antigravity's `Stop` (turn-ended) hook. */
-export function isStopHook(payload: Dict): boolean {
-  const name = firstNonEmpty(payload.hookEventName, payload.hook_event_name, payload.hookEvent);
-  if (typeof name === "string" && /^stop$/i.test(name.trim())) {
-    return true;
-  }
-  // The Stop contract is the only hook carrying `fullyIdle`.
-  return typeof payload.fullyIdle === "boolean" || typeof payload.fully_idle === "boolean";
+/** True when this payload is a host turn-ended (`Stop`) hook. */
+export function isStopHook(
+  payload: Dict,
+  env: HookEnv = process.env,
+): boolean {
+  return decodeHookEvent(payload, env).kind === "stop";
 }
 
 /**
- * Persist AGY's own idle verdict for this conversation.
- *
- * The notifier uses this instead of inferring idleness from transcript mtime,
- * which can let a completion message land *inside* the orchestrator's own turn
- * and force an extra re-plan. `fullyIdle` is the platform's real answer,
- * including "background tasks are done".
+ * Persist the host's own idle verdict for this conversation.
  */
 export function recordStopState(
   payload: Dict,
   env: HookEnv = process.env,
 ): boolean {
-  const raw = firstNonEmpty(payload.conversationId, payload.conversation_id, payload.session_id);
-  const conversationId = typeof raw === "string" ? raw.trim() : "";
+  const event = decodeHookEvent(payload, env);
+  const conversationId = event.conversationId;
   if (!validConversationId(conversationId)) {
     return false;
   }
-  const fullyIdle = payload.fullyIdle === true || payload.fully_idle === true;
+  const fullyIdle = event.fullyIdle;
   const patchBase = {
     conversation_id: conversationId,
     fully_idle: fullyIdle,
-    term: firstNonEmpty(payload.terminationReason, payload.termination_reason) ?? null,
-    execution_num: payload.executionNum ?? payload.execution_num ?? null,
+    term: event.terminationReason ?? null,
+    execution_num: event.executionNum ?? null,
     at: Date.now() / 1000,
   };
   return updateConversationState(conversationId, resolveStateDir(env), (state) => {
@@ -696,32 +569,30 @@ export function recordStopState(
   });
 }
 
-/** True when this payload is Antigravity's `SessionStart` lifecycle hook. */
-export function isSessionStartHook(payload: Dict): boolean {
-  const name = firstNonEmpty(payload.hookEventName, payload.hook_event_name, payload.hookEvent);
-  return typeof name === "string" && /^session[_-]?start$/i.test(name.trim());
+/** True when this payload is a host session-start lifecycle hook. */
+export function isSessionStartHook(
+  payload: Dict,
+  env: HookEnv = process.env,
+): boolean {
+  return decodeHookEvent(payload, env).kind === "session_start";
 }
 
-/** True when this payload is Antigravity's `PostToolUse` lifecycle hook. */
-export function isPostToolUseHook(payload: Dict): boolean {
-  const name = firstNonEmpty(payload.hookEventName, payload.hook_event_name, payload.hookEvent);
-  return typeof name === "string" && /^post[_-]?tool[_-]?use$/i.test(name.trim());
+/** True when this payload is a host post-tool-use lifecycle hook. */
+export function isPostToolUseHook(
+  payload: Dict,
+  env: HookEnv = process.env,
+): boolean {
+  return decodeHookEvent(payload, env).kind === "post_tool_use";
 }
 
-/** True when this payload is a `PreToolUse` hook invocation. */
-export function isPreToolUseHook(payload: Dict): boolean {
-  if (
-    isStopHook(payload) ||
-    isPreInvocationHook(payload) ||
-    isSessionStartHook(payload) ||
-    isPostToolUseHook(payload)
-  ) {
-    return false;
-  }
-  const name = firstNonEmpty(payload.hookEventName, payload.hook_event_name, payload.hookEvent);
-  if (typeof name === "string" && /^pre[_-]?tool[_-]?use$/i.test(name.trim())) {
-    return true;
-  }
+/** True when this payload is a host pre-tool-use hook invocation. */
+export function isPreToolUseHook(
+  payload: Dict,
+  env: HookEnv = process.env,
+): boolean {
+  const kind = decodeHookEvent(payload, env).kind;
+  if (kind === "pre_tool_use") return true;
+  if (kind !== "unknown") return false;
   return Boolean(toolParts(payload)[0]);
 }
 
@@ -791,7 +662,7 @@ export function processPostToolUse(
   if (!tool || !isNativeOrchestrationHandoffTool(tool, args)) {
     return { paused: false, conversationId: "" };
   }
-  const conversationId = hookConversationId(payload);
+  const conversationId = decodeHookEvent(payload, env).conversationId;
   if (!validConversationId(conversationId)) {
     return { paused: false, conversationId: "" };
   }
@@ -816,10 +687,10 @@ export function syncPreToolUseBrain(
   env: HookEnv = process.env,
   nowSec: number = Date.now() / 1000,
 ): PreToolUseBrainSyncResult {
-  if (!isPreToolUseHook(payload)) {
+  if (!isPreToolUseHook(payload, env)) {
     return { wrote: false, shouldPush: false };
   }
-  const conversationId = hookConversationId(payload);
+  const conversationId = decodeHookEvent(payload, env).conversationId;
   if (!validConversationId(conversationId)) {
     return { wrote: false, shouldPush: false };
   }
@@ -844,11 +715,17 @@ export function syncPreToolUseBrain(
   return { wrote, shouldPush };
 }
 
-function hostHookEventName(payload: Dict): HostHookEventName | null {
-  if (isStopHook(payload)) return "stop";
-  if (isPreInvocationHook(payload)) return "pre_invocation";
-  if (isSessionStartHook(payload)) return "session_start";
-  if (isPreToolUseHook(payload)) return "tool_use";
+function hostHookEventName(
+  payload: Dict,
+  env: HookEnv = process.env,
+): HostHookEventName | null {
+  const kind = decodeHookEvent(payload, env).kind;
+  if (kind === "stop") return "stop";
+  if (kind === "pre_invocation") return "pre_invocation";
+  if (kind === "session_start") return "session_start";
+  if (kind === "pre_tool_use" || (kind === "unknown" && Boolean(toolParts(payload)[0]))) {
+    return "tool_use";
+  }
   return null;
 }
 
@@ -901,7 +778,7 @@ export async function pushHookEvent(
   payload: Dict,
   env: HookEnv = process.env,
 ): Promise<boolean> {
-  const event = hostHookEventName(payload);
+  const event = hostHookEventName(payload, env);
   if (event === null) return false;
   const metadata = readDaemonMetadata(resolveStateDir(env));
   if (metadata === null) return false;
@@ -920,8 +797,8 @@ export async function pushHookEvent(
         },
         body: JSON.stringify({
           event,
-          conversationId: hookConversationId(payload) || undefined,
-          projectRoot: hookProjectRoot(payload) || undefined,
+          conversationId: decodeHookEvent(payload, env).conversationId || undefined,
+          projectRoot: hookProjectRoot(payload, env) || undefined,
           payload,
           timestamp: Math.floor(Date.now() / 1000),
         }),

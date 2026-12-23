@@ -153,12 +153,77 @@ export function resolveAntigravityAppDataDir(
   return joinForPlatform(platform, configHome, "Antigravity");
 }
 
-/** Antigravity's per-user data root (`~/.gemini/antigravity`). */
+export const AGY_ENV_KEYS = [
+  "ANTIGRAVITY_SIDECAR_WEB_PORT",
+  "ANTIGRAVITY_LS_ADDRESS",
+  "ANTIGRAVITY_AGENTAPI_EXE",
+  "ANTIGRAVITY_CONVERSATION_ID",
+] as const;
+
+/** True when any Antigravity host environment variable is populated. */
+export function hasAntigravityEnv(
+  env: Record<string, string | undefined> = process.env,
+): boolean {
+  return AGY_ENV_KEYS.some((key) => {
+    const value = env[key];
+    return typeof value === "string" && value.trim() !== "";
+  });
+}
+
+/** Antigravity's per-user data root (`~/.gemini/antigravity` or `ANTIGRAVITY_DIR`). */
 export function resolveAntigravityDataDir(
   options: AntigravityPathOptions = {},
 ): string {
+  const configured = asString(options.env?.ANTIGRAVITY_DIR);
+  if (configured) return configured;
   const platform = resolveDiscoveryPlatform(options.platform);
   return joinForPlatform(platform, homeFor(options), ".gemini", "antigravity");
+}
+
+/** Antigravity's plugins directory (`ANTIGRAVITY_PLUGINS_DIR` or `~/.gemini/config/plugins`). */
+export function resolveAntigravityPluginsDir(
+  options: AntigravityPathOptions = {},
+): string {
+  const configured = asString(options.env?.ANTIGRAVITY_PLUGINS_DIR);
+  if (configured) return configured;
+  const platform = resolveDiscoveryPlatform(options.platform);
+  return joinForPlatform(platform, homeFor(options), ".gemini", "config", "plugins");
+}
+
+/** Resolve Antigravity startup conversation id from env. */
+export function resolveAntigravityConversationId(
+  env: Record<string, string | undefined> = process.env,
+): string | null {
+  return asString(env.ANTIGRAVITY_CONVERSATION_ID) || null;
+}
+
+/** Resolve Antigravity sidecar web port, UI token, and preload script path from env. */
+export function resolveAntigravitySidecarConfig(
+  env: Record<string, string | undefined> = process.env,
+  options: AntigravityPathOptions = {},
+): { webPort: string | null; uiToken: string | null; preloadPath: string | null } {
+  const dataDir = resolveAntigravityDataDir({ ...options, env });
+  const platform = resolveDiscoveryPlatform(options.platform);
+  const defaultPreload = joinForPlatform(
+    platform,
+    dataDir,
+    "lib",
+    "node_modules",
+    "sidecar_sdk",
+    "preload.js",
+  );
+  return {
+    webPort: asString(env.ANTIGRAVITY_SIDECAR_WEB_PORT) || null,
+    uiToken: asString(env.ANTIGRAVITY_SIDECAR_UI_TOKEN) || null,
+    preloadPath: asString(env.ANTIGRAVITY_PRELOAD_PATH) || defaultPreload,
+  };
+}
+
+/** Collect Antigravity secret env values for wake log scrubbing. */
+export function resolveAntigravitySecretEnvValues(
+  env: Record<string, string | undefined> = process.env,
+): Array<string | null | undefined> {
+  return [env.ANTIGRAVITY_CSRF_TOKEN, process.env.ANTIGRAVITY_CSRF_TOKEN];
 }
 
 /** Antigravity CLI's per-user data root (`~/.gemini/antigravity-cli`). */

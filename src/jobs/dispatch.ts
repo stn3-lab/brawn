@@ -549,7 +549,7 @@ function captureHostOrigin(
       ...(host.appDataDir
         ? {
             daemonDir: path.join(host.appDataDir, "daemon"),
-            agyDataDir: host.appDataDir,
+            hostDataDir: host.appDataDir,
           }
         : {}),
       now: () => host.clock(),

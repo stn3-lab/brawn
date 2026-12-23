@@ -37,7 +37,7 @@ export type OrbState =
   | "failed"
   | "completed";
 
-export type OrbVendor = "agy" | "dsh" | "claude" | "codex";
+export type OrbVendor = "agy" | "dsh" | "claude" | "codex" | "generic";
 
 const STATES: readonly OrbState[] = [
   "queued",
@@ -65,6 +65,7 @@ export function normalizeOrbState(value: string): OrbState | null {
 }
 
 export function vendorFrom(value: string): OrbVendor {
+  if (value.trim().toLowerCase() === "generic") return "generic";
   return normalizeExecutor(value);
 }
 
@@ -78,6 +79,8 @@ export interface OrbViewOptions {
   provider?: string;
   size?: number;
   key?: string;
+  /** True when rendering the host Brain Orb. */
+  isBrain?: boolean;
   /** State-driven Brain Orb palette; only meaningful on the Brain Orb. */
   brainState?: BrainOrbState;
   /** Session orchestration active state (defaults to true; false = dormant Brain Orb standby). */
@@ -94,12 +97,13 @@ export function renderOrb(options: OrbViewOptions): string {
   const provider = options.provider ? normalizeProvider(options.provider) : "";
   const key = options.key ? ` data-orb-key="${escapeAttr(options.key)}"` : "";
   const providerAttr = provider ? ` data-orb-provider="${provider}"` : "";
+  const brainFlagAttr = options.isBrain ? ` data-brain-orb=""` : "";
   const brainAttr = options.brainState ? ` data-orb-brain-state="${options.brainState}"` : "";
   const orchAttr =
     options.orchestrationActive === undefined
       ? ""
       : ` data-orb-orchestration="${options.orchestrationActive ? "active" : "standby"}"`;
-  return `<span class="orb" style="--orb-size:${size}px" aria-hidden="true"><canvas class="orb-canvas" data-orb data-orb-state="${options.state}" data-orb-vendor="${options.vendor}"${providerAttr}${brainAttr}${orchAttr}${key} data-orb-size="${size}"></canvas></span>`;
+  return `<span class="orb" style="--orb-size:${size}px" aria-hidden="true"><canvas class="orb-canvas" data-orb data-orb-state="${options.state}" data-orb-vendor="${options.vendor}"${providerAttr}${brainFlagAttr}${brainAttr}${orchAttr}${key} data-orb-size="${size}"></canvas></span>`;
 }
 
 export interface OrbUpdate {
@@ -193,6 +197,7 @@ class ThinkingOrbCanvas {
   private state: OrbState;
   private vendor: OrbVendor;
   private provider = "";
+  private isBrain = false;
   private brainState: BrainOrbState | null = null;
   private orchestrationActive = true;
   private transitionKind: "boot" | "shutdown" | null = null;
@@ -211,8 +216,8 @@ class ThinkingOrbCanvas {
     this.vendor = vendorFrom(canvas.dataset.orbVendor ?? "dsh");
     this.provider = canvas.dataset.orbProvider ?? "";
     this.brainState = canvas.dataset.orbBrainState ? brainOrbState(canvas.dataset.orbBrainState) : null;
-    const isBrain = this.vendor === "agy" || this.brainState !== null;
-    this.orchestrationActive = isBrain ? canvas.dataset.orbOrchestration !== "standby" : true;
+    this.isBrain = canvas.hasAttribute("data-brain-orb") || this.brainState !== null;
+    this.orchestrationActive = this.isBrain ? canvas.dataset.orbOrchestration !== "standby" : true;
     this.time = readClock(this.key) ?? (reduced ? 0.6 : 0);
   }
 
@@ -225,7 +230,7 @@ class ThinkingOrbCanvas {
     const vendor = vendorFrom(this.canvas.dataset.orbVendor ?? this.vendor);
     const provider = this.canvas.dataset.orbProvider ?? "";
     const brainState = this.canvas.dataset.orbBrainState ? brainOrbState(this.canvas.dataset.orbBrainState) : null;
-    const isBrain = vendor === "agy" || brainState !== null;
+    const isBrain = this.canvas.hasAttribute("data-brain-orb") || brainState !== null;
     const orchestrationActive = isBrain
       ? this.canvas.dataset.orbOrchestration !== "standby"
       : true;
@@ -233,6 +238,7 @@ class ThinkingOrbCanvas {
       state === this.state &&
       vendor === this.vendor &&
       provider === this.provider &&
+      isBrain === this.isBrain &&
       brainState === this.brainState &&
       orchestrationActive === this.orchestrationActive
     ) return;
@@ -257,6 +263,7 @@ class ThinkingOrbCanvas {
     this.state = state ?? this.state;
     this.vendor = vendor;
     this.provider = provider;
+    this.isBrain = isBrain;
     this.brainState = brainState;
     this.orchestrationActive = orchestrationActive;
   }
@@ -291,6 +298,7 @@ class ThinkingOrbCanvas {
       this.size,
       {
         ...resolveOrbFamily(this.state, this.vendor, this.provider),
+        isBrain: this.isBrain,
         ...(palette ? { palette: { hue: palette.hue, accent: palette.accent } } : {}),
         orchestrationActive: this.orchestrationActive,
         transition,

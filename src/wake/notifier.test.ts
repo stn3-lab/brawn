@@ -868,7 +868,7 @@ test("verifyWakeDelivery uses progressive 50->100->250ms polling and settles fas
     conversationId: baseline.conversationId,
     wakeToken: "brw-backoff",
     baseline,
-    agyDataDir: tmpRoot(),
+    hostDataDir: tmpRoot(),
     timeoutMs: 9_000,
     readStepHead: () => baseline,
     readMarker: () => {
@@ -891,7 +891,7 @@ test("verifyWakeDelivery uses progressive 50->100->250ms polling and settles fas
     conversationId: baseline.conversationId,
     wakeToken: "brw-fast",
     baseline,
-    agyDataDir: tmpRoot(),
+    hostDataDir: tmpRoot(),
     timeoutMs: 2_000,
     readStepHead: () => baseline,
     readMarker: () => seen,

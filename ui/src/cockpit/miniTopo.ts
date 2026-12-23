@@ -4,6 +4,7 @@
  */
 
 import { modelBadgeSvg, modelDisplayName, type OrbModel } from "../orbFamily";
+import { brainNodeTitle, resolveBrainVisuals } from "./contract/topology";
 import { t } from "../i18n";
 import {
   starBrainTetherStart,
@@ -230,14 +231,15 @@ export function toneFor(state: string): string {
   return "run";
 }
 
-export function syntheticBrain(): CockpitNode {
+export function syntheticBrain(hostOrProvider?: string): CockpitNode {
+  const visuals = resolveBrainVisuals(hostOrProvider);
   return {
     id: "brain",
-    title: t("graph.brainTitle"),
-    subtitle: "AGY",
-    vendor: "agy",
-    provider: "google",
-    model: "gemini",
+    title: brainNodeTitle(hostOrProvider),
+    subtitle: visuals.subtitle,
+    vendor: visuals.vendor,
+    provider: (visuals.modelProvider || "") as OrbModel | "",
+    model: visuals.model,
     orbState: "queued",
     tone: "queued",
     pill: t("status.queued"),

@@ -3,6 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import type { ModelTier } from "../../../shared/contracts/monitor";
+import type { HostContextProvider } from "../../adapters/types";
 import { expandHomePath, formatLocalIso, isDict, parseIsoTimestamp, roundHalfEven, safeRealpath } from "../../shared/utils";
 import { CJK_RE, CLAUDE_CONTEXT_WINDOW, DEFAULT_CONTEXT_WINDOW, Dict, KNOWN_STEP_TYPES, SessionTokenUsage } from "./types";
 
@@ -183,14 +184,39 @@ export function reconcileContextBuckets(bucketTokens: Record<string, number>, to
   return sumKeys(ALL_CONTEXT_BUCKET_KEYS);
 }
 
-/** Exact session-cumulative main-session usage from `PLANNER_RESPONSE` steps only. */
-export function sessionUsageFromSteps(steps: Dict[]): SessionTokenUsage {
+/** True when a transcript step represents a model response turn. */
+export function isModelTurnStep(
+  step: Dict,
+  provider?: HostContextProvider | null,
+): boolean {
+  if (provider?.isModelTurnStep) return provider.isModelTurnStep(step);
+  if (step.is_model_turn === true) return true;
+  const stepType = typeof step.type === "string" ? step.type.toUpperCase() : "";
+  return stepType === "MODEL_TURN" || stepType.endsWith("_RESPONSE");
+}
+
+/** True when a transcript step carries prompt/cache usage metrics. */
+export function isUsageStep(
+  step: Dict,
+  provider?: HostContextProvider | null,
+): boolean {
+  if (provider?.isUsageStep) return provider.isUsageStep(step);
+  if (isModelTurnStep(step)) return true;
+  const stepType = typeof step.type === "string" ? step.type.toUpperCase() : "";
+  return stepType === "CHECKPOINT";
+}
+
+/** Exact session-cumulative main-session usage from model-turn steps only. */
+export function sessionUsageFromSteps(
+  steps: Dict[],
+  provider?: HostContextProvider | null,
+): SessionTokenUsage {
   let uncached = 0;
   let cached = 0;
   let output = 0;
   let calls = 0;
   for (const step of steps) {
-    if (step.type !== "PLANNER_RESPONSE") continue;
+    if (!isModelTurnStep(step, provider)) continue;
     const stepIn = Math.max(0, asInt(step.input_tokens));
     const stepCached = Math.max(0, asInt(step.cache_read_tokens));
     const stepOut = Math.max(0, asInt(step.output_tokens));
@@ -219,33 +245,6 @@ export function average(values: number[]): number {
 
 export function rate(part: number, total: number): number {
   return total <= 0 ? 0 : roundHalfEven(part / total, 4);
-}
-
-const PBTXT_ESCAPES: Record<string, string> = { n: "\n", t: "\t", r: "\r", '"': '"', "\\": "\\" };
-
-export function unescapePbtxt(source: string): string {
-  const out: string[] = [];
-  for (let i = 0; i < source.length; ) {
-    if (source[i] === "\\" && i + 1 < source.length) {
-      const next = source[i + 1];
-      if (next in PBTXT_ESCAPES) {
-        out.push(PBTXT_ESCAPES[next]);
-        i += 2;
-        continue;
-      }
-      if (next === "u" && i + 6 <= source.length && /^[0-9a-fA-F]{4}$/.test(source.slice(i + 2, i + 6))) {
-        out.push(String.fromCharCode(Number.parseInt(source.slice(i + 2, i + 6), 16)));
-        i += 6;
-        continue;
-      }
-      out.push(next);
-      i += 2;
-      continue;
-    }
-    out.push(source[i]);
-    i += 1;
-  }
-  return out.join("");
 }
 
 function unquote(value: unknown): string {
@@ -402,17 +401,14 @@ export function projectMatches(left: string | null, right: string | null): boole
   return Boolean(l && r) && (l === r || l.startsWith(`${r}/`) || r.startsWith(`${l}/`));
 }
 
-export function turnLabel(step: Dict): string {
-  let source = text(step.content)
-    .replace(/<ADDITIONAL_METADATA>[\s\S]*?<\/ADDITIONAL_METADATA>/gi, " ")
-    .replace(/The current local time is:[^\n]*/gi, " ");
-  const request = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/i.exec(source);
-  if (request) source = request[1];
-  const cleaned = source
-    .replace(/<\/?USER_REQUEST>/gi, " ")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+export function turnLabel(
+  step: Dict,
+  provider?: HostContextProvider | null,
+): string {
+  const raw = text(step.content);
+  const cleaned = provider?.formatUserTurnLabel
+    ? provider.formatUserTurnLabel(raw)
+    : raw.replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
   return snippet(cleaned, 48) || "用户输入";
 }
 

@@ -6,6 +6,7 @@
 
 import type { VNode } from "preact";
 import type { CockpitContext, CockpitNode } from "../../cockpit/cockpitContract";
+import { brainScorecardLabel } from "../../cockpit/contract/topology";
 import { failureReasonText } from "../../cockpit/failureDiagnostics";
 import {
   compactTokenText,
@@ -18,6 +19,8 @@ import { modelDisplayName } from "../../orbFamily";
 
 export interface ContextPopoverProps {
   context: CockpitContext;
+  /** Active host/brain provider driving the popover header label. */
+  brainProvider?: string;
   standbyActivatable?: boolean;
 }
 
@@ -62,6 +65,7 @@ function FailureBanner({ node }: { node: CockpitNode }): VNode | null {
 
 export function ContextPopover({
   context,
+  brainProvider,
   standbyActivatable = false,
 }: ContextPopoverProps): VNode {
   const used = context.totalUsedTokens || context.tokens;
@@ -76,7 +80,7 @@ export function ContextPopover({
   return (
     <>
       <PopoverHead
-        title={`${t("scorecard.brain")} · ${t("context.used")} ${pct}%`}
+        title={`${brainScorecardLabel(brainProvider)} · ${t("context.used")} ${pct}%`}
       />
       <div class="gi-pop-kv-grid">
         <div class="gi-pop-kv">

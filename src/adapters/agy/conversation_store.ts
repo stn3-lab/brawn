@@ -37,7 +37,9 @@ export {
   type ConversationTranscriptHead,
 };
 
-export type ConversationHeadOptions = ConversationStepHeadOptions;
+export type ConversationHeadOptions = ConversationStepHeadOptions & {
+  agyDataDir?: string | null;
+};
 
 export interface WakeMarkerOptions extends ConversationHeadOptions {
   /** How many trailing step rows to scan in the DB. */
@@ -95,11 +97,13 @@ export function conversationStoreCapabilities(): ConversationStoreCapabilities {
 
 function resolveDataDir(options: ConversationHeadOptions): string {
   const explicit =
-    typeof options.agyDataDir === "string" && options.agyDataDir.trim()
-      ? options.agyDataDir.trim()
-      : typeof options.antigravityDir === "string" && options.antigravityDir.trim()
-        ? options.antigravityDir.trim()
-        : "";
+    typeof options.hostDataDir === "string" && options.hostDataDir.trim()
+      ? options.hostDataDir.trim()
+      : typeof options.agyDataDir === "string" && options.agyDataDir.trim()
+        ? options.agyDataDir.trim()
+        : typeof options.antigravityDir === "string" && options.antigravityDir.trim()
+          ? options.antigravityDir.trim()
+          : "";
   return explicit || defaultAgyDataDir();
 }
 

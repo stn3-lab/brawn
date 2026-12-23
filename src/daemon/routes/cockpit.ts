@@ -61,6 +61,7 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
               stateDir: deps.manager.stateDir,
               pluginRoot: deps.manager.pluginRoot,
               defaultExecutor: deps.manager.getDefaultExecutor?.() ?? "dsh",
+              hostAdapter: deps.adapter,
               onProbe: deps.diagnosticsLog
                 ? (summary) => deps.diagnosticsLog?.log("capabilities", summary)
                 : undefined,
@@ -156,6 +157,7 @@ export async function handleDiagnostics(ctx: RouteContext): Promise<void> {
     jobsDir: manager.jobsDir,
     worktreesDir: manager.worktreesDir,
     appDataDir: manager.appDataDir,
+    hostAdapter: deps.adapter,
     pluginRoot: manager.pluginRoot,
     env,
     defaultExecutor,

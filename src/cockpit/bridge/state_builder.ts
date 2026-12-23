@@ -85,6 +85,8 @@ export interface BrainStateInput {
   pending_completions_count: number;
   /** Explicit main-brain fault (never derived from a subagent failure). */
   main_brain_fault?: boolean;
+  /** Active host / brain provider identifier (e.g. `"agy"`, `"codex"`, `"generic"`). */
+  provider?: string;
 }
 
 /**
@@ -127,6 +129,11 @@ export function computeBrainState(input: BrainStateInput): CockpitBrain {
     pending_completions_count: pendingCount,
   };
 
+  const providerField =
+    typeof input.provider === "string" && input.provider.trim()
+      ? { provider: input.provider.trim() }
+      : {};
+
   if (input.main_brain_fault === true) {
     return {
       state: "error",
@@ -135,6 +142,7 @@ export function computeBrainState(input: BrainStateInput): CockpitBrain {
       active_subagents: activeSubagents,
       source,
       reason: "main_brain_fault",
+      ...providerField,
       cache_ttl_alert: cacheTtlAlert,
       health_summary: healthSummary,
     };
@@ -147,6 +155,7 @@ export function computeBrainState(input: BrainStateInput): CockpitBrain {
       active_subagents: activeSubagents,
       source,
       reason: `context:${usedPct}%>=${criticalPct}%`,
+      ...providerField,
       cache_ttl_alert: cacheTtlAlert,
       health_summary: healthSummary,
     };
@@ -159,6 +168,7 @@ export function computeBrainState(input: BrainStateInput): CockpitBrain {
       active_subagents: activeSubagents,
       source,
       reason: `context:${usedPct}%>=${warnPct}%`,
+      ...providerField,
       cache_ttl_alert: cacheTtlAlert,
       health_summary: healthSummary,
     };
@@ -171,6 +181,7 @@ export function computeBrainState(input: BrainStateInput): CockpitBrain {
       active_subagents: activeSubagents,
       source,
       reason: input.activity.reason ?? "brain_active",
+      ...providerField,
       cache_ttl_alert: cacheTtlAlert,
       health_summary: healthSummary,
     };
@@ -182,6 +193,7 @@ export function computeBrainState(input: BrainStateInput): CockpitBrain {
     active_subagents: activeSubagents,
     source,
     reason: null,
+    ...providerField,
     cache_ttl_alert: cacheTtlAlert,
     health_summary: healthSummary,
   };
@@ -560,6 +572,11 @@ export function buildCockpitState(
   if (isDict(context.settings)) {
     context.settings = { ...context.settings, ...settings };
   }
+  const activeHostAdapter =
+    options.hostAdapter ??
+    (jobManager.hostAdapter.name !== "generic"
+      ? jobManager.hostAdapter
+      : contextMonitor.state.hostAdapter);
   const brainActivity: BrainActivityResult = supportsContextTelemetry
     ? detectBrainActivitySync({
         rpcResult: options.rpcBrainActive ?? null,
@@ -567,7 +584,7 @@ export function buildCockpitState(
         conversationId: scopedConversationId,
         antigravityDir: contextMonitor.antigravityDir,
         env: jobManager.environment(),
-        adapter: options.hostAdapter ?? jobManager.hostAdapter,
+        adapter: activeHostAdapter,
         now: asNumber(dashboard.generated_at, jobManager.now()),
       })
     : {
@@ -585,6 +602,7 @@ export function buildCockpitState(
     ttl_risk: context.ttl_risk === true,
     ttl_warning_enabled: DEFAULT_TTL_WARNING_ENABLED,
     pending_completions_count: pending.length,
+    provider: activeHostAdapter.name,
   });
   const preserveNodeIds = new Set<string>();
   const selectedJobId = asString(options.selectedJobId ?? options.selected_job_id);
@@ -601,7 +619,7 @@ export function buildCockpitState(
     effectivePulse,
     attention,
     brain,
-    { dshTuiAvailable, preserveNodeIds },
+    { dshTuiAvailable, preserveNodeIds, hostAdapter: activeHostAdapter.name },
   );
   const liveScorecard = sessionScorecardFor(
     allJobs,
@@ -668,6 +686,7 @@ export function buildCockpitState(
 
   return {
     generated_at: asNumber(dashboard.generated_at, jobManager.now()),
+    host_adapter: activeHostAdapter.name,
     project_root: resolvedRoot,
     project_name: resolvedName,
     build_info: getBackendBuildInfo(),
@@ -676,6 +695,7 @@ export function buildCockpitState(
       jobsDir: jobManager.jobsDir,
       worktreesDir: jobManager.worktreesDir,
       appDataDir: jobManager.appDataDir,
+      hostAdapter: activeHostAdapter,
       env: jobManager.environment(),
       defaultExecutor,
     }),

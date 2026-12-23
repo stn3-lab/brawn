@@ -425,7 +425,10 @@ export function CockpitView({
           onSelectConversation?.(conversationId, root);
         }}
         scorecard={
-          <DualBarScorecard comparison={guardedState.scorecard.comparison} />
+          <DualBarScorecard
+            comparison={guardedState.scorecard.comparison}
+            brainProvider={guardedState.brain.provider || guardedState.hostAdapter}
+          />
         }
         starMap={
           <StarMapView

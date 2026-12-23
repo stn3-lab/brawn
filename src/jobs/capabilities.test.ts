@@ -147,7 +147,12 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
   try {
     const claude = makeExecutable(path.join(bin, "claude"));
     makeExecutable(path.join(home, ".gemini", "antigravity", "bin", "agentapi"));
-    const env = testEnv({ PATH: bin, HOME: home, BRAWN_DISABLE_PATH_FALLBACKS: "1" });
+    const env = testEnv({
+      PATH: bin,
+      HOME: home,
+      BRAWN_DISABLE_PATH_FALLBACKS: "1",
+      BRAWN_HOST: "agy",
+    });
     const first = await probeEnvironmentCapabilities({
       env,
       platform: process.platform,

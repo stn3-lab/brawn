@@ -38,7 +38,7 @@ export interface ResolveBindingScopeOptions {
   conversationId?: string | null;
   projectRoot?: string | null;
   daemonDir?: string | null;
-  agyDataDir?: string | null;
+  hostDataDir?: string | null;
   presenceDir?: string | null;
   ppid?: number;
   identity?: Partial<LsIdentity> | null;
@@ -86,7 +86,7 @@ export function resolveBindingScope(
           : null;
   const adapter = options.adapter ?? getDefaultHostAdapter(options.env);
   const resolvedDataDir =
-    options.agyDataDir ?? adapter.resolveDataDir?.({ env: options.env }) ?? "";
+    options.hostDataDir ?? adapter.resolveDataDir?.({ env: options.env }) ?? "";
   const daemonDir =
     options.daemonDir ?? (resolvedDataDir ? path.join(resolvedDataDir, "daemon") : undefined);
   const projectRoot = canonicalRoot(options.projectRoot);
@@ -106,7 +106,7 @@ export function resolveBindingScope(
     conversationId: options.conversationId,
     projectRoot,
     daemonDir,
-    agyDataDir: options.agyDataDir,
+    hostDataDir: options.hostDataDir,
     presenceDir: options.presenceDir,
     ppid: options.ppid,
     isPidAlive: options.isPidAlive,

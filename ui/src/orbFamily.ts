@@ -21,7 +21,7 @@ import { classifyModelProvider } from "../../shared/model_provider";
 
 export type OrbLifecycle = "queued" | "thinking" | "executing" | "verifying" | "completed";
 export type OrbHealth = "normal" | "slow" | "stalled" | "failed";
-export type OrbHarness = "claude" | "codex" | "agy" | "dsh";
+export type OrbHarness = "claude" | "codex" | "agy" | "dsh" | "generic";
 export type OrbModel = "anthropic" | "openai" | "google" | "deepseek";
 
 export const BRAIN_BOOT_DURATION_SEC = 0.95;
@@ -63,6 +63,8 @@ export interface OrbFamilySpec {
   model: OrbModel | "";
   lifecycle: OrbLifecycle;
   health: OrbHealth;
+  /** True when rendering the host Brain Orb (drives standby/boot choreography). */
+  isBrain?: boolean;
   /** Optional state-driven shell palette (used by the Brain Orb). */
   palette?: { hue: string; accent: string };
   /** Session orchestration state; defaults to true (non-brain orbs always active). */
@@ -134,6 +136,7 @@ export const ORB_FAMILY_HARNESS_COLORS: Record<OrbHarness, { hue: string; accent
   claude: { hue: EXECUTORS.claude.hue, accent: EXECUTORS.claude.accent },
   codex: { hue: EXECUTORS.codex.hue, accent: EXECUTORS.codex.accent },
   agy: { hue: EXECUTORS.agy.hue, accent: EXECUTORS.agy.accent },
+  generic: { hue: "#7C8BA1", accent: "#CBD5E1" },
 };
 
 export const ORB_FAMILY_MODEL_COLORS: Record<OrbModel, { hue: string; accent: string; short: string }> = {
@@ -418,6 +421,7 @@ function visualOf(lifecycle: OrbLifecycle, health: OrbHealth): {
 }
 
 function normalizeVendor(vendor: string): OrbHarness {
+  if (vendor.trim().toLowerCase() === "generic") return "generic";
   return normalizeExecutor(vendor);
 }
 
@@ -736,7 +740,9 @@ function harnessMark(harness: OrbHarness): MarkPoint[] {
           ? buildCodexMark()
           : harness === "dsh"
             ? buildDshMark()
-            : buildAgyMark();
+            : harness === "agy"
+              ? buildAgyMark()
+              : [];
     marks.set(harness, mark);
   }
   return mark;
@@ -1363,7 +1369,10 @@ export function drawOrbFamily(
   if (size <= 0) return;
   const V = visualOf(spec.lifecycle, spec.health);
   const tt = V.clock(timeSeconds);
-  const isBrain = spec.harness === "agy" || Boolean(spec.palette);
+  const isBrain =
+    spec.isBrain !== undefined
+      ? spec.isBrain
+      : Boolean(spec.palette) || spec.orchestrationActive === false || Boolean(spec.transition);
   const orch = computeOrchestrationVisual(
     isBrain,
     spec.orchestrationActive ?? true,

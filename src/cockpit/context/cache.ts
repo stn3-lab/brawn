@@ -22,7 +22,8 @@ export class ContextMonitorCache {
   ) {}
 
   scanConversations(jobRoots: string[], jobs: Dict[] = []): Dict[] {
-    if (!this.state.supportsContextTelemetry) return [];
+    const provider = this.state.hostAdapter.getContextProvider?.() ?? null;
+    if (!this.state.supportsContextTelemetry || provider === null) return [];
     const conversations: Dict[] = [];
     const seenConversationIds = new Set<string>();
     const livePaths = new Set<string>();
@@ -53,13 +54,10 @@ export class ContextMonitorCache {
         this.state._convCache.delete(target);
         continue;
       }
-      const conversationId = path.basename(path.dirname(path.dirname(path.dirname(target))));
-      const annotationPath = path.join(
-        this.state.antigravityDir,
-        "annotations",
-        `${conversationId}.pbtxt`,
-      );
-      const annotationSig = statSignature(annotationPath);
+      const conversationId = provider.conversationIdFromTranscriptPath(target);
+      const annotationPath =
+        provider.getAnnotationPath?.(this.state.antigravityDir, conversationId) ?? null;
+      const annotationSig = annotationPath ? statSignature(annotationPath) : null;
       const cacheKey = `${transcriptSig.mtimeNs}:${transcriptSig.size}:${annotationSig?.mtimeNs ?? 0n}:${annotationSig?.size ?? 0}:${rootsKey}`;
       const cachedConv = this.state._convCache.get(target);
       if (cachedConv && cachedConv.key === cacheKey) {

@@ -48,6 +48,8 @@ export interface Brain {
   active_subagents: number;
   source: BrainActivitySource | "subagents";
   reason: string | null;
+  /** Host / brain provider identifier (e.g. `"agy"`, `"codex"`, `"claude"`, `"generic"`). */
+  provider?: string;
   /** Independent cache-TTL hint; deliberately separate from `state`. */
   cache_ttl_alert: boolean;
   health_summary: BrainHealthSummary;
@@ -490,6 +492,8 @@ export interface CockpitSettingsWire {
 
 export interface CockpitStateWire {
   generated_at: number;
+  /** Active host adapter id (e.g. `"agy"`, `"codex"`, `"generic"`). */
+  host_adapter?: string;
   project_root: string | null;
   project_name: string | null;
   /** Present on bundled backends; older/dev payloads may omit it. */

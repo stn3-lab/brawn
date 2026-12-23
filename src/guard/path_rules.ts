@@ -4,7 +4,7 @@
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { createHostAdapter, type HostAdapter } from "../adapters";
+import type { HostAdapter } from "../adapters";
 import { resolveStateDir } from "../shared/constants";
 import { isSessionOrchestrationActive } from "../shared/session_orchestration";
 import { expandHomePath, safeRealpath } from "../shared/utils";
@@ -16,10 +16,15 @@ import {
   collectKnown,
   deny,
   firstNonEmpty,
+  getGuardHookProtocol,
+  getGuardHostAdapter,
   hookConversationId,
   pollGuardEnabled,
+  setGuardHostAdapter,
   strictDelegationEnabled,
 } from "./config";
+
+export { getGuardHookProtocol, getGuardHostAdapter, setGuardHostAdapter };
 
 const PATH_KEYS = [
   "Path", "path", "AbsolutePath", "absolutePath", "absolute_path",
@@ -70,16 +75,8 @@ function isWithinPath(candidate: string, root: string): boolean {
   );
 }
 
-const DEFAULT_GUARD_ADAPTER: HostAdapter = createHostAdapter({ host: "agy" });
-let guardHostAdapter: HostAdapter = DEFAULT_GUARD_ADAPTER;
-
-/** Override the host adapter used for artifact-path containment (tests/hosts). */
-export function setGuardHostAdapter(adapter: HostAdapter | null): void {
-  guardHostAdapter = adapter ?? DEFAULT_GUARD_ADAPTER;
-}
-
 /** Canonical brain roots: host-provided artifact roots plus payload override. */
-function brainRoots(payload: Dict, adapter: HostAdapter = guardHostAdapter): string[] {
+function brainRoots(payload: Dict, adapter: HostAdapter): string[] {
   const roots = (adapter.resolveArtifactRoots?.() ?? []).map(canonicalPath);
   const artifact = firstNonEmpty(payload.artifactDirectoryPath, payload.artifact_directory_path);
   if (typeof artifact === "string" && artifact.trim()) {
@@ -89,7 +86,7 @@ function brainRoots(payload: Dict, adapter: HostAdapter = guardHostAdapter): str
 }
 
 /** True for the host's internal artifact directory, never a project root. */
-function isArtifactDirectoryPath(value: string, adapter: HostAdapter = guardHostAdapter): boolean {
+function isArtifactDirectoryPath(value: string, adapter: HostAdapter): boolean {
   if (!value.trim()) return false;
   // A traversal-shaped workspace value is never a trustworthy project root.
   if (hasParentTraversal(value)) return true;
@@ -98,7 +95,11 @@ function isArtifactDirectoryPath(value: string, adapter: HostAdapter = guardHost
 }
 
 /** Project root carried by a hook payload, if the host supplies one. */
-export function hookProjectRoot(payload: Dict): string | null {
+export function hookProjectRoot(
+  payload: Dict,
+  env: HookEnv = process.env,
+): string | null {
+  const adapter = getGuardHostAdapter(env, payload);
   // Workspace/repository fields only. `artifactDirectoryPath` is the brain
   // artifact store (`.../.gemini/antigravity/brain/<uuid>`) and must never be
   // mistaken for the project checkout; when no real workspace is present the
@@ -135,13 +136,13 @@ export function hookProjectRoot(payload: Dict): string | null {
     // not paths. Only an expanded absolute path can ever become a project root.
     const expanded = expandHomePath(trimmed);
     if (!path.isAbsolute(expanded)) continue;
-    if (isArtifactDirectoryPath(trimmed)) continue;
+    if (isArtifactDirectoryPath(trimmed, adapter)) continue;
     return expanded;
   }
   return null;
 }
 
-function underBrain(rawPath: string, payload: Dict, adapter: HostAdapter = guardHostAdapter): boolean {
+function underBrain(rawPath: string, payload: Dict, adapter: HostAdapter): boolean {
   // Raw traversal never earns the artifact allowlist, even when it happens to
   // resolve back inside a brain root.
   if (!rawPath.trim() || hasParentTraversal(rawPath)) return false;
@@ -210,9 +211,9 @@ export function checkLogRead(args: Dict, env: HookEnv): Dict | null {
   return null;
 }
 
-function deniedEditPath(rawPath: string, payload: Dict): Dict | null {
+function deniedEditPath(rawPath: string, payload: Dict, adapter: HostAdapter): Dict | null {
   const norm = normPath(rawPath);
-  if (!norm || underBrain(rawPath, payload)) return null;
+  if (!norm || underBrain(rawPath, payload, adapter)) return null;
   // Relative paths are compared by suffix, not resolved, so a scratch name
   // such as "notes.md" never collides with a protected source file.
   return CODE_EXTENSIONS.has(path.extname(norm).toLowerCase())
@@ -251,14 +252,15 @@ export function checkEdit(
   if (env.BRAWN_DIRECT_EDIT_EMERGENCY === "1") {
     return null;
   }
-  const conversationId = hookConversationId(payload);
+  const conversationId = hookConversationId(payload, env);
   if (!isSessionOrchestrationActive(conversationId, resolveStateDir(env), env)) {
     return null;
   }
+  const adapter = getGuardHostAdapter(env, payload);
   const declaredPaths =
     tool === "apply_patch" ? collectKnown(args, PATH_KEYS) : collect(args, PATH_KEYS);
   for (const rawPath of declaredPaths) {
-    const denial = deniedEditPath(rawPath, payload);
+    const denial = deniedEditPath(rawPath, payload, adapter);
     if (denial !== null) return denial;
   }
   if (tool !== "apply_patch") {
@@ -269,7 +271,7 @@ export function checkEdit(
     return deny(applyPatchReason());
   }
   for (const rawPath of patchPaths) {
-    const denial = deniedEditPath(rawPath, payload);
+    const denial = deniedEditPath(rawPath, payload, adapter);
     if (denial !== null) return denial;
   }
   return null;

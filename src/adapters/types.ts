@@ -160,7 +160,7 @@ export interface ConversationStepHead {
 }
 
 export interface ConversationStepHeadOptions {
-  agyDataDir?: string | null;
+  hostDataDir?: string | null;
   antigravityDir?: string | null;
   dbPath?: string | null;
   transcriptPath?: string | null;
@@ -172,7 +172,7 @@ export interface ConversationStepHeadOptions {
 export interface ResolveWakeTargetOptions {
   daemonDir?: string;
   presenceDir?: string | null;
-  agyDataDir?: string | null;
+  hostDataDir?: string | null;
   liveHubs?: LsHubInput[] | null;
   originLs?: OriginLs | OriginLs[] | null;
   projectRoot?: string | null;
@@ -188,7 +188,7 @@ export interface ResolveWindowIdentityOptions {
   conversationId?: string | null;
   projectRoot?: string | null;
   daemonDir?: string;
-  agyDataDir?: string | null;
+  hostDataDir?: string | null;
   presenceDir?: string | null;
   ppid?: number;
   isPidAlive?: (pid: number) => boolean;
@@ -200,8 +200,7 @@ export interface ConversationRunStateQueryOptions {
   stateDir?: string | null;
   env?: Record<string, string | undefined>;
   rpcResult?: boolean | null;
-  agyDataDir?: string | null;
-  agy_data_dir?: string | null;
+  hostDataDir?: string | null;
   antigravityDir?: string | null;
   antigravity_dir?: string | null;
   daemonDir?: string | null;
@@ -248,6 +247,127 @@ export interface HostWakeVerifyOptions {
 export interface HostWakeVerifyResult {
   verified: boolean;
   reason: string;
+}
+
+/** Sidecar transport & UI configuration discovered from the host environment. */
+export interface HostSidecarConfig {
+  webPort: string | null;
+  uiToken: string | null;
+  preloadPath: string | null;
+}
+
+/** Host wake-channel health reported to the environment doctor. */
+export interface HostWakeReadiness {
+  status: "ready" | "degraded" | "unavailable";
+  detail: string;
+}
+
+/** Brand-new or active conversation directory exposed by a host context provider. */
+export interface HostConversationDirEntry {
+  id: string;
+  dir: string;
+  transcript: string;
+  mtimeMs: number;
+}
+
+/** Host-specific rule/memory/knowledge resource path discovered for context telemetry. */
+export interface HostResourcePathEntry {
+  path: string;
+  kind: string;
+  name?: string;
+}
+
+/** Optional host-specific context/transcript telemetry provider. */
+export interface HostContextProvider {
+  /** List transcript file paths sorted newest-first. */
+  listTranscriptPaths(hostDataDir: string): string[];
+  /** Derive conversation id from a transcript file path. */
+  conversationIdFromTranscriptPath(transcriptPath: string): string;
+  /** Optional annotation file path used for incremental cache invalidation. */
+  getAnnotationPath?(hostDataDir: string, conversationId: string): string | null;
+  /** Optional conversation title lookup from host annotations. */
+  readAnnotationTitle?(hostDataDir: string, conversationId: string): string;
+  /** Optional scan of conversation directories (including empty/new ones). */
+  listConversationDirs?(hostDataDir: string): HostConversationDirEntry[];
+  /** Parse a host transcript file into normalized steps. */
+  parseTranscript(transcriptPath: string): Record<string, any>[];
+  /** True when a parsed transcript step represents a model response turn. */
+  isModelTurnStep(step: Record<string, any>): boolean;
+  /** True when a parsed transcript step carries prompt/cache usage metrics. */
+  isUsageStep(step: Record<string, any>): boolean;
+  /** True when a parsed transcript step is a compaction checkpoint. */
+  isCheckpointStep?(step: Record<string, any>): boolean;
+  /** Evaluate whether a raw trailing transcript entry indicates an active brain turn. */
+  evaluateTranscriptEntryPending?(
+    entry: Record<string, any> | null,
+  ): { pending: boolean; reason: string | null };
+  /** Host MCP schemas root directory, or null. */
+  getMcpSchemasDir?(hostDataDir: string): string | null;
+  /** Host builtin and plugin skill markdown paths: `[filePath, source]`. */
+  listSkillPaths?(hostDataDir: string, pluginsDir: string): Array<[string, string]>;
+  /** Host rules, workspace memory, and knowledge paths. */
+  listMemoryPaths?(
+    hostDataDir: string,
+    pluginsDir: string,
+    projectRoot: string | null,
+  ): HostResourcePathEntry[];
+  /** Strip host-specific prompt wrappers when forming a short user turn label. */
+  formatUserTurnLabel?(content: string): string;
+}
+
+/** Host-neutral lifecycle / tool hook classification. */
+export type NeutralHookEventKind =
+  | "pre_tool_use"
+  | "post_tool_use"
+  | "pre_invocation"
+  | "stop"
+  | "session_start"
+  | "unknown";
+
+/** Host-neutral decoded hook payload consumed by `src/guard/`. */
+export interface NeutralHookEvent {
+  kind: NeutralHookEventKind;
+  conversationId: string;
+  artifactDir: string | null;
+  invocationNum: number;
+  fullyIdle: boolean;
+  terminationReason: unknown;
+  executionNum: unknown;
+  promptTexts: string[];
+  raw: Record<string, any>;
+}
+
+/** One host-neutral step to inject into a host pre-invocation turn. */
+export interface NeutralHookInjectionStep {
+  systemMessage: string;
+  userMarkdown?: string;
+}
+
+/** Host-neutral hook decision emitted by `src/guard/` before wire encoding. */
+export type NeutralHookDecision =
+  | { kind: "empty" }
+  | { kind: "allow"; overwrite?: Record<string, unknown> }
+  | { kind: "deny"; reason: string }
+  | { kind: "ask"; reason: string }
+  | { kind: "inject"; steps: NeutralHookInjectionStep[] };
+
+/** Adapter codec translating between host hook wire payloads and neutral guard types. */
+export interface HostHookProtocol {
+  /** Decode raw host hook JSON into a host-neutral `NeutralHookEvent`. */
+  decodeEvent(rawPayload: Record<string, any>): NeutralHookEvent;
+  /** Encode a host-neutral `NeutralHookDecision` into the host wire JSON response. */
+  encodeDecision(decision: NeutralHookDecision): Record<string, any>;
+  /** Encode neutral injection steps into the host's pre-invocation wire payload. */
+  encodeInjectionSteps(steps: NeutralHookInjectionStep[]): Record<string, any>;
+  /** Unwrap host-specific prompt tags (e.g. `<USER_REQUEST>`) from user text. */
+  unwrapUserPrompt(rawText: string): string;
+  /** Markdown link pill for opening the host sidecar panel, or null when unsupported. */
+  panelPillMarkdown(): string | null;
+  /** Resolve a conversation's transcript path for hook inspection, or null. */
+  resolveTranscriptPath?(
+    event: NeutralHookEvent,
+    env: Record<string, string | undefined>,
+  ): string | null;
 }
 
 /** Declarative feature capabilities exposed by a host adapter. */
@@ -392,6 +512,35 @@ export interface HostAdapter {
 
   /** Resolve the host CLI's per-user data root, or null when unsupported. */
   resolveCliDataDir?(options?: HostPathOptions): string | null;
+
+  /** Resolve the host's plugins directory, or null when unsupported. */
+  resolvePluginsDir?(options?: HostPathOptions): string | null;
+
+  /** Resolve the startup conversation id from host environment variables, or null. */
+  resolveConversationId?(env?: Record<string, string | undefined>): string | null;
+
+  /** Resolve host sidecar web port, UI token, and preload path from env. */
+  resolveSidecarConfig?(env?: Record<string, string | undefined>): HostSidecarConfig;
+
+  /** Return host-specific secret env values that must be scrubbed from wake diagnostics. */
+  resolveSecretEnvValues?(
+    env?: Record<string, string | undefined>,
+  ): Array<string | null | undefined>;
+
+  /** Probe native host wake readiness for the environment doctor. */
+  probeWakeReadiness?(options?: {
+    hostDataDir?: string | null;
+    env?: Record<string, string | undefined>;
+  }): Promise<HostWakeReadiness>;
+
+  /** Return true when the host's native wake CLI binary (e.g. `agentapi`) is available. */
+  probeNativeWakeBinary?(options?: HostPathOptions): boolean;
+
+  /** Optional host-specific context & transcript provider for `ContextMonitor`. */
+  getContextProvider?(): HostContextProvider | null;
+
+  /** Optional host-specific hook wire codec for `src/guard/`. */
+  getHookProtocol?(): HostHookProtocol | null;
 
   /** Resolve a conversation's transcript file path under the host data root. */
   getTranscriptPath?(conversationId: string, dataDir?: string): string | null;

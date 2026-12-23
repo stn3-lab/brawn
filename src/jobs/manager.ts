@@ -32,7 +32,7 @@ import {
 } from "../shared/utils";
 import { closeStateDb, listActiveJobIds } from "../shared/state_db";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
-import { createHostAdapter, type HostAdapter } from "../adapters";
+import { getDefaultHostAdapter, type HostAdapter } from "../adapters";
 import type { LsIdentity } from "../adapters/types";
 import {
   readConversationBinding,
@@ -154,12 +154,7 @@ export class JobManager implements JobManagerHost {
     this.worktreesDir = path.join(this.stateDir, "worktrees");
     this.pluginRoot = options.pluginRoot ?? options.plugin_root ?? PLUGIN_ROOT;
     this.env = options.env ?? (process.env as Record<string, string | undefined>);
-    this.hostAdapter =
-      options.hostAdapter ??
-      createHostAdapter({
-        env: this.env,
-        ...(this.env.BRAWN_HOST ? {} : { host: "agy" }),
-      });
+    this.hostAdapter = options.hostAdapter ?? getDefaultHostAdapter(this.env);
     this.diagnosticsLog = options.diagnosticsLog ?? null;
     this.appDataDir =
       options.appDataDir ??
@@ -170,7 +165,7 @@ export class JobManager implements JobManagerHost {
     const configuredConversation = String(
       options.conversationId ??
         options.conversation_id ??
-        (options.env ?? process.env).ANTIGRAVITY_CONVERSATION_ID ??
+        this.hostAdapter.resolveConversationId?.(options.env ?? process.env) ??
         "",
     ).trim();
     this.hostConversationId = configuredConversation || null;
@@ -208,6 +203,7 @@ export class JobManager implements JobManagerHost {
       stateDir: this.stateDir,
       pluginRoot: this.pluginRoot,
       defaultExecutor: resolveDefaultExecutorSafe(this.pluginRoot, this.stateDir, this.env),
+      hostAdapter: this.hostAdapter,
     };
   }
 
@@ -243,7 +239,7 @@ export class JobManager implements JobManagerHost {
    * Conversation that most recently invoked a Brawn tool.
    *
    * Precedence is fresh-first: this window's freshest scoped binding (within
-   * the wake-delivery TTL), falling back to startup `ANTIGRAVITY_CONVERSATION_ID`
+   * the wake-delivery TTL), falling back to the host's startup conversation id
    * only when no scoped activity exists.
    */
   private inspectLock(conversationId: string): {
@@ -306,7 +302,7 @@ export class JobManager implements JobManagerHost {
     const identity = resolveBindingScope({
       env: this.env,
       ppid: process.ppid,
-      agyDataDir: this.appDataDir,
+      hostDataDir: this.appDataDir,
       identity: this.lsIdentityOverride,
       adapter: this.hostAdapter,
     });
