@@ -1,14 +1,14 @@
 import { afterEach, test } from "vitest";
 import assert from "node:assert/strict";
+import { h, render } from "preact";
 import {
   formatBuildLine,
   formatBuildTimestamp,
   getUiBuildInfo,
   isBuildMismatch,
 } from "./buildInfo";
-import type { CockpitBuildInfo, CockpitState } from "./contract/types";
-import { emptyState } from "./cockpitView";
-import { SettingsView } from "./settingsView";
+import { emptyState, type CockpitBuildInfo, type CockpitState } from "./cockpitContract";
+import { SettingsView } from "../components/settings/SettingsView";
 import { setLanguage } from "../i18n";
 import { createHappyDom, renderSettingsHtml } from "../../../tests/helpers/happyDom";
 
@@ -94,15 +94,14 @@ test("SettingsView footer prefers backend metadata and hides the hint on a match
   const backend = buildInfo();
   const state = { ...emptyState(), buildInfo: backend } as CockpitState;
   const { host, cleanup } = createHappyDom();
-  const view = new SettingsView(host, { uiBuildInfo: buildInfo() });
   try {
-    view.show(state);
+    render(h(SettingsView, { state, uiBuildInfo: buildInfo() }), host);
     assert.ok(host.querySelector("footer.gr-settings-footer[data-settings-build-footer]"));
     assert.match(host.innerHTML, /Brawn v0\.2\.0/);
     assert.doesNotMatch(host.innerHTML, /575cd25/);
     assert.doesNotMatch(host.innerHTML, /data-build-mismatch/);
   } finally {
-    view.dispose();
+    render(null, host);
     await cleanup();
   }
 });
@@ -114,25 +113,23 @@ test("SettingsView footer shows the localized hint when backend and UI build ids
 
   setLanguage("zh");
   const zhEnv = createHappyDom();
-  const zhView = new SettingsView(zhEnv.host, { uiBuildInfo: ui });
   try {
-    zhView.show(state);
+    render(h(SettingsView, { state, uiBuildInfo: ui }), zhEnv.host);
     assert.match(zhEnv.host.innerHTML, /data-build-mismatch/);
     assert.match(zhEnv.host.innerHTML, /界面与后台构建版本不一致，关闭并重开侧边栏可同步刷新/);
   } finally {
-    zhView.dispose();
+    render(null, zhEnv.host);
     await zhEnv.cleanup();
   }
 
   setLanguage("en");
   const enEnv = createHappyDom();
-  const enView = new SettingsView(enEnv.host, { uiBuildInfo: ui });
   try {
-    enView.show(state);
+    render(h(SettingsView, { state, uiBuildInfo: ui }), enEnv.host);
     assert.match(enEnv.host.innerHTML, /data-build-mismatch/);
     assert.match(enEnv.host.innerHTML, /UI and backend builds differ — close and reopen the side panel to sync/);
   } finally {
-    enView.dispose();
+    render(null, enEnv.host);
     await enEnv.cleanup();
   }
 });
@@ -157,9 +154,8 @@ test("SettingsView footer escapes hostile version and git sha characters", async
   });
   const state = { ...emptyState(), buildInfo: hostile } as CockpitState;
   const { host, cleanup } = createHappyDom();
-  const view = new SettingsView(host, { uiBuildInfo: hostile });
   try {
-    view.show(state);
+    render(h(SettingsView, { state, uiBuildInfo: hostile }), host);
     assert.doesNotMatch(host.innerHTML, /<img\b/i);
     assert.doesNotMatch(host.innerHTML, /<script\b/i);
     assert.equal(host.querySelector("img"), null);
@@ -168,7 +164,7 @@ test("SettingsView footer escapes hostile version and git sha characters", async
     // Full git sha is omitted from the lean footer (lives in Copy Diagnostics).
     assert.doesNotMatch(host.innerHTML, /alert\(2\)/);
   } finally {
-    view.dispose();
+    render(null, host);
     await cleanup();
   }
 });

@@ -25,8 +25,5 @@ export {
   type VisibleSettledOptions,
   type VisibleSettledResult,
 } from "./starmap/markup";
-export {
-  pendingCapsuleMarkup,
-  PendingCountdownTicker,
-} from "./starmap/capsule";
+export { PendingCountdownTicker } from "./starmap/capsule";
 export { MiniTopology } from "./starmap/controller";

@@ -2,12 +2,12 @@
  * Star Map onboarding card mount adapter and structural signature helper.
  */
 
+import { h, render } from "preact";
 import {
   OnboardingCard,
   resolveOnboardingView,
   type OnboardingAction,
 } from "../../components/starmap/OnboardingCard";
-import { h, mountComponent } from "../../components/vnodeHtml";
 import { t } from "../../i18n";
 import type { CockpitState } from "../cockpitContract";
 
@@ -35,7 +35,7 @@ export function mountOnboardingCard(
   options: OnboardingRenderOptions,
   onAction: (action: OnboardingAction) => void,
 ): () => void {
-  return mountComponent(
+  render(
     h(OnboardingCard, {
       state,
       onboardingDismissedLocal: options.onboardingDismissedLocal,
@@ -44,4 +44,5 @@ export function mountOnboardingCard(
     }),
     container,
   );
+  return () => render(null, container);
 }

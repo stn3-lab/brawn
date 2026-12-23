@@ -1038,3 +1038,104 @@ export function toggleAccordion(open: Set<string>, id: string): Set<string> {
   else next.add(id);
   return next;
 }
+
+/**
+ * Build every SVG edge for a lane assignment.
+ *
+ * Fan-in joins never receive a fork curve; every drawn `(from, to)` pair is
+ * deduplicated across passes so no two wires overlap.
+ */
+export function buildEdgePaths(
+  assignment: GraphLaneAssignment,
+  rows: readonly GraphRowMetrics[],
+  laneColor: (lane: number, colorIndex?: number, colorOverride?: string) => string,
+): string[] {
+  const rowById = new Map(rows.map((row) => [row.id, row]));
+  const parts: string[] = [];
+  const forkDots: string[] = [];
+  const drawnEdgeKeys = new Set<string>();
+  const edgeKey = (fromId: string, toId: string): string => `${fromId}\u0000${toId}`;
+  const claimEdge = (fromId: string, toId: string): boolean => {
+    const key = edgeKey(fromId, toId);
+    if (drawnEdgeKeys.has(key)) return false;
+    drawnEdgeKeys.add(key);
+    return true;
+  };
+
+  for (const node of assignment.nodes) {
+    const fromTrunk = node.origin === "trunk";
+    if (node.lane <= 0 || !fromTrunk || node.fanIn) continue;
+    const fork = forkCurve(node, rowById);
+    if (!fork) continue;
+    if (!claimEdge("brain", node.id)) continue;
+    parts.push(
+      `<path class="gi-lane-link is-fork" d="${fork.d}" style="--lane-color:${laneColor(node.lane, node.colorIndex, node.color)}"></path>`,
+    );
+    forkDots.push(
+      `<circle class="gi-lane-fork-dot" cx="${fork.fromX}" cy="${fork.fromY.toFixed(1)}" r="2.2" style="--lane-color:${laneColor(0)}"></circle>`,
+    );
+  }
+
+  for (const segment of laneSegments(rows, assignment)) {
+    const x = laneX(segment.lane);
+    const isTrunk = segment.kind === "trunk";
+    parts.push(
+      `<line class="gi-lane-line${isTrunk ? " is-trunk" : " is-branch"}" x1="${x}" y1="${segment.top.toFixed(1)}" x2="${x}" y2="${segment.bottom.toFixed(1)}" style="--lane-color:${laneColor(segment.lane, segment.colorIndex, segment.color)}"></line>`,
+    );
+  }
+
+  for (const link of assignment.links) {
+    if (link.kind === "spawn") continue;
+    const targetRow = rowById.get(link.to);
+    if (!targetRow) continue;
+    if (link.kind === "merge") {
+      const curve = mergeCurve(link, rowById);
+      if (!curve) continue;
+      if (!claimEdge(link.from, link.from)) continue;
+      parts.push(
+        `<path class="gi-lane-link is-merge" d="${curve.d}" style="--lane-color:${laneColor(0)}"></path>`,
+      );
+      parts.push(
+        `<circle class="gi-lane-merge-dot" cx="${curve.toX}" cy="${curve.toY.toFixed(1)}" r="2.4" style="--lane-color:${laneColor(0)}"></circle>`,
+      );
+      continue;
+    }
+    const sourceRow = rowById.get(link.from);
+    if (!sourceRow) continue;
+    const sourceY = graphRowCenterY(sourceRow);
+    const childNode = assignment.byId.get(link.to);
+    if (childNode?.fanIn) {
+      const curve = fanInCurve(link, rowById);
+      if (!curve) continue;
+      if (!claimEdge(link.from, link.to)) continue;
+      parts.push(
+        `<path class="gi-lane-link is-${link.kind}" d="${curve.d}" style="--lane-color:${laneColor(link.toLane, childNode.colorIndex, childNode.color)}"></path>`,
+      );
+      continue;
+    }
+    if (link.fromLane === link.toLane) continue;
+    if (!claimEdge(link.from, link.to)) continue;
+    const fromX = laneX(link.fromLane);
+    const toX = laneX(link.toLane);
+    const targetY = graphRowCenterY(targetRow);
+    const origin = childNode ? branchOrigin(childNode, assignment.byId, rowById) : null;
+    if (origin?.parentId === link.from) {
+      const elbowY = sourceY - origin.elbow;
+      if (sourceY - elbowY <= 0.5) {
+        drawnEdgeKeys.delete(edgeKey(link.from, link.to));
+        continue;
+      }
+      const className = `gi-lane-link is-${link.kind}`;
+      parts.push(
+        `<path class="${className}" d="${bezierPath(fromX, sourceY, toX, elbowY)}" style="--lane-color:${laneColor(link.toLane, childNode?.colorIndex, childNode?.color)}"></path>`,
+      );
+      continue;
+    }
+    parts.push(
+      `<path class="gi-lane-link is-${link.kind}" d="${crossLaneDependencyPath(fromX, sourceY, toX, targetY, link.fromRow, link.toRow)}" style="--lane-color:${laneColor(link.toLane, childNode?.colorIndex, childNode?.color)}"></path>`,
+    );
+  }
+
+  parts.push(...forkDots);
+  return parts;
+}

@@ -15,8 +15,10 @@ import { formatBytes, SettingsSection, type EnvironmentCardState } from "./share
 
 export function LanguageSection({
   settings,
+  onSelectLanguage,
 }: {
   settings: CockpitUiSettings;
+  onSelectLanguage?: (language: UiLanguage) => void;
 }): VNode {
   const options: Array<{ value: UiLanguage; label: string }> = [
     { value: "auto", label: t("settings.language.auto") },
@@ -36,6 +38,7 @@ export function LanguageSection({
               role="radio"
               aria-checked={active ? "true" : "false"}
               data-language={option.value}
+              onClick={() => onSelectLanguage?.(option.value)}
             >
               {option.label}
             </button>
@@ -48,8 +51,10 @@ export function LanguageSection({
 
 export function SidebarTitleSection({
   settings,
+  onToggleSidebarTitle,
 }: {
   settings: CockpitUiSettings;
+  onToggleSidebarTitle?: (enabled: boolean) => void;
 }): VNode {
   const enabled = settings.sidebarTitleStatus !== false;
   const lockedBy = settings.envOverrides?.sidebarTitleStatus;
@@ -65,6 +70,9 @@ export function SidebarTitleSection({
           data-setting="sidebar-title"
           aria-label={t("settings.sidebar.toggle")}
           disabled={Boolean(lockedBy)}
+          onClick={() => {
+            if (!lockedBy) onToggleSidebarTitle?.(!enabled);
+          }}
         >
           <span />
         </button>
@@ -83,11 +91,21 @@ export function MaintenanceSection({
   card = {},
   uiBuildInfo = null,
   supportsSidecar = true,
+  onCleanup,
+  onCopyDiagnostics,
+  onOpenLogs,
+  onCheckUpdate,
+  onSelfUpgrade,
 }: {
   state: CockpitState;
   card?: EnvironmentCardState;
   uiBuildInfo?: CockpitBuildInfo | null;
   supportsSidecar?: boolean;
+  onCleanup?: () => void;
+  onCopyDiagnostics?: () => void;
+  onOpenLogs?: () => void;
+  onCheckUpdate?: () => void;
+  onSelfUpgrade?: () => void;
 }): VNode {
   const doctor = state.doctor;
   const update = state.update ?? null;
@@ -174,6 +192,9 @@ export function MaintenanceSection({
             type="button"
             data-cleanup={true}
             disabled={Boolean(card.cleanupBusy)}
+            onClick={() => {
+              if (!card.cleanupBusy) onCleanup?.();
+            }}
           >
             {card.cleanupBusy
               ? t("settings.environment.cleaning")
@@ -183,6 +204,7 @@ export function MaintenanceSection({
             class="gi-btn gi-settings-secondary"
             type="button"
             data-copy-diagnostics={true}
+            onClick={() => onCopyDiagnostics?.()}
           >
             {copyLabel}
           </button>
@@ -191,6 +213,9 @@ export function MaintenanceSection({
             type="button"
             data-open-logs={true}
             disabled={Boolean(card.openLogsBusy)}
+            onClick={() => {
+              if (!card.openLogsBusy) onOpenLogs?.();
+            }}
           >
             {t("settings.environment.openLogs")}
           </button>
@@ -234,6 +259,9 @@ export function MaintenanceSection({
                 type="button"
                 data-settings-check-update={true}
                 disabled={Boolean(card.updateCheckBusy)}
+                onClick={() => {
+                  if (!card.updateCheckBusy) onCheckUpdate?.();
+                }}
               >
                 {card.updateCheckBusy ? t("update.checking") : t("update.checkNow")}
               </button>
@@ -244,6 +272,9 @@ export function MaintenanceSection({
                 type="button"
                 data-settings-upgrade-now={true}
                 disabled={Boolean(card.upgradeBusy)}
+                onClick={() => {
+                  if (!card.upgradeBusy) onSelfUpgrade?.();
+                }}
               >
                 {card.upgradeBusy ? t("update.upgrading") : t("update.upgradeNow")}
               </button>

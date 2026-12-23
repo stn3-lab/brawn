@@ -2,7 +2,9 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { h, render } from "preact";
 import {
+  emptyState,
   formatSanitizedDiagnostics,
   normalizeCockpitState,
   normalizeBrain,
@@ -33,7 +35,7 @@ import {
   formatCompactTokens,
   formatBrainMeta,
   formatSubagentMeta,
-} from "./scorecard";
+} from "./scorecardMath";
 import {
   assignGraphLanes,
   branchOrigin,
@@ -56,7 +58,7 @@ import {
   guardSettingsSnapshot,
   SettingsView,
   SETTINGS_OPTIMISTIC_HOLD_MS,
-} from "./settingsView";
+} from "../components/settings/SettingsView";
 import {
   buildFileUri,
   isMethodNotFound,
@@ -77,13 +79,14 @@ import {
   brainOrbPalette,
   brainOrbState,
 } from "../orbFamily";
-import { brainGraphStatus, formatNativeLaunchTarget, GitGraphView } from "./gitGraphView";
+import { brainGraphStatus, formatNativeLaunchTarget, GitGraphView } from "../components/GitGraphView";
 import {
+  createHappyDom,
+  flush,
   installHappyDomGlobals,
   renderScorecardHtml,
   renderSettingsHtml,
 } from "../../../tests/helpers/happyDom";
-import { emptyState } from "./cockpitView";
 import { createFetchCoordinator } from "./fetchCoordinator";
 import {
   failureBannerMarkup,
@@ -1530,49 +1533,99 @@ test("env-overridden settings controls lock with a bilingual hint", () => {
 
 
 test("failed mutations roll back optimistic fields and language", async () => {
-  const view = new SettingsView(settingsHost(), {
-    updateSettings: async () => {
-      throw new Error("backend unavailable");
-    },
-  }) as unknown as {
-    state: CockpitState;
-    persist(patch: Record<string, unknown>): Promise<void>;
+  const { window, host, cleanup } = createHappyDom();
+  const base = emptyState();
+  const state: CockpitState = {
+    ...base,
+    settings: { ...base.settings, language: "zh" },
   };
-  view.state = emptyState();
-  view.state.settings.language = "zh";
   setLanguage("zh");
+  try {
+    render(
+      h(SettingsView, {
+        state,
+        updateSettings: async () => {
+          throw new Error("backend unavailable");
+        },
+      }),
+      host,
+    );
 
-  await view.persist({ session_activation_mode: "always_on", sidebar_title_status: false });
-  assert.equal(view.state.settings.sessionActivationMode, "opt_in");
-  assert.equal(view.state.settings.sidebarTitleStatus, true);
+    const click = async (selector: string) => {
+      const el = host.querySelector<HTMLElement>(selector);
+      assert.ok(el, `missing ${selector}`);
+      el.dispatchEvent(new window.MouseEvent("click", { bubbles: true }) as unknown as Event);
+      await flush();
+    };
 
-  await view.persist({ language: "en" });
-  assert.equal(view.state.settings.language, "zh");
-  assert.equal(getLanguage(), "zh");
-  setLanguage("auto");
+    await click('button[data-session-activation-mode="always_on"]');
+    assert.equal(
+      host.querySelector('button[data-session-activation-mode="opt_in"]')?.getAttribute("aria-checked"),
+      "true",
+    );
+
+    await click('button[data-setting="sidebar-title"]');
+    assert.equal(
+      host.querySelector('button[data-setting="sidebar-title"]')?.getAttribute("aria-checked"),
+      "true",
+    );
+
+    await click('button[data-language="en"]');
+    assert.equal(
+      host.querySelector('button[data-language="zh"]')?.getAttribute("aria-checked"),
+      "true",
+    );
+    assert.equal(getLanguage(), "zh");
+  } finally {
+    render(null, host);
+    setLanguage("auto");
+    await cleanup();
+  }
 });
 
 test("out-of-order save responses cannot overwrite a newer mutation", async () => {
+  const { window, host, cleanup } = createHappyDom();
   const pending = new Map<string, (value: { settings: Partial<CockpitUiSettings> }) => void>();
-  const view = new SettingsView(settingsHost(), {
-    updateSettings: (patch) =>
-      new Promise((resolve) => {
-        pending.set(String(patch.default_executor), resolve);
-      }),
-  }) as unknown as {
-    state: CockpitState;
-    persist(patch: Record<string, unknown>): Promise<void>;
+  const base = emptyState();
+  const state: CockpitState = {
+    ...base,
+    executors: [
+      { name: "dsh", available: true, path: "/bin/dsh", version: "1.0", isDefault: true },
+      { name: "claude", available: true, path: "/bin/claude", version: "1.0", isDefault: false },
+      { name: "codex", available: true, path: "/bin/codex", version: "1.0", isDefault: false },
+    ],
   };
-  view.state = emptyState();
+  try {
+    render(
+      h(SettingsView, {
+        state,
+        updateSettings: (patch) =>
+          new Promise((resolve) => {
+            pending.set(String(patch.default_executor), resolve);
+          }),
+      }),
+      host,
+    );
 
-  const older = view.persist({ default_executor: "claude" });
-  const newer = view.persist({ default_executor: "codex" });
-  pending.get("codex")?.({ settings: { defaultExecutor: "codex" } });
-  await newer;
-  pending.get("claude")?.({ settings: { defaultExecutor: "claude" } });
-  await older;
+    host
+      .querySelector<HTMLElement>('button[data-executor="claude"]')!
+      .dispatchEvent(new window.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await flush(2);
+    host
+      .querySelector<HTMLElement>('button[data-executor="codex"]')!
+      .dispatchEvent(new window.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await flush(2);
 
-  assert.equal(view.state.settings.defaultExecutor, "codex");
+    pending.get("codex")?.({ settings: { defaultExecutor: "codex" } });
+    await flush();
+    pending.get("claude")?.({ settings: { defaultExecutor: "claude" } });
+    await flush();
+
+    assert.ok(host.querySelector('[data-executor-active="codex"]'));
+  } finally {
+    render(null, host);
+    await cleanup();
+  }
 });
 
 test("frontend threshold clamp matches the backend 5% gap", () => {
@@ -1722,7 +1775,6 @@ test("native-open maps launch_target names cleanly and hides dsh buttons when tu
   try {
     const root = dom.document.createElement("div");
     dom.document.body.append(root);
-    const graph = new GitGraphView(root);
     const makePayload = (dshTuiAvailable: boolean) =>
       normalizeCockpitState({
         priority_state: "done",
@@ -1771,7 +1823,7 @@ test("native-open maps launch_target names cleanly and hides dsh buttons when tu
       });
 
     // Without dsh tui profile: dsh hides open/copy buttons; claude keeps them.
-    graph.update(makePayload(false));
+    render(h(GitGraphView, { state: makePayload(false) }), root);
     const dshRowNoTui = root.querySelector('[data-graph-row="dsh-job"]')!;
     const claudeRowNoTui = root.querySelector('[data-graph-row="claude-job"]')!;
     assert.equal(dshRowNoTui.querySelector("[data-graph-open-native]"), null);
@@ -1780,11 +1832,11 @@ test("native-open maps launch_target names cleanly and hides dsh buttons when tu
     assert.ok(claudeRowNoTui.querySelector("[data-graph-copy-command]"));
 
     // With dsh tui profile: dsh shows open/copy buttons too.
-    graph.update(makePayload(true));
+    render(h(GitGraphView, { state: makePayload(true) }), root);
     const dshRowWithTui = root.querySelector('[data-graph-row="dsh-job"]')!;
     assert.ok(dshRowWithTui.querySelector("[data-graph-open-native]"));
     assert.ok(dshRowWithTui.querySelector("[data-graph-copy-command]"));
-    graph.dispose();
+    render(null, root);
   } finally {
     dom.restore();
   }

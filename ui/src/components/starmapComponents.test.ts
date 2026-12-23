@@ -1,13 +1,15 @@
 import { afterEach, test } from "vitest";
 import assert from "node:assert/strict";
 
-import { createHappyDom } from "../../../tests/helpers/happyDom";
-import { emptyState } from "../cockpit/cockpitView";
-import type {
-  CockpitContext,
-  CockpitNode,
-  CockpitPendingCompletion,
-  CockpitUpdate,
+import { h } from "preact";
+
+import { createHappyDom, mountPreact as mountComponent } from "../../../tests/helpers/happyDom";
+import {
+  emptyState,
+  type CockpitContext,
+  type CockpitNode,
+  type CockpitPendingCompletion,
+  type CockpitUpdate,
 } from "../cockpit/cockpitContract";
 import { EN, ZH, setLanguage } from "../i18n";
 import {
@@ -26,7 +28,6 @@ import {
   PendingCapsule,
   type PendingCapsuleActionPayload,
 } from "./starmap/PendingCapsule";
-import { h, mountComponent } from "./vnodeHtml";
 
 afterEach(() => {
   setLanguage("auto");

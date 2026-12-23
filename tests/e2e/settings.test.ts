@@ -11,16 +11,17 @@ import { buildCockpitState } from "../../src/cockpit/cockpit_bridge";
 import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
 import { createDaemonServer } from "../../src/daemon/server";
 import { DEFAULT_UNIFIED_SETTINGS, configPath, readConfig, readUnifiedSettings, resetUnifiedSettings, resolveDefaultExecutor, updateUnifiedSettings } from "../../src/shared/settings";
-import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
+import { emptyState, normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
 import { EN, ZH, getLanguage, readStoredLanguage, setLanguage, storeLanguage } from "../../ui/src/i18n";
-import { emptyState } from "../../ui/src/cockpit/cockpitView";
-import { SettingsView } from "../../ui/src/cockpit/settingsView";
+import { SettingsView } from "../../ui/src/components/settings/SettingsView";
 import { applyStoredLanguageOnBoot, sanitizeCachedCockpit } from "../../ui/src/cockpit/firstPaint";
 import {
   createAppRoot,
   createHappyDom,
   flush,
+  h,
   installHappyDomGlobals,
+  render,
   renderSettingsHtml,
 } from "../helpers/happyDom";
 import { PLUGIN_ROOT } from "../helpers/pluginRoot";
@@ -748,16 +749,30 @@ test("cockpit and settings render with zero leftover Chinese in EN mode", () => 
 test("SettingsView renders save failures and never reports Settings saved", async () => {
   setLanguage("en");
   const notices: string[] = [];
-  const { host, cleanup } = createHappyDom();
-  const view = new SettingsView(host, {
-    updateSettings: async () => {
-      throw new Error("Invalid default executor: bogus.");
-    },
-    notify: (message) => notices.push(message),
-  }) as unknown as { state: Dict; show(state: unknown): void; persist(patch: Dict): Promise<void>; dispose(): void };
+  const { window, host, cleanup } = createHappyDom();
+  const base = emptyState();
+  const state = {
+    ...base,
+    executors: [
+      { name: "dsh", available: true, path: "/bin/dsh", version: "1.0", isDefault: true },
+      { name: "claude", available: true, path: "/bin/claude", version: "1.0", isDefault: false },
+    ],
+  };
   try {
-    view.show(emptyState());
-    await view.persist({ default_executor: "bogus" });
+    render(
+      h(SettingsView, {
+        state,
+        updateSettings: async () => {
+          throw new Error("Invalid default executor: bogus.");
+        },
+        notify: (message) => notices.push(message),
+      }),
+      host,
+    );
+    host
+      .querySelector<HTMLElement>('button[data-executor="claude"]')!
+      .dispatchEvent(new window.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await flush();
     assert.ok(
       notices.some((message) => message.includes("Invalid default executor: bogus")),
       `error must be visible, got: ${notices.join(" | ")}`,
@@ -767,14 +782,14 @@ test("SettingsView renders save failures and never reports Settings saved", asyn
       false,
       "a rejected save must never report Saved",
     );
-    assert.equal(view.state.settings.defaultExecutor, "dsh", "optimistic value rolled back");
+    assert.ok(host.querySelector('[data-executor-active="dsh"]'), "optimistic value rolled back");
     assert.match(
       String(host.innerHTML),
       /data-settings-error[^>]*>Invalid default executor: bogus\./,
       "the drawer renders an inline error, not just a toast",
     );
   } finally {
-    view.dispose();
+    render(null, host);
     await cleanup();
     setLanguage("auto");
   }
@@ -782,41 +797,66 @@ test("SettingsView renders save failures and never reports Settings saved", asyn
 
 test("SettingsView reset control restores defaults with visible feedback", async () => {
   const notices: string[] = [];
-  const { host, cleanup } = createHappyDom();
+  const { window, host, cleanup } = createHappyDom();
+  const clickResetTwice = async () => {
+    const btn = host.querySelector<HTMLElement>("button[data-reset-defaults]")!;
+    btn.dispatchEvent(new window.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await flush(2);
+    host
+      .querySelector<HTMLElement>("button[data-reset-defaults]")!
+      .dispatchEvent(new window.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await flush();
+  };
   try {
     const defaults = emptyState().settings;
-    const view = new SettingsView(host, {
-      resetSettings: async () => ({ settings: defaults }),
-      notify: (message) => notices.push(message),
-    }) as unknown as { state: Dict; resetToDefaults(): Promise<void>; dispose(): void };
-    view.state = emptyState() as unknown as Dict;
-    view.state.settings.sessionActivationMode = "always_on";
-    view.state.settings.sidebarTitleStatus = false;
-    view.state.settings.language = "zh";
+    const modified = emptyState();
+    modified.settings.sessionActivationMode = "always_on";
+    modified.settings.sidebarTitleStatus = false;
+    modified.settings.language = "zh";
     setLanguage("en");
-    await view.resetToDefaults();
+    render(
+      h(SettingsView, {
+        state: modified,
+        resetSettings: async () => ({ settings: defaults }),
+        notify: (message) => notices.push(message),
+      }),
+      host,
+    );
+    await clickResetTwice();
     assert.ok(notices.includes("Defaults restored"), `reset feedback missing: ${notices.join(" | ")}`);
-    assert.equal(view.state.settings.sessionActivationMode, "opt_in");
-    assert.equal(view.state.settings.sidebarTitleStatus, true);
-    assert.equal(view.state.settings.language, "auto");
-    view.dispose();
+    assert.equal(
+      host.querySelector('button[data-session-activation-mode="opt_in"]')?.getAttribute("aria-checked"),
+      "true",
+    );
+    assert.equal(
+      host.querySelector('button[data-setting="sidebar-title"]')?.getAttribute("aria-checked"),
+      "true",
+    );
+    assert.equal(
+      host.querySelector('button[data-language="auto"]')?.getAttribute("aria-checked"),
+      "true",
+    );
+    render(null, host);
 
     // A rejected reset is surfaced and never claims success.
-    const failing = new SettingsView(host, {
-      resetSettings: async () => {
-        throw new Error("reset endpoint unavailable");
-      },
-      notify: (message) => notices.push(message),
-    }) as unknown as { state: Dict; resetToDefaults(): Promise<void>; dispose(): void };
-    failing.state = emptyState() as unknown as Dict;
-    await failing.resetToDefaults();
+    render(
+      h(SettingsView, {
+        state: emptyState(),
+        resetSettings: async () => {
+          throw new Error("reset endpoint unavailable");
+        },
+        notify: (message) => notices.push(message),
+      }),
+      host,
+    );
+    await clickResetTwice();
     assert.ok(notices.some((message) => message.includes("reset endpoint unavailable")));
     assert.equal(
       notices.filter((message) => message === "Defaults restored").length,
       1,
       "a failed reset must not report success",
     );
-    failing.dispose();
+    render(null, host);
   } finally {
     await cleanup();
     setLanguage("auto");
@@ -931,18 +971,22 @@ test("Reset requires two in-DOM clicks even when window.confirm throws or return
       const notices: string[] = [];
       const host = dom.document.createElement("div");
       dom.document.body.appendChild(host);
-      const view = new SettingsView(host, {
-        resetSettings: async () => {
-          resetCalls += 1;
-          return { settings: emptyState().settings };
-        },
-        notify: (message) => notices.push(message),
-      });
-      view.show(emptyState());
+      render(
+        h(SettingsView, {
+          state: emptyState(),
+          resetSettings: async () => {
+            resetCalls += 1;
+            return { settings: emptyState().settings };
+          },
+          notify: (message) => notices.push(message),
+        }),
+        host,
+      );
       const button = host.querySelector<HTMLButtonElement>("button[data-reset-defaults]");
       assert.ok(button);
 
       button.click();
+      await flush(2);
       assert.equal(
         button.getAttribute("data-confirming"),
         "true",
@@ -958,9 +1002,10 @@ test("Reset requires two in-DOM clicks even when window.confirm throws or return
 
       button.click();
       await waitFor(() => resetCalls === 1);
+      await flush(2);
       assert.equal(button.getAttribute("data-confirming"), null);
       assert.ok(notices.includes("Defaults restored"));
-      view.dispose();
+      render(null, host);
     } finally {
       dom.restore();
       setLanguage("auto");
@@ -969,51 +1014,70 @@ test("Reset requires two in-DOM clicks even when window.confirm throws or return
 });
 
 test("Reset prefers authoritative state.settings and normalizes partial patches", async () => {
-  const { host, cleanup } = createHappyDom();
+  const { window, host, cleanup } = createHappyDom();
   const base = emptyState();
+  const clickResetTwice = async () => {
+    host
+      .querySelector<HTMLElement>("button[data-reset-defaults]")!
+      .dispatchEvent(new window.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await flush(2);
+    host
+      .querySelector<HTMLElement>("button[data-reset-defaults]")!
+      .dispatchEvent(new window.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await flush();
+  };
   try {
-    const authoritative = new SettingsView(host, {
-      resetSettings: async () => ({
-        state: {
-          ...base,
-          settings: {
-            ...base.settings,
-            sessionActivationMode: "always_on",
-            sidebarTitleStatus: false,
+    render(
+      h(SettingsView, {
+        state: emptyState(),
+        resetSettings: async () => ({
+          state: {
+            ...base,
+            settings: {
+              ...base.settings,
+              sessionActivationMode: "always_on" as const,
+              sidebarTitleStatus: false,
+            },
           },
-        },
-        // A stale/raw patch must never win over `state.settings`.
-        settings: { sessionActivationMode: "opt_in" },
+          // A stale/raw patch must never win over `state.settings`.
+          settings: { sessionActivationMode: "opt_in" as const },
+        }),
+        notify: () => undefined,
       }),
-      notify: () => undefined,
-    }) as unknown as { state: Dict; resetToDefaults(): Promise<void>; dispose(): void };
-    authoritative.state = emptyState() as unknown as Dict;
-    authoritative.state.settings.sessionActivationMode = "opt_in";
-    authoritative.state.settings.sidebarTitleStatus = true;
-    await authoritative.resetToDefaults();
-    assert.equal(authoritative.state.settings.sessionActivationMode, "always_on");
-    assert.equal(authoritative.state.settings.sidebarTitleStatus, false);
-    authoritative.dispose();
-
-    const partial = new SettingsView(host, {
-      resetSettings: async () => ({
-        // snake_case partial response, no authoritative state
-        settings: { session_activation_mode: "always_on", sidebar_title_status: false } as unknown as Dict,
-      }),
-      notify: () => undefined,
-    }) as unknown as { state: Dict; resetToDefaults(): Promise<void>; dispose(): void };
-    partial.state = emptyState() as unknown as Dict;
-    partial.state.settings.sessionActivationMode = "opt_in";
-    partial.state.settings.sidebarTitleStatus = true;
-    await partial.resetToDefaults();
-    assert.equal(partial.state.settings.sessionActivationMode, "always_on");
-    assert.equal(partial.state.settings.sidebarTitleStatus, false);
-    assert.equal(
-      "session_activation_mode" in partial.state.settings,
-      false,
-      "raw snake_case keys must not pollute CockpitUiSettings",
+      host,
     );
-    partial.dispose();
+    await clickResetTwice();
+    assert.equal(
+      host.querySelector('button[data-session-activation-mode="always_on"]')?.getAttribute("aria-checked"),
+      "true",
+    );
+    assert.equal(
+      host.querySelector('button[data-setting="sidebar-title"]')?.getAttribute("aria-checked"),
+      "false",
+    );
+    render(null, host);
+
+    render(
+      h(SettingsView, {
+        state: emptyState(),
+        resetSettings: async () => ({
+          // snake_case partial response, no authoritative state
+          settings: { session_activation_mode: "always_on", sidebar_title_status: false } as unknown as Dict,
+        }),
+        notify: () => undefined,
+      }),
+      host,
+    );
+    await clickResetTwice();
+    assert.equal(
+      host.querySelector('button[data-session-activation-mode="always_on"]')?.getAttribute("aria-checked"),
+      "true",
+    );
+    assert.equal(
+      host.querySelector('button[data-setting="sidebar-title"]')?.getAttribute("aria-checked"),
+      "false",
+    );
+    render(null, host);
   } finally {
     await cleanup();
   }
@@ -1024,15 +1088,24 @@ test("Reset with no authoritative result shows an error and never claims success
   try {
     for (const resetResult of [undefined, {} as Dict] as const) {
       const notices: string[] = [];
-      const { host, cleanup } = createHappyDom();
-      const view = new SettingsView(host, {
-        resetSettings: async () => resetResult,
-        notify: (message) => notices.push(message),
-      }) as unknown as { state: Dict; show(state: unknown): void; resetToDefaults(): Promise<void>; dispose(): void };
+      const { window, host, cleanup } = createHappyDom();
       try {
-        view.state = emptyState() as unknown as Dict;
-        view.show(emptyState());
-        await view.resetToDefaults();
+        render(
+          h(SettingsView, {
+            state: emptyState(),
+            resetSettings: async () => resetResult,
+            notify: (message) => notices.push(message),
+          }),
+          host,
+        );
+        host
+          .querySelector<HTMLElement>("button[data-reset-defaults]")!
+          .dispatchEvent(new window.MouseEvent("click", { bubbles: true }) as unknown as Event);
+        await flush(2);
+        host
+          .querySelector<HTMLElement>("button[data-reset-defaults]")!
+          .dispatchEvent(new window.MouseEvent("click", { bubbles: true }) as unknown as Event);
+        await flush();
         assert.equal(notices.includes("Defaults restored"), false);
         assert.ok(
           notices.some((message) => message.includes("no authoritative settings")),
@@ -1040,7 +1113,7 @@ test("Reset with no authoritative result shows an error and never claims success
         );
         assert.match(host.innerHTML, /data-settings-error/);
       } finally {
-        view.dispose();
+        render(null, host);
         await cleanup();
       }
     }
@@ -1154,22 +1227,25 @@ test("every Settings control dispatches its own payload inside an ancestor data-
         isDefault: name === "dsh",
       })),
     };
-    const view = new SettingsView(host, {
-      updateSettings: async (patch) => {
-        payloads.push(patch);
-        return { settings: patch };
-      },
-      resetSettings: async () => {
-        resetCalls += 1;
-        return { settings: emptyState().settings };
-      },
-      probeExecutors: async () => {
-        probeCalls += 1;
-        return state.executors;
-      },
-      notify: (message) => notices.push(message),
-    });
-    view.show(state);
+    render(
+      h(SettingsView, {
+        state,
+        updateSettings: async (patch) => {
+          payloads.push(patch);
+          return { settings: patch };
+        },
+        resetSettings: async () => {
+          resetCalls += 1;
+          return { settings: emptyState().settings };
+        },
+        probeExecutors: async () => {
+          probeCalls += 1;
+          return state.executors;
+        },
+        notify: (message) => notices.push(message),
+      }),
+      host,
+    );
     await flush();
 
     const q = <T extends HTMLElement = HTMLElement>(selector: string): T => {
@@ -1270,7 +1346,7 @@ test("every Settings control dispatches its own payload inside an ancestor data-
     }
     assert.ok(notices.some((message) => message.length > 0));
     assert.ok(root.getAttribute("data-language") === "zh");
-    view.dispose();
+    render(null, host);
   } finally {
     dom.restore();
     setLanguage("auto");

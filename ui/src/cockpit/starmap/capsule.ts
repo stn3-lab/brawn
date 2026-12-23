@@ -1,13 +1,13 @@
 /**
- * Pending Action Capsule helpers, live Preact mount entry, pure-HTML
- * compatibility wrapper, and 1-second countdown ticker.
+ * Pending Action Capsule helpers, live Preact mount entry, and 1-second
+ * countdown ticker.
  */
 
+import { h, render } from "preact";
 import {
   PendingCapsule,
   type PendingCapsuleProps,
 } from "../../components/starmap/PendingCapsule";
-import { h, mountComponent, renderToHtml } from "../../components/vnodeHtml";
 import { t } from "../../i18n";
 import type { CockpitPendingCompletion } from "../cockpitContract";
 
@@ -128,33 +128,6 @@ export function mountPendingCapsule(
   container: HTMLElement,
   props: PendingCapsuleProps,
 ): () => void {
-  return mountComponent(h(PendingCapsule, props), container);
-}
-
-/**
- * Pure-HTML compatibility wrapper delegating directly to `PendingCapsule`.
- *
- * Keeps embedders and existing unit tests backed by the single Preact component
- * source of truth without requiring a DOM environment.
- */
-export function pendingCapsuleMarkup(
-  items: readonly CockpitPendingCompletion[],
-  options: {
-    expanded?: boolean;
-    busy?: ReadonlySet<string>;
-    now?: number;
-    /** Render a stable countdown placeholder for signature comparisons. */
-    countdownPlaceholder?: boolean;
-  } = {},
-): string {
-  if (items.length === 0) return "";
-  return renderToHtml(
-    h(PendingCapsule, {
-      items,
-      expanded: options.expanded,
-      busy: options.busy,
-      now: options.now,
-      countdownPlaceholder: options.countdownPlaceholder,
-    }),
-  );
+  render(h(PendingCapsule, props), container);
+  return () => render(null, container);
 }

@@ -3,11 +3,11 @@
  * positioning for Star Map nodes and the Brain Orb.
  */
 
+import { h, render } from "preact";
 import {
   ContextPopover,
   NodePopover,
 } from "../../components/starmap/NodePopover";
-import { h, mountComponent } from "../../components/vnodeHtml";
 import type { CockpitContext, CockpitNode } from "../cockpitContract";
 
 export function currentAttempt(node: CockpitNode): { node: CockpitNode; index: number } {
@@ -47,10 +47,8 @@ export function mountContextPopover(
   context: CockpitContext,
   standbyActivatable = false,
 ): () => void {
-  return mountComponent(
-    h(ContextPopover, { context, standbyActivatable }),
-    container,
-  );
+  render(h(ContextPopover, { context, standbyActivatable }), container);
+  return () => render(null, container);
 }
 
 export function mountNodePopover(
@@ -59,7 +57,8 @@ export function mountNodePopover(
   node: CockpitNode,
   pending: boolean,
 ): () => void {
-  return mountComponent(h(NodePopover, { base, node, pending }), container);
+  render(h(NodePopover, { base, node, pending }), container);
+  return () => render(null, container);
 }
 
 export function positionPopoverElement(

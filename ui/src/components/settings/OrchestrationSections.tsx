@@ -6,13 +6,19 @@
 
 import { Fragment, type VNode } from "preact";
 import { t } from "../../i18n";
-import type { CockpitState, CockpitUiSettings } from "../../cockpit/contract/types";
+import type {
+  CockpitState,
+  CockpitUiSettings,
+  ExecutorName,
+} from "../../cockpit/contract/types";
 import { SettingsSection } from "./shared";
 
 export function SessionActivationSection({
   settings,
+  onSelectActivationMode,
 }: {
   settings: CockpitUiSettings;
+  onSelectActivationMode?: (mode: "opt_in" | "always_on") => void;
 }): VNode {
   const activationLocked = settings.envOverrides?.sessionActivationMode;
   const activationMode =
@@ -37,6 +43,9 @@ export function SessionActivationSection({
               aria-disabled={locked ? "true" : "false"}
               data-session-activation-mode={value}
               disabled={locked}
+              onClick={() => {
+                if (!locked) onSelectActivationMode?.(value);
+              }}
             >
               {t(`settings.guards.activation.${value}`)}
             </button>
@@ -52,7 +61,19 @@ export function SessionActivationSection({
   );
 }
 
-export function AgentsSection({ state }: { state: CockpitState }): VNode {
+export function AgentsSection({
+  state,
+  probing = false,
+  onSelectDefaultExecutor,
+  onToggleExecutor,
+  onProbeExecutors,
+}: {
+  state: CockpitState;
+  probing?: boolean;
+  onSelectDefaultExecutor?: (name: ExecutorName) => void;
+  onToggleExecutor?: (name: ExecutorName) => void;
+  onProbeExecutors?: () => void;
+}): VNode {
   const executorLockedBy = state.settings.envOverrides?.defaultExecutor;
   const disabledSet = new Set<string>(state.settings.disabledExecutors ?? []);
   const executors: CockpitState["executors"] =
@@ -157,6 +178,11 @@ export function AgentsSection({ state }: { state: CockpitState }): VNode {
                     data-executor={executor.name}
                     disabled={!(executor.available && isEnabled && !executorLockedBy)}
                     aria-pressed="false"
+                    onClick={() => {
+                      if (executor.available && isEnabled && !executorLockedBy) {
+                        onSelectDefaultExecutor?.(executor.name as ExecutorName);
+                      }
+                    }}
                   >
                     {t("settings.agents.setDefault")}
                   </button>
@@ -168,6 +194,7 @@ export function AgentsSection({ state }: { state: CockpitState }): VNode {
                   aria-checked={isEnabled ? "true" : "false"}
                   data-executor-toggle={executor.name}
                   aria-label={t("settings.agents.toggleAria", { name: label })}
+                  onClick={() => onToggleExecutor?.(executor.name as ExecutorName)}
                 >
                   <span />
                 </button>
@@ -200,8 +227,16 @@ export function AgentsSection({ state }: { state: CockpitState }): VNode {
             {t("settings.env.locked", { env: executorLockedBy })}
           </p>
         ) : null}
-        <button class="gi-btn gi-settings-secondary" type="button" data-probe={true}>
-          {t("common.recheck")}
+        <button
+          class="gi-btn gi-settings-secondary"
+          type="button"
+          data-probe={true}
+          disabled={probing}
+          onClick={() => {
+            if (!probing) onProbeExecutors?.();
+          }}
+        >
+          {probing ? t("settings.probing") : t("common.recheck")}
         </button>
       </div>
     </SettingsSection>

@@ -1,15 +1,11 @@
 import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
 
-import { normalizeCockpitState } from "./cockpitContract";
-import { emptyState } from "./cockpitView";
-import {
-  MiniTopology,
-  PendingCountdownTicker,
-  pendingCapsuleMarkup,
-} from "./miniTopo";
+import { emptyState, normalizeCockpitState } from "./cockpitContract";
+import { MiniTopology, PendingCountdownTicker } from "./miniTopo";
 import {
   installHappyDomGlobals,
+  renderPendingCapsuleHtml as pendingCapsuleMarkup,
   renderSettingsHtml,
 } from "../../../tests/helpers/happyDom";
 import { setLanguage, t } from "../i18n";
@@ -324,7 +320,7 @@ test("batches with auto + manual items collapse to auto mode while preserving pe
   assert.doesNotMatch(markup, /data-pending-act="hold" data-pending-id="manual"/);
   assert.match(markup, /data-pending-act="dismiss" data-pending-id="manual"/);
   assert.match(markup, /Auto-return paused/);
-  assert.match(markup, /data-pending-live aria-live="polite"/);
+  assert.match(markup, /data-pending-live(?:="(?:true)?")? aria-live="polite"/);
   assert.doesNotMatch(markup, /data-star-pending-card[^>]*aria-live=/);
 });
 

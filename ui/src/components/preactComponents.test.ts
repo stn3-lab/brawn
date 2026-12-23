@@ -1,15 +1,15 @@
 import { afterEach, test } from "vitest";
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
+import { h, render } from "preact";
 
 import { setLanguage } from "../i18n";
 import { normalizeCockpitState } from "../cockpit/cockpitContract";
-import { mountDualBarScorecard } from "../cockpit/scorecard";
 import type { CockpitSessionComparison } from "../cockpit/scorecardMath";
-import { SETTINGS_GROUP_KEYS, SettingsView } from "../cockpit/settingsView";
+import { SETTINGS_GROUP_KEYS, SettingsView } from "./settings/SettingsView";
 import { DualBarScorecard } from "./DualBarScorecard";
 import { SettingsPanel } from "./settings/SettingsPanel";
-import { h, mountComponent } from "./vnodeHtml";
+import { mountPreact as mountComponent } from "../../../tests/helpers/happyDom";
 
 function createHappyDom(): {
   window: Window;
@@ -253,17 +253,20 @@ test("SettingsView mounts SettingsPanel live in happy-dom and handles real click
   const patches: Record<string, unknown>[] = [];
   let backCalls = 0;
   try {
-    const view = new SettingsView(host, {
-      updateSettings: async (patch) => {
-        patches.push(patch);
-        return { settings: patch };
-      },
-      onBack: () => {
-        backCalls += 1;
-      },
-      notify: () => undefined,
-    });
-    view.show(makeSettingsState());
+    const unmount = mountComponent(
+      h(SettingsView, {
+        state: makeSettingsState(),
+        updateSettings: async (patch) => {
+          patches.push(patch);
+          return { settings: patch };
+        },
+        onBack: () => {
+          backCalls += 1;
+        },
+        notify: () => undefined,
+      }),
+      host,
+    );
 
     const panelRoot = host.querySelector<HTMLElement>("[data-settings-view]");
     assert.ok(panelRoot);
@@ -302,10 +305,31 @@ test("SettingsView mounts SettingsPanel live in happy-dom and handles real click
       new window.Event("click", { bubbles: true }) as unknown as Event,
     );
     assert.equal(backCalls, 1);
-    assert.equal(view.isOpen, false);
 
-    view.dispose();
+    unmount();
     assert.equal(host.childNodes.length, 0);
+
+    // Opening Settings captures activeElement and restores focus on close and unmount.
+    const opener = window.document.createElement("button");
+    window.document.body.appendChild(opener);
+    opener.focus();
+    assert.equal(window.document.activeElement, opener);
+
+    render(h(SettingsView, { state: makeSettingsState(), open: true }), host);
+    assert.equal(
+      window.document.activeElement,
+      host.querySelector("[data-settings-back]") as unknown,
+    );
+    render(h(SettingsView, { state: makeSettingsState(), open: false }), host);
+    assert.equal(window.document.activeElement, opener);
+
+    render(h(SettingsView, { state: makeSettingsState(), open: true }), host);
+    assert.equal(
+      window.document.activeElement,
+      host.querySelector("[data-settings-back]") as unknown,
+    );
+    render(null, host);
+    assert.equal(window.document.activeElement, opener);
   } finally {
     await cleanup();
   }
@@ -325,31 +349,33 @@ test("DualBarScorecard mounts live into happy-dom, reconciles prop updates witho
     assert.equal(sectionEl.classList.contains("is-empty"), true);
     assert.match(sectionEl.textContent ?? "", /Waiting for first task/);
 
-    // Re-render with populated token data via mountDualBarScorecard:
+    // Re-render with populated token data directly via Preact:
     // container and root <section> are reconciled in place.
-    const unmountUpdated = mountDualBarScorecard(
-      host,
-      makeComparison({
-        main: {
-          totalTokens: 100_000,
-          uncachedInputTokens: 30_000,
-          cachedTokens: 60_000,
-          outputTokens: 10_000,
-          cacheHitRate: 60,
-          calls: 3,
-          hasData: true,
-        },
-        subagents: {
-          totalTokens: 200_000,
-          uncachedInputTokens: 40_000,
-          cachedTokens: 150_000,
-          outputTokens: 10_000,
-          cacheHitRate: 75,
-          jobCount: 2,
-          toolCalls: 9,
-          hasData: true,
-        },
+    const unmountUpdated = mountComponent(
+      h(DualBarScorecard, {
+        comparison: makeComparison({
+          main: {
+            totalTokens: 100_000,
+            uncachedInputTokens: 30_000,
+            cachedTokens: 60_000,
+            outputTokens: 10_000,
+            cacheHitRate: 60,
+            calls: 3,
+            hasData: true,
+          },
+          subagents: {
+            totalTokens: 200_000,
+            uncachedInputTokens: 40_000,
+            cachedTokens: 150_000,
+            outputTokens: 10_000,
+            cacheHitRate: 75,
+            jobCount: 2,
+            toolCalls: 9,
+            hasData: true,
+          },
+        }),
       }),
+      host,
     );
 
     assert.equal(host.querySelector("section.gi-dual-scorecard"), sectionEl);
@@ -374,29 +400,31 @@ test("DualBarScorecard mounts live into happy-dom, reconciles prop updates witho
     assert.ok(host.querySelector("[data-scorecard-legend]"));
 
     // Second prop update preserves both <section> and row elements in place.
-    mountDualBarScorecard(
-      host,
-      makeComparison({
-        main: {
-          totalTokens: 400_000,
-          uncachedInputTokens: 80_000,
-          cachedTokens: 300_000,
-          outputTokens: 20_000,
-          cacheHitRate: 75,
-          calls: 6,
-          hasData: true,
-        },
-        subagents: {
-          totalTokens: 200_000,
-          uncachedInputTokens: 40_000,
-          cachedTokens: 150_000,
-          outputTokens: 10_000,
-          cacheHitRate: 75,
-          jobCount: 4,
-          toolCalls: 14,
-          hasData: true,
-        },
+    render(
+      h(DualBarScorecard, {
+        comparison: makeComparison({
+          main: {
+            totalTokens: 400_000,
+            uncachedInputTokens: 80_000,
+            cachedTokens: 300_000,
+            outputTokens: 20_000,
+            cacheHitRate: 75,
+            calls: 6,
+            hasData: true,
+          },
+          subagents: {
+            totalTokens: 200_000,
+            uncachedInputTokens: 40_000,
+            cachedTokens: 150_000,
+            outputTokens: 10_000,
+            cacheHitRate: 75,
+            jobCount: 4,
+            toolCalls: 14,
+            hasData: true,
+          },
+        }),
       }),
+      host,
     );
 
     assert.equal(host.querySelector("section.gi-dual-scorecard"), sectionEl);

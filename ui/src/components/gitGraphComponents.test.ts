@@ -1,34 +1,33 @@
 import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
+import { h, render } from "preact";
 
 import { setLanguage } from "../i18n";
-import type {
-  CockpitAdapter,
-  CockpitNode,
-  CockpitRecentSession,
+import {
+  emptyState,
+  type CockpitAdapter,
+  type CockpitNode,
+  type CockpitRecentSession,
 } from "../cockpit/cockpitContract";
 import { assignGraphLanes } from "../cockpit/gitGraph";
 import {
   CANCEL_ARM_TIMEOUT_MS,
   GitGraphView,
-} from "../cockpit/gitGraphView";
-import {
-  CockpitController,
-  emptyState,
-  SessionSwitcher,
-} from "../cockpit/cockpitView";
+} from "./GitGraphView";
+import { CockpitView } from "./CockpitView";
 import {
   CockpitShell,
   GraphSectionHeader,
+  SessionSwitcher,
   SessionSwitcherMenu,
   UnboundSessionPicker,
 } from "./CockpitChrome";
 import { GitGraphPanel } from "./GitGraphPanel";
-import { h, mountComponent } from "./vnodeHtml";
 import {
   createHappyDom,
   flush,
   installHappyDomGlobals,
+  mountPreact as mountComponent,
 } from "../../../tests/helpers/happyDom";
 
 function makeNode(
@@ -338,7 +337,6 @@ test("GitGraphView opens changed files with effectiveCwd and auto-disarms cancel
       },
     } as unknown as CockpitAdapter;
 
-    const graph = new GitGraphView(root, { adapter });
     const runNode = makeNode("run-1", {
       status: "running",
       tone: "run",
@@ -346,19 +344,24 @@ test("GitGraphView opens changed files with effectiveCwd and auto-disarms cancel
       files: [{ path: "ui/src/components/GitGraphPanel.tsx", additions: 20, deletions: 4, outside: false }],
       effectiveCwd: "/workspace/brawn/wt-graph",
     });
-    graph.update({
+    const state = {
       ...emptyState(),
       nodes: [makeBrainNode(), runNode],
-      edges: [{ from: "brain", to: "run-1", tone: "run" }],
-    });
+      edges: [{ from: "brain", to: "run-1", tone: "run" as const }],
+    };
+    render(h(GitGraphView, { state, adapter }), root);
 
     // Expand row and file list, then click changed file button.
     root.querySelector<HTMLElement>('[data-graph-toggle="run-1"]')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
     assert.equal(
       root.querySelector<HTMLElement>('[data-graph-row="run-1"] [data-graph-accordion]')?.hidden,
       false,
     );
     root.querySelector<HTMLElement>('[data-graph-files-toggle="run-1"]')!.click();
+    await Promise.resolve();
+    await Promise.resolve();
     root.querySelector<HTMLElement>('[data-graph-file="ui/src/components/GitGraphPanel.tsx"]')!.click();
     await vi.advanceTimersByTimeAsync(0);
     assert.deepEqual(openedFiles, [
@@ -368,7 +371,12 @@ test("GitGraphView opens changed files with effectiveCwd and auto-disarms cancel
     // First click arms cancel; waiting 5s auto-disarms without invoking cancelJob.
     const cancelBtn = root.querySelector<HTMLElement>('[data-graph-cancel="run-1"]')!;
     cancelBtn.click();
-    assert.equal(cancelBtn.classList.contains("is-armed"), true);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(
+      root.querySelector<HTMLElement>('[data-graph-cancel="run-1"]')?.classList.contains("is-armed"),
+      true,
+    );
     assert.equal(cancelled.length, 0);
 
     await vi.advanceTimersByTimeAsync(CANCEL_ARM_TIMEOUT_MS + 10);
@@ -378,8 +386,17 @@ test("GitGraphView opens changed files with effectiveCwd and auto-disarms cancel
     );
     assert.equal(cancelled.length, 0);
 
-    // revealTask marks row open + is-revealed and clears after 1600ms.
-    graph.revealTask("run-1");
+    // revealRequest marks row open + is-revealed and clears after 1600ms.
+    render(
+      h(GitGraphView, {
+        state,
+        adapter,
+        revealRequest: { nodeId: "run-1", nonce: 1 },
+      }),
+      root,
+    );
+    await Promise.resolve();
+    await Promise.resolve();
     assert.equal(
       root.querySelector<HTMLElement>('[data-graph-row="run-1"]')?.classList.contains("is-revealed"),
       true,
@@ -390,7 +407,7 @@ test("GitGraphView opens changed files with effectiveCwd and auto-disarms cancel
       false,
     );
 
-    graph.dispose();
+    render(null, root);
     assert.equal(root.childNodes.length, 0);
   } finally {
     dom.restore();
@@ -530,7 +547,7 @@ test("CockpitChrome components mount live, escape untrusted session titles, and 
   }
 });
 
-test("CockpitController & SessionSwitcher handle unbound picker selection, Escape close, and preserve child islands across updates", async () => {
+test("CockpitView & SessionSwitcher handle unbound picker selection, Escape close, and preserve child islands across updates", async () => {
   const dom = installHappyDomGlobals({
     width: 440,
     height: 720,
@@ -542,39 +559,53 @@ test("CockpitController & SessionSwitcher handle unbound picker selection, Escap
     // SessionSwitcher Escape closes popover and returns focus to trigger.
     const switcherHost = dom.document.createElement("div");
     dom.document.body.append(switcherHost);
-    const switcher = new SessionSwitcher(switcherHost, () => undefined);
-    switcher.update({
-      activeConversationId: "",
-      title: "Current",
-      recentSessions: [],
-    });
+    render(
+      h(SessionSwitcher, {
+        activeConversationId: "",
+        title: "Current",
+        recentSessions: [],
+        onSelect: () => undefined,
+      }),
+      switcherHost,
+    );
     const trigger = switcherHost.querySelector<HTMLButtonElement>("[data-session-toggle]")!;
     trigger.click();
+    await flush(2);
     assert.equal(switcherHost.querySelector<HTMLElement>("[data-session-popover]")?.hidden, false);
-    switcherHost.dispatchEvent(
+    const switcherRoot = switcherHost.querySelector<HTMLElement>(".gi-session-switcher")!;
+    switcherRoot.dispatchEvent(
       new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as Event,
     );
+    await flush(2);
     assert.equal(switcherHost.querySelector<HTMLElement>("[data-session-popover]")?.hidden, true);
-    switcher.dispose();
+    render(null, switcherHost);
     assert.equal(switcherHost.childNodes.length, 0);
 
-    // CockpitController unbound -> bound transition preserves child island hosts.
+    // CockpitView unbound -> bound transition preserves child island hosts.
     const root = dom.document.createElement("div");
     dom.document.body.append(root);
     const selected: Array<[string | null, string | null | undefined]> = [];
-    const controller = new CockpitController(root, {
-      mode: "embedded",
-      manualPolling: true,
-      projectRoot: "/workspace/brawn",
-      adapter: { fetchState: async () => emptyState() } as unknown as CockpitAdapter,
-      onSelectConversation: (id, projectRoot) => selected.push([id, projectRoot]),
-    });
+    const adapter = { fetchState: async () => emptyState() } as unknown as CockpitAdapter;
+    const renderCockpit = (state = emptyState()) =>
+      render(
+        h(CockpitView, {
+          mode: "embedded",
+          manualPolling: true,
+          projectRoot: "/workspace/brawn",
+          adapter,
+          state,
+          onSelectConversation: (id, projectRoot) => selected.push([id, projectRoot]),
+        }),
+        root,
+      );
 
+    renderCockpit();
+    const cockpitEl = root.querySelector<HTMLElement>(".gi-cockpit")!;
     const scorecardSlot = root.querySelector<HTMLElement>("[data-page-scorecard]")!;
     const graphHost = root.querySelector<HTMLElement>("[data-page-graph]")!;
     const starHost = root.querySelector<HTMLElement>("[data-page-topo]")!;
 
-    controller.update({
+    renderCockpit({
       ...emptyState(),
       session: {
         ...emptyState().session,
@@ -594,28 +625,148 @@ test("CockpitController & SessionSwitcher handle unbound picker selection, Escap
         ],
       },
     });
-    assert.equal(root.classList.contains("is-unbound"), true);
+    assert.equal(cockpitEl.classList.contains("is-unbound"), true);
     assert.equal(root.querySelector<HTMLElement>("[data-page-unbound]")?.hidden, false);
     root.querySelector<HTMLElement>('[data-unbound-session="conv-pick"]')!.click();
     assert.deepEqual(selected, [["conv-pick", "/workspace/brawn"]]);
 
     // Transition back to bound with a task node: islands remain mounted in place.
-    controller.update({
+    renderCockpit({
       ...emptyState(),
       session: { ...emptyState().session, conversationId: "conv-pick", unbound: false },
       nodes: [makeBrainNode(), makeNode("task-1")],
       edges: [{ from: "brain", to: "task-1", tone: "pass" }],
     });
     await flush(2);
-    assert.equal(root.classList.contains("is-unbound"), false);
+    assert.equal(cockpitEl.classList.contains("is-unbound"), false);
     assert.equal(root.querySelector("[data-page-scorecard]"), scorecardSlot);
     assert.equal(root.querySelector("[data-page-graph]"), graphHost);
     assert.equal(root.querySelector("[data-page-topo]"), starHost);
     assert.ok(graphHost.querySelector('[data-graph-row="task-1"]'));
     assert.ok(scorecardSlot.querySelector("section.gi-dual-scorecard"));
 
-    controller.dispose();
+    render(null, root);
     assert.equal(root.childNodes.length, 0);
+  } finally {
+    dom.restore();
+  }
+});
+
+test("CockpitView toast timer survives prop changes and SessionSwitcher resets project filter when <2 projects", async () => {
+  vi.useFakeTimers();
+  const dom = installHappyDomGlobals({
+    width: 440,
+    height: 720,
+    layoutBox: { width: 440, height: 46 },
+    noopRaf: true,
+  });
+  setLanguage("en");
+  try {
+    // 1. SessionSwitcher resets onlyCurrentProject when distinct projects drop below 2.
+    const switcherHost = dom.document.createElement("div");
+    dom.document.body.append(switcherHost);
+    const sessionA: CockpitRecentSession = {
+      conversationId: "conv-a",
+      title: "Alpha",
+      projectRoot: "/workspace/brawn",
+      projectName: "brawn",
+      jobCount: 1,
+      runningCount: 0,
+      attentionCount: 0,
+      active: true,
+      updatedAt: 1_700_000_000,
+    };
+    const sessionB: CockpitRecentSession = {
+      conversationId: "conv-b",
+      title: "Beta",
+      projectRoot: "/workspace/other",
+      projectName: "other",
+      jobCount: 1,
+      runningCount: 0,
+      attentionCount: 0,
+      active: false,
+      updatedAt: 1_700_000_010,
+    };
+    const renderSwitcher = (sessions: readonly CockpitRecentSession[]) =>
+      render(
+        h(SessionSwitcher, {
+          activeConversationId: "conv-a",
+          title: "Alpha",
+          recentSessions: sessions,
+          currentProjectRoot: "/workspace/brawn",
+          onSelect: () => undefined,
+        }),
+        switcherHost,
+      );
+
+    renderSwitcher([sessionA, sessionB]);
+    switcherHost.querySelector<HTMLElement>("[data-session-toggle]")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    switcherHost.querySelector<HTMLElement>("[data-session-project-filter]")!.click();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(switcherHost.querySelectorAll("[data-session-id]").length, 1);
+
+    // Drop to 1 project -> filter state resets; returning to 2 projects must NOT silently reactivate it.
+    renderSwitcher([sessionA]);
+    await Promise.resolve();
+    await Promise.resolve();
+    renderSwitcher([sessionA, sessionB]);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(
+      switcherHost.querySelector("[data-session-project-filter]")?.getAttribute("aria-pressed"),
+      "false",
+    );
+    assert.equal(switcherHost.querySelectorAll("[data-session-id]").length, 2);
+    render(null, switcherHost);
+
+    // 2. CockpitView toast auto-hide timer survives adapter/onActivateOrchestration prop changes.
+    const root = dom.document.createElement("div");
+    dom.document.body.append(root);
+    const state = {
+      ...emptyState(),
+      session: { ...emptyState().session, conversationId: "conv-toast" },
+      nodes: [makeBrainNode(), makeNode("done-1")],
+      edges: [{ from: "brain", to: "done-1", tone: "pass" as const }],
+    };
+    const makeAdapter = () =>
+      ({
+        fetchState: async () => state,
+        openTaskNative: async () => {
+          throw new Error("native failed");
+        },
+      }) as unknown as CockpitAdapter;
+
+    render(
+      h(CockpitView, {
+        mode: "embedded",
+        manualPolling: true,
+        adapter: makeAdapter(),
+        state,
+      }),
+      root,
+    );
+
+    root.querySelector<HTMLElement>('[data-graph-open-native="done-1"]')!.click();
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(root.querySelector<HTMLElement>("[data-toast]")?.hidden, false);
+
+    // Re-render with a new adapter & onActivateOrchestration callback while toast is visible.
+    render(
+      h(CockpitView, {
+        mode: "embedded",
+        manualPolling: true,
+        adapter: makeAdapter(),
+        state,
+        onActivateOrchestration: () => undefined,
+      }),
+      root,
+    );
+    await vi.advanceTimersByTimeAsync(2500);
+    assert.equal(root.querySelector<HTMLElement>("[data-toast]")?.hidden, true);
+    render(null, root);
   } finally {
     dom.restore();
   }

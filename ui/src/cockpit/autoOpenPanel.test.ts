@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 
 import { setLanguage } from "../i18n";
 import { normalizeSettings, normalizeSettingsPatch } from "./contract/settings";
-import { emptyState } from "./cockpitView";
-import { SETTINGS_PATCH_TO_FIELD } from "./settingsView";
+import { emptyState } from "./cockpitContract";
+import { SETTINGS_PATCH_TO_FIELD } from "./settings/markup";
 import { renderSettingsHtml } from "../../../tests/helpers/happyDom";
 import type { CockpitState } from "./contract/types";
 

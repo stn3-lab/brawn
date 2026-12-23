@@ -120,5 +120,5 @@ export {
   normalizeSettingsPatch,
   resolveHostCapabilities,
 } from "./contract/settings";
-export { normalizeCockpitState, normalizeUpdate } from "./contract/state";
+export { emptyState, normalizeCockpitState, normalizeUpdate } from "./contract/state";
 export { formatSanitizedDiagnostics } from "../../../shared/contracts/cockpit";

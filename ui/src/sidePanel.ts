@@ -1,5 +1,5 @@
+import { h, render, type ComponentChild } from "preact";
 import { escapeHtml } from "./format";
-import { CockpitController, SessionSwitcher } from "./cockpit/cockpitView";
 import type {
   CockpitAdapter,
   CockpitRecentSession,
@@ -11,6 +11,8 @@ import type {
   EventStreamStatus,
   UiMode,
 } from "./cockpit/httpClient";
+import { SessionSwitcher } from "./components/CockpitChrome";
+import { CockpitView } from "./components/CockpitView";
 import {
   SidePanelErrorBanner,
   SidePanelReconnectButton,
@@ -20,7 +22,6 @@ import {
   type MigrationResult,
   type MigrationStep,
 } from "./components/SidePanelOverlays";
-import { h, mountComponent } from "./components/vnodeHtml";
 import { onLanguageChange, t } from "./i18n";
 import {
   BRAIN_BOOT_DURATION_SEC,
@@ -160,6 +161,11 @@ function hasEnabledAvailableAgent(state: CockpitState): boolean {
   );
 }
 
+function mountPreact(vnode: ComponentChild, container: HTMLElement): () => void {
+  render(vnode, container);
+  return () => render(null, container);
+}
+
 export class SidePanel {
   private readonly shell: HTMLElement;
   private readonly topbar: HTMLElement;
@@ -167,7 +173,6 @@ export class SidePanel {
   private readonly body: HTMLElement;
   private readonly footerLeft: HTMLElement;
   private readonly footerCenter: HTMLElement;
-  private readonly sessionSwitcher: SessionSwitcher;
   private readonly loading: HTMLElement;
   private sessionSelectHandler:
     | ((conversationId: string | null, projectRoot?: string | null) => void)
@@ -179,6 +184,8 @@ export class SidePanel {
   private readonly cockpitSlot: HTMLElement;
   private readonly settingsBtn: HTMLButtonElement;
   private readonly toast: HTMLElement;
+  private unmountSessionSwitcher: (() => void) | null = null;
+  private unmountCockpit: (() => void) | null = null;
   private unmountMessages: (() => void) | null = null;
   private unmountUpdateBanners: (() => void) | null = null;
   private unmountUpdatePanel: (() => void) | null = null;
@@ -199,8 +206,10 @@ export class SidePanel {
   private migrationDismissed = readMigrationDismissed();
   private migrationStep: MigrationStep = "idle";
   private migrationResult: MigrationResult | null = null;
-  private cockpit: CockpitController | null = null;
   private cockpitAdapter: CockpitAdapter | null = null;
+  private cockpitState: CockpitState | null = null;
+  private cockpitSettingsOpen = false;
+  private cockpitResetNonce = 0;
   private panelRoot: string | null = null;
   private panelProjectPinned = false;
   private onReconnect: (() => void) | undefined;
@@ -249,10 +258,15 @@ export class SidePanel {
     this.body = body;
     this.footerLeft = footerLeft;
     this.footerCenter = footerCenter;
-    this.sessionSwitcher = new SessionSwitcher(
+    this.unmountSessionSwitcher = mountPreact(
+      h(SessionSwitcher, {
+        title: t("app.session"),
+        activeConversationId: "",
+        recentSessions: [],
+        onSelect: (conversationId, projectRoot) =>
+          this.sessionSelectHandler?.(conversationId, projectRoot),
+      }),
       sessionSwitcherRoot,
-      (conversationId, projectRoot) =>
-        this.sessionSelectHandler?.(conversationId, projectRoot),
     );
     this.loading = loading;
     this.messages = messages;
@@ -262,14 +276,14 @@ export class SidePanel {
     this.cockpitSlot = cockpitSlot;
     this.settingsBtn = settingsBtn;
     this.toast = toast;
-    this.unmountFooterLeft = mountComponent(
+    this.unmountFooterLeft = mountPreact(
       h(SidePanelReconnectButton, {
         status: "connected",
         onReconnect: () => this.onReconnect?.(),
       }),
       this.footerLeft,
     );
-    this.unmountFooterCenter = mountComponent(
+    this.unmountFooterCenter = mountPreact(
       h(SidePanelSessionModeToggle, {
         visible: false,
         enabled: false,
@@ -284,11 +298,52 @@ export class SidePanel {
       this.updatePanelOpen = !this.updatePanelOpen;
       if (this.lastView) this.syncUpdates(this.lastView);
     });
-    settingsBtn.addEventListener("click", () => this.cockpit?.toggleSettings());
+    settingsBtn.addEventListener("click", () => {
+      if (!this.cockpitAdapter) return;
+      this.setCockpitSettingsOpen(!this.cockpitSettingsOpen);
+    });
     this.unsubscribeLanguage = onLanguageChange(() => this.syncChromeLanguage());
   }
 
   /* --------------------------- cockpit ----------------------------- */
+
+  private setCockpitSettingsOpen(open: boolean): void {
+    this.cockpitSettingsOpen = open;
+    this.settingsBtn.classList.toggle("is-open", open);
+    this.settingsBtn.setAttribute("aria-expanded", String(open));
+    this.renderCockpit();
+  }
+
+  private renderCockpit(): void {
+    if (!this.cockpitAdapter || !this.cockpitState) return;
+    this.unmountCockpit = mountPreact(
+      h(CockpitView, {
+        mode: "embedded",
+        adapter: this.cockpitAdapter,
+        state: this.cockpitState,
+        manualPolling: true,
+        pollMs: 45_000,
+        projectRoot: this.panelRoot,
+        settingsOpen: this.cockpitSettingsOpen,
+        resetNonce: this.cockpitResetNonce,
+        onSettingsOpenChange: (open) => {
+          this.cockpitSettingsOpen = open;
+          this.settingsBtn.classList.toggle("is-open", open);
+          this.settingsBtn.setAttribute("aria-expanded", String(open));
+          this.renderCockpit();
+        },
+        notify: (message) => this.showToast(message),
+        onSelectConversation: (conversationId, root) =>
+          this.sessionSelectHandler?.(conversationId, root),
+        onOpenSettings: () => this.setCockpitSettingsOpen(true),
+        onActivateOrchestration:
+          typeof this.cockpitAdapter.setSessionOrchestrationMode === "function"
+            ? () => void this.handleSessionModeToggle(true)
+            : undefined,
+      }),
+      this.cockpitSlot,
+    );
+  }
 
   private syncCockpit(view: SidePanelView): void {
     const projectRoot = view.projectRoot ?? view.activeProject.projectRoot ?? null;
@@ -296,37 +351,17 @@ export class SidePanel {
     if (projectRoot !== this.panelRoot || projectPinned !== this.panelProjectPinned) {
       this.panelRoot = projectRoot;
       this.panelProjectPinned = projectPinned;
-      this.cockpit?.setProjectRoot(projectRoot);
     }
     if (view.cockpitAdapter && view.cockpitState) {
       this.loading.hidden = true;
-      if (!this.cockpit || this.cockpitAdapter !== view.cockpitAdapter) {
-        this.cockpit?.dispose();
+      if (this.cockpitAdapter !== view.cockpitAdapter) {
+        this.unmountCockpit?.();
+        this.unmountCockpit = null;
         this.cockpitAdapter = view.cockpitAdapter;
-        this.cockpitSlot.replaceChildren();
         this.cockpitSlot.hidden = false;
-        this.cockpit = new CockpitController(this.cockpitSlot, {
-          mode: "embedded",
-          adapter: view.cockpitAdapter,
-          manualPolling: true,
-          pollMs: 45_000,
-          projectRoot: this.panelRoot,
-          notify: (message) => this.showToast(message),
-          onSelectConversation: (conversationId, root) =>
-            this.sessionSelectHandler?.(conversationId, root),
-          onOpenSettings: () => this.cockpit?.toggleSettings(true),
-          onActivateOrchestration:
-            typeof view.cockpitAdapter.setSessionOrchestrationMode === "function"
-              ? () => void this.handleSessionModeToggle(true)
-              : undefined,
-          onSettingsVisibilityChange: (open) => {
-            this.settingsBtn.classList.toggle("is-open", open);
-            this.settingsBtn.setAttribute("aria-expanded", String(open));
-          },
-        });
       }
       const incomingConvId = view.cockpitState.session.conversationId?.trim() || "";
-      const stateForCockpit =
+      this.cockpitState =
         this.orchestrationOptimistic !== null &&
         incomingConvId !== "" &&
         incomingConvId === this.orchestrationOptimisticConversationId
@@ -338,7 +373,7 @@ export class SidePanel {
               },
             }
           : view.cockpitState;
-      this.cockpit.update(stateForCockpit);
+      this.renderCockpit();
       this.applyCockpitVisibility();
       return;
     }
@@ -407,9 +442,10 @@ export class SidePanel {
     this.unmountFooterLeft = null;
     this.unmountFooterCenter?.();
     this.unmountFooterCenter = null;
-    this.sessionSwitcher.dispose();
-    this.cockpit?.dispose();
-    this.cockpit = null;
+    this.unmountSessionSwitcher?.();
+    this.unmountSessionSwitcher = null;
+    this.unmountCockpit?.();
+    this.unmountCockpit = null;
   }
 
   /** Reset conversation-scoped graph/star transient state (session switch). */
@@ -421,7 +457,8 @@ export class SidePanel {
     this.capsuleRevealing = false;
     this.lastModeConversationId = "";
     this.lastModeEnabled = null;
-    this.cockpit?.resetTransient();
+    this.cockpitResetNonce += 1;
+    this.renderCockpit();
   }
 
   update(view: SidePanelView): void {
@@ -475,7 +512,7 @@ export class SidePanel {
 
     if ((isCritical && Boolean(update?.latestVersion)) || showMigration) {
       this.updateBanners.hidden = false;
-      this.unmountUpdateBanners = mountComponent(
+      this.unmountUpdateBanners = mountPreact(
         h(SidePanelUpdateBanners, {
           update,
           isCritical,
@@ -521,7 +558,7 @@ export class SidePanel {
         (!isCritical && Boolean(this.upgradedVersion)));
     if (showInlinePanel && update) {
       this.updatePanel.hidden = false;
-      this.unmountUpdatePanel = mountComponent(
+      this.unmountUpdatePanel = mountPreact(
         h(SidePanelUpdatePanel, {
           update,
           upgradedVersion: this.upgradedVersion,
@@ -645,14 +682,19 @@ export class SidePanel {
   private syncTopbar(view: SidePanelView): void {
     this.sessionSelectHandler = view.onSelectConversation;
     const state = view.cockpitState;
-    this.sessionSwitcher.update({
-      title: state?.session.title?.trim() || t("app.session"),
-      activeConversationId: view.activeConversationId ?? "",
-      recentSessions: enrichRecentSessions(state?.session.recentSessions ?? [], state),
-      currentProjectRoot:
-        state?.projectRoot ?? view.projectRoot ?? view.activeProject.projectRoot ?? null,
-      unbound: state?.session.unbound === true,
-    });
+    this.unmountSessionSwitcher = mountPreact(
+      h(SessionSwitcher, {
+        title: state?.session.title?.trim() || t("app.session"),
+        activeConversationId: view.activeConversationId ?? "",
+        recentSessions: enrichRecentSessions(state?.session.recentSessions ?? [], state),
+        currentProjectRoot:
+          state?.projectRoot ?? view.projectRoot ?? view.activeProject.projectRoot ?? null,
+        unbound: state?.session.unbound === true,
+        onSelect: (conversationId, projectRoot) =>
+          this.sessionSelectHandler?.(conversationId, projectRoot),
+      }),
+      this.sessionSwitcherRoot,
+    );
   }
 
   private syncCapsuleReveal(
@@ -731,14 +773,14 @@ export class SidePanel {
 
     this.syncCapsuleReveal(conversationId, modeVisible, modeEnabled);
 
-    this.unmountFooterLeft = mountComponent(
+    this.unmountFooterLeft = mountPreact(
       h(SidePanelReconnectButton, {
         status,
         onReconnect: () => this.onReconnect?.(),
       }),
       this.footerLeft,
     );
-    this.unmountFooterCenter = mountComponent(
+    this.unmountFooterCenter = mountPreact(
       h(SidePanelSessionModeToggle, {
         visible: modeVisible,
         enabled: modeEnabled,
@@ -794,7 +836,8 @@ export class SidePanel {
       ...state,
       session: { ...state.session, orchestrationEnabled: nextEnabled },
     };
-    this.cockpit?.update(optimisticState);
+    this.cockpitState = optimisticState;
+    this.renderCockpit();
     if (this.lastView) this.syncFooter(this.lastView);
     try {
       await adapter.setSessionOrchestrationMode(conversationId, nextEnabled);
@@ -810,7 +853,8 @@ export class SidePanel {
           },
         };
         this.lastView = { ...this.lastView, cockpitState: committed };
-        this.cockpit?.update(committed);
+        this.cockpitState = committed;
+        this.renderCockpit();
       }
     } catch (error) {
       const rollback = !nextEnabled;
@@ -828,7 +872,8 @@ export class SidePanel {
           },
         };
         this.lastView = { ...this.lastView, cockpitState: rolledBack };
-        this.cockpit?.update(rolledBack);
+        this.cockpitState = rolledBack;
+        this.renderCockpit();
       }
       const errObj = error as {
         notified?: boolean;
@@ -862,7 +907,7 @@ export class SidePanel {
     }
     if (view.toolError) {
       this.messages.hidden = false;
-      this.unmountMessages = mountComponent(
+      this.unmountMessages = mountPreact(
         h(SidePanelErrorBanner, {
           toolError: view.toolError,
           onRetry: view.onRetry,

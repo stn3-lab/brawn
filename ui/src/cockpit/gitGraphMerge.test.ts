@@ -6,6 +6,7 @@ import {
   GRAPH_FORK_RAIL_THRESHOLD,
   GRAPH_TRUNK_FORK_BOTTOM_INSET,
   bezierPath,
+  buildEdgePaths,
   crossLaneDependencyPath,
   forkCurve,
   forkPath,
@@ -20,7 +21,6 @@ import {
   type GraphLaneNode,
   type GraphRowMetrics,
 } from "./gitGraph";
-import { buildEdgePaths } from "./gitGraphView";
 
 (() => {
 // Expanded-row merge-back geometry:

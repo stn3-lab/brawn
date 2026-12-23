@@ -2,12 +2,15 @@ import { test } from "vitest";
 import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { h, render } from "preact";
 import type {
+  CockpitAdapter,
   CockpitEdge,
   CockpitNode,
 } from "./cockpitContract";
 import {
   assignGraphLanes,
+  buildEdgePaths,
   crossLaneDependencyPath,
   fanInCurve,
   forkCurve,
@@ -26,11 +29,10 @@ import {
   graphSvgHeight,
 } from "./gitGraph";
 import {
-  buildEdgePaths,
   formatTaskTimestamp,
   formatTaskTimestampTitle,
   taskTimestamp,
-} from "./gitGraphView";
+} from "../components/GitGraphPanel";
 import * as os from "node:os";
 import { buildCockpitState } from "../../../src/cockpit/cockpit_bridge";
 import { ContextMonitor } from "../../../src/cockpit/context_monitor";
@@ -46,8 +48,8 @@ import {
   hostConversationIdFromContext,
   shouldHydrateCachedSession,
 } from "./sessionState";
-import { CockpitController, emptyState } from "./cockpitView";
-import { installHappyDomGlobals } from "../../../tests/helpers/happyDom";
+import { CockpitView, emptyState } from "../components/CockpitView";
+import { flush, installHappyDomGlobals } from "../../../tests/helpers/happyDom";
 
 type Dict = Record<string, any>;
 
@@ -139,7 +141,7 @@ function sampleMonotonic(
   }
 }
 
-test("Execution Graph stays expanded across session switches", () => {
+test("Execution Graph stays expanded across session switches", async () => {
   const dom = installHappyDomGlobals({
     width: 440,
     height: 720,
@@ -148,41 +150,53 @@ test("Execution Graph stays expanded across session switches", () => {
   try {
     const root = dom.document.createElement("div");
     dom.document.body.append(root);
-    const view = new CockpitController(root, {
-      mode: "embedded",
-      manualPolling: true,
-      adapter: {
-        fetchState: async () => emptyState(),
-      } as never,
-    });
+    const adapter = {
+      fetchState: async () => emptyState(),
+    } as unknown as CockpitAdapter;
+    const renderCockpit = (state = emptyState()) =>
+      render(
+        h(CockpitView, {
+          mode: "embedded",
+          manualPolling: true,
+          adapter,
+          state,
+        }),
+        root,
+      );
     try {
+      renderCockpit();
+      const cockpitEl = root.querySelector<HTMLElement>(".gi-cockpit")!;
       const toggle = root.querySelector<HTMLElement>("[data-graph-accordion-toggle]")!;
       const graphHost = root.querySelector<HTMLElement>("[data-page-graph]")!;
       assert.equal(toggle.getAttribute("aria-expanded"), "true");
       assert.equal(graphHost.hidden, false);
-      assert.equal(view.getView(), "graph");
+      assert.equal(cockpitEl.dataset.view, "graph");
 
-      view.setGraphOpen(false);
+      toggle.click();
+      await flush(2);
       assert.equal(toggle.getAttribute("aria-expanded"), "false");
       assert.equal(graphHost.hidden, true);
-      assert.equal(view.getView(), "star");
+      assert.equal(cockpitEl.dataset.view, "star");
 
-      view.update({
+      renderCockpit({
         ...emptyState(),
         session: { ...emptyState().session, conversationId: "session-a" },
       });
-      view.setGraphOpen(false);
-      assert.equal(view.getView(), "star");
+      if (toggle.getAttribute("aria-expanded") === "true") {
+        toggle.click();
+        await flush(2);
+      }
+      assert.equal(cockpitEl.dataset.view, "star");
 
-      view.update({
+      renderCockpit({
         ...emptyState(),
         session: { ...emptyState().session, conversationId: "session-b" },
       });
-      assert.equal(view.getView(), "graph");
+      assert.equal(cockpitEl.dataset.view, "graph");
       assert.equal(toggle.getAttribute("aria-expanded"), "true");
       assert.equal(graphHost.hidden, false);
     } finally {
-      view.dispose();
+      render(null, root);
     }
   } finally {
     dom.restore();

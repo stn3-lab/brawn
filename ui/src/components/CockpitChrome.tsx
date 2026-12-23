@@ -6,7 +6,8 @@
  * - `GraphSectionHeader` & `CockpitShell` (page layout, inline graph header, toast)
  */
 
-import type { VNode } from "preact";
+import type { ComponentChildren, RefObject, VNode } from "preact";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { t } from "../i18n";
 import type { CockpitRecentSession } from "../cockpit/cockpitContract";
 
@@ -286,6 +287,109 @@ export function SessionSwitcherMenu({
   );
 }
 
+export interface SessionSwitcherProps {
+  title: string;
+  activeConversationId: string;
+  recentSessions: readonly CockpitRecentSession[];
+  currentProjectRoot?: string | null;
+  unbound?: boolean;
+  onSelect: (conversationId: string | null, projectRoot?: string | null) => void;
+}
+
+/**
+ * Pure Preact header session switcher: clickable title plus a compact popover
+ * with the unbound reset, multi-project filter, Escape close, and click-outside.
+ */
+export function SessionSwitcher({
+  title,
+  activeConversationId,
+  recentSessions,
+  currentProjectRoot = null,
+  unbound = false,
+  onSelect,
+}: SessionSwitcherProps): VNode {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [onlyCurrentProject, setOnlyCurrentProject] = useState(false);
+
+  const trimmedActiveId = activeConversationId.trim();
+  const displayTitle =
+    unbound === true ? t("unbound.title") : title.trim() || t("app.session");
+  const buttonTitle = `${displayTitle} · ${t("session.switch")}`;
+
+  const currentRoot = normalizedProjectRoot(currentProjectRoot);
+  const distinctProjects = new Set(
+    recentSessions
+      .map((session) => normalizedProjectRoot(session.projectRoot))
+      .filter(Boolean),
+  );
+  const hasMultipleProjects = distinctProjects.size > 1 && Boolean(currentRoot);
+  const effectiveOnlyCurrentProject = hasMultipleProjects
+    ? onlyCurrentProject
+    : false;
+
+  useLayoutEffect(() => {
+    if (!hasMultipleProjects) setOnlyCurrentProject(false);
+  }, [hasMultipleProjects]);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const root = rootRef.current;
+    const doc =
+      root?.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+    const onDocumentClick = (event: Event): void => {
+      if (event.target instanceof Node && root?.contains(event.target)) return;
+      setOpen(false);
+    };
+    doc?.addEventListener("click", onDocumentClick);
+    const first = root?.querySelector<HTMLElement>(
+      "[data-session-popover] [data-session-auto], [data-session-popover] [data-session-id]",
+    );
+    first?.focus({ preventScroll: true });
+    return () => {
+      doc?.removeEventListener("click", onDocumentClick);
+    };
+  }, [open]);
+
+  return (
+    <div
+      ref={rootRef}
+      class="gi-session-switcher"
+      style="display:flex;min-width:0;flex:1 1 auto;align-items:center;position:relative"
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && open) {
+          event.preventDefault();
+          setOpen(false);
+          rootRef.current
+            ?.querySelector<HTMLButtonElement>("[data-session-toggle]")
+            ?.focus();
+        }
+      }}
+    >
+      <SessionSwitcherMenu
+        title={displayTitle}
+        buttonTitle={buttonTitle}
+        activeConversationId={trimmedActiveId}
+        recentSessions={recentSessions}
+        currentProjectRoot={currentProjectRoot}
+        unbound={unbound}
+        open={open}
+        onlyCurrentProject={effectiveOnlyCurrentProject}
+        onToggleOpen={() => setOpen((prev) => !prev)}
+        onToggleProjectFilter={() => setOnlyCurrentProject((prev) => !prev)}
+        onSelectAuto={() => {
+          setOpen(false);
+          onSelect(null);
+        }}
+        onSelectSession={(conversationId, projectRoot) => {
+          setOpen(false);
+          onSelect(conversationId, projectRoot);
+        }}
+      />
+    </div>
+  );
+}
+
 export interface GraphSectionHeaderProps {
   open: boolean;
   taskCount: number;
@@ -334,6 +438,11 @@ export interface CockpitShellProps {
   taskCount: number;
   toastMessage: string;
   toastVisible: boolean;
+  settingsOpen?: boolean;
+  starHostRef?: RefObject<HTMLDivElement | null>;
+  scorecard?: ComponentChildren;
+  graph?: ComponentChildren;
+  settings?: ComponentChildren;
   onToggleGraph?: () => void;
   onSelectUnboundSession?: (
     conversationId: string,
@@ -350,6 +459,11 @@ export function CockpitShell({
   taskCount,
   toastMessage,
   toastVisible,
+  settingsOpen = false,
+  starHostRef,
+  scorecard,
+  graph,
+  settings,
   onToggleGraph,
   onSelectUnboundSession,
 }: CockpitShellProps): VNode {
@@ -366,8 +480,15 @@ export function CockpitShell({
               />
             ) : null}
           </div>
-          <div class="gi-scorecard-slot" data-page-scorecard="" />
-          <div class="gi-page-topo" data-page-topo="" hidden={unbound} />
+          <div class="gi-scorecard-slot" data-page-scorecard="">
+            {!unbound ? scorecard : null}
+          </div>
+          <div
+            ref={starHostRef}
+            class="gi-page-topo"
+            data-page-topo=""
+            hidden={unbound}
+          />
           <section
             class={`gi-inline-graph${graphOpen ? " is-open" : ""}`}
             data-inline-graph=""
@@ -378,11 +499,19 @@ export function CockpitShell({
               taskCount={taskCount}
               onToggle={onToggleGraph}
             />
-            <div class="gi-page-graph" data-page-graph="" hidden={!graphOpen} />
+            <div class="gi-page-graph" data-page-graph="" hidden={!graphOpen}>
+              {!unbound ? graph : null}
+            </div>
           </section>
         </div>
       </div>
-      <div class="gi-settings-host" data-settings-host="" />
+      <div
+        class="gi-settings-host"
+        data-settings-host=""
+        hidden={!settingsOpen}
+      >
+        {settings}
+      </div>
       <div
         class="gi-toast"
         data-toast=""

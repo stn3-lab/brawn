@@ -8,12 +8,19 @@
 
 import { Window } from "happy-dom";
 
+import { h, render, type ComponentChild } from "../../ui/src/components/CockpitView";
 import { DualBarScorecard } from "../../ui/src/components/DualBarScorecard";
 import { SettingsPanel } from "../../ui/src/components/settings/SettingsPanel";
 import type { EnvironmentCardState } from "../../ui/src/components/settings/shared";
-import { h, mountComponent } from "../../ui/src/components/vnodeHtml";
+import { PendingCapsule } from "../../ui/src/components/starmap/PendingCapsule";
+
+export { h, render };
 import { getUiBuildInfo } from "../../ui/src/cockpit/buildInfo";
-import type { CockpitBuildInfo, CockpitState } from "../../ui/src/cockpit/cockpitContract";
+import type {
+  CockpitBuildInfo,
+  CockpitPendingCompletion,
+  CockpitState,
+} from "../../ui/src/cockpit/cockpitContract";
 import type { CockpitSessionComparison } from "../../ui/src/cockpit/scorecardMath";
 
 export interface HappyDomLayoutBox {
@@ -257,19 +264,50 @@ export function createAppRoot(
   return { root, host };
 }
 
+/** Mount a Preact VNode into a live DOM container and return an unmount hook. */
+export function mountPreact(
+  vnode: ComponentChild,
+  container: HTMLElement,
+): () => void {
+  render(vnode, container);
+  return () => render(null, container);
+}
+
 /** Render a Preact VNode into an isolated `happy-dom` container and return its HTML. */
-export function renderVNodeHtml(vnode: Parameters<typeof mountComponent>[0]): string {
+export function renderVNodeHtml(vnode: ComponentChild): string {
   const win = new Window();
   const el = win.document.createElement("div");
   win.document.body.appendChild(el);
   const container = el as unknown as HTMLElement;
-  const unmount = mountComponent(vnode, container);
+  render(vnode, container);
   try {
     return container.innerHTML;
   } finally {
-    unmount();
+    render(null, container);
     void win.happyDOM.close();
   }
+}
+
+/** Render `PendingCapsule` through live Preact + `happy-dom` and return its HTML string. */
+export function renderPendingCapsuleHtml(
+  items: readonly CockpitPendingCompletion[],
+  options: {
+    expanded?: boolean;
+    busy?: ReadonlySet<string>;
+    now?: number;
+    countdownPlaceholder?: boolean;
+  } = {},
+): string {
+  if (items.length === 0) return "";
+  return renderVNodeHtml(
+    h(PendingCapsule, {
+      items,
+      expanded: options.expanded,
+      busy: options.busy,
+      now: options.now,
+      countdownPlaceholder: options.countdownPlaceholder,
+    }),
+  );
 }
 
 /** Render `SettingsPanel` through live Preact + `happy-dom` and return its HTML string. */

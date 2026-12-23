@@ -11,11 +11,17 @@ import type {
 } from "./cockpitContract";
 import assert from "node:assert/strict";
 import {
-  pendingCapsuleMarkup,
   shortNodeTitle,
   formatElapsed,
   isLiveNode,
 } from "./miniTopo";
+import {
+  createHappyDom,
+  h,
+  render,
+  renderPendingCapsuleHtml as pendingCapsuleMarkup,
+} from "../../../tests/helpers/happyDom";
+import { PendingCapsule } from "../components/starmap/PendingCapsule";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import {
@@ -27,7 +33,7 @@ import { spawnSync } from "node:child_process";
 import {
   CONTEXT_DRAWER_DEFAULT_OPEN,
   contextTone,
-} from "./cockpitView";
+} from "../components/CockpitView";
 import { getDiffSummary } from "../../../src/jobs/git_ops";
 import { JobManager } from "../../../src/jobs/jobs";
 import { TOOL_DEFINITIONS } from "../../../src/mcp/tools";
@@ -424,19 +430,34 @@ test("changed_file_stats alone still yields real per-file additions/deletions", 
   ]);
 });
 
-test("B1 pending-completion titles are HTML-escaped before innerHTML", () => {
-  const markup = pendingCapsuleMarkup([
-    {
-      id: "xss",
-      jobId: "xss",
-      title: '<img src=x onerror=alert(1)>',
-      executor: "dsh",
-      completedAt: null,
-      wakeDeferredAt: null,
-    },
-  ] as never);
-  assert.match(markup, /&lt;img src=x onerror=alert\(1\)&gt;/);
-  assert.doesNotMatch(markup, /<img\s/i);
+test("B1 pending-completion titles are HTML-escaped before innerHTML", async () => {
+  const { host, cleanup } = createHappyDom();
+  try {
+    render(
+      h(PendingCapsule, {
+        items: [
+          {
+            id: "xss",
+            jobId: "xss",
+            title: "<img src=x onerror=alert(1)>",
+            executor: "dsh",
+            completedAt: null,
+            wakeDeferredAt: null,
+          },
+        ] as never,
+      }),
+      host,
+    );
+    assert.equal(host.querySelector("img"), null);
+    assert.equal(
+      host.querySelector(".gi-star-pending-name")?.textContent,
+      "<img src=x onerror=alert(1)>",
+    );
+    assert.match(host.innerHTML, /&lt;img src=x onerror=alert\(1\)&gt;/);
+  } finally {
+    render(null, host);
+    await cleanup();
+  }
 });
 
 test("B2 frontend fallback folds retried loop-guard chains", () => {

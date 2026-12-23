@@ -7,8 +7,7 @@
 // booting the whole panel.
 
 import { readStoredLanguage, setLanguage } from "../i18n";
-import type { CockpitState } from "./cockpitContract";
-import { emptyState } from "./cockpitView";
+import { emptyState, type CockpitState } from "./cockpitContract";
 
 /**
  * Sanitize a cached cockpit snapshot for first paint.

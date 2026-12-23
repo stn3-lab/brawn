@@ -6,14 +6,15 @@
  * Maintenance & Diagnostics collapsible and a clean footer with version + Reset.
  */
 
-import type { VNode } from "preact";
-import { t } from "../../i18n";
+import type { RefObject, VNode } from "preact";
+import { t, type UiLanguage } from "../../i18n";
 import { getUiBuildInfo, isBuildMismatch } from "../../cockpit/buildInfo";
 import { resolveHostCapabilities } from "../../cockpit/contract/settings";
 import type {
   CockpitBuildInfo,
   CockpitState,
   CockpitUiSettings,
+  ExecutorName,
 } from "../../cockpit/contract/types";
 import {
   LanguageSection,
@@ -32,7 +33,25 @@ export interface SettingsPanelProps {
   uiBuildInfo?: CockpitBuildInfo | null;
   environment?: EnvironmentCardState;
   advancedOpen?: boolean;
+  probing?: boolean;
+  resetConfirming?: boolean;
+  panelRef?: RefObject<HTMLDivElement | null>;
   onAdvancedToggle?: (open: boolean) => void;
+  onPanelClick?: (event: MouseEvent) => void;
+  onBack?: () => void;
+  onSelectActivationMode?: (mode: "opt_in" | "always_on") => void;
+  onSelectDefaultExecutor?: (name: ExecutorName) => void;
+  onToggleExecutor?: (name: ExecutorName) => void;
+  onProbeExecutors?: () => void;
+  onSelectLanguage?: (language: UiLanguage) => void;
+  onToggleSidebarTitle?: (enabled: boolean) => void;
+  onCleanup?: () => void;
+  onCopyDiagnostics?: () => void;
+  onOpenLogs?: () => void;
+  onCheckUpdate?: () => void;
+  onSelfUpgrade?: () => void;
+  onResetClick?: () => void;
+  onResetDisarm?: () => void;
 }
 
 const FALLBACK_SETTINGS: CockpitUiSettings = {
@@ -53,10 +72,16 @@ function DrawerFooter({
   backendBuildInfo,
   uiBuildInfo,
   supportsSidecar,
+  resetConfirming = false,
+  onResetClick,
+  onResetDisarm,
 }: {
   backendBuildInfo: CockpitBuildInfo | null;
   uiBuildInfo: CockpitBuildInfo | null;
   supportsSidecar: boolean;
+  resetConfirming?: boolean;
+  onResetClick?: () => void;
+  onResetDisarm?: () => void;
 }): VNode {
   const display = backendBuildInfo ?? uiBuildInfo;
   const line = cleanVersionLine(display);
@@ -82,8 +107,15 @@ function DrawerFooter({
         class="gi-btn gi-settings-danger"
         type="button"
         data-reset-defaults={true}
+        data-confirming={resetConfirming ? "true" : undefined}
+        onClick={() => onResetClick?.()}
+        onBlur={() => {
+          if (resetConfirming) onResetDisarm?.();
+        }}
       >
-        {t("settings.reset.button")}
+        {resetConfirming
+          ? t("settings.reset.confirm")
+          : t("settings.reset.button")}
       </button>
     </footer>
   );
@@ -95,7 +127,25 @@ export function SettingsPanel({
   uiBuildInfo = getUiBuildInfo(),
   environment = {},
   advancedOpen = false,
+  probing = false,
+  resetConfirming = false,
+  panelRef,
   onAdvancedToggle,
+  onPanelClick,
+  onBack,
+  onSelectActivationMode,
+  onSelectDefaultExecutor,
+  onToggleExecutor,
+  onProbeExecutors,
+  onSelectLanguage,
+  onToggleSidebarTitle,
+  onCleanup,
+  onCopyDiagnostics,
+  onOpenLogs,
+  onCheckUpdate,
+  onSelfUpgrade,
+  onResetClick,
+  onResetDisarm,
 }: SettingsPanelProps): VNode {
   const settings = state?.settings ?? FALLBACK_SETTINGS;
   const safeState: CockpitState =
@@ -108,17 +158,20 @@ export function SettingsPanel({
 
   return (
     <div
+      ref={panelRef}
       class="gi-settings-panel"
       data-settings-view={true}
       role="dialog"
       aria-modal="true"
       aria-label={t("settings.title")}
+      onClick={onPanelClick}
     >
       <header class="gi-settings-top">
         <button
           class="gi-settings-back"
           type="button"
           data-settings-back={true}
+          onClick={() => onBack?.()}
         >
           {t("view.back")}
         </button>
@@ -140,17 +193,36 @@ export function SettingsPanel({
           groupKey="orchestration"
           title={t("settings.group.orchestration")}
           items={[
-            <SessionActivationSection key="activation" settings={settings} />,
-            <AgentsSection key="agents" state={safeState} />,
+            <SessionActivationSection
+              key="activation"
+              settings={settings}
+              onSelectActivationMode={onSelectActivationMode}
+            />,
+            <AgentsSection
+              key="agents"
+              state={safeState}
+              probing={probing}
+              onSelectDefaultExecutor={onSelectDefaultExecutor}
+              onToggleExecutor={onToggleExecutor}
+              onProbeExecutors={onProbeExecutors}
+            />,
           ]}
         />
         <SettingsGroup
           groupKey="interface"
           title={t("settings.group.interface")}
           items={[
-            <LanguageSection key="language" settings={settings} />,
+            <LanguageSection
+              key="language"
+              settings={settings}
+              onSelectLanguage={onSelectLanguage}
+            />,
             hostCaps.supportsSidebarTitle ? (
-              <SidebarTitleSection key="sidebar" settings={settings} />
+              <SidebarTitleSection
+                key="sidebar"
+                settings={settings}
+                onToggleSidebarTitle={onToggleSidebarTitle}
+              />
             ) : null,
           ]}
         />
@@ -174,6 +246,11 @@ export function SettingsPanel({
               card={environment}
               uiBuildInfo={uiBuildInfo}
               supportsSidecar={hostCaps.supportsSidecar}
+              onCleanup={onCleanup}
+              onCopyDiagnostics={onCopyDiagnostics}
+              onOpenLogs={onOpenLogs}
+              onCheckUpdate={onCheckUpdate}
+              onSelfUpgrade={onSelfUpgrade}
             />
           </div>
         </details>
@@ -182,6 +259,9 @@ export function SettingsPanel({
         backendBuildInfo={state?.buildInfo ?? null}
         uiBuildInfo={uiBuildInfo}
         supportsSidecar={hostCaps.supportsSidecar}
+        resetConfirming={resetConfirming}
+        onResetClick={onResetClick}
+        onResetDisarm={onResetDisarm}
       />
     </div>
   );

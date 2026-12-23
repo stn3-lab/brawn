@@ -1,8 +1,10 @@
 import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
+import { h, render } from "preact";
 
 import {
   installHappyDomGlobals,
+  renderPendingCapsuleHtml as pendingCapsuleMarkup,
   renderScorecardHtml,
   flush,
 } from "../../../tests/helpers/happyDom";
@@ -13,7 +15,7 @@ import {
   BRAIN_REDUCED_TRANSITION_SEC,
 } from "../orbFamily";
 import { SidePanel, type SidePanelView } from "../sidePanel";
-import { normalizeCockpitState } from "./cockpitContract";
+import { emptyState, normalizeCockpitState } from "./cockpitContract";
 import type {
   CockpitAdapter,
   CockpitNode,
@@ -21,12 +23,12 @@ import type {
   CockpitRecentSession,
   CockpitState,
 } from "./cockpitContract";
-import { CockpitController, emptyState, SessionSwitcher } from "./cockpitView";
-import { GitGraphView } from "./gitGraphView";
+import { SessionSwitcher } from "../components/CockpitChrome";
+import { CockpitView } from "../components/CockpitView";
+import { GitGraphView } from "../components/GitGraphView";
 import {
   HOVER_INTENT_MS,
   MiniTopology,
-  pendingCapsuleMarkup,
   selectVisibleSettledGems,
   STAR_SETTLED_COLLAPSED_ROWS,
   STAR_SETTLED_VISIBLE_DEFAULT,
@@ -284,16 +286,13 @@ test("SidePanel restores 3-zone bottom footer, hides topbar in sidecar, keeps se
   }
 });
 
-test("SessionSwitcher renders running/alert status dots and multi-project filter toggle", () => {
+test("SessionSwitcher renders running/alert status dots and multi-project filter toggle", async () => {
   const dom = installRichDom();
   setLanguage("zh");
   try {
     const host = dom.document.createElement("div");
     dom.document.body.append(host);
     const selected: Array<[string | null, string | null | undefined]> = [];
-    const switcher = new SessionSwitcher(host as unknown as HTMLElement, (id, root) => {
-      selected.push([id, root]);
-    });
 
     const sessions: CockpitRecentSession[] = [
       {
@@ -320,16 +319,23 @@ test("SessionSwitcher renders running/alert status dots and multi-project filter
       },
     ];
 
-    switcher.update({
-      activeConversationId: "conv-a",
-      title: "Alpha Session",
-      recentSessions: sessions,
-      currentProjectRoot: "/workspace/brawn",
-    });
+    render(
+      h(SessionSwitcher, {
+        activeConversationId: "conv-a",
+        title: "Alpha Session",
+        recentSessions: sessions,
+        currentProjectRoot: "/workspace/brawn",
+        onSelect: (id, root) => {
+          selected.push([id, root]);
+        },
+      }),
+      host as unknown as HTMLElement,
+    );
 
     // Open popover
     const trigger = host.querySelector<HTMLElement>("[data-session-toggle]")!;
     trigger.click();
+    await flush(2);
 
     assert.equal(host.querySelectorAll("[data-session-id]").length, 2);
     assert.ok(host.querySelector<HTMLElement>(".gi-session-dot.is-running"));
@@ -339,6 +345,7 @@ test("SessionSwitcher renders running/alert status dots and multi-project filter
     const filterBtn = host.querySelector<HTMLElement>("[data-session-project-filter]")!;
     assert.ok(filterBtn);
     filterBtn.click();
+    await flush(2);
     assert.equal(host.querySelectorAll("[data-session-id]").length, 1);
     assert.equal(
       host.querySelector<HTMLElement>("[data-session-id]")?.dataset.sessionId,
@@ -348,13 +355,15 @@ test("SessionSwitcher renders running/alert status dots and multi-project filter
 
     // Toggle back to all projects.
     host.querySelector<HTMLElement>("[data-session-project-filter]")!.click();
+    await flush(2);
     assert.equal(host.querySelectorAll("[data-session-id]").length, 2);
 
     // Clicking a session row invokes callback.
     host.querySelector<HTMLElement>('[data-session-id="conv-b"]')!.click();
+    await flush(2);
     assert.deepEqual(selected, [["conv-b", "/workspace/other"]]);
 
-    switcher.dispose();
+    render(null, host as unknown as HTMLElement);
   } finally {
     dom.restore();
   }
@@ -1112,11 +1121,14 @@ test("GitGraphView emits data-graph-row-head, 2-step cancel, split native open/c
       },
     });
 
-    const graph = new GitGraphView(root as unknown as HTMLElement, { adapter });
-    graph.update(
-      makeBaseState({
-        nodes: [makeBrainNode(), runningNode, settledWithSession, settledNoSession, failedAlert],
+    render(
+      h(GitGraphView, {
+        state: makeBaseState({
+          nodes: [makeBrainNode(), runningNode, settledWithSession, settledNoSession, failedAlert],
+        }),
+        adapter,
       }),
+      root as unknown as HTMLElement,
     );
 
     // Every row head carries data-graph-row-head for real height measurement.
@@ -1128,6 +1140,7 @@ test("GitGraphView emits data-graph-row-head, 2-step cancel, split native open/c
     const cancelBtn1 = runRow.querySelector<HTMLElement>("[data-graph-cancel]")!;
     assert.match(cancelBtn1.textContent, /中止任务/);
     cancelBtn1.click();
+    await flush(2);
     assert.equal(cancelled.length, 0);
     assert.match(
       root.querySelector<HTMLElement>('[data-graph-row="run-1"] [data-graph-cancel]')!.textContent,
@@ -1137,6 +1150,7 @@ test("GitGraphView emits data-graph-row-head, 2-step cancel, split native open/c
     dom.document.dispatchEvent(
       new dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as Event,
     );
+    await flush(2);
     assert.match(
       root.querySelector<HTMLElement>('[data-graph-row="run-1"] [data-graph-cancel]')!.textContent,
       /中止任务/,
@@ -1144,6 +1158,7 @@ test("GitGraphView emits data-graph-row-head, 2-step cancel, split native open/c
     assert.equal(cancelled.length, 0);
     // Re-arm and confirm.
     root.querySelector<HTMLElement>('[data-graph-row="run-1"] [data-graph-cancel]')!.click();
+    await flush(2);
     const cancelBtn2 = root
       .querySelector<HTMLElement>('[data-graph-row="run-1"]')!
       .querySelector<HTMLElement>("[data-graph-cancel]")!;
@@ -1180,7 +1195,7 @@ test("GitGraphView emits data-graph-row-head, 2-step cancel, split native open/c
     await flush();
     assert.deepEqual(dismissed, ["fail-1"]);
 
-    graph.dispose();
+    render(null, root as unknown as HTMLElement);
   } finally {
     dom.restore();
   }
@@ -1450,7 +1465,6 @@ test("GitGraphView displays subagent resolved model alongside executor with full
   try {
     const root = dom.document.createElement("div");
     dom.document.body.append(root);
-    const graph = new GitGraphView(root as unknown as HTMLElement);
     const agyNode = makeNode({
       id: "agy-1",
       jobId: "agy-1",
@@ -1469,14 +1483,17 @@ test("GitGraphView displays subagent resolved model alongside executor with full
       provider: "deepseek",
       model: "deepseek-chat",
     });
-    graph.update(
-      makeBaseState({
-        nodes: [makeBrainNode(), agyNode, claudeNode],
-        edges: [
-          { from: "brain", to: "agy-1", tone: "pass" },
-          { from: "brain", to: "claude-1", tone: "pass" },
-        ],
+    render(
+      h(GitGraphView, {
+        state: makeBaseState({
+          nodes: [makeBrainNode(), agyNode, claudeNode],
+          edges: [
+            { from: "brain", to: "agy-1", tone: "pass" },
+            { from: "brain", to: "claude-1", tone: "pass" },
+          ],
+        }),
       }),
+      root as unknown as HTMLElement,
     );
 
     const agyRow = root.querySelector<HTMLElement>('[data-graph-row="agy-1"]')!;
@@ -1495,7 +1512,7 @@ test("GitGraphView displays subagent resolved model alongside executor with full
     const brainRow = root.querySelector<HTMLElement>('[data-graph-row="brain"]')!;
     assert.equal(brainRow.querySelector<HTMLElement>("[data-graph-model]"), null);
 
-    graph.dispose();
+    render(null, root as unknown as HTMLElement);
   } finally {
     dom.restore();
   }
@@ -1870,13 +1887,16 @@ test("Star Map uses full-row-aligned +N / collapse orbs across widths, persists 
     setLanguage("en");
     const cockpitHost = dom.document.createElement("div");
     dom.document.body.append(cockpitHost);
-    const cockpit = new CockpitController(cockpitHost as unknown as HTMLElement, {
-      mode: "embedded",
-      adapter: makeAdapter(),
-      manualPolling: true,
-    });
     const thirtyState = makeSessionState("conv-independent", otherSessionNodes);
-    cockpit.update(thirtyState);
+    render(
+      h(CockpitView, {
+        mode: "embedded",
+        adapter: makeAdapter(),
+        manualPolling: true,
+        state: thirtyState,
+      }),
+      cockpitHost as unknown as HTMLElement,
+    );
 
     const starGemsBefore = [...cockpitHost.querySelectorAll<HTMLElement>("[data-star-gems] .gi-star-gem")].map(
       (el) => el.dataset.starNode,
@@ -1904,7 +1924,7 @@ test("Star Map uses full-row-aligned +N / collapse orbs across widths, persists 
       "+7",
     );
 
-    cockpit.dispose();
+    render(null, cockpitHost as unknown as HTMLElement);
   } finally {
     globalThis.ResizeObserver = origResizeObserver;
     dom.restore();

@@ -1,6 +1,7 @@
 import { test, vi } from "vitest";
 import assert from "node:assert/strict";
 import { Window } from "happy-dom";
+import { h, render } from "preact";
 
 import { EN, ZH, setLanguage } from "../i18n";
 import { normalizeCockpitState, normalizeSettingsPatch } from "./cockpitContract";
@@ -10,7 +11,7 @@ import {
   SETTINGS_SECTION_KEYS,
   SettingsView,
   themeLabel,
-} from "./settingsView";
+} from "../components/settings/SettingsView";
 import { renderSettingsHtml } from "../../../tests/helpers/happyDom";
 
 async function flush(turns = 6): Promise<void> {
@@ -204,14 +205,17 @@ test("SettingsView toggles sidebar boolean switch, per-agent disable switches, l
   const patches: Record<string, unknown>[] = [];
   setLanguage("zh");
   try {
-    const view = new SettingsView(host, {
-      updateSettings: async (patch) => {
-        patches.push(patch);
-        return { settings: patch };
-      },
-      notify: () => undefined,
-    });
-    view.show(baseState());
+    render(
+      h(SettingsView, {
+        state: baseState(),
+        updateSettings: async (patch) => {
+          patches.push(patch);
+          return { settings: patch };
+        },
+        notify: () => undefined,
+      }),
+      host,
+    );
 
     const click = (selector: string) => {
       const el = host.querySelector<HTMLElement>(selector);
@@ -264,7 +268,7 @@ test("SettingsView toggles sidebar boolean switch, per-agent disable switches, l
     );
     assert.match(host.innerHTML, /Disabled/);
 
-    view.dispose();
+    render(null, host);
   } finally {
     setLanguage("auto");
     await cleanup();
@@ -277,14 +281,17 @@ test("Reset to defaults uses 5000ms arm-confirm timeout and cancels on Escape", 
   let resetCalls = 0;
   setLanguage("en");
   try {
-    const view = new SettingsView(host, {
-      resetSettings: async () => {
-        resetCalls += 1;
-        return { settings: { language: "auto" } };
-      },
-      notify: () => undefined,
-    });
-    view.show(baseState());
+    render(
+      h(SettingsView, {
+        state: baseState(),
+        resetSettings: async () => {
+          resetCalls += 1;
+          return { settings: { language: "auto" as const } };
+        },
+        notify: () => undefined,
+      }),
+      host,
+    );
 
     const resetBtn = host.querySelector<HTMLButtonElement>("button[data-reset-defaults]");
     assert.ok(resetBtn);
@@ -292,22 +299,28 @@ test("Reset to defaults uses 5000ms arm-confirm timeout and cancels on Escape", 
 
     // First click arms confirmation; Escape cancels immediately.
     resetBtn.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await Promise.resolve();
+    await Promise.resolve();
     assert.equal(resetBtn.getAttribute("data-confirming"), "true");
     win.document.dispatchEvent(
       new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
     );
+    await Promise.resolve();
+    await Promise.resolve();
     assert.equal(resetBtn.getAttribute("data-confirming"), null);
     assert.equal(resetCalls, 0);
 
     // Re-arming disarms automatically at 5000ms (still armed at 4999ms).
     resetBtn.dispatchEvent(new win.MouseEvent("click", { bubbles: true }) as unknown as Event);
+    await Promise.resolve();
+    await Promise.resolve();
     assert.equal(resetBtn.getAttribute("data-confirming"), "true");
-    vi.advanceTimersByTime(4999);
+    await vi.advanceTimersByTimeAsync(4999);
     assert.equal(resetBtn.getAttribute("data-confirming"), "true");
-    vi.advanceTimersByTime(1);
+    await vi.advanceTimersByTimeAsync(1);
     assert.equal(resetBtn.getAttribute("data-confirming"), null);
 
-    view.dispose();
+    render(null, host);
   } finally {
     vi.useRealTimers();
     setLanguage("auto");
@@ -443,18 +456,21 @@ test("SettingsView Copy diagnostics uses backend bundle with client fallback and
       logDir: "~/.gemini/antigravity/plugin_data/brawn/logs",
     };
 
-    const view = new SettingsView(host, {
-      fetchDiagnostics: async () => {
-        if (shouldFailDiagnostics) throw new Error("daemon offline");
-        return "## Brawn Environment Diagnostics\n\n### Recent Daemon Logs\n```text\n[daemon] start\n```\n";
-      },
-      openLogs: async () => {
-        openLogsCalls += 1;
-        return openLogsResult;
-      },
-      notify: (message) => notifications.push(message),
-    });
-    view.show(baseState());
+    render(
+      h(SettingsView, {
+        state: baseState(),
+        fetchDiagnostics: async () => {
+          if (shouldFailDiagnostics) throw new Error("daemon offline");
+          return "## Brawn Environment Diagnostics\n\n### Recent Daemon Logs\n```text\n[daemon] start\n```\n";
+        },
+        openLogs: async () => {
+          openLogsCalls += 1;
+          return openLogsResult;
+        },
+        notify: (message) => notifications.push(message),
+      }),
+      host,
+    );
 
     const copyBtn = host.querySelector<HTMLButtonElement>("button[data-copy-diagnostics]");
     const openLogsBtn = host.querySelector<HTMLButtonElement>("button[data-open-logs]");
@@ -495,7 +511,7 @@ test("SettingsView Copy diagnostics uses backend bundle with client fallback and
     assert.equal(openLogsCalls, 2);
     assert.equal(notifications.at(-1), "Could not open logs folder");
 
-    view.dispose();
+    render(null, host);
   } finally {
     setLanguage("auto");
     if (prevNavigator) {
