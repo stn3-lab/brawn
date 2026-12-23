@@ -15,7 +15,7 @@ export const LOOP_MAX_TURNS_DEFAULT = 0;
 export const LOOP_MAX_TURNS_MAX = 1000;
 
 /** Truncate finite numbers toward zero, map booleans to 1/0, parse integer strings; throw otherwise. */
-function coerceInt(value: unknown, message: string): number {
+export function coerceInt(value: unknown, message: string): number {
   if (typeof value === "number" && Number.isFinite(value)) {
     return Math.trunc(value);
   }

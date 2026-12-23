@@ -24,6 +24,7 @@ import {
   setDefaultExecutor as setDefaultExecutorSetting,
 } from "../shared/settings";
 import {
+  coerceInt,
   WALL_TIMEOUT_DEFAULT_SEC,
   WALL_TIMEOUT_MIN_SEC,
   WALL_TIMEOUT_MAX_SEC,
@@ -371,19 +372,6 @@ export function normalizeIdleTimeout(value?: number | null): number {
     return 0;
   }
   return Math.max(IDLE_TIMEOUT_MIN_SEC, Math.min(seconds, IDLE_TIMEOUT_MAX_SEC));
-}
-
-function coerceInt(value: unknown, message: string): number {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return Math.trunc(value);
-  }
-  if (typeof value === "boolean") {
-    return value ? 1 : 0;
-  }
-  if (typeof value === "string" && /^[+-]?\d+$/.test(value.trim())) {
-    return Number.parseInt(value.trim(), 10);
-  }
-  throw new Error(message);
 }
 
 export function idleState(status: string, idleSec: number): string | null {

@@ -45,9 +45,7 @@ export const VALID_PHASES = ["explore", "plan", "execute", "review", "verify", "
 export const VALID_DELEGATION_GRANULARITIES = ["coarse", "balanced", "fine"] as const;
 
 export const EXECUTOR_SET = new Set<string>(VALID_EXECUTORS);
-export const ROLE_SET = new Set<string>(VALID_ROLES);
 export const MODE_SET = new Set<string>(VALID_MODES);
-export const PHASE_SET = new Set<string>(VALID_PHASES);
 
 /**
  * Terminal failure states the Main Brain may explicitly resolve.

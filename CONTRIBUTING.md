@@ -4,7 +4,7 @@ Thank you for your interest in contributing to Brawn. For architectural details,
 
 ## Prerequisites
 
-- **Node.js:** `^20.19.0 || >=22.12.0` (`22.5+` recommended for native `node:sqlite`)
+- **Node.js:** `>=22.13.0` (includes native `node:sqlite`)
 - **Git:** recent version with `git worktree` support
 - **OS:** macOS, Linux (including WSL), or Windows
 

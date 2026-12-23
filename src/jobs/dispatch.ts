@@ -8,6 +8,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
+import * as z from "zod/mini";
 
 import * as git_ops from "./git_ops";
 import { pruneStalePendingCompletions } from "../wake/pending_completions";
@@ -27,10 +28,7 @@ import {
   normalizeMaxTurns,
 } from "../telemetry/limits";
 import {
-  EXECUTOR_SET,
-  PHASE_SET,
   ROLE_PREAMBLES,
-  ROLE_SET,
   VALID_EXECUTORS,
   VALID_PHASES,
   VALID_ROLES,
@@ -270,36 +268,99 @@ export function dispatchTaskWithArgs(
   return dispatchTask(host, opts);
 }
 
-interface PreparedDispatch {
+const optTrimmed = z.pipe(z.transform((v) => (typeof v === "string" && v.trim() ? v.trim() : null)), z.nullable(z.string()));
+const optStr = z.pipe(z.transform((v) => (v === undefined || v === null ? null : String(v))), z.nullable(z.string()));
+const reasoningEffortSchema = z.catch(z.nullable(z.enum(["low", "medium", "high", "max"])), null);
+
+const DISPATCH_ALIASES: Record<string, string> = {
+  timeout_sec: "timeoutSec",
+  idle_timeout_sec: "idleTimeoutSec",
+  max_consecutive_errors: "maxConsecutiveErrors",
+  max_turns: "maxTurns",
+  allowed_paths: "allowedPaths",
+  origin_conversation_id: "originConversationId",
+  depends_on: "dependsOn",
+  resume_session_id: "resumeSessionId",
+  use_worktree: "useWorktree",
+  reasoning_effort: "reasoningEffort",
+  parent_job_id: "parentJobId",
+  task_title: "taskTitle",
+  batch_id: "batchId",
+  assignment_reason: "assignmentReason",
+  project_root: "projectRoot",
+  project_name: "projectName",
+};
+
+const dispatchOptionsSchema = z.pipe(
+  z.transform((raw) => {
+    const src = isDict(raw) ? raw : {};
+    const out: Dict = { ...src };
+    for (const [snake, camel] of Object.entries(DISPATCH_ALIASES)) {
+      if (out[camel] === undefined || out[camel] === null) out[camel] = src[snake];
+    }
+    return out;
+  }),
+  z.object({
+    executor: z.pipe(
+      z.transform((v) => (typeof v === "string" && v.trim() ? v.trim().toLowerCase() : undefined)),
+      z.optional(
+        z.enum(VALID_EXECUTORS, {
+          error: (iss) => `Invalid executor '${String(iss.input)}'. Expected one of ${JSON.stringify(VALID_EXECUTORS)}.`,
+        }),
+      ),
+    ),
+    profile: optTrimmed,
+    prompt: z.pipe(z.transform((v) => (typeof v === "string" ? v : String(v ?? ""))), z.string()),
+    role: z.pipe(
+      z.transform((v) => v ?? "implementer"),
+      z.enum(VALID_ROLES, {
+        error: (iss) => `Invalid role '${String(iss.input)}'. Expected one of ${JSON.stringify(VALID_ROLES)}.`,
+      }),
+    ),
+    phase: z.pipe(
+      z.transform((v) => v ?? null),
+      z.nullable(
+        z.enum(VALID_PHASES, {
+          error: (iss) => `Invalid phase '${String(iss.input)}'. Expected one of ${JSON.stringify(VALID_PHASES)}.`,
+        }),
+      ),
+    ),
+    timeoutSec: z.transform((v) => normalizeTimeout(v as number | null | undefined)),
+    idleTimeoutSec: z.transform((v) => normalizeIdleTimeout(v as number | null | undefined)),
+    maxConsecutiveErrors: z.transform((v) => normalizeMaxConsecutiveErrors(v as number | null | undefined)),
+    maxTurns: z.transform((v) => normalizeMaxTurns(v as number | null | undefined)),
+    allowedPaths: z.unknown(),
+    originConversationId: optStr,
+    dependsOn: z.pipe(z.transform((v) => (v == null ? [] : v)), z.pipe(z.array(z.unknown()), z.transform((a) => a.map(String)))),
+    resumeSessionId: optStr,
+    useWorktree: z.pipe(z.transform((v) => Boolean(v)), z.boolean()),
+    model: z.pipe(z.transform((v) => (v != null && String(v).trim() !== "" ? String(v) : null)), z.nullable(z.string())),
+    reasoningEffort: z.pipe(z.transform((v) => (typeof v === "string" ? v.trim().toLowerCase() : "")), z.string()),
+    parentJobId: optStr,
+    taskTitle: optStr,
+    batchId: optStr,
+    assignmentReason: optStr,
+    projectRoot: optStr,
+    projectName: optStr,
+    supersedes: z.pipe(z.transform((v) => (Array.isArray(v) ? v.map(String) : [])), z.array(z.string())),
+  }),
+);
+
+type ParsedDispatchOptions = z.infer<typeof dispatchOptionsSchema>;
+
+interface PreparedDispatch extends Omit<ParsedDispatchOptions, "executor" | "allowedPaths" | "model" | "reasoningEffort"> {
   opts: DispatchTaskOptions;
   resolvedProfile: ReturnType<typeof resolveAgentProfile>;
   acpAdapter: ExecutorAdapter | null;
   executor: string;
   executorRequested: string;
   executorFallback: { requested: string; selected: string } | null;
-  prompt: string;
-  role: string;
-  phase: string | null;
   resolvedMode: string;
-  timeoutSec: number;
-  idleTimeoutSec: number;
-  maxConsecutiveErrors: number;
-  maxTurns: number;
   allowedPaths: string[] | null;
-  originConversationId: string | null;
-  normalizedDependsOn: string[];
-  resumeSessionId: string | null;
-  useWorktree: boolean;
   explicitModel: string | null;
   configModel: string | null;
   model: string | null;
-  parentJobId: string | null;
-  taskTitle: string | null;
-  batchId: string | null;
-  assignmentReason: string | null;
-  projectRoot: string | null;
-  projectName: string | null;
-  supersedes: string[];
+  explicitReasoningEffort: string | null;
   baseCwd: string;
   jobId: string;
 }
@@ -312,7 +373,6 @@ interface BuiltDispatch {
   stdoutPath: string;
   stderrPath: string;
   lastMsgPath: string;
-  explicitReasoningEffort: string | null;
   cmd: string[];
   stdinText: string | null;
 }
@@ -322,30 +382,23 @@ async function prepareDispatch(
   opts: DispatchTaskOptions,
 ): Promise<PreparedDispatch> {
   const requestedProfileId =
-    typeof opts.profile === "string" && opts.profile.trim()
-      ? opts.profile.trim()
-      : null;
-  const resolvedProfile = requestedProfileId
-    ? resolveAgentProfile(requestedProfileId, host.stateDir)
-    : null;
+    typeof opts.profile === "string" && opts.profile.trim() ? opts.profile.trim() : null;
+  const resolvedProfile = requestedProfileId ? resolveAgentProfile(requestedProfileId, host.stateDir) : null;
   if (requestedProfileId !== null && resolvedProfile === null) {
     throw new Error(
       `Unknown agent profile '${requestedProfileId}'. Add a JSON profile under '${path.join(host.stateDir, "profiles")}' or use a built-in profile.`,
     );
   }
 
-  const callerExecutor =
-    typeof opts.executor === "string" && opts.executor.trim()
-      ? opts.executor.trim().toLowerCase()
-      : undefined;
-  if (callerExecutor !== undefined && !EXECUTOR_SET.has(callerExecutor)) {
-    throw new Error(
-      `Invalid executor '${callerExecutor}'. Expected one of ${JSON.stringify(VALID_EXECUTORS)}.`,
-    );
+  const parsedResult = dispatchOptionsSchema.safeParse(opts);
+  if (!parsedResult.success) {
+    throw new Error(parsedResult.error.issues[0]?.message ?? "Invalid dispatch options.");
   }
+  const parsed = parsedResult.data;
+  const callerExecutor = parsed.executor;
 
   let acpAdapter: ExecutorAdapter | null = null;
-  let requestedExecutor = callerExecutor;
+  let requestedExecutor: string | undefined = callerExecutor;
   if (requestedExecutor === undefined && resolvedProfile !== null) {
     if (resolvedProfile.harness === "acp" && resolvedProfile.acp_command) {
       acpAdapter = createAcpAdapter({
@@ -371,10 +424,7 @@ async function prepareDispatch(
       ? "acp"
       : requestedExecutor ?? resolveDefaultExecutor(host.pluginRoot, host.stateDir, host.env);
   let executorFallback: { requested: string; selected: string } | null = null;
-  const explicitExecutor =
-    callerExecutor !== undefined && (EXECUTOR_NAMES as readonly string[]).includes(callerExecutor)
-      ? (callerExecutor as ExecutorName)
-      : undefined;
+  const explicitExecutor = callerExecutor;
   let probeSnapshot = host.usesDefaultCliBuilder
     ? await availableExecutors(
         host,
@@ -385,9 +435,7 @@ async function prepareDispatch(
   let capabilities = probeSnapshot ? probeSnapshot.capabilities : null;
   let refreshedAvailability = false;
   const refreshAvailable = async (): Promise<void> => {
-    if (refreshedAvailability || !host.usesDefaultCliBuilder) {
-      return;
-    }
+    if (refreshedAvailability || !host.usesDefaultCliBuilder) return;
     refreshedAvailability = true;
     probeSnapshot = await availableExecutors(host, {
       forceRefresh: true,
@@ -401,12 +449,7 @@ async function prepareDispatch(
 
   // If the selected/default executor is enabled and fails the cached check,
   // re-probe once with forceRefresh before falling back or failing.
-  if (
-    acpAdapter === null &&
-    available !== null &&
-    !disabledExecutors.has(executor) &&
-    !available.has(executor)
-  ) {
+  if (acpAdapter === null && available !== null && !disabledExecutors.has(executor) && !available.has(executor)) {
     await refreshAvailable();
   }
 
@@ -430,9 +473,7 @@ async function prepareDispatch(
       await refreshAvailable();
       fallback = EXECUTOR_NAMES.find((name) => isUsable(name));
       if (fallback === undefined) {
-        throw new Error(
-          unavailableEnabledExecutorsMessage(enabledExecutors, disabledExecutors.size, capabilities),
-        );
+        throw new Error(unavailableEnabledExecutorsMessage(enabledExecutors, disabledExecutors.size, capabilities));
       }
     }
     executorFallback = { requested: executor, selected: fallback };
@@ -444,54 +485,22 @@ async function prepareDispatch(
     );
   }
   const executorRequested = executorFallback?.requested ?? executor;
-  const prompt = opts.prompt;
-  const role = opts.role ?? "implementer";
-  if (!ROLE_SET.has(role)) {
-    throw new Error(`Invalid role '${role}'. Expected one of ${JSON.stringify(VALID_ROLES)}.`);
-  }
-  const phase = opts.phase ?? null;
-  if (phase !== null && !PHASE_SET.has(phase)) {
-    throw new Error(`Invalid phase '${phase}'. Expected one of ${JSON.stringify(VALID_PHASES)}.`);
-  }
-  const resolvedMode = inferMode(role, opts.mode);
-  const timeoutSec = normalizeTimeout(opts.timeoutSec ?? opts.timeout_sec);
-  const idleTimeoutSec = normalizeIdleTimeout(opts.idleTimeoutSec ?? opts.idle_timeout_sec);
-  const maxConsecutiveErrors = normalizeMaxConsecutiveErrors(
-    opts.maxConsecutiveErrors ?? opts.max_consecutive_errors,
-  );
-  const maxTurns = normalizeMaxTurns(opts.maxTurns ?? opts.max_turns);
-  const callerAllowedPaths = opts.allowedPaths ?? opts.allowed_paths;
+  const resolvedMode = inferMode(parsed.role, opts.mode);
   const allowedPaths = normalizeAllowedPaths(
-    callerAllowedPaths !== undefined && callerAllowedPaths !== null
-      ? callerAllowedPaths
+    parsed.allowedPaths !== undefined && parsed.allowedPaths !== null
+      ? (parsed.allowedPaths as string[])
       : resolvedProfile?.allowed_paths ?? null,
   );
-  const originConversationId =
-    opts.originConversationId ?? opts.origin_conversation_id ?? null;
-  const normalizedDependsOn = (opts.dependsOn ?? opts.depends_on ?? []).map((item) => String(item));
-  const resumeSessionId = opts.resumeSessionId ?? opts.resume_session_id ?? null;
-  const useWorktree = Boolean(opts.useWorktree ?? opts.use_worktree);
-  const explicitModel =
-    opts.model !== undefined && opts.model !== null && String(opts.model).trim() !== ""
-      ? String(opts.model)
-      : resolvedProfile?.model ?? null;
+  const explicitModel = parsed.model ?? resolvedProfile?.model ?? null;
   // Codex resolves its own configured model from config.toml. Persist that
   // model for the sidebar, but never forward it as `-m` unless the caller
   // pinned it explicitly.
   const configModel =
-    explicitModel === null && executor === "codex"
-      ? resolveCodexConfigModel(host.childEnv())
-      : null;
+    explicitModel === null && executor === "codex" ? resolveCodexConfigModel(host.childEnv()) : null;
   const model = explicitModel ?? configModel;
-  const parentJobId = opts.parentJobId ?? opts.parent_job_id ?? null;
-  const taskTitle = opts.taskTitle ?? opts.task_title ?? null;
-  const batchId = opts.batchId ?? opts.batch_id ?? null;
-  const assignmentReason = opts.assignmentReason ?? opts.assignment_reason ?? null;
-  const projectRoot = opts.projectRoot ?? opts.project_root ?? null;
-  const projectName = opts.projectName ?? opts.project_name ?? null;
-  const supersedes = Array.isArray(opts.supersedes)
-    ? opts.supersedes.map((value) => String(value))
-    : [];
+  const explicitReasoningEffort = reasoningEffortSchema.parse(
+    parsed.reasoningEffort || (resolvedProfile?.reasoning_effort ?? "").trim().toLowerCase(),
+  );
 
   const baseCwd = validateCwd(opts.cwd);
   if (acpAdapter !== null) {
@@ -509,35 +518,19 @@ async function prepareDispatch(
   const jobId = `${executor}-${hhmmss}-${randomBytes(3).toString("hex")}`;
 
   return {
+    ...parsed,
     opts,
     resolvedProfile,
     acpAdapter,
     executor,
     executorRequested,
     executorFallback,
-    prompt,
-    role,
-    phase,
     resolvedMode,
-    timeoutSec,
-    idleTimeoutSec,
-    maxConsecutiveErrors,
-    maxTurns,
     allowedPaths,
-    originConversationId,
-    normalizedDependsOn,
-    resumeSessionId,
-    useWorktree,
     explicitModel,
     configModel,
     model,
-    parentJobId,
-    taskTitle,
-    batchId,
-    assignmentReason,
-    projectRoot,
-    projectName,
-    supersedes,
+    explicitReasoningEffort,
     baseCwd,
     jobId,
   };
@@ -628,21 +621,8 @@ function buildDispatchCommandAndFiles(
   });
   applyPrivateFileMode(promptPath);
 
-  const callerReasoningEffort = (opts.reasoningEffort ?? opts.reasoning_effort ?? "")
-    .trim()
-    .toLowerCase();
-  const rawReasoningEffort = callerReasoningEffort
-    ? callerReasoningEffort
-    : (resolvedProfile?.reasoning_effort ?? "").trim().toLowerCase();
-  const explicitReasoningEffort =
-    rawReasoningEffort === "low" ||
-    rawReasoningEffort === "medium" ||
-    rawReasoningEffort === "high" ||
-    rawReasoningEffort === "max"
-      ? rawReasoningEffort
-      : null;
   const effectiveReasoningEffort =
-    explicitReasoningEffort ??
+    prep.explicitReasoningEffort ??
     (executor === "dsh" ? resolveDshReasoningEffort(role, host.env) : "inherit");
 
   const [cmd, stdinText] = (() => {
@@ -678,7 +658,6 @@ function buildDispatchCommandAndFiles(
     stdoutPath,
     stderrPath,
     lastMsgPath,
-    explicitReasoningEffort,
     cmd,
     stdinText,
   };
@@ -707,10 +686,11 @@ function commitAndSpawnDispatch(
     maxTurns,
     allowedPaths,
     originConversationId,
-    normalizedDependsOn,
+    dependsOn: normalizedDependsOn,
     resumeSessionId,
     configModel,
     model,
+    explicitReasoningEffort,
     parentJobId,
     taskTitle,
     batchId,
@@ -727,7 +707,6 @@ function commitAndSpawnDispatch(
     stdoutPath,
     stderrPath,
     lastMsgPath,
-    explicitReasoningEffort,
     cmd,
     stdinText,
   } = built;

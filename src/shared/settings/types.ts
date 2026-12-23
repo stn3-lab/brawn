@@ -105,13 +105,6 @@ export interface SettingsPatch {
   [key: string]: unknown;
 }
 
-export const EXECUTOR_SET = new Set<string>(EXECUTOR_NAMES);
-export const GRANULARITY_SET = new Set<string>(GRANULARITIES);
-export const LANGUAGE_SET = new Set<string>(LANGUAGES);
-export const INTERJECTED_WAKE_MODE_SET = new Set<string>(INTERJECTED_WAKE_MODES);
-export const DSH_REASONING_EFFORT_SET = new Set<string>(DSH_REASONING_EFFORTS);
-export const SESSION_ACTIVATION_MODE_SET = new Set<string>(SESSION_ACTIVATION_MODES);
-
 export const UNIFIED_KEYS = new Set([
   "session_activation_mode",
   "default_executor",

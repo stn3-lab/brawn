@@ -14,7 +14,8 @@ import type { ContextMonitor } from "../cockpit/context/monitor";
 import { JobManager } from "../jobs/manager";
 import { startDaemon } from "./index";
 import { createDaemonServer, type DaemonServer } from "./server";
-import { assertMutationScope, pickBody, pickString } from "./routes/shared";
+import * as z from "zod/mini";
+import { aliasSchema, assertMutationScope, pickBody, pickString, zStringList, zTrimmed } from "./routes/shared";
 import type { DaemonEventType } from "./types";
 import {
   addPendingCompletion,
@@ -959,6 +960,45 @@ test("dispatch accepts bounded supersedes ids and rejects malformed lists", asyn
     }),
   });
   assert.equal(malformed.status, 400);
+  } finally {
+    fixture.tasks.length = baselineTasks;
+  }
+});
+
+test("aliasSchema falls through empty or wrong-typed first alias for string/list fields", async () => {
+  const schema = aliasSchema(
+    {
+      allowedPaths: ["allowed_paths", "allowedPaths"],
+      pendingIds: ["pending_ids", "pendingIds"],
+      jobId: ["job_id", "jobId"],
+    },
+    z.object({ allowedPaths: zStringList, pendingIds: zStringList, jobId: zTrimmed }),
+  );
+  assert.deepEqual(
+    schema.parse({ allowed_paths: "", allowedPaths: ["src"], pending_ids: "", pendingIds: ["p1"], job_id: "  ", jobId: "j-1" }),
+    { allowedPaths: ["src"], pendingIds: ["p1"], jobId: "j-1" },
+  );
+  assert.deepEqual(
+    schema.parse({ allowed_paths: [], allowedPaths: ["src"], pending_ids: ["p0"], pendingIds: ["p1"] }),
+    { allowedPaths: [], pendingIds: ["p0"], jobId: null },
+  );
+
+  const baselineTasks = fixture.tasks.length;
+  try {
+    const dispatched = await fetch(`${fixture.base}/api/tasks`, {
+      method: "POST",
+      headers: auth({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ prompt: "fallback alias", cwd: fixture.dir, allowed_paths: "", allowedPaths: ["src"] }),
+    });
+    assert.equal(dispatched.status, 201);
+    assert.deepEqual((fixture.dispatchOptions.at(-1) as Dict).allowedPaths, ["src"]);
+
+    const held = await fetch(`${fixture.base}/api/actions/hold-pending`, {
+      method: "POST",
+      headers: auth({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ pending_ids: "", pendingIds: ["p1"] }),
+    });
+    assert.equal(held.status, 200);
   } finally {
     fixture.tasks.length = baselineTasks;
   }

@@ -2,6 +2,7 @@
 
 import * as path from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import * as z from "zod/mini";
 
 import type { ContextMonitor } from "../../cockpit/context/monitor";
 import type { JobManager } from "../../jobs/manager";
@@ -186,24 +187,75 @@ export function pickBody(body: Dict, ...keys: string[]): unknown {
 
 export function pickString(body: Dict, ...keys: string[]): string | null {
   for (const key of keys) {
-    const raw = body[key];
-    if (raw === undefined || raw === null) continue;
-    const value = asString(raw);
+    const value = asString(body[key]);
     if (value) return value;
   }
   return null;
 }
 
-export function pickStringList(body: Dict, ...keys: string[]): string[] | null {
-  for (const key of keys) {
-    if (Array.isArray(body[key])) return (body[key] as unknown[]).map(String);
-  }
-  return null;
+/** Parse a request payload with a Zod schema, mapping validation failures to HTTP 400. */
+export function parseBody<T>(schema: z.ZodMiniType<T>, raw: unknown): T {
+  const result = schema.safeParse(raw);
+  if (!result.success) throw new HttpError(400, result.error.issues[0]?.message ?? "invalid request body");
+  return result.data;
 }
 
-export function pickFlag(body: Dict, ...keys: string[]): boolean {
-  return keys.some((key) => body[key] === true);
+/** Pre-normalize body aliases in declared priority order, falling through nullish, empty, or invalid first aliases. */
+export function aliasSchema<T extends z.ZodMiniType>(
+  aliases: Record<string, readonly string[]>,
+  schema: T,
+): z.ZodMiniType<z.infer<T>> {
+  const shape = (schema as { def?: { shape?: Record<string, z.ZodMiniType> } }).def?.shape;
+  return z.pipe(
+    z.transform((raw): any => {
+      const body = isRecord(raw) ? raw : {};
+      const out: Dict = { ...body };
+      for (const [target, keys] of Object.entries(aliases)) {
+        const fieldSchema = shape?.[target];
+        let matched = false;
+        if (fieldSchema) {
+          for (const key of keys) {
+            const candidate = body[key];
+            if (candidate === undefined || candidate === null) continue;
+            const parsed = fieldSchema.safeParse(candidate);
+            if (parsed.success && parsed.data !== null && parsed.data !== undefined) {
+              out[target] = candidate;
+              matched = true;
+              break;
+            }
+          }
+        }
+        if (!matched) {
+          const fallback = pickBody(body, ...keys);
+          if (fallback !== undefined) out[target] = fallback;
+        }
+      }
+      return out;
+    }),
+    schema,
+  );
 }
+
+export const zTrimmed = z.pipe(z.transform((v) => asString(v) || null), z.nullable(z.string()));
+export const zConversationId = z.pipe(z.transform((v) => conversationIdFrom(v)), z.nullable(z.string()));
+export const zFlag = z.pipe(z.transform((v) => v === true), z.boolean());
+export const zStringList = z.pipe(
+  z.transform((v) => (Array.isArray(v) ? v.map(String) : null)),
+  z.nullable(z.array(z.string())),
+);
+export const zOptionalInt = z.pipe(
+  z.transform((v) =>
+    typeof v === "number"
+      ? Number.isFinite(v) ? Math.trunc(v) : null
+      : typeof v === "string" && /^[+-]?\d+$/.test(v.trim()) ? Number.parseInt(v.trim(), 10) : null,
+  ),
+  z.nullable(z.int()),
+);
+export const zBoundedReason = z.pipe(
+  z.transform((v) => asString(v) || null),
+  z.nullable(z.string().check(z.maxLength(500, { error: "reason must be at most 500 characters" }))),
+);
+export const zNumberOr = (fallback: number) => z.pipe(z.transform((v) => numberFrom(v, fallback)), z.number());
 
 /** Clamp a user-supplied integer option to its supported range. */
 export function clampInt(value: unknown, min: number, max: number, fallback: number): number {
@@ -350,24 +402,10 @@ export function findTask(manager: JobManager, jobId: string): Dict | null {
   }
 }
 
-export function boundedReason(value: unknown): string | null {
-  const raw = asString(value);
-  if (!raw) return null;
-  if (raw.length > 500) throw new HttpError(400, "reason must be at most 500 characters");
-  return raw;
-}
-
 export function numberFrom(value: unknown, fallback: number): number {
   if (value === null || value === undefined || value === "") return fallback;
   const parsed = typeof value === "number" ? value : Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
-}
-
-/** Preserve an explicit 0 while treating an omitted limit as null. */
-export function optionalInt(value: unknown): number | null {
-  if (typeof value === "number") return Number.isFinite(value) ? Math.trunc(value) : null;
-  if (typeof value === "string" && /^[+-]?\d+$/.test(value.trim())) return Number.parseInt(value.trim(), 10);
-  return null;
 }
 
 /** Hook guards emit Unix seconds; browser/host payloads may emit milliseconds. */

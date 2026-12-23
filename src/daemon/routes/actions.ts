@@ -1,15 +1,13 @@
 // Action endpoints (/api/actions/*), host hook-event ingestion, and daemon shutdown.
 
 import * as path from "node:path";
+import * as z from "zod/mini";
 
 import { probeEnvironmentCapabilities } from "../../jobs/capabilities";
 import { isTerminalFailureStatus } from "../../jobs/resolution";
 import { statusText } from "../../jobs/status";
 import { markOnboardingCompleted } from "../../shared/onboarding";
-import {
-  readSessionOrchestrationState,
-  setSessionOrchestrationMode,
-} from "../../shared/session_orchestration";
+import { readSessionOrchestrationState, setSessionOrchestrationMode } from "../../shared/session_orchestration";
 import {
   checkForUpdate,
   dismissUpdateVersion,
@@ -33,20 +31,15 @@ import { ensureLogsDir, openDirectoryInFileManager } from "../diagnostics_log";
 import { usableExecutorsForManager } from "./settings";
 import {
   HttpError,
+  aliasSchema,
   asString,
-  boundedReason,
   buildUpdaterOptions,
   conversationIdFrom,
   findTask,
-  inputRecord,
   isRecord,
   normalizeHookTimestamp,
   nowSeconds,
-  numberFrom,
-  pickBody,
-  pickFlag,
-  pickString,
-  pickStringList,
+  parseBody,
   publish,
   publishTask,
   readJsonBody,
@@ -54,11 +47,72 @@ import {
   requireMethod,
   resyncSidebarTitle,
   sendJson,
+  zBoundedReason,
+  zConversationId,
+  zFlag,
+  zNumberOr,
+  zStringList,
+  zTrimmed,
   type RouteContext,
 } from "./shared";
 
 const SESSION_MODE_ACTIVE_STATUSES = new Set(["running", "starting", "queued", "dispatched"]);
-const ALLOWED_HOOK_EVENTS = new Set(["stop", "pre_invocation", "session_start", "tool_use"]);
+
+const onboardingDismissSchema = z.object({
+  kind: z.pipe(z.transform((v) => asString(v) || "onboarding"), z.literal("onboarding", { error: 'kind must be "onboarding"' })),
+});
+const cleanupStorageSchema = z.looseObject({ limit: zNumberOr(40) }).check(
+  z.refine((b) => b.confirm_cleanup === true || b.confirm === true, {
+    error: "cleanup-storage requires confirm_cleanup: true",
+  }),
+);
+const sessionModeSchema = aliasSchema(
+  { conversation_id: ["conversation_id", "conversationId"] },
+  z.object({
+    conversation_id: z.pipe(z.transform((v) => conversationIdFrom(v)), z.string({ error: "conversation_id is required" })),
+    enabled: z.nullable(z.boolean({ error: "enabled must be a boolean or null" })),
+  }),
+);
+const dismissAttentionSchema = aliasSchema(
+  { conversation_id: ["conversation_id", "conversationId"], job_id: ["job_id", "jobId"], node_id: ["node_id", "nodeId"] },
+  z.object({
+    conversation_id: zConversationId,
+    job_id: z.pipe(z.transform((v) => asString(v) || null), z.string({ error: "job_id is required" })),
+    node_id: zTrimmed,
+    reason: zBoundedReason,
+  }),
+);
+const pendingActionSchema = z.pipe(
+  aliasSchema(
+    {
+      conversation_id: ["conversation_id", "conversationId"],
+      pending_id: ["pending_id", "pendingId", "job_id"],
+      pending_ids: ["pending_ids", "pendingIds"],
+    },
+    z.object({
+      conversation_id: zConversationId,
+      pending_id: zTrimmed,
+      pending_ids: zStringList,
+    }),
+  ),
+  z.transform((p) => ({ ...p, pending_ids: (p.pending_ids ?? []).filter(Boolean) })),
+);
+const hookEventSchema = aliasSchema(
+  { conversationId: ["conversationId", "conversation_id"], projectRoot: ["projectRoot", "project_root"] },
+  z.object({
+    event: z.pipe(
+      z.transform((v) => asString(v)),
+      z.enum(["stop", "pre_invocation", "session_start", "tool_use"], {
+        error: "event must be stop, pre_invocation, session_start, or tool_use",
+      }),
+    ),
+    conversationId: z.pipe(zConversationId, z.transform((v) => v ?? undefined)),
+    projectRoot: z.pipe(zTrimmed, z.transform((v) => v ?? undefined)),
+    timestamp: z.pipe(z.transform((v) => normalizeHookTimestamp(v)), z.optional(z.number())),
+    payload: z.catch(z.record(z.string(), z.unknown()), {}),
+  }),
+);
+const shutdownSchema = z.object({ force: zFlag });
 
 export async function handleActions(ctx: RouteContext, action: string): Promise<void> {
   const { deps, req, res } = ctx;
@@ -105,11 +159,10 @@ export async function handleActions(ctx: RouteContext, action: string): Promise<
   }
 
   if (action === "onboarding-dismiss") {
-    const rawKind = asString(body.kind) || "onboarding";
-    if (rawKind !== "onboarding") throw new HttpError(400, 'kind must be "onboarding"');
+    const { kind } = parseBody(onboardingDismissSchema, body);
     const onboarding = markOnboardingCompleted(manager.stateDir);
-    publish(deps, "settings", { onboarding_dismissed: rawKind, onboarding });
-    sendJson(res, 200, { ok: true, kind: rawKind, onboarding });
+    publish(deps, "settings", { onboarding_dismissed: kind, onboarding });
+    sendJson(res, 200, { ok: true, kind, onboarding });
     return;
   }
 
@@ -166,27 +219,15 @@ export async function handleActions(ctx: RouteContext, action: string): Promise<
   }
 
   if (action === "cleanup-storage") {
-    if (!pickFlag(body, "confirm_cleanup", "confirm")) {
-      throw new HttpError(400, "cleanup-storage requires confirm_cleanup: true");
-    }
-    const result = await manager.appJobAction({
-      action: "cleanup_storage",
-      confirmCleanup: true,
-      limit: numberFrom(body.limit, 40),
-    });
+    const { limit } = parseBody(cleanupStorageSchema, body);
+    const result = await manager.appJobAction({ action: "cleanup_storage", confirmCleanup: true, limit });
     publish(deps, "settings", { cleanup_storage: true });
     sendJson(res, 200, result);
     return;
   }
 
-  const conversationId = conversationIdFrom(pickBody(body, "conversation_id", "conversationId"));
-
   if (action === "session-mode") {
-    if (!conversationId) throw new HttpError(400, "conversation_id is required");
-    const rawEnabled = body.enabled;
-    if (typeof rawEnabled !== "boolean" && rawEnabled !== null) {
-      throw new HttpError(400, "enabled must be a boolean or null");
-    }
+    const { conversation_id: conversationId, enabled: rawEnabled } = parseBody(sessionModeSchema, body);
     if (rawEnabled === true && (await usableExecutorsForManager(manager)).length === 0) {
       sendJson(res, 400, {
         ok: false,
@@ -262,20 +303,20 @@ export async function handleActions(ctx: RouteContext, action: string): Promise<
   }
 
   if (action === "dismiss-attention") {
-    const jobId = pickString(body, "job_id", "jobId");
-    if (!jobId) throw new HttpError(400, "job_id is required");
+    const { conversation_id: conversationId, job_id: jobId, node_id: nodeId, reason } = parseBody(
+      dismissAttentionSchema,
+      body,
+    );
     const dismissed = dismissAttention(manager.stateDir, {
       jobId,
-      nodeId: pickString(body, "node_id", "nodeId"),
+      nodeId,
       conversationId,
       dismissedAt: nowSeconds(deps),
     });
     const target = findTask(manager, jobId);
     const manageAction = target !== null && isTerminalFailureStatus(target.status) ? "cancel" : "resolve";
     try {
-      await manager.manageJob(manageAction, jobId, 20, {
-        reason: boundedReason(body.reason) || "dismissed in cockpit",
-      });
+      await manager.manageJob(manageAction, jobId, 20, { reason: reason || "dismissed in cockpit" });
     } catch {
       // Folded/older nodes may not be resolvable individually; dismissal store still clears alert.
     }
@@ -287,25 +328,25 @@ export async function handleActions(ctx: RouteContext, action: string): Promise<
     return;
   }
 
-  const pendingId = pickString(body, "pending_id", "pendingId", "job_id");
-  const pendingIds = (pickStringList(body, "pending_ids", "pendingIds") ?? []).filter(Boolean);
-
-  if (action === "report-pending") {
-    const result = await reportPendingCompletions({
-      stateDir: manager.stateDir,
-      conversationId,
-      id: pendingId,
-      ids: pendingIds,
-      env: manager.environment(),
-      adapter: deps.adapter,
-    });
-    const reported = pendingCompletionSummary(result.reported);
-    publish(deps, "pending", reported, conversationId);
-    sendJson(res, 200, { ok: result.ok, reported, detail: result.detail });
-    return;
-  }
-
-  if (action === "dismiss-pending" || action === "hold-pending") {
+  if (action === "report-pending" || action === "dismiss-pending" || action === "hold-pending") {
+    const { conversation_id: conversationId, pending_id: pendingId, pending_ids: pendingIds } = parseBody(
+      pendingActionSchema,
+      body,
+    );
+    if (action === "report-pending") {
+      const result = await reportPendingCompletions({
+        stateDir: manager.stateDir,
+        conversationId,
+        id: pendingId,
+        ids: pendingIds,
+        env: manager.environment(),
+        adapter: deps.adapter,
+      });
+      const reported = pendingCompletionSummary(result.reported);
+      publish(deps, "pending", reported, conversationId);
+      sendJson(res, 200, { ok: result.ok, reported, detail: result.detail });
+      return;
+    }
     if (!conversationId && !pendingId && pendingIds.length === 0) {
       throw new HttpError(400, "conversation_id or pending_id is required");
     }
@@ -326,37 +367,29 @@ export async function handleActions(ctx: RouteContext, action: string): Promise<
 export async function handleHookEvent(ctx: RouteContext): Promise<void> {
   const { deps, req, res } = ctx;
   requireMethod(ctx, "POST");
-  const body = await readJsonBody(req);
-  const eventName = asString(body.event);
-  if (!ALLOWED_HOOK_EVENTS.has(eventName)) {
-    throw new HttpError(400, "event must be stop, pre_invocation, session_start, or tool_use");
-  }
-  const conversationId = conversationIdFrom(pickBody(body, "conversationId", "conversation_id")) ?? undefined;
-  const projectRoot = pickString(body, "projectRoot", "project_root") ?? undefined;
-  const timestamp = normalizeHookTimestamp(body.timestamp);
+  const parsed = parseBody(hookEventSchema, await readJsonBody(req));
   const event: HostHookEvent = {
-    event: eventName as HostHookEvent["event"],
-    conversationId,
-    projectRoot,
-    payload: inputRecord(body.payload),
-    ...(timestamp !== undefined ? { timestamp } : {}),
+    event: parsed.event,
+    conversationId: parsed.conversationId,
+    projectRoot: parsed.projectRoot,
+    payload: parsed.payload,
+    ...(parsed.timestamp !== undefined ? { timestamp: parsed.timestamp } : {}),
   };
   await deps.adapter.handleHookEvent(event);
-  const brain = conversationId ? await deps.adapter.getBrainState(conversationId) : null;
-  publish(deps, "brain", brain, conversationId ?? null, projectRoot ?? null);
-  const pending = conversationId
-    ? pendingCompletionSummary(listPendingCompletions(deps.manager.stateDir, conversationId))
+  const brain = parsed.conversationId ? await deps.adapter.getBrainState(parsed.conversationId) : null;
+  publish(deps, "brain", brain, parsed.conversationId ?? null, parsed.projectRoot ?? null);
+  const pending = parsed.conversationId
+    ? pendingCompletionSummary(listPendingCompletions(deps.manager.stateDir, parsed.conversationId))
     : [];
-  publish(deps, "pending", pending, conversationId ?? null, projectRoot ?? null);
+  publish(deps, "pending", pending, parsed.conversationId ?? null, parsed.projectRoot ?? null);
   sendJson(res, 200, { ok: true, brain, pending });
 }
 
 export async function handleShutdown(ctx: RouteContext): Promise<void> {
   const { deps, req, res } = ctx;
   requireMethod(ctx, "POST");
-  const body = await readJsonBody(req);
+  const { force } = parseBody(shutdownSchema, await readJsonBody(req));
   const activeJobs = reconciledActiveJobs(deps.manager);
-  const force = body.force === true;
   if (activeJobs.length > 0 && !force) {
     sendJson(res, 409, { ok: false, error: "active jobs are still running", active_jobs: activeJobs.length });
     return;

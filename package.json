@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Brawn (com.stn3.brawn) Antigravity MCP server and Node runtime.",
   "engines": {
-    "node": "^20.19.0 || >=22.12.0"
+    "node": ">=22.13.0"
   },
   "scripts": {
     "build": "node scripts/build.mjs",

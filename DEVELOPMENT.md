@@ -5,7 +5,7 @@ architecture, configuration, guard rails, telemetry contract, and build/release 
 Brawn (`com.stn3.brawn`), an Antigravity plugin that delegates workspace execution to local
 coding agents.
 
-The plugin is a TypeScript/Node.js **^20.19.0 || >=22.12.0** runtime bundled into self-contained
+The plugin is a TypeScript/Node.js **>=22.13.0** runtime bundled into self-contained
 single-file artifacts. It has no runtime `node_modules` and no native addon: `dist/*.mjs` is produced by
 esbuild with the Node built-ins as its only externals, and `dist/ui/side-panel.html` is one statically
 inlined HTML file (the small frontend package `thinking-orbs` is bundled and inlined by
@@ -45,7 +45,7 @@ opt-in only.
 
 ## Architecture
 
-- `src/` + `dist/`: self-contained TypeScript/Node.js (**^20.19.0 || >=22.12.0**) runtime bundled to
+- `src/` + `dist/`: self-contained TypeScript/Node.js (**>=22.13.0**) runtime bundled to
   `dist/server.mjs`, `dist/daemon.mjs`, and `dist/hook-guard.mjs` (Node built-ins only). `src/` is
   layered by domain — `mcp/` (thin official-SDK bridge: `daemon_client.ts`, `tools.ts`, `server.ts`),
   `daemon/` (single-instance lifecycle, HTTP/WebSocket routes, auth), `jobs/` (dispatch, executors, git),
@@ -506,11 +506,7 @@ fast run without rebuilding (it requires an existing `dist/` for the E2E tests),
 signal handlers stay isolated). Test and hook timeouts default to 30 seconds so unit-test hangs
 fail fast; the packaging E2E publish tests opt into a 180-second per-test budget, which exceeds
 the 120–180-second child-process timeouts they wrap. Runtime and development/build tooling
-(including Knip) both require Node.js `^20.19.0 || >=22.12.0`.
-Node 22.5+ is recommended for native `node:sqlite`. On Node 20–22.4 the conversation store falls
-back to the `sqlite3` CLI when installed and otherwise degrades gracefully. Tests that need
-`node:sqlite` skip themselves when it is unavailable, so the Node 20 CI jobs on Ubuntu and Windows
-verify that path.
+(including Knip) both require Node.js `>=22.13.0`, which provides native `node:sqlite`.
 
 Tests are organised by *module*, not by development phase or version:
 
@@ -556,8 +552,8 @@ not drop required attribution. Publishing and release packaging promote it to
 
 ### CI and releases
 
-`.github/workflows/ci.yml` runs the gate on macOS, Linux, and Windows with Node 22 (>= 22.12),
-plus Node 20 (>= 20.19) compatibility jobs on Ubuntu and Windows.
+`.github/workflows/ci.yml` runs the gate on macOS, Linux, and Windows with Node 22 (>= 22.13),
+plus Node 24 jobs on Ubuntu and Windows.
 `.github/workflows/release.yml` triggers on `v*` tags,
 verifies across all three operating systems, builds both archives through
 `scripts/package-release.mjs --tag`, smoke-tests extraction with `tar -xzf`/`unzip -t` on POSIX and
@@ -574,7 +570,7 @@ release. Bypass the soak window only for urgent security, data-loss, or host-bre
 `dist/` and `release/` are build outputs and stay untracked by Git; run `npm run build:all` (or
 `npm run publish:local`) to regenerate them.
 
-Runtime, development, and build commands (including Knip) require **^20.19.0 || >=22.12.0**; **>= 22.5** is recommended for native `node:sqlite`. If `node` is not on
+Runtime, development, and build commands (including Knip) require **>=22.13.0** (with native `node:sqlite`). If `node` is not on
 `PATH`, use Antigravity's built-in Node. Each
 `dist/*.mjs` entrypoint is a self-contained single-file bundle that runs with no `node_modules` and no
 native addon, and `dist/ui/side-panel.html` is one statically inlined HTML file whose few frontend

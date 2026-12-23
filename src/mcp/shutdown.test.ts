@@ -272,7 +272,7 @@ describe("MCP stdio bridge subprocess shutdown", () => {
       bundle: true,
       platform: "node",
       format: "esm",
-      target: "node20",
+      target: "node22",
       banner: {
         js:
           'import { createRequire as __brawnCreateRequire } from "node:module";\n' +

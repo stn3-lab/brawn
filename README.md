@@ -12,7 +12,7 @@
   <a href="https://github.com/stn3-lab/brawn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/stn3-lab/brawn/ci.yml?branch=master&label=CI" alt="CI"></a>
   <a href="https://github.com/stn3-lab/brawn/releases"><img src="https://img.shields.io/github/v/release/stn3-lab/brawn?include_prereleases&label=Release" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/stn3-lab/brawn?label=License" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Node-20.19%2B%20%7C%2022.12%2B-339933" alt="Node 20.19+ | 22.12+">
+  <img src="https://img.shields.io/badge/Node-%3E%3D22.13-339933" alt="Node >=22.13">
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-0078D4" alt="Platform: macOS | Linux | Windows">
 </p>
 
@@ -83,7 +83,7 @@ You can enable or disable individual local agents and change the default executo
 
 ## Install
 
-**Prerequisites:** Antigravity, Git, Node.js (`20.19+` or `22.12+`), and at least one local coding CLI (`dsh`, `claude`, `codex`, or `agy`) on macOS, Linux (including WSL), or Windows.
+**Prerequisites:** Antigravity, Git, Node.js (`22.13+`), and at least one local coding CLI (`dsh`, `claude`, `codex`, or `agy`) on macOS, Linux (including WSL), or Windows.
 
 ### One-Prompt Install
 
@@ -92,7 +92,7 @@ Paste this into Antigravity (or any coding agent with shell access):
 ```text
 Install the Brawn Antigravity plugin on this machine.
 
-1. Detect the operating system and check that Node.js (20.19+ or 22.12+) and Git are installed.
+1. Detect the operating system and check that Node.js (22.13+) and Git are installed.
    If either is missing, install it first (e.g. winget on Windows, Homebrew on macOS, or the
    system package manager on Linux) and refresh PATH before continuing.
 2. Download the newest release (including beta/prerelease) from

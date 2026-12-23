@@ -1,29 +1,27 @@
 // Task lifecycle routes (/api/tasks and /api/tasks/:id/*).
 
 import * as path from "node:path";
+import * as z from "zod/mini";
 
 import { ALL_PROJECTS_ROOT } from "../../jobs/types";
 import { isTerminalFailureStatus } from "../../jobs/resolution";
 import { ACTIVE_TASK_STATUSES, statusText } from "../../jobs/status";
 import { connectedPanelClientCount } from "../../shared/panel_pill";
-import { NativeOpenError, openTaskNative, type NativeOpenMode } from "../native_open";
+import { NativeOpenError, openTaskNative } from "../native_open";
 import { autoOpenPanelEnabled, panelPillMetadata } from "./static";
 import {
   HttpError,
+  aliasSchema,
   asString,
   assertMutationScope,
-  boundedReason,
   clampInt,
   conversationIdFrom,
   delay,
   findTask,
   isRecord,
   numberFrom,
-  optionalInt,
-  pickBody,
-  pickFlag,
+  parseBody,
   pickString,
-  pickStringList,
   publish,
   publishTask,
   readJsonBody,
@@ -31,26 +29,102 @@ import {
   resyncSidebarTitle,
   rethrowTaskDomainError,
   sendJson,
+  zBoundedReason,
+  zConversationId,
+  zFlag,
+  zNumberOr,
+  zOptionalInt,
+  zStringList,
+  zTrimmed,
   type Dict,
   type RouteContext,
 } from "./shared";
 
-function parseOptionalIdleTimeout(body: Dict): number | null {
-  const raw = pickBody(body, "idle_timeout_sec", "idleTimeoutSec");
-  return raw === undefined ? null : numberFrom(raw, 0);
-}
+const zPrompt = z.pipe(
+  z.transform((v) => String(v ?? "")),
+  z.string().check(z.refine((s) => s.trim().length > 0, { error: "prompt is required" })),
+);
+const zOptionalIdleTimeout = z.pipe(
+  z.transform((v) => (v === undefined || v === null ? null : numberFrom(v, 0))),
+  z.nullable(z.number()),
+);
+const zSupersedes = z.pipe(
+  z.transform((v) => (v === undefined || v === null ? null : v)),
+  z.nullable(
+    z.pipe(
+      z.array(z.unknown(), { error: "supersedes must be an array of task ids" }).check(
+        z.maxLength(20, { error: "supersedes accepts at most 20 task ids" }),
+      ),
+      z.transform((arr) => arr.map(String)),
+    ),
+  ),
+);
 
-function parseSharedRunLimits(body: Dict) {
-  return {
-    timeoutSec: numberFrom(pickBody(body, "timeout_sec", "timeoutSec"), 14400),
-    taskTitle: pickString(body, "task_title", "taskTitle"),
-    batchId: pickString(body, "batch_id", "batchId"),
-    phase: pickString(body, "phase"),
-    idleTimeoutSec: parseOptionalIdleTimeout(body),
-    maxConsecutiveErrors: optionalInt(pickBody(body, "max_consecutive_errors", "maxConsecutiveErrors")),
-    maxTurns: optionalInt(pickBody(body, "max_turns", "maxTurns")),
-  };
-}
+const runLimitAliases = {
+  timeoutSec: ["timeout_sec", "timeoutSec"],
+  idleTimeoutSec: ["idle_timeout_sec", "idleTimeoutSec"],
+  taskTitle: ["task_title", "taskTitle"],
+  batchId: ["batch_id", "batchId"],
+  maxConsecutiveErrors: ["max_consecutive_errors", "maxConsecutiveErrors"],
+  maxTurns: ["max_turns", "maxTurns"],
+  allowedPaths: ["allowed_paths", "allowedPaths"],
+} as const;
+
+const runLimitShape = {
+  timeoutSec: zNumberOr(14400),
+  taskTitle: zTrimmed,
+  batchId: zTrimmed,
+  phase: zTrimmed,
+  idleTimeoutSec: zOptionalIdleTimeout,
+  maxConsecutiveErrors: zOptionalInt,
+  maxTurns: zOptionalInt,
+  allowedPaths: zStringList,
+};
+
+const resumeBodySchema = aliasSchema(runLimitAliases, z.object({ prompt: zPrompt, ...runLimitShape }));
+const dispatchBodySchema = z.pipe(
+  z.transform((raw): any => {
+    const body = isRecord(raw) ? raw : {};
+    return { ...body, cwd: pickString(body, "cwd", "project_root", "projectRoot"), useWorktree: body.use_worktree === true || body.useWorktree === true };
+  }),
+  aliasSchema(
+    { ...runLimitAliases, originConversationId: ["conversation_id", "origin_conversation_id"], reasoningEffort: ["reasoning_effort", "reasoningEffort"], dependsOn: ["depends_on", "dependsOn"], assignmentReason: ["assignment_reason", "assignmentReason"] },
+    z.object({
+      prompt: zPrompt,
+      cwd: z.pipe(
+        z
+          .string({ error: "cwd is required and must be an absolute path" })
+          .check(
+            z.minLength(1, { error: "cwd is required and must be an absolute path" }),
+            z.refine((v) => path.isAbsolute(v), { error: "cwd must be an absolute path" }),
+          ),
+        z.transform((v) => path.resolve(v)),
+      ),
+      supersedes: zSupersedes,
+      originConversationId: zConversationId,
+      executor: z.pipe(zTrimmed, z.transform((v) => v ?? undefined)),
+      profile: zTrimmed,
+      role: z.pipe(zTrimmed, z.transform((v) => v ?? "implementer")),
+      mode: zTrimmed,
+      model: zTrimmed,
+      reasoningEffort: zTrimmed,
+      dependsOn: zStringList,
+      assignmentReason: zTrimmed,
+      useWorktree: zFlag,
+      ...runLimitShape,
+    }),
+  ),
+);
+
+const cleanupFlagSchema = z.pipe(z.looseObject({}), z.transform((b) => b.cleanup === true || b.cleanup_worktree === true));
+const cancelBodySchema = z.pipe(
+  z.looseObject({ reason: zBoundedReason }),
+  z.transform((b) => ({ reason: b.reason, cleanup: b.cleanup === true || b.cleanup_worktree === true })),
+);
+const resolveBodySchema = z.object({ reason: zBoundedReason, dismiss: zFlag, conversation_id: zConversationId });
+const openNativeBodySchema = z.object({
+  mode: z.pipe(z.transform((v) => asString(v) || "open"), z.enum(["open", "command"], { error: 'mode must be "open" or "command"' })),
+});
 
 export async function handleTasks(
   ctx: RouteContext,
@@ -79,17 +153,14 @@ export async function handleTasks(
   const body = await readJsonBody(req);
 
   if (task.action === "resume") {
-    const prompt = String(body.prompt ?? "");
-    if (!prompt.trim()) throw new HttpError(400, "prompt is required");
+    const parsed = parseBody(resumeBodySchema, body);
     const requestedConversation = assertMutationScope(meta, body);
     const parentConversation = asString(meta.origin_conversation_id) || null;
     let result: Dict;
     try {
       result = await manager.resumeTask({
         jobId: task.jobId,
-        prompt,
-        ...parseSharedRunLimits(body),
-        allowedPaths: pickStringList(body, "allowed_paths", "allowedPaths"),
+        ...parsed,
         originConversationId: parentConversation ?? requestedConversation,
       });
     } catch (error) {
@@ -112,7 +183,7 @@ export async function handleTasks(
   }
 
   if (task.action === "merge") {
-    const result = await manager.mergeWorktree(task.jobId, pickFlag(body, "cleanup", "cleanup_worktree"));
+    const result = await manager.mergeWorktree(task.jobId, parseBody(cleanupFlagSchema, body));
     publishTask(deps, result);
     sendJson(res, 200, { ok: true, ...result });
     return;
@@ -120,12 +191,12 @@ export async function handleTasks(
 
   if (task.action === "cancel") {
     assertMutationScope(meta, body);
-    const reason = boundedReason(body.reason);
+    const { reason, cleanup: shouldCleanup } = parseBody(cancelBodySchema, body);
     const wasActive = ACTIVE_TASK_STATUSES.has(statusText(meta.status));
     const result = await manager.manageJob("cancel", task.jobId, 20, { reason });
     let cleanup: Dict | null = null;
     let cleanupError: string | null = null;
-    if (pickFlag(body, "cleanup_worktree", "cleanup")) {
+    if (shouldCleanup) {
       if (wasActive) await delay(120);
       try {
         cleanup = await manager.manageJob("cleanup_worktree", task.jobId);
@@ -142,15 +213,15 @@ export async function handleTasks(
 
   if (task.action === "resolve") {
     assertMutationScope(meta, body);
-    const reason = boundedReason(body.reason);
-    const op = body.dismiss === true && isTerminalFailureStatus(meta.status) ? "cancel" : "resolve";
+    const { reason, dismiss, conversation_id: requestedConversation } = parseBody(resolveBodySchema, body);
+    const op = dismiss && isTerminalFailureStatus(meta.status) ? "cancel" : "resolve";
     const result = await manager.manageJob(op, task.jobId, 20, { reason });
     const updated = findTask(manager, task.jobId);
     publishTask(deps, updated ?? result);
     const resolvedConversation =
       asString(updated?.origin_conversation_id) ||
       asString(meta.origin_conversation_id) ||
-      conversationIdFrom(body.conversation_id) ||
+      requestedConversation ||
       null;
     publish(deps, "brain", await deps.adapter.getBrainState(resolvedConversation ?? ""), resolvedConversation);
     resyncSidebarTitle(deps, resolvedConversation);
@@ -166,11 +237,7 @@ export async function handleTasks(
   }
 
   if (task.action === "open-native") {
-    const rawMode = asString(body.mode);
-    if (rawMode && rawMode !== "open" && rawMode !== "command") {
-      throw new HttpError(400, 'mode must be "open" or "command"');
-    }
-    const mode: NativeOpenMode = rawMode === "command" ? "command" : "open";
+    const { mode } = parseBody(openNativeBodySchema, body);
     try {
       const result = await openTaskNative(reconciledMeta(manager, meta), {
         mode,
@@ -218,40 +285,10 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
   }
 
   if (req.method === "POST") {
-    const body = await readJsonBody(req);
-    const prompt = String(body.prompt ?? "");
-    if (!prompt.trim()) throw new HttpError(400, "prompt is required");
-    const cwd = pickString(body, "cwd", "project_root", "projectRoot");
-    if (!cwd) throw new HttpError(400, "cwd is required and must be an absolute path");
-    if (!path.isAbsolute(cwd)) throw new HttpError(400, "cwd must be an absolute path");
-
-    let supersedes: string[] | null = null;
-    if (body.supersedes !== undefined && body.supersedes !== null) {
-      if (!Array.isArray(body.supersedes)) throw new HttpError(400, "supersedes must be an array of task ids");
-      if (body.supersedes.length > 20) throw new HttpError(400, "supersedes accepts at most 20 task ids");
-      supersedes = body.supersedes.map(String);
-    }
-
-    const originConversationId = conversationIdFrom(pickBody(body, "conversation_id", "origin_conversation_id"));
+    const parsed = parseBody(dispatchBodySchema, await readJsonBody(req));
     let result: Dict;
     try {
-      result = await manager.dispatchTask({
-        executor: asString(body.executor) || undefined,
-        profile: pickString(body, "profile"),
-        prompt,
-        cwd: path.resolve(cwd),
-        role: asString(body.role) || "implementer",
-        mode: pickString(body, "mode"),
-        useWorktree: pickFlag(body, "use_worktree", "useWorktree"),
-        model: pickString(body, "model"),
-        reasoningEffort: pickString(body, "reasoning_effort", "reasoningEffort"),
-        dependsOn: pickStringList(body, "depends_on", "dependsOn"),
-        supersedes,
-        assignmentReason: pickString(body, "assignment_reason", "assignmentReason"),
-        allowedPaths: pickStringList(body, "allowed_paths"),
-        originConversationId,
-        ...parseSharedRunLimits(body),
-      });
+      result = await manager.dispatchTask(parsed);
     } catch (error) {
       rethrowTaskDomainError(error);
     }
@@ -270,7 +307,7 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
     resyncSidebarTitle(deps, savedConversation || null);
 
     const autoOpenPanel = autoOpenPanelEnabled(deps);
-    const dispatchedConversation = originConversationId ?? savedConversation;
+    const dispatchedConversation = parsed.originConversationId ?? savedConversation;
     const hasConnectedPanel =
       (deps.eventBus?.hasConnectedClients() ?? false) ||
       connectedPanelClientCount(deps.manager.stateDir) > 0;

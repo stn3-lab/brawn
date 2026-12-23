@@ -12,7 +12,7 @@
   <a href="https://github.com/stn3-lab/brawn/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/stn3-lab/brawn/ci.yml?branch=master&label=CI" alt="CI"></a>
   <a href="https://github.com/stn3-lab/brawn/releases"><img src="https://img.shields.io/github/v/release/stn3-lab/brawn?include_prereleases&label=Release" alt="Release"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/stn3-lab/brawn?label=License" alt="License: MIT"></a>
-  <img src="https://img.shields.io/badge/Node-20.19%2B%20%7C%2022.12%2B-339933" alt="Node 20.19+ | 22.12+">
+  <img src="https://img.shields.io/badge/Node-%3E%3D22.13-339933" alt="Node >=22.13">
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-0078D4" alt="Platform: macOS | Linux | Windows">
 </p>
 
@@ -83,7 +83,7 @@ Brawn 按固定优先级自动探测本机已安装的 CLI（`dsh` -> `claude` -
 
 ## 安装
 
-**前置要求：** Antigravity、Git、Node.js（`20.19+` 或 `22.12+`），以及本机至少安装一个编码 CLI（`dsh`、`claude`、`codex` 或 `agy`）；支持 macOS、Linux（含 WSL）与 Windows。
+**前置要求：** Antigravity、Git、Node.js（`22.13+`），以及本机至少安装一个编码 CLI（`dsh`、`claude`、`codex` 或 `agy`）；支持 macOS、Linux（含 WSL）与 Windows。
 
 ### 一句话安装
 
@@ -92,7 +92,7 @@ Brawn 按固定优先级自动探测本机已安装的 CLI（`dsh` -> `claude` -
 ```text
 在这台机器上安装 Brawn（Antigravity 插件）：
 
-1. 识别当前操作系统，检查 Node.js（20.19+ 或 22.12+）与 Git 是否已安装；如缺少则先安装
+1. 识别当前操作系统，检查 Node.js（22.13+）与 Git 是否已安装；如缺少则先安装
    （Windows 可用 winget，macOS 可用 Homebrew，Linux 可用系统包管理器）并刷新 PATH。
 2. 从 https://api.github.com/repos/stn3-lab/brawn/releases?per_page=1 下载最新发布包（含 beta/prerelease：
    macOS/Linux 用 brawn-v*.tar.gz，Windows 用 brawn-v*.zip）以及 SHA256SUMS.txt，
