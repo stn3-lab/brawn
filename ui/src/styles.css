@@ -897,12 +897,14 @@ button:focus-visible,
 }
 
 /* Keep the bottom-anchored toast clear of the inline update panel's action buttons when open. */
-.side-shell:has(.side-update-panel:not([hidden])) .gi-toast {
+.side-shell:has(.side-update-panel:not([hidden])) .gi-toast,
+.side-shell.is-update-panel-open .gi-toast {
   top: 10px;
   bottom: auto;
 }
 
-.side-shell:not(.is-sidecar):has(.side-update-panel:not([hidden])) .gi-toast {
+.side-shell:not(.is-sidecar):has(.side-update-panel:not([hidden])) .gi-toast,
+.side-shell.is-update-panel-open:not(.is-sidecar) .gi-toast {
   top: 44px;
 }
 

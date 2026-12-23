@@ -14,7 +14,7 @@ import {
   BRAIN_BOOT_DURATION_SEC,
   BRAIN_REDUCED_TRANSITION_SEC,
 } from "../orbFamily";
-import { SidePanel, type SidePanelView } from "../sidePanel";
+import { SidePanel, type SidePanelView } from "../components/SidePanel";
 import { emptyState, normalizeCockpitState } from "./cockpitContract";
 import type {
   CockpitAdapter,
@@ -26,9 +26,9 @@ import type {
 import { SessionSwitcher } from "../components/CockpitChrome";
 import { CockpitView } from "../components/CockpitView";
 import { GitGraphView } from "../components/GitGraphView";
+import { StarMapView } from "../components/starmap/StarMapView";
 import {
   HOVER_INTENT_MS,
-  MiniTopology,
   selectVisibleSettledGems,
   STAR_SETTLED_COLLAPSED_ROWS,
   STAR_SETTLED_VISIBLE_DEFAULT,
@@ -179,13 +179,12 @@ function makePending(
  * 1. Bottom Footer Chrome (Sidecar + Standalone) + Unified Toast + SessionSwitcher
  * ------------------------------------------------------------------ */
 
-test("SidePanel restores 3-zone bottom footer, hides topbar in sidecar, keeps session switcher in standalone topbar, and unifies toast", () => {
+test("SidePanel restores 3-zone bottom footer, hides topbar in sidecar, keeps session switcher in standalone topbar, and unifies toast", async () => {
   const dom = installRichDom();
   setLanguage("zh");
   try {
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
-    const panel = new SidePanel(root as unknown as HTMLElement);
+    const root = dom.document.createElement("div") as unknown as HTMLElement;
+    dom.document.body.append(root as unknown as Node);
 
     let reconnected = 0;
     const baseView = (overrides: Partial<SidePanelView> = {}): SidePanelView => ({
@@ -209,7 +208,8 @@ test("SidePanel restores 3-zone bottom footer, hides topbar in sidecar, keeps se
 
     // Sidecar mode: topbar hidden; 3-zone bottom footer hosts Reconnect (left),
     // centered Active capsule (center), and Update pill + Settings (right).
-    panel.update(baseView());
+    render(h(SidePanel, { view: baseView() }), root);
+    await flush(2);
     const shell = root.querySelector<HTMLElement>(".side-shell")!;
     const topbar = root.querySelector<HTMLElement>("[data-side-topbar]")!;
     const switcher = root.querySelector<HTMLElement>("[data-session-switcher]")!;
@@ -248,27 +248,34 @@ test("SidePanel restores 3-zone bottom footer, hides topbar in sidecar, keeps se
 
     // Settings button in bottom footer opens Settings slide-over cleanly.
     settings.click();
+    await flush(2);
     assert.equal(settings.getAttribute("aria-expanded"), "true");
     assert.equal(settings.classList.contains("is-open"), true);
     settings.click();
+    await flush(2);
     assert.equal(settings.getAttribute("aria-expanded"), "false");
 
     // Reconnecting/disconnected shows the button in footer-left and invokes onReconnect on click.
-    panel.update(baseView({ connectionStatus: "reconnecting" }));
+    render(h(SidePanel, { view: baseView({ connectionStatus: "reconnecting" }) }), root);
+    await flush(2);
     assert.equal(reconnect.hidden, false);
     assert.equal(reconnect.classList.contains("is-reconnecting"), true);
     reconnect.click();
     assert.equal(reconnected, 1);
 
     // Standalone mode shows topbar with ONLY session switcher; controls stay in bottom footer.
-    panel.update(
-      baseView({
-        hostMode: "standalone",
-        connectionStatus: "connected",
-        cockpitState: makeBaseState(),
-        notice: "设置已保存",
+    render(
+      h(SidePanel, {
+        view: baseView({
+          hostMode: "standalone",
+          connectionStatus: "connected",
+          cockpitState: makeBaseState(),
+          notice: "设置已保存",
+        }),
       }),
+      root,
     );
+    await flush(2);
     assert.equal(topbar.hidden, false);
     assert.equal(switcher.hidden, false);
     assert.equal(topbar.contains(settings), false);
@@ -280,7 +287,7 @@ test("SidePanel restores 3-zone bottom footer, hides topbar in sidecar, keeps se
     assert.equal(toast.hidden, false);
     assert.equal(toast.textContent, "设置已保存");
 
-    panel.dispose();
+    render(null, root);
   } finally {
     dom.restore();
   }
@@ -464,15 +471,17 @@ test("Brain Orb powers on one-way from Standby with choreographed Active capsule
   const dom = installRichDom();
   setLanguage("zh");
   try {
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
+    const root = dom.document.createElement("div") as unknown as HTMLElement;
+    dom.document.body.append(root as unknown as Node);
     const modeCalls: Array<[string, boolean]> = [];
     const adapter = makeAdapter({
       setSessionOrchestrationMode: async (convId, enabled) => {
         modeCalls.push([convId, enabled]);
       },
     });
-    const panel = new SidePanel(root as unknown as HTMLElement);
+    const renderPanel = (view: SidePanelView) => {
+      render(h(SidePanel, { view }), root);
+    };
 
     const worker = makeNode({
       id: "run-1",
@@ -512,7 +521,8 @@ test("Brain Orb powers on one-way from Standby with choreographed Active capsule
       activeConversationId: cockpitState.session.conversationId,
     });
 
-    panel.update(makePanelView(makeBaseState({ context: standbyContext })));
+    renderPanel(makePanelView(makeBaseState({ context: standbyContext })));
+    await vi.advanceTimersByTimeAsync(0);
     const footer = root.querySelector<HTMLElement>("[data-side-footer]")!;
     const footerCenter = root.querySelector<HTMLElement>("[data-side-footer-center]")!;
     const canvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
@@ -553,13 +563,14 @@ test("Brain Orb powers on one-way from Standby with choreographed Active capsule
     assert.equal(contextBadge.textContent, "42% · 84.0k");
 
     // Repeated Standby polling ticks keep updating real context telemetry.
-    panel.update(
+    renderPanel(
       makePanelView(
         makeBaseState({
           context: { ...standbyContext, usedPct: 43, totalUsedTokens: 86_000 },
         }),
       ),
     );
+    await vi.advanceTimersByTimeAsync(0);
     assert.equal(contextBadge.textContent, "43% · 86.0k");
 
     // Standby hover popover preserves context telemetry breakdown and adds click-to-activate hint.
@@ -601,7 +612,8 @@ test("Brain Orb powers on one-way from Standby with choreographed Active capsule
       context: standbyContext,
       nodes: [makeBrainNode(), worker],
     });
-    panel.update(makePanelView(activeState));
+    renderPanel(makePanelView(activeState));
+    await vi.advanceTimersByTimeAsync(0);
     assert.equal(modeCapsule.hidden, false);
     assert.equal(modeCapsule.classList.contains("is-standby"), true, "poll mid-boot must not light up Active capsule early");
     assert.equal(modeCapsule.dataset.revealState, "pending");
@@ -647,6 +659,7 @@ test("Brain Orb powers on one-way from Standby with choreographed Active capsule
     );
     const modeCapsuleWrap = footerCenter.querySelector<HTMLElement>(".side-mode-capsule-wrap")!;
     modeCapsuleWrap.dispatchEvent(new window.MouseEvent("mouseleave", { bubbles: false }));
+    await vi.advanceTimersByTimeAsync(0);
     assert.equal(modeCapsule.dataset.hoverSuppressed, undefined);
     assert.ok(modeCapsule.querySelector(".side-mode-power-icon"));
     assert.equal(brainPower.hidden, false);
@@ -696,27 +709,30 @@ test("Brain Orb powers on one-way from Standby with choreographed Active capsule
     }
 
     // Opening / switching into an already-Active session shows Active capsule immediately (zero delay).
-    const alreadyActiveRoot = dom.document.createElement("div");
-    dom.document.body.append(alreadyActiveRoot);
-    const alreadyActivePanel = new SidePanel(alreadyActiveRoot as unknown as HTMLElement);
-    alreadyActivePanel.update(
-      makePanelView(
-        makeBaseState({
-          session: {
-            ...makeBaseState().session,
-            conversationId: "conv-already-active",
-            orchestrationEnabled: true,
-          },
-        }),
-      ),
+    const alreadyActiveRoot = dom.document.createElement("div") as unknown as HTMLElement;
+    dom.document.body.append(alreadyActiveRoot as unknown as Node);
+    render(
+      h(SidePanel, {
+        view: makePanelView(
+          makeBaseState({
+            session: {
+              ...makeBaseState().session,
+              conversationId: "conv-already-active",
+              orchestrationEnabled: true,
+            },
+          }),
+        ),
+      }),
+      alreadyActiveRoot,
     );
+    await vi.advanceTimersByTimeAsync(0);
     const immediateCapsule = alreadyActiveRoot.querySelector<HTMLButtonElement>("[data-session-mode]")!;
     assert.equal(immediateCapsule.hidden, false);
     assert.equal(immediateCapsule.classList.contains("is-active"), true);
     assert.equal(immediateCapsule.getAttribute("aria-checked"), "true");
     assert.equal(immediateCapsule.dataset.revealState, "visible");
     assert.equal(immediateCapsule.classList.contains("is-revealing"), false);
-    alreadyActivePanel.dispose();
+    render(null, alreadyActiveRoot);
 
     // Hovering a subagent orb renders a slim lightweight preview.
     const workerBtn = root.querySelector<HTMLElement>('[data-star-node="run-1"]')!;
@@ -730,29 +746,32 @@ test("Brain Orb powers on one-way from Standby with choreographed Active capsule
 
     // Unbound session or adapter without setSessionOrchestrationMode hides capsule & Brain Orb power icon and ignores clicks.
     const callsBeforeGuards = modeCalls.length;
-    panel.update(
+    renderPanel(
       makePanelView(
         makeBaseState({
           session: { ...makeBaseState().session, unbound: true, orchestrationEnabled: false },
         }),
       ),
     );
+    await vi.advanceTimersByTimeAsync(0);
     assert.equal(modeCapsule.hidden, true);
 
-    panel.update(
+    renderPanel(
       makePanelView(
         makeBaseState({
           session: { ...makeBaseState().session, conversationId: "", orchestrationEnabled: false },
         }),
       ),
     );
+    await vi.advanceTimersByTimeAsync(0);
     assert.equal(root.querySelector<HTMLElement>('[data-star-node="brain"]')?.dataset.brainActivatable, "false");
     assert.equal(root.querySelector<HTMLElement>("[data-brain-power]")?.hidden, true);
     root.querySelector<HTMLElement>('[data-star-node="brain"]')?.click();
     await vi.advanceTimersByTimeAsync(0);
     assert.equal(modeCalls.length, callsBeforeGuards);
 
-    panel.update(makePanelView(makeBaseState(), makeAdapter()));
+    renderPanel(makePanelView(makeBaseState(), makeAdapter()));
+    await vi.advanceTimersByTimeAsync(0);
     assert.equal(modeCapsule.hidden, true);
     assert.equal(root.querySelector<HTMLElement>('[data-star-node="brain"]')?.dataset.brainActivatable, "false");
     assert.equal(root.querySelector<HTMLElement>("[data-brain-power]")?.hidden, true);
@@ -760,7 +779,7 @@ test("Brain Orb powers on one-way from Standby with choreographed Active capsule
     await vi.advanceTimersByTimeAsync(0);
     assert.equal(modeCalls.length, callsBeforeGuards);
 
-    panel.dispose();
+    render(null, root);
   } finally {
     dom.restore();
     vi.useRealTimers();
@@ -771,8 +790,8 @@ test("Active -> Standby keeps hover suppression through Chromium disabled-trigge
   const dom = installRichDom();
   setLanguage("zh");
   try {
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
+    const root = dom.document.createElement("div") as unknown as HTMLElement;
+    dom.document.body.append(root as unknown as Node);
     const deferred: { resolve: (() => void) | null } = { resolve: null };
     const adapter = makeAdapter({
       setSessionOrchestrationMode: async () =>
@@ -780,31 +799,36 @@ test("Active -> Standby keeps hover suppression through Chromium disabled-trigge
           deferred.resolve = resolve;
         }),
     });
-    const panel = new SidePanel(root as unknown as HTMLElement);
     const activeState = makeBaseState({
       session: {
         ...makeBaseState().session,
         orchestrationEnabled: true,
       },
     });
-    panel.update({
-      activeProject: {
-        projectRoot: "/workspace/brawn",
-        projectName: "brawn",
-      },
-      hostCanMessage: true,
-      hostMode: "sidecar",
-      connectionStatus: "connected",
-      notice: "",
-      noticeKind: "info",
-      toolError: "",
-      cockpitState: {
-        ...activeState,
-        settings: { ...activeState.settings, language: "zh" },
-      },
-      cockpitAdapter: adapter,
-      activeConversationId: activeState.session.conversationId,
-    });
+    render(
+      h(SidePanel, {
+        view: {
+          activeProject: {
+            projectRoot: "/workspace/brawn",
+            projectName: "brawn",
+          },
+          hostCanMessage: true,
+          hostMode: "sidecar",
+          connectionStatus: "connected",
+          notice: "",
+          noticeKind: "info",
+          toolError: "",
+          cockpitState: {
+            ...activeState,
+            settings: { ...activeState.settings, language: "zh" },
+          },
+          cockpitAdapter: adapter,
+          activeConversationId: activeState.session.conversationId,
+        },
+      }),
+      root,
+    );
+    await flush(2);
 
     const modeCapsuleWrap = root.querySelector<HTMLElement>(".side-mode-capsule-wrap")!;
     const modeCapsule = root.querySelector<HTMLButtonElement>("[data-session-mode]")!;
@@ -814,6 +838,7 @@ test("Active -> Standby keeps hover suppression through Chromium disabled-trigge
 
     // Clicking Active capsule sets disabled=true while async pause is in flight.
     modeCapsule.click();
+    await flush(2);
     assert.equal(modeCapsule.disabled, true);
     assert.equal(modeCapsule.dataset.sessionMode, "standby");
     assert.equal(modeCapsule.dataset.hoverSuppressed, "true");
@@ -821,6 +846,7 @@ test("Active -> Standby keeps hover suppression through Chromium disabled-trigge
     // Chromium fires synthetic blur and mouseleave on the newly-disabled <button>.
     modeCapsule.dispatchEvent(new dom.window.FocusEvent("blur", { bubbles: false }) as unknown as Event);
     modeCapsule.dispatchEvent(new dom.window.MouseEvent("mouseleave", { bubbles: false }) as unknown as Event);
+    await flush(2);
     assert.equal(
       modeCapsule.dataset.hoverSuppressed,
       "true",
@@ -830,16 +856,16 @@ test("Active -> Standby keeps hover suppression through Chromium disabled-trigge
     // Once the async pause finishes and the button re-enables, suppression still holds.
     assert.ok(deferred.resolve);
     deferred.resolve();
-    await Promise.resolve();
-    await Promise.resolve();
+    await flush(3);
     assert.equal(modeCapsule.disabled, false);
     assert.equal(modeCapsule.dataset.hoverSuppressed, "true");
 
     // Genuine pointer exit on the always-enabled wrapper clears suppression.
     modeCapsuleWrap.dispatchEvent(new dom.window.MouseEvent("mouseleave", { bubbles: false }) as unknown as Event);
+    await flush(2);
     assert.equal(modeCapsule.dataset.hoverSuppressed, undefined);
 
-    panel.dispose();
+    render(null, root);
   } finally {
     dom.restore();
   }
@@ -850,8 +876,8 @@ test("Brain Orb Standby click stays in Standby and warns when all local agents a
   const dom = installRichDom();
   setLanguage("zh");
   try {
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
+    const root = dom.document.createElement("div") as unknown as HTMLElement;
+    dom.document.body.append(root as unknown as Node);
     const modeCalls: Array<[string, boolean]> = [];
     const adapter = makeAdapter({
       setSessionOrchestrationMode: async (convId, enabled) => {
@@ -859,7 +885,9 @@ test("Brain Orb Standby click stays in Standby and warns when all local agents a
         throw new Error("no_enabled_agents");
       },
     });
-    const panel = new SidePanel(root as unknown as HTMLElement);
+    const renderPanel = (view: SidePanelView) => {
+      render(h(SidePanel, { view }), root);
+    };
     const viewWith = (cockpitState: CockpitState): SidePanelView => ({
       activeProject: {
         projectRoot: "/workspace/brawn",
@@ -880,7 +908,7 @@ test("Brain Orb Standby click stays in Standby and warns when all local agents a
     });
 
     // Case 1: Local state already shows all available agents disabled -> block locally & warn.
-    panel.update(
+    renderPanel(
       viewWith(
         makeBaseState({
           settings: {
@@ -895,6 +923,7 @@ test("Brain Orb Standby click stays in Standby and warns when all local agents a
         }),
       ),
     );
+    await vi.advanceTimersByTimeAsync(0);
     const brainBtn = root.querySelector<HTMLElement>('[data-star-node="brain"]')!;
     const brainPower = root.querySelector<HTMLElement>("[data-brain-power]")!;
     const modeCapsule = root.querySelector<HTMLButtonElement>("[data-side-footer-center] [data-session-mode]")!;
@@ -911,8 +940,8 @@ test("Brain Orb Standby click stays in Standby and warns when all local agents a
     assert.match(toast.textContent ?? "", /启用至少一个/);
 
     // Clicking the Standby bottom capsule directly hits the same no-enabled-agent toast guard.
-    toast.textContent = "";
-    toast.hidden = true;
+    await vi.advanceTimersByTimeAsync(2700);
+    assert.equal(toast.hidden, true);
     modeCapsule.click();
     await vi.advanceTimersByTimeAsync(0);
     assert.deepEqual(modeCalls, [], "Standby capsule click must also block locally when 0 agents are enabled");
@@ -921,9 +950,9 @@ test("Brain Orb Standby click stays in Standby and warns when all local agents a
     assert.match(toast.textContent ?? "", /启用至少一个/);
 
     // Case 2: Backend rejects with no_enabled_agents -> rolls back to Standby, cancels reveal timer, & warns.
-    toast.textContent = "";
-    toast.hidden = true;
-    panel.update(
+    await vi.advanceTimersByTimeAsync(2700);
+    assert.equal(toast.hidden, true);
+    renderPanel(
       viewWith(
         makeBaseState({
           settings: { ...emptyState().settings, disabledExecutors: [] },
@@ -933,6 +962,7 @@ test("Brain Orb Standby click stays in Standby and warns when all local agents a
         }),
       ),
     );
+    await vi.advanceTimersByTimeAsync(0);
     brainBtn.click();
     await vi.advanceTimersByTimeAsync(Math.round(BRAIN_BOOT_DURATION_SEC * 1000) + 50);
     assert.deepEqual(modeCalls, [["conv-wave2", true]]);
@@ -947,7 +977,7 @@ test("Brain Orb Standby click stays in Standby and warns when all local agents a
     assert.equal(toast.hidden, false);
     assert.match(toast.textContent ?? "", /启用至少一个/);
 
-    panel.dispose();
+    render(null, root);
   } finally {
     dom.restore();
     vi.useRealTimers();
@@ -970,32 +1000,33 @@ test("Pending Capsule shows Report All on collapsed manual multi-item bar and st
   // Interactive retention: after single-item report with >1 remaining, list stays expanded.
   const dom = installRichDom();
   try {
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
+    const root = dom.document.createElement("div") as unknown as HTMLElement;
+    dom.document.body.append(root as unknown as Node);
     let currentItems = [...items];
     const reported: string[][] = [];
-    const topo = new MiniTopology(root as unknown as HTMLElement, {
-      onReportPending: async (ids) => {
-        reported.push([...ids]);
-        currentItems = currentItems.filter((item) => !ids.includes(item.id));
-        topo.update(
-          makeBaseState({
+    const renderStar = () => {
+      render(
+        h(StarMapView, {
+          state: makeBaseState({
             pendingCompletions: currentItems,
             pendingCompletionsCount: currentItems.length,
           }),
-        );
-      },
-    });
+          onReportPending: async (ids) => {
+            reported.push([...ids]);
+            currentItems = currentItems.filter((item) => !ids.includes(item.id));
+            renderStar();
+          },
+        }),
+        root,
+      );
+    };
 
-    topo.update(
-      makeBaseState({
-        pendingCompletions: currentItems,
-        pendingCompletionsCount: currentItems.length,
-      }),
-    );
+    renderStar();
+    await flush(2);
 
     // Expand multi-item capsule.
     root.querySelector<HTMLElement>("[data-pending-toggle]")!.click();
+    await flush(2);
     assert.ok(root.querySelector<HTMLElement>(".gi-star-pending-list"));
 
     // Report single item j1 -> 2 items remain -> list remains expanded!
@@ -1007,7 +1038,49 @@ test("Pending Capsule shows Report All on collapsed manual multi-item bar and st
       "expanded multi-item list must remain open while >1 items remain",
     );
 
-    topo.dispose();
+    // Switching conversations (or incrementing resetNonce) resets expanded pending capsule state cleanly.
+    render(
+      h(StarMapView, {
+        state: makeBaseState({
+          session: { ...makeBaseState().session, conversationId: "conv-other" },
+          context: { ...makeBaseState().context, conversationId: "conv-other" },
+          pendingCompletions: currentItems,
+          pendingCompletionsCount: currentItems.length,
+        }),
+      }),
+      root,
+    );
+    await flush(2);
+    assert.equal(
+      root.querySelector<HTMLElement>(".gi-star-pending-list"),
+      null,
+      "switching conversations must collapse the expanded pending capsule",
+    );
+
+    // Re-expand and verify explicit resetNonce also collapses cleanly.
+    root.querySelector<HTMLElement>("[data-pending-toggle]")!.click();
+    await flush(2);
+    assert.ok(root.querySelector<HTMLElement>(".gi-star-pending-list"));
+    render(
+      h(StarMapView, {
+        resetNonce: 1,
+        state: makeBaseState({
+          session: { ...makeBaseState().session, conversationId: "conv-other" },
+          context: { ...makeBaseState().context, conversationId: "conv-other" },
+          pendingCompletions: currentItems,
+          pendingCompletionsCount: currentItems.length,
+        }),
+      }),
+      root,
+    );
+    await flush(2);
+    assert.equal(
+      root.querySelector<HTMLElement>(".gi-star-pending-list"),
+      null,
+      "incrementing resetNonce must collapse the expanded pending capsule",
+    );
+
+    render(null, root);
   } finally {
     dom.restore();
   }
@@ -1263,42 +1336,53 @@ test("Star Map tracks standby vs active orchestration on canvas while Brain Orb 
   const dom = installRichDom();
   setLanguage("zh");
   try {
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
+    const root = dom.document.createElement("div") as unknown as HTMLElement;
+    dom.document.body.append(root as unknown as Node);
     const adapter = makeAdapter({
       setSessionOrchestrationMode: async () => undefined,
     });
-    const topo = new MiniTopology(root as unknown as HTMLElement, { adapter });
-    const canvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
     const base = makeBaseState();
     const running = (id: string): CockpitNode =>
       makeNode({ id, status: "running", tone: "run", orbState: "executing" });
 
     // Standby with live workers: canvas reflects standby orchestration state.
-    topo.update(
-      makeBaseState({
-        nodes: [makeBrainNode(), running("run-a"), running("run-b")],
+    render(
+      h(StarMapView, {
+        adapter,
+        state: makeBaseState({
+          nodes: [makeBrainNode(), running("run-a"), running("run-b")],
+        }),
       }),
+      root,
     );
+    const canvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
     assert.equal(canvas.dataset.brainOrchestration, "standby");
 
     // Active orchestration: canvas reflects active state with zero floating corner toggle.
-    topo.update(
-      makeBaseState({
-        session: { ...base.session, orchestrationEnabled: true },
-        nodes: [makeBrainNode(), running("run-a"), running("run-b")],
+    render(
+      h(StarMapView, {
+        adapter,
+        state: makeBaseState({
+          session: { ...base.session, orchestrationEnabled: true },
+          nodes: [makeBrainNode(), running("run-a"), running("run-b")],
+        }),
       }),
+      root,
     );
     assert.equal(canvas.dataset.brainOrchestration, "active");
     assert.equal(root.querySelector("[data-star-mode-toggle]"), null);
-    topo.update(
-      makeBaseState({
-        session: { ...base.session, orchestrationEnabled: false },
-        nodes: [makeBrainNode(), running("run-a"), running("run-b")],
+    render(
+      h(StarMapView, {
+        adapter,
+        state: makeBaseState({
+          session: { ...base.session, orchestrationEnabled: false },
+          nodes: [makeBrainNode(), running("run-a"), running("run-b")],
+        }),
       }),
+      root,
     );
     assert.equal(canvas.dataset.brainOrchestration, "standby");
-    topo.dispose();
+    render(null, root);
   } finally {
     dom.restore();
   }
@@ -1323,8 +1407,8 @@ test("Star Map renders first-run onboarding card when needed and hides once dism
   const dom = installRichDom();
   setLanguage("zh");
   try {
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
+    const root = dom.document.createElement("div") as unknown as HTMLElement;
+    dom.document.body.append(root as unknown as Node);
     const dismissedKinds: string[] = [];
     let settingsOpened = 0;
     const adapter = makeAdapter({
@@ -1332,12 +1416,18 @@ test("Star Map renders first-run onboarding card when needed and hides once dism
         dismissedKinds.push(kind ?? "onboarding");
       },
     });
-    const topo = new MiniTopology(root as unknown as HTMLElement, {
-      adapter,
-      onOpenSettings: () => {
-        settingsOpened += 1;
-      },
-    });
+    const renderStar = (state: CockpitState) => {
+      render(
+        h(StarMapView, {
+          state,
+          adapter,
+          onOpenSettings: () => {
+            settingsOpened += 1;
+          },
+        }),
+        root,
+      );
+    };
 
     const executors = [
       { name: "dsh", available: true, path: "/usr/local/bin/dsh", version: "1.0.0", isDefault: true },
@@ -1346,7 +1436,7 @@ test("Star Map renders first-run onboarding card when needed and hides once dism
     ];
 
     // Needed + >=1 agent available + no tasks -> card renders with detected agent chips & actions.
-    topo.update(
+    renderStar(
       makeBaseState({
         nodes: [makeBrainNode()],
         executors,
@@ -1367,7 +1457,7 @@ test("Star Map renders first-run onboarding card when needed and hides once dism
     assert.equal(settingsOpened, 1);
 
     // When a task exists, the onboarding card hides automatically.
-    topo.update(
+    renderStar(
       makeBaseState({
         nodes: [makeBrainNode(), makeNode({ id: "job-1" })],
         executors,
@@ -1380,7 +1470,7 @@ test("Star Map renders first-run onboarding card when needed and hides once dism
     assert.equal(root.querySelector<HTMLElement>("[data-onboarding-card]"), null);
 
     // Back to empty session -> shows again, then clicking "Got it" dismisses cleanly.
-    topo.update(
+    renderStar(
       makeBaseState({
         nodes: [makeBrainNode()],
         executors,
@@ -1397,7 +1487,7 @@ test("Star Map renders first-run onboarding card when needed and hides once dism
     assert.deepEqual(dismissedKinds, ["onboarding"]);
     assert.equal(root.querySelector<HTMLElement>("[data-onboarding-card]"), null);
 
-    topo.dispose();
+    render(null, root);
   } finally {
     dom.restore();
   }
@@ -1407,8 +1497,8 @@ test("Star Map renders 0-agent card when all executors are unavailable and Reche
   const dom = installRichDom();
   setLanguage("en");
   try {
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
+    const root = dom.document.createElement("div") as unknown as HTMLElement;
+    dom.document.body.append(root as unknown as Node);
     let probeCalls = 0;
     const adapter = makeAdapter({
       probeExecutors: async () => {
@@ -1418,21 +1508,24 @@ test("Star Map renders 0-agent card when all executors are unavailable and Reche
         ];
       },
     });
-    const topo = new MiniTopology(root as unknown as HTMLElement, { adapter });
-    topo.update(
-      makeBaseState({
-        nodes: [makeBrainNode()],
-        executors: [
-          { name: "dsh", available: false, path: "", version: "", isDefault: true },
-          { name: "claude", available: false, path: "", version: "", isDefault: false },
-          { name: "codex", available: false, path: "", version: "", isDefault: false },
-          { name: "agy", available: false, path: "", version: "", isDefault: false },
-        ],
-        onboarding: {
-          needed: true,
-          completedAt: null,
-        },
+    render(
+      h(StarMapView, {
+        adapter,
+        state: makeBaseState({
+          nodes: [makeBrainNode()],
+          executors: [
+            { name: "dsh", available: false, path: "", version: "", isDefault: true },
+            { name: "claude", available: false, path: "", version: "", isDefault: false },
+            { name: "codex", available: false, path: "", version: "", isDefault: false },
+            { name: "agy", available: false, path: "", version: "", isDefault: false },
+          ],
+          onboarding: {
+            needed: true,
+            completedAt: null,
+          },
+        }),
       }),
+      root,
     );
 
     const card = root.querySelector<HTMLElement>("[data-onboarding-no-agents]");
@@ -1449,7 +1542,7 @@ test("Star Map renders 0-agent card when all executors are unavailable and Reche
     assert.equal(root.querySelector<HTMLElement>("[data-onboarding-no-agents]"), null);
     assert.ok(root.querySelector<HTMLElement>("[data-onboarding-card]"));
 
-    topo.dispose();
+    render(null, root);
   } finally {
     dom.restore();
   }
@@ -1522,9 +1615,8 @@ test("SidePanel renders quiet top-bar update pill + inline panel for normal upda
   const dom = installRichDom();
   setLanguage("zh");
   try {
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
-    const panel = new SidePanel(root as unknown as HTMLElement);
+    const root = dom.document.createElement("div") as unknown as HTMLElement;
+    dom.document.body.append(root as unknown as Node);
     const dismissedVersions: string[] = [];
     let upgradeCalls = 0;
     let migrationCalls = 0;
@@ -1560,23 +1652,27 @@ test("SidePanel renders quiet top-bar update pill + inline panel for normal upda
     });
 
     // 1) Normal update: quiet pill in footer, no critical banner, no migration card.
-    panel.update(
-      viewWithUpdate({
-        currentVersion: "0.2.0-beta",
-        latestVersion: "0.2.1",
-        available: true,
-        urgency: "normal",
-        summary: "Polishes subagent model badges.",
-        releaseUrl: "https://github.com/stn3-lab/brawn/releases/tag/v0.2.1",
-        checkedAt: 1_700_000_000,
-        installSource: "github",
-        canSelfUpgrade: true,
-        dismissed: false,
-        marketplaceId: null,
-        marketplaceUrl: null,
-        upgradeCommand: "curl -fsSL https://github.com/stn3-lab/brawn/releases/download/v0.2.1/brawn-v0.2.1.tar.gz",
+    render(
+      h(SidePanel, {
+        view: viewWithUpdate({
+          currentVersion: "0.2.0-beta",
+          latestVersion: "0.2.1",
+          available: true,
+          urgency: "normal",
+          summary: "Polishes subagent model badges.",
+          releaseUrl: "https://github.com/stn3-lab/brawn/releases/tag/v0.2.1",
+          checkedAt: 1_700_000_000,
+          installSource: "github",
+          canSelfUpgrade: true,
+          dismissed: false,
+          marketplaceId: null,
+          marketplaceUrl: null,
+          upgradeCommand: "curl -fsSL https://github.com/stn3-lab/brawn/releases/download/v0.2.1/brawn-v0.2.1.tar.gz",
+        }),
       }),
+      root,
     );
+    await flush(2);
 
     const footer = root.querySelector<HTMLElement>("[data-side-footer]")!;
     const body = root.querySelector<HTMLElement>("[data-side-body]")!;
@@ -1587,10 +1683,20 @@ test("SidePanel renders quiet top-bar update pill + inline panel for normal upda
     assert.equal(root.querySelector<HTMLElement>("[data-update-critical-banner]"), null);
     assert.equal(root.querySelector<HTMLElement>("[data-marketplace-migration]"), null);
 
-    // Clicking pill opens compact inline panel upward directly above the bottom footer.
+    // Clicking pill opens compact inline panel upward directly above the bottom footer,
+    // and repositions .gi-toast to the top so copy/upgrade toasts never cover action buttons.
+    const shell = root.querySelector<HTMLElement>(".side-shell")!;
+    const toast = root.querySelector<HTMLElement>("[data-side-toast]")!;
+    assert.equal(shell.classList.contains("is-update-panel-open"), false);
+    assert.equal(toast.dataset.toastPosition, "bottom");
+
     pill.click();
+    await flush(2);
     const inlinePanel = root.querySelector<HTMLElement>("[data-update-panel]")!;
     assert.equal(inlinePanel.hidden, false);
+    assert.equal(inlinePanel.hasAttribute("hidden"), false);
+    assert.equal(shell.classList.contains("is-update-panel-open"), true);
+    assert.equal(toast.dataset.toastPosition, "top");
     assert.ok(
       Boolean(body.compareDocumentPosition(inlinePanel) & dom.window.Node.DOCUMENT_POSITION_FOLLOWING),
       "inline update panel must sit below the scrollable body",
@@ -1603,30 +1709,36 @@ test("SidePanel renders quiet top-bar update pill + inline panel for normal upda
     assert.ok(inlinePanel.querySelector<HTMLElement>("[data-update-copy]"));
     assert.ok(inlinePanel.querySelector<HTMLElement>("[data-update-dismiss]"));
 
-    // Clicking Skip dismisses version and closes inline panel.
+    // Clicking Skip dismisses version, closes inline panel, and restores bottom toast position.
     inlinePanel.querySelector<HTMLElement>("[data-update-dismiss]")!.click();
     await flush();
     assert.deepEqual(dismissedVersions, ["0.2.1"]);
     assert.equal(inlinePanel.hidden, true);
+    assert.equal(shell.classList.contains("is-update-panel-open"), false);
+    assert.equal(toast.dataset.toastPosition, "bottom");
 
     // 2) Critical update: prominent top warning strip (ignores prior normal dismissals) + upgrade action.
-    panel.update(
-      viewWithUpdate({
-        currentVersion: "0.2.0-beta",
-        latestVersion: "0.2.1",
-        available: true,
-        urgency: "critical",
-        summary: "Fixes critical wake deadlock.",
-        releaseUrl: "https://github.com/stn3-lab/brawn/releases/tag/v0.2.1",
-        checkedAt: 1_700_000_000,
-        installSource: "github",
-        canSelfUpgrade: true,
-        dismissed: false,
-        marketplaceId: "antigravity-plugins-partners/plugin/brawn",
-        marketplaceUrl: "antigravity://plugin/brawn?marketplace=antigravity-plugins-partners",
-        upgradeCommand: "curl -fsSL https://github.com/stn3-lab/brawn/releases/download/v0.2.1/brawn-v0.2.1.tar.gz",
+    render(
+      h(SidePanel, {
+        view: viewWithUpdate({
+          currentVersion: "0.2.0-beta",
+          latestVersion: "0.2.1",
+          available: true,
+          urgency: "critical",
+          summary: "Fixes critical wake deadlock.",
+          releaseUrl: "https://github.com/stn3-lab/brawn/releases/tag/v0.2.1",
+          checkedAt: 1_700_000_000,
+          installSource: "github",
+          canSelfUpgrade: true,
+          dismissed: false,
+          marketplaceId: "antigravity-plugins-partners/plugin/brawn",
+          marketplaceUrl: "antigravity://plugin/brawn?marketplace=antigravity-plugins-partners",
+          upgradeCommand: "curl -fsSL https://github.com/stn3-lab/brawn/releases/download/v0.2.1/brawn-v0.2.1.tar.gz",
+        }),
       }),
+      root,
     );
+    await flush(2);
     assert.equal(pill.hidden, true);
     const criticalBanner = root.querySelector<HTMLElement>("[data-update-critical-banner]")!;
     assert.ok(criticalBanner);
@@ -1640,6 +1752,7 @@ test("SidePanel renders quiet top-bar update pill + inline panel for normal upda
     assert.ok(migrationCard);
     assert.ok(migrationCard.querySelector<HTMLElement>("[data-migration-dismiss]"));
     migrationCard.querySelector<HTMLElement>("[data-migration-start]")!.click();
+    await flush(2);
     const confirmBtn = root.querySelector<HTMLElement>("[data-migration-confirm]")!;
     assert.ok(confirmBtn);
     confirmBtn.click();
@@ -1655,9 +1768,10 @@ test("SidePanel renders quiet top-bar update pill + inline panel for normal upda
       /agy plugin install brawn@antigravity-plugins-partners/,
     );
     root.querySelector<HTMLElement>("[data-migration-dismiss]")!.click();
+    await flush(2);
     assert.equal(root.querySelector<HTMLElement>("[data-marketplace-migration]"), null);
 
-    panel.dispose();
+    render(null, root);
   } finally {
     dom.restore();
   }
@@ -1741,18 +1855,21 @@ test("Star Map uses full-row-aligned +N / collapse orbs across widths, persists 
     assert.equal(fitsExactly.hiddenCount, 0);
     assert.equal(fitsExactly.collapsible, false);
 
-    // 2. DOM integration via MiniTopology (at 440px -> 12 columns).
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
-    const star = new MiniTopology(root as unknown as HTMLElement);
+    // 2. DOM integration via StarMapView (at 440px -> 12 columns).
+    const root = dom.document.createElement("div") as unknown as HTMLElement;
+    dom.document.body.append(root as unknown as Node);
     const makeSessionState = (conversationId: string, nodes: CockpitNode[]) =>
       makeBaseState({
         session: { ...makeBaseState().session, conversationId },
         context: { ...makeBaseState().context, conversationId },
         nodes: [makeBrainNode(), ...nodes],
       });
+    const renderStar = (state: CockpitState) => {
+      render(h(StarMapView, { state }), root);
+    };
 
-    star.update(makeSessionState("conv-long-1", settledNodes));
+    renderStar(makeSessionState("conv-long-1", settledNodes));
+    await flush(2);
     const label = root.querySelector<HTMLElement>("[data-star-settled-label]")!;
     const gemsHost = root.querySelector<HTMLElement>("[data-star-gems]")!;
     const canvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
@@ -1798,6 +1915,7 @@ test("Star Map uses full-row-aligned +N / collapse orbs across widths, persists 
     const collapsedBrainTop = brainBtn.style.top;
     const collapsedFirstGemTop = gemsHost.querySelectorAll<HTMLElement>(".gi-star-gem")[0]!.style.top;
     gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.click();
+    await flush(2);
     assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 121);
     assert.equal(gemsHost.querySelector("[data-star-settled-more]"), null);
     assert.equal(settledHost.style.getPropertyValue("--settled-header-y"), collapsedHeaderY);
@@ -1830,18 +1948,21 @@ test("Star Map uses full-row-aligned +N / collapse orbs across widths, persists 
         endedAt: 1_700_002_000,
       }),
     ];
-    star.update(makeSessionState("conv-long-1", nextTickNodes));
+    renderStar(makeSessionState("conv-long-1", nextTickNodes));
+    await flush(2);
     assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 122);
     assert.ok(gemsHost.querySelector("[data-star-settled-collapse]"));
     assert.equal(label.textContent, "Settled · 122");
 
     // Clicking collapse orb returns cleanly to 2 full rows with +N orb.
     gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-collapse]")!.click();
+    await flush(2);
     assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 23);
     assert.equal(gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.textContent, "+99");
 
     // Switching to another conversation resets expanded state cleanly.
     gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.click();
+    await flush(2);
     assert.ok(gemsHost.querySelector("[data-star-settled-collapse]"));
     const otherSessionNodes = Array.from({ length: 30 }, (_, idx) =>
       makeNode({
@@ -1854,34 +1975,39 @@ test("Star Map uses full-row-aligned +N / collapse orbs across widths, persists 
         finishedAt: 1_700_010_000 + idx * 10,
       }),
     );
-    star.update(makeSessionState("conv-long-2", otherSessionNodes));
+    renderStar(makeSessionState("conv-long-2", otherSessionNodes));
+    await flush(2);
     assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 23);
     assert.equal(gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.textContent, "+7");
     assert.equal(label.textContent, "Settled · 30");
 
     // zh-CN localization check on +N and collapse orbs.
     setLanguage("zh");
-    star.update(makeSessionState("conv-long-2", otherSessionNodes));
+    renderStar(makeSessionState("conv-long-2", otherSessionNodes));
+    await flush(2);
     assert.equal(label.textContent, "已沉淀 · 30");
     assert.equal(
       gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.title,
       "展开其余 7 个已沉淀任务",
     );
     gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-more]")!.click();
+    await flush(2);
     assert.equal(
       gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-collapse]")!.title,
       "收起",
     );
     gemsHost.querySelector<HTMLButtonElement>("[data-star-settled-collapse]")!.click();
+    await flush(2);
     assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 23);
 
     // <= 24 settled gems renders all gems with NO overflow or collapse orb.
-    star.update(makeSessionState("conv-long-2", otherSessionNodes.slice(0, 24)));
+    renderStar(makeSessionState("conv-long-2", otherSessionNodes.slice(0, 24)));
+    await flush(2);
     assert.equal(gemsHost.querySelectorAll(".gi-star-gem").length, 24);
     assert.equal(gemsHost.querySelector("[data-star-settled-more]"), null);
     assert.equal(gemsHost.querySelector("[data-star-settled-collapse]"), null);
 
-    star.dispose();
+    render(null, root);
 
     // 3. Independent cards: clicking/expanding rows in Execution Graph must NOT mutate Star Map.
     setLanguage("en");
@@ -1897,6 +2023,7 @@ test("Star Map uses full-row-aligned +N / collapse orbs across widths, persists 
       }),
       cockpitHost as unknown as HTMLElement,
     );
+    await flush(2);
 
     const starGemsBefore = [...cockpitHost.querySelectorAll<HTMLElement>("[data-star-gems] .gi-star-gem")].map(
       (el) => el.dataset.starNode,
@@ -1931,31 +2058,36 @@ test("Star Map uses full-row-aligned +N / collapse orbs across widths, persists 
   }
 });
 
-test("container aria-labels for side cockpit and star canvas refresh on language switch", () => {
+test("container aria-labels for side cockpit and star canvas refresh on language switch", async () => {
   const dom = installRichDom();
   setLanguage("zh");
   try {
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
-    const panel = new SidePanel(root as unknown as HTMLElement);
+    const root = dom.document.createElement("div") as unknown as HTMLElement;
+    dom.document.body.append(root as unknown as Node);
     const baseState = makeBaseState();
-    panel.update({
-      activeProject: {
-        projectRoot: "/workspace/brawn",
-        projectName: "brawn",
-      },
-      hostCanMessage: true,
-      hostMode: "sidecar",
-      connectionStatus: "connected",
-      notice: "",
-      noticeKind: "info",
-      toolError: "",
-      cockpitState: {
-        ...baseState,
-        settings: { ...baseState.settings, language: "zh" },
-      },
-      cockpitAdapter: makeAdapter(),
-    });
+    render(
+      h(SidePanel, {
+        view: {
+          activeProject: {
+            projectRoot: "/workspace/brawn",
+            projectName: "brawn",
+          },
+          hostCanMessage: true,
+          hostMode: "sidecar",
+          connectionStatus: "connected",
+          notice: "",
+          noticeKind: "info",
+          toolError: "",
+          cockpitState: {
+            ...baseState,
+            settings: { ...baseState.settings, language: "zh" },
+          },
+          cockpitAdapter: makeAdapter(),
+        },
+      }),
+      root,
+    );
+    await flush(2);
 
     const cockpitSlot = root.querySelector<HTMLElement>("[data-side-cockpit]")!;
     const starCanvas = root.querySelector<HTMLElement>("[data-star-canvas]")!;
@@ -1963,17 +2095,20 @@ test("container aria-labels for side cockpit and star canvas refresh on language
     assert.equal(starCanvas.getAttribute("aria-label"), "星图");
 
     setLanguage("en");
+    await flush(2);
     assert.equal(cockpitSlot.getAttribute("aria-label"), "Brawn cockpit");
     assert.equal(starCanvas.getAttribute("aria-label"), "Star Map");
 
     setLanguage("zh");
+    await flush(2);
     assert.equal(cockpitSlot.getAttribute("aria-label"), "Brawn 驾驶舱");
     assert.equal(starCanvas.getAttribute("aria-label"), "星图");
 
-    panel.dispose();
+    render(null, root);
 
-    // Disposed instances must unsubscribe their language listeners.
+    // Unmounted instances must unsubscribe their language listeners.
     setLanguage("en");
+    await flush(2);
     assert.equal(cockpitSlot.getAttribute("aria-label"), "Brawn 驾驶舱");
     assert.equal(starCanvas.getAttribute("aria-label"), "星图");
   } finally {

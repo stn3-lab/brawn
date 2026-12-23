@@ -11,8 +11,7 @@ test("the side-panel tab title is posted only when it changes", async () => {
   dom.document.body.append(app);
 
   const session = await import("./session");
-  const { state } = await import("./state");
-  const { client } = await import("./shell");
+  const { client, state } = await import("./state");
   const calls: string[] = [];
   const original = client.setTabTitle;
   client.setTabTitle = async (title: string): Promise<void> => {

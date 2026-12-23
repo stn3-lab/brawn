@@ -12,7 +12,7 @@ import {
   formatElapsed,
   statusLabel,
   toneFor,
-} from "../../cockpit/starmap/markup";
+} from "../../cockpit/miniTopo";
 import { contextBucketLabel, t } from "../../i18n";
 import { modelDisplayName } from "../../orbFamily";
 

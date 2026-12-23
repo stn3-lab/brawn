@@ -6,7 +6,7 @@
  * - `GraphSectionHeader` & `CockpitShell` (page layout, inline graph header, toast)
  */
 
-import type { ComponentChildren, RefObject, VNode } from "preact";
+import type { ComponentChildren, VNode } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { t } from "../i18n";
 import type { CockpitRecentSession } from "../cockpit/cockpitContract";
@@ -439,8 +439,8 @@ export interface CockpitShellProps {
   toastMessage: string;
   toastVisible: boolean;
   settingsOpen?: boolean;
-  starHostRef?: RefObject<HTMLDivElement | null>;
   scorecard?: ComponentChildren;
+  starMap?: ComponentChildren;
   graph?: ComponentChildren;
   settings?: ComponentChildren;
   onToggleGraph?: () => void;
@@ -460,8 +460,8 @@ export function CockpitShell({
   toastMessage,
   toastVisible,
   settingsOpen = false,
-  starHostRef,
   scorecard,
+  starMap,
   graph,
   settings,
   onToggleGraph,
@@ -483,12 +483,9 @@ export function CockpitShell({
           <div class="gi-scorecard-slot" data-page-scorecard="">
             {!unbound ? scorecard : null}
           </div>
-          <div
-            ref={starHostRef}
-            class="gi-page-topo"
-            data-page-topo=""
-            hidden={unbound}
-          />
+          <div class="gi-page-topo" data-page-topo="" hidden={unbound}>
+            {!unbound ? starMap : null}
+          </div>
           <section
             class={`gi-inline-graph${graphOpen ? " is-open" : ""}`}
             data-inline-graph=""

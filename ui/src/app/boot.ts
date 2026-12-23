@@ -3,19 +3,35 @@
  * and start real-time refreshes.
  */
 
-import { registerPainter } from "./render";
 import {
   applyWorkspaceProjectRoot,
   installCockpitVisibilityRefresh,
   refreshTelemetryAndDashboard,
   scheduleCockpitPolling,
+  sidePanelView,
   subscribeEventStream,
   syncEventStream,
 } from "./session";
-import { client, requestFullRender, requestRefresh } from "./shell";
-import { state } from "./state";
+import {
+  client,
+  requestFullRender,
+  requestRefresh,
+  setPainter,
+  state,
+} from "./state";
 import { applyStoredLanguageOnBoot } from "../cockpit/firstPaint";
+import { renderSidePanelRoot } from "../components/SidePanel";
 import { t } from "../i18n";
+
+let painterRegistered = false;
+
+export function registerPainter(): void {
+  if (painterRegistered) return;
+  painterRegistered = true;
+  setPainter(() => {
+    renderSidePanelRoot(sidePanelView(), state.transientResetNonce);
+  });
+}
 
 let bootPromise: Promise<void> | null = null;
 
@@ -86,7 +102,7 @@ async function runBoot(): Promise<void> {
 }
 
 /**
- * Idempotent boot entry. `main.ts` calls it once; a retry from the error banner
+ * Idempotent boot entry. `main.tsx` calls it once; a retry from the error banner
  * goes through `retryPanel()` in `session.ts` instead of mounting twice.
  */
 export function boot(): Promise<void> {

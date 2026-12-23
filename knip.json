@@ -33,7 +33,7 @@
     "ui": {
       "entry": [
         "dev/fixtures.mjs",
-        "src/main.ts!",
+        "src/main.tsx!",
         "src/**/*.test.ts"
       ],
       "project": [

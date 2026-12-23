@@ -15,13 +15,11 @@ import {
   first,
   requestFullRender,
   requestRefresh,
-} from "./shell";
-import type { Json } from "./shell";
-import {
   resetTransientPanelUi,
   setNotice,
   state,
   ui,
+  type Json,
 } from "./state";
 import { normalizeCockpitState } from "../cockpit/cockpitContract";
 import type { CockpitState } from "../cockpit/cockpitContract";
@@ -38,7 +36,7 @@ import { DEFAULT_WS_STALE_MS, type EventStream } from "../cockpit/httpClient";
 import { HttpCockpitAdapter } from "../cockpit/httpAdapter";
 import { errorTabTitle, runningTabTitle } from "../cockpit/tabTitle";
 import { t } from "../i18n";
-import type { SidePanelView } from "../sidePanel";
+import type { SidePanelView } from "../components/SidePanel";
 
 export function cockpitAdapter(): HttpCockpitAdapter {
   if (!ui.sidePanelCockpit) {
@@ -113,7 +111,7 @@ export function applyCockpitSession(
     },
   );
   if (response.changed) {
-    ui.sidePanel?.resetTransient();
+    resetTransientPanelUi();
   }
   state.displayedConversationId = response.displayedConversationId;
   const previousConversation = state.activeConversationId;

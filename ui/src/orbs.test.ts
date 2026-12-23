@@ -1,6 +1,9 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
+import { h, render } from "preact";
 
+import { installHappyDomGlobals } from "../../tests/helpers/happyDom";
+import { OrbCanvas } from "./components/starmap/OrbCanvas";
 import {
   BRAIN_BOOT_DURATION_SEC,
   BRAIN_SHUTDOWN_DURATION_SEC,
@@ -177,4 +180,126 @@ test("drawOrbFamily fades the core model logo out in dormant Standby and renders
     1,
   );
   assert.deepEqual(active.textCalls, ["G"], "active Brain Orb must render the model logo");
+});
+
+test("OrbCanvas mounts and unmounts strictly its own canvas without reinitializing or breaking siblings", () => {
+  const dom = installHappyDomGlobals({ stubCanvas2d: true, noopRaf: true });
+  const globals = globalThis as unknown as { Path2D?: unknown };
+  const origPath2D = globals.Path2D;
+  if (typeof globals.Path2D === "undefined") {
+    globals.Path2D = class MockPath2D {
+      constructor(public readonly d?: string) {}
+    };
+  }
+  const host = dom.document.createElement("div") as unknown as HTMLElement;
+  dom.document.body.append(host as unknown as Node);
+
+  const canvasProto = dom.window.HTMLCanvasElement.prototype as unknown as {
+    getContext: (type: string) => unknown;
+  };
+  const origGetContext = canvasProto.getContext;
+  const contextCalls = new Map<string, number>();
+  const clearCalls = new Map<string, number>();
+
+  canvasProto.getContext = function (this: HTMLCanvasElement, type: string) {
+    const key = this.dataset?.orbKey || (this.hasAttribute("data-brain-orb") ? "brain" : "unknown");
+    contextCalls.set(key, (contextCalls.get(key) ?? 0) + 1);
+    const ctx = origGetContext.call(this, type) as Record<string, unknown> | null;
+    if (!ctx) return null;
+    const origClear = ctx.clearRect as (...args: unknown[]) => void;
+    ctx.clearRect = (...args: unknown[]) => {
+      clearCalls.set(key, (clearCalls.get(key) ?? 0) + 1);
+      origClear?.(...args);
+    };
+    ctx.fillText = () => undefined;
+    return ctx;
+  };
+
+  try {
+    // 1. Mount first sibling orb.
+    render(
+      h("div", { class: "orb-group" }, [
+        h(OrbCanvas, {
+          key: "a",
+          orbKey: "orb-a",
+          size: 42,
+          orbState: "executing",
+          vendor: "dsh",
+          modelProvider: "deepseek",
+        }),
+      ]),
+      host,
+    );
+    const canvasA = host.querySelector<HTMLCanvasElement>('canvas[data-orb-key="orb-a"]')!;
+    assert.ok(canvasA);
+    assert.equal(contextCalls.get("orb-a"), 1);
+
+    // 2. Add a second sibling orb under the same parent: orb-a must NOT be reinitialized.
+    render(
+      h("div", { class: "orb-group" }, [
+        h(OrbCanvas, {
+          key: "a",
+          orbKey: "orb-a",
+          size: 42,
+          orbState: "executing",
+          vendor: "dsh",
+          modelProvider: "deepseek",
+        }),
+        h(OrbCanvas, {
+          key: "b",
+          orbKey: "orb-b",
+          size: 42,
+          orbState: "thinking",
+          vendor: "claude",
+          modelProvider: "anthropic",
+        }),
+      ]),
+      host,
+    );
+    assert.equal(host.querySelector('canvas[data-orb-key="orb-a"]'), canvasA);
+    assert.equal(contextCalls.get("orb-a"), 1, "adding sibling orb-b must not reinitialize orb-a");
+    assert.equal(contextCalls.get("orb-b"), 1);
+
+    // 3. Remove orb-b: orb-a stays mounted and continues repainting on updateOrb.
+    render(
+      h("div", { class: "orb-group" }, [
+        h(OrbCanvas, {
+          key: "a",
+          orbKey: "orb-a",
+          size: 42,
+          orbState: "executing",
+          vendor: "dsh",
+          modelProvider: "deepseek",
+        }),
+      ]),
+      host,
+    );
+    assert.equal(host.querySelector('canvas[data-orb-key="orb-b"]'), null);
+    assert.equal(host.querySelector('canvas[data-orb-key="orb-a"]'), canvasA);
+    const drawsBefore = clearCalls.get("orb-a") ?? 0;
+    render(
+      h("div", { class: "orb-group" }, [
+        h(OrbCanvas, {
+          key: "a",
+          orbKey: "orb-a",
+          size: 42,
+          orbState: "completed",
+          vendor: "dsh",
+          modelProvider: "deepseek",
+        }),
+      ]),
+      host,
+    );
+    assert.equal(canvasA.dataset.orbState, "completed");
+    assert.ok(
+      (clearCalls.get("orb-a") ?? 0) > drawsBefore,
+      "removing sibling orb-b must not break orb-a redraws",
+    );
+    assert.equal(contextCalls.get("orb-a"), 1);
+  } finally {
+    render(null, host);
+    if (origPath2D === undefined) delete globals.Path2D;
+    else globals.Path2D = origPath2D;
+    dom.restore();
+  }
 });

@@ -103,8 +103,7 @@ test("hidden keeps the WebSocket open, suppresses background HTTP fetches, and v
     app.setAttribute("id", "app");
     dom.document.body.append(app);
     const session = await import("./session");
-    const { state } = await import("./state");
-    const { client } = await import("./shell");
+    const { client, state } = await import("./state");
     state.connected = true;
     state.autoRefresh = false;
     state.activeConversationId = "conv-a";
@@ -184,10 +183,10 @@ test("a failed cockpit read exits loading with a retry action and recovers", asy
     app.setAttribute("id", "app");
     dom.document.body.append(app);
 
+    const { h, render } = await import("preact");
     const session = await import("./session");
-    const { state } = await import("./state");
-    const { client } = await import("./shell");
-    const { SidePanel } = await import("../sidePanel");
+    const { client, state } = await import("./state");
+    const { SidePanel } = await import("../components/SidePanel");
     state.connected = true;
     state.autoRefresh = false;
     state.activeConversationId = "conv-a";
@@ -203,8 +202,7 @@ test("a failed cockpit read exits loading with a retry action and recovers", asy
     assert.match(state.toolError, /daemon is unreachable/);
     assert.equal(state.cockpitState, null);
 
-    const panel = new SidePanel(app);
-    panel.update(session.sidePanelView());
+    render(h(SidePanel, { view: session.sidePanelView() }), app as unknown as HTMLElement);
     const loading = app.querySelector<HTMLElement>("[data-side-loading]");
     assert.equal(loading?.hidden, true, "a failed boot must hide the spinner");
     const retry = app.querySelector("[data-side-retry]");
@@ -220,7 +218,7 @@ test("a failed cockpit read exits loading with a retry action and recovers", asy
     assert.equal(state.toolError, "");
     assert.ok(state.cockpitState, "a successful retry commits a cockpit snapshot");
     client.state = originalState;
-    panel.dispose();
+    render(null, app as unknown as HTMLElement);
   } finally {
     dom.restore();
     (globalThis as { WebSocket?: unknown }).WebSocket = originalWebSocket;
@@ -282,8 +280,7 @@ test("hiding the panel aborts in-flight cockpit polls and online checks WS healt
     app.setAttribute("id", "app");
     dom.document.body.append(app);
     const session = await import("./session");
-    const { state } = await import("./state");
-    const { client } = await import("./shell");
+    const { client, state } = await import("./state");
     state.connected = true;
     state.autoRefresh = false;
     state.activeConversationId = "conv-wake";

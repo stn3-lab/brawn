@@ -1,8 +1,10 @@
 import { afterEach, test, vi } from "vitest";
 import assert from "node:assert/strict";
+import { h, render } from "preact";
 
 import { emptyState, normalizeCockpitState } from "./cockpitContract";
-import { MiniTopology, PendingCountdownTicker } from "./miniTopo";
+import { PendingCapsule } from "../components/starmap/PendingCapsule";
+import { StarMapView } from "../components/starmap/StarMapView";
 import {
   installHappyDomGlobals,
   renderPendingCapsuleHtml as pendingCapsuleMarkup,
@@ -184,12 +186,11 @@ test("settings view omits legacy Interjected Auto-Return controls", () => {
   assert.doesNotMatch(zh, /data-grace-preset=/);
 });
 
-test("auto countdown ticks cleanly without composite manual suffix and cleans up timers", () => {
+test("auto countdown ticks cleanly without composite manual suffix and cleans up timers", async () => {
   const dom = installHappyDomGlobals();
   const base = 1_700_000_000_000;
   vi.useFakeTimers({ now: base });
-  let items: CockpitPendingCompletion[] = [
-    pending({ id: "auto", autoReturnAt: base + 12_000 }),
+  const manualOnly: CockpitPendingCompletion[] = [
     pending({
       id: "manual",
       autoReturnStatus: "manual_held",
@@ -198,41 +199,59 @@ test("auto countdown ticks cleanly without composite manual suffix and cleans up
       holdReason: "user_held",
     }),
   ];
-  const wrapper = dom.document.createElement("div");
-  wrapper.innerHTML = pendingCapsuleMarkup(items, { expanded: true, now: base });
-  const root = wrapper.firstElementChild as HTMLElement;
-  const node = root.querySelector<HTMLElement>("[data-pending-countdown]");
-  assert.ok(node);
-  assert.equal(node.dataset.pendingCount, "2");
-  const ticker = new PendingCountdownTicker(
-    () => root,
-    () => items,
-  );
+  const items: CockpitPendingCompletion[] = [
+    pending({ id: "auto", autoReturnAt: base + 12_000 }),
+    manualOnly[0]!,
+  ];
+  const host = dom.document.createElement("div") as unknown as HTMLElement;
+  dom.document.body.append(host as unknown as Node);
   try {
-    ticker.sync(true);
+    // Empty inbox and manual-only inbox must never install a countdown interval.
+    render(h(PendingCapsule, { items: [], expanded: true }), host);
+    assert.equal(vi.getTimerCount(), 0, "empty inbox must not install a countdown timer");
+
+    render(h(PendingCapsule, { items: manualOnly, expanded: true }), host);
+    assert.equal(vi.getTimerCount(), 0, "manual-only inbox must not install a countdown timer");
+
+    // Counting-down inbox installs exactly one 1s interval and ticks cleanly.
+    render(h(PendingCapsule, { items, expanded: true }), host);
+    assert.equal(vi.getTimerCount(), 1);
+    const node = host.querySelector<HTMLElement>("[data-pending-countdown]");
+    assert.ok(node);
+    assert.equal(node.dataset.pendingCount, "2");
     assert.match(node.textContent ?? "", /2 done · reporting in 12s/);
-    vi.advanceTimersByTime(1000);
+    await vi.advanceTimersByTimeAsync(1000);
     assert.match(node.textContent ?? "", /2 done · reporting in 11s/);
     assert.doesNotMatch(node.textContent ?? "", /manual/);
 
-    ticker.sync(false);
-    const stopped = node.textContent;
-    vi.advanceTimersByTime(3000);
-    assert.equal(node.textContent, stopped);
+    // Stopping countdown (e.g. deferred to manual) clears the interval and stops ticking.
+    render(h(PendingCapsule, { items: manualOnly, expanded: true }), host);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(vi.getTimerCount(), 0, "deferring to manual must clear the countdown timer");
+    await vi.advanceTimersByTimeAsync(3000);
     assert.equal(vi.getTimerCount(), 0);
 
-    ticker.sync(true);
-    items = [];
-    vi.advanceTimersByTime(1000);
+    // Transitioning directly from counting_down to empty clears the interval.
+    render(h(PendingCapsule, { items, expanded: true }), host);
+    assert.equal(vi.getTimerCount(), 1);
+    render(h(PendingCapsule, { items: [], expanded: true }), host);
+    await vi.advanceTimersByTimeAsync(0);
     assert.equal(vi.getTimerCount(), 0, "an empty inbox must stop the timer");
+
+    // Unmounting while counting down clears the interval.
+    render(h(PendingCapsule, { items, expanded: true }), host);
+    assert.equal(vi.getTimerCount(), 1);
+    render(null, host);
+    await vi.advanceTimersByTimeAsync(0);
+    assert.equal(vi.getTimerCount(), 0, "unmount must clear the countdown timer");
   } finally {
-    ticker.stop();
+    render(null, host);
     vi.useRealTimers();
     dom.restore();
   }
 });
 
-test("the pending countdown timer is cleared on empty state and dispose", () => {
+test("the pending countdown timer is cleared on empty state and dispose", async () => {
   const dom = installHappyDomGlobals({
     width: 440,
     height: 720,
@@ -241,35 +260,49 @@ test("the pending countdown timer is cleared on empty state and dispose", () => 
   });
   const base = 1_700_000_000_000;
   vi.useFakeTimers({ now: base });
+  const root = dom.document.createElement("div") as unknown as HTMLElement;
+  dom.document.body.append(root as unknown as Node);
   try {
-    const root = dom.document.createElement("div");
-    dom.document.body.append(root);
-    const topo = new MiniTopology(root);
+    render(h(StarMapView, { state: emptyState() }), root);
     const countdown = root.querySelector<HTMLElement>("[data-pending-countdown]");
+    assert.equal(countdown, null);
 
-    topo.update({
-      ...emptyState(),
-      pendingCompletions: [pending({ autoReturnAt: base + 12_000 })],
-    });
+    render(
+      h(StarMapView, {
+        state: {
+          ...emptyState(),
+          pendingCompletions: [pending({ autoReturnAt: base + 12_000 })],
+        },
+      }),
+      root,
+    );
     const node = root.querySelector<HTMLElement>("[data-pending-countdown]");
     assert.ok(node);
     assert.match(node.textContent ?? "", /12s/);
     assert.equal(vi.getTimerCount(), 1);
-    vi.advanceTimersByTime(1000);
+    await vi.advanceTimersByTimeAsync(1000);
     assert.match(node.textContent ?? "", /11s/);
 
-    topo.update({ ...emptyState(), pendingCompletions: [] });
+    render(
+      h(StarMapView, { state: { ...emptyState(), pendingCompletions: [] } }),
+      root,
+    );
     assert.equal(vi.getTimerCount(), 0, "an empty inbox clears the interval");
 
-    topo.update({
-      ...emptyState(),
-      pendingCompletions: [pending({ autoReturnAt: base + 12_000 })],
-    });
+    render(
+      h(StarMapView, {
+        state: {
+          ...emptyState(),
+          pendingCompletions: [pending({ autoReturnAt: base + 12_000 })],
+        },
+      }),
+      root,
+    );
     assert.equal(vi.getTimerCount(), 1);
-    topo.dispose();
-    assert.equal(vi.getTimerCount(), 0, "dispose clears the countdown interval");
-    assert.equal(countdown, null);
+    render(null, root);
+    assert.equal(vi.getTimerCount(), 0, "unmount clears the countdown interval");
   } finally {
+    render(null, root);
     vi.useRealTimers();
     dom.restore();
   }

@@ -47,7 +47,7 @@ const inlineCss = {
 // `metafile` is always requested: `--analyze` reports it, and the build itself
 // uses it to print a precise byte breakdown when the soft budget is exceeded.
 const sidePanel = await build({
-  entryPoints: ["src/main.ts"],
+  entryPoints: ["src/main.tsx"],
   bundle: true,
   minify: true,
   format: "iife",

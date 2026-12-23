@@ -8,6 +8,7 @@
  */
 
 import type { VNode } from "preact";
+import { useLayoutEffect, useState } from "preact/hooks";
 import type { CockpitPendingCompletion } from "../../cockpit/cockpitContract";
 import { t } from "../../i18n";
 
@@ -171,12 +172,35 @@ export function PendingCapsule({
   onToggle,
   onAction,
 }: PendingCapsuleProps): VNode | null {
+  const hasCountingDown =
+    items.length > 0 &&
+    nowProp === undefined &&
+    !countdownPlaceholder &&
+    items.some(
+      (item) =>
+        pendingStatusOf(item) === "counting_down" &&
+        typeof item.autoReturnAt === "number" &&
+        Number.isFinite(item.autoReturnAt),
+    );
+  const [tickNow, setTickNow] = useState<number>(() => Date.now());
+
+  useLayoutEffect(() => {
+    if (!hasCountingDown || items.length === 0) return;
+    setTickNow(Date.now());
+    const timer = globalThis.setInterval(() => {
+      setTickNow(Date.now());
+    }, 1000);
+    return () => {
+      globalThis.clearInterval(timer);
+    };
+  }, [hasCountingDown, items.length === 0]);
+
   if (items.length === 0) return null;
 
   const expanded = items.length > 1 && expandedProp === true;
   const busy = busyProp ?? new Set<string>();
   const isBusy = busy.size > 0;
-  const now = typeof nowProp === "number" ? nowProp : Date.now();
+  const now = typeof nowProp === "number" ? nowProp : tickNow;
   const mode: CapsuleMode = items.some(isAutoItem) ? "auto" : "manual";
   const single = items[0] as CockpitPendingCompletion;
   const autoItems = items.filter(isAutoItem);

@@ -335,6 +335,7 @@ class ThinkingOrbCanvas {
  * ------------------------------------------------------------------ */
 
 const instances = new Set<ThinkingOrbCanvas>();
+const instanceByCanvas = new WeakMap<HTMLCanvasElement, ThinkingOrbCanvas>();
 const mounted = new WeakSet<HTMLCanvasElement>();
 let frameHandle = 0;
 let lastTick = 0;
@@ -377,6 +378,8 @@ function tick(now: number): void {
   for (const instance of instances) {
     if (!instance.canvas.isConnected) {
       instances.delete(instance);
+      mounted.delete(instance.canvas);
+      instanceByCanvas.delete(instance.canvas);
       continue;
     }
     alive = true;
@@ -413,18 +416,42 @@ function ensureListeners(): void {
   });
 }
 
-/** Mount every orb canvas below `rootNode`. Detached canvases self-prune. */
-export function mountOrbs(rootNode: ParentNode): void {
+/**
+ * Mount one individual orb `<canvas>` and return a cleanup function that
+ * unmounts strictly that canvas without scanning or touching siblings.
+ */
+export function mountOrb(canvas: HTMLCanvasElement): () => void {
   ensureListeners();
-  const canvases = rootNode.querySelectorAll<HTMLCanvasElement>("canvas[data-orb]");
-  for (const canvas of canvases) {
-    if (mounted.has(canvas)) continue;
+  let instance = instanceByCanvas.get(canvas);
+  if (!mounted.has(canvas) || !instance) {
     const ctx = canvas.getContext("2d");
-    if (!ctx) continue;
+    if (!ctx) return () => undefined;
     mounted.add(canvas);
-    const instance = new ThinkingOrbCanvas(canvas, ctx, prefersReducedMotion());
+    instance = new ThinkingOrbCanvas(canvas, ctx, prefersReducedMotion());
+    instanceByCanvas.set(canvas, instance);
     instances.add(instance);
     instance.prime();
   }
   schedule();
+  const owned = instance;
+  return () => {
+    instances.delete(owned);
+    mounted.delete(canvas);
+    if (instanceByCanvas.get(canvas) === owned) {
+      instanceByCanvas.delete(canvas);
+    }
+    if (instances.size === 0 && frameHandle !== 0) {
+      window.cancelAnimationFrame?.(frameHandle);
+      frameHandle = 0;
+      lastTick = 0;
+    }
+  };
+}
+
+/** Mount every orb canvas below `rootNode`. Detached canvases self-prune. */
+export function mountOrbs(rootNode: ParentNode): void {
+  const canvases = rootNode.querySelectorAll<HTMLCanvasElement>("canvas[data-orb]");
+  for (const canvas of canvases) {
+    mountOrb(canvas);
+  }
 }

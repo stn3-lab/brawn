@@ -4,7 +4,7 @@
  *
  * Composes:
  *   1. DualBarScorecard (equal-scale dual-bar scorecard)
- *   2. Star Map (MiniTopology mounted inside a clean Preact ref host until Track 2B)
+ *   2. Pure Preact StarMapView
  *   3. Inline collapsible GitGraphView accordion
  *   4. Slide-over SettingsView overlay
  */
@@ -13,20 +13,16 @@ import type { VNode } from "preact";
 export { h, render, type ComponentChild } from "preact";
 import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
 import {
-  getLanguage,
-  onLanguageChange,
   setLanguage,
   storeLanguage,
   t,
   type UiLanguage,
 } from "../i18n";
-import { mountOrbs } from "../orbs";
 import {
   emptyState,
   type CockpitAdapter,
   type CockpitState,
 } from "../cockpit/cockpitContract";
-import { MiniTopology } from "../cockpit/miniTopo";
 import { CockpitShell } from "./CockpitChrome";
 import { DualBarScorecard } from "./DualBarScorecard";
 import {
@@ -34,6 +30,8 @@ import {
   type GitGraphRevealRequest,
 } from "./GitGraphView";
 import { SettingsGuard, SettingsView } from "./settings/SettingsView";
+import { StarMapView } from "./starmap/StarMapView";
+import { useLanguage } from "./useLanguage";
 
 export { emptyState };
 
@@ -92,8 +90,6 @@ export function CockpitView({
   onSelectConversation,
 }: CockpitViewProps): VNode {
   const rootRef = useRef<HTMLDivElement>(null);
-  const starHostRef = useRef<HTMLDivElement>(null);
-  const starRef = useRef<MiniTopology | null>(null);
   const guardRef = useRef<SettingsGuard | null>(null);
   if (!guardRef.current) guardRef.current = new SettingsGuard();
   const guard = guardRef.current;
@@ -105,13 +101,13 @@ export function CockpitView({
   const lastLangSettingRef = useRef<UiLanguage | "">("");
   const displayedConvIdRef = useRef("");
   const sessionResetSeqRef = useRef(0);
-  const prevStarResetKeyRef = useRef("");
   const revealNonceRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
 
-  const [rev, setRev] = useState(0);
+  const [, setRev] = useState(0);
+  const resolvedLang = useLanguage();
   const [polledState, setPolledState] = useState<CockpitState | null>(null);
   const [degraded, setDegraded] = useState(false);
   const [isNarrow, setIsNarrow] = useState(false);
@@ -160,8 +156,6 @@ export function CockpitView({
   const graphOpen =
     graphOpenState.token === resetToken ? graphOpenState.open : true;
   const graphResetKey = sessionResetSeqRef.current * 100_000 + resetNonce;
-
-  const resolvedLang = getLanguage();
 
   const settingsOpen =
     settingsOpenProp !== undefined ? settingsOpenProp : internalSettingsOpen;
@@ -293,33 +287,15 @@ export function CockpitView({
     [bump, onSettingsChanged],
   );
 
-  // Keep fresh callback refs so MiniTopology mounts once per (adapter, mode).
-  const callbacksRef = useRef({
-    showToast,
-    openGraph,
-    applyPendingAction,
-    onOpenSettings,
-    onActivateOrchestration,
-    setSettingsOpen,
-  });
-  callbacksRef.current = {
-    showToast,
-    openGraph,
-    applyPendingAction,
-    onOpenSettings,
-    onActivateOrchestration,
-    setSettingsOpen,
-  };
+  // Keep fresh callback ref for self-polling error toast.
+  const showToastRef = useRef(showToast);
+  showToastRef.current = showToast;
 
-  // Unmount-only lifecycle: language subscription and toast auto-hide timer.
+  // Unmount-only lifecycle: toast auto-hide timer cleanup.
   useLayoutEffect(() => {
     mountedRef.current = true;
-    const unsubscribeLang = onLanguageChange(() => {
-      if (mountedRef.current) setRev((n) => n + 1);
-    });
     return () => {
       mountedRef.current = false;
-      unsubscribeLang();
       if (toastTimerRef.current !== undefined) {
         clearTimeout(toastTimerRef.current);
         toastTimerRef.current = undefined;
@@ -327,44 +303,8 @@ export function CockpitView({
     };
   }, []);
 
-  // Mount Star Map (MiniTopology) in a clean ref host & wire orbs.
-  const hasActivateOrchestration = typeof onActivateOrchestration === "function";
-  useLayoutEffect(() => {
-    const starHost = starHostRef.current;
-    const root = rootRef.current;
-    if (starHost) {
-      const star = new MiniTopology(starHost, {
-        adapter,
-        compact: mode === "embedded",
-        showFooter: false,
-        autoFocusHotspot: false,
-        onNotify: (message) => callbacksRef.current.showToast(message),
-        onOpenFull: (nodeId) => callbacksRef.current.openGraph(nodeId),
-        onReportPending: (ids) =>
-          callbacksRef.current.applyPendingAction("report", ids),
-        onDismissPending: (ids) =>
-          callbacksRef.current.applyPendingAction("dismiss", ids),
-        onHoldPending: (ids) =>
-          callbacksRef.current.applyPendingAction("hold", ids),
-        onOpenSettings: () =>
-          callbacksRef.current.onOpenSettings
-            ? callbacksRef.current.onOpenSettings()
-            : callbacksRef.current.setSettingsOpen(true),
-        onActivateOrchestration: hasActivateOrchestration
-          ? () => callbacksRef.current.onActivateOrchestration?.()
-          : undefined,
-      });
-      starRef.current = star;
-    }
-    if (root) mountOrbs(root);
-    return () => {
-      starRef.current?.dispose();
-      starRef.current = null;
-    };
-  }, [adapter, mode, hasActivateOrchestration]);
-
   // Apply authoritative/guarded language outside render so external listeners
-  // (like SidePanel chrome sync) never re-enter Preact mid-render.
+  // never re-enter Preact mid-render.
   useLayoutEffect(() => {
     const langSetting = guardedState.settings.language;
     setLanguage(langSetting);
@@ -373,17 +313,6 @@ export function CockpitView({
       storeLanguage(langSetting);
     }
   }, [guardedState.settings.language]);
-
-  // Keep Star Map synchronized synchronously on state/language/reset updates.
-  useLayoutEffect(() => {
-    if (prevStarResetKeyRef.current && prevStarResetKeyRef.current !== resetToken) {
-      starRef.current?.resetTransient();
-    }
-    prevStarResetKeyRef.current = resetToken;
-    if (guardedState.session.unbound !== true) {
-      starRef.current?.update(guardedState);
-    }
-  }, [guardedState, resetToken, rev]);
 
   // Responsive narrow-viewport class (`width < 560`).
   useLayoutEffect(() => {
@@ -433,7 +362,7 @@ export function CockpitView({
       } catch {
         if (!disposed) {
           setDegraded(true);
-          callbacksRef.current.showToast(t("common.loading"));
+          showToastRef.current(t("common.loading"));
         }
       } finally {
         pollingRef.current = false;
@@ -491,13 +420,29 @@ export function CockpitView({
         toastMessage={toastMessage}
         toastVisible={toastVisible}
         settingsOpen={settingsOpen}
-        starHostRef={starHostRef}
         onToggleGraph={() => setGraphOpen(!graphOpen)}
         onSelectUnboundSession={(conversationId, root) => {
           onSelectConversation?.(conversationId, root);
         }}
         scorecard={
           <DualBarScorecard comparison={guardedState.scorecard.comparison} />
+        }
+        starMap={
+          <StarMapView
+            state={guardedState}
+            adapter={adapter}
+            compact={mode === "embedded"}
+            resetNonce={graphResetKey}
+            onNotify={showToast}
+            onOpenFull={openGraph}
+            onReportPending={(ids) => applyPendingAction("report", ids)}
+            onDismissPending={(ids) => applyPendingAction("dismiss", ids)}
+            onHoldPending={(ids) => applyPendingAction("hold", ids)}
+            onOpenSettings={() =>
+              onOpenSettings ? onOpenSettings() : setSettingsOpen(true)
+            }
+            onActivateOrchestration={onActivateOrchestration}
+          />
         }
         graph={
           <GitGraphView

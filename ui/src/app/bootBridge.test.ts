@@ -29,16 +29,15 @@ test("boot surfaces a missing sidecar bridge instead of falling back silently", 
     }) as unknown as typeof fetch;
 
     const { boot } = await import("./boot");
-    const { root } = await import("./shell");
     const { state } = await import("./state");
     await boot();
 
     assert.equal(state.toolError, "Sidecar host bridge unavailable");
     assert.equal(state.connected, false);
     assert.equal(fetchCalls, 0, "a broken bridge must not hit the API unauthenticated");
-    const loading = root.querySelector<HTMLElement>("[data-side-loading]");
+    const loading = app.querySelector<HTMLElement>("[data-side-loading]");
     assert.equal(loading?.hidden, true, "the spinner is replaced by the diagnostic");
-    const retry = root.querySelector<HTMLElement>("[data-side-retry]");
+    const retry = app.querySelector<HTMLElement>("[data-side-retry]");
     assert.ok(retry, "the diagnostic is retryable");
   } finally {
     globalThis.fetch = originalFetch;
