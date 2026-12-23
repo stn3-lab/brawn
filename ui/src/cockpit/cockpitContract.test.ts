@@ -35,7 +35,7 @@ import {
   contextTone,
 } from "../components/CockpitView";
 import { getDiffSummary } from "../../../src/jobs/git_ops";
-import { JobManager } from "../../../src/jobs/jobs";
+import { JobManager } from "../../../src/jobs/manager";
 import { TOOL_DEFINITIONS } from "../../../src/mcp/tools";
 
 (() => {

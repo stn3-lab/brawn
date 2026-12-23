@@ -4,22 +4,14 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { probeEnvironmentCapabilities } from "../jobs/capabilities";
-import {
-  attentionForJobs,
-  buildCockpitState,
-  lifecycleFor,
-  computeBrainState,
-} from "../cockpit/cockpit_bridge";
-import {
-  ContextMonitor,
-  sessionUsageFromSteps,
-  CLAUDE_CONTEXT_WINDOW,
-  DEFAULT_CONTEXT_WINDOW,
-  reconcileContextBuckets,
-  windowLimitFor,
-} from "../cockpit/context_monitor";
+import { attentionForJobs } from "../cockpit/bridge/attention";
+import { buildCockpitState, computeBrainState } from "../cockpit/bridge/state_builder";
+import { lifecycleFor } from "../cockpit/bridge/jobs_view";
+import { ContextMonitor } from "../cockpit/context/monitor";
+import { sessionUsageFromSteps, reconcileContextBuckets, windowLimitFor } from "../cockpit/context/helpers";
+import { CLAUDE_CONTEXT_WINDOW, DEFAULT_CONTEXT_WINDOW } from "../cockpit/context/types";
 import { dismissAttention } from "../wake/attention";
-import { JobManager } from "../jobs/jobs";
+import { JobManager } from "../jobs/manager";
 import { GenericHostAdapter } from "../adapters/generic_adapter";
 import { createDaemonServer } from "../daemon/server";
 import {
@@ -47,7 +39,7 @@ import {
   writePendingCompletions,
   readPendingCompletions,
 } from "../wake/pending_completions";
-import { runNotifierTick } from "../wake/notifier";
+import { runNotifierTick } from "../wake/tick";
 
 (() => {
 type Dict = Record<string, any>;
@@ -198,7 +190,7 @@ test("unified settings persist atomically, preserve unknown keys, and reject inv
     );
 
     assert.deepEqual(
-      readUnifiedSettings(state, { env: {}, pluginRoot: plugins }),
+      readUnifiedSettings(state, { env: {} }),
       DEFAULT_UNIFIED_SETTINGS,
     );
 
@@ -215,7 +207,7 @@ test("unified settings persist atomically, preserve unknown keys, and reject inv
         strict_delegate: false,
         context_warn_pct: 70,
       },
-      { env: {}, pluginRoot: plugins },
+      { env: {} },
     );
     assert.equal(updated.session_activation_mode, "always_on");
     assert.equal(updated.default_executor, "claude");
@@ -240,7 +232,6 @@ test("unified settings persist atomically, preserve unknown keys, and reject inv
         BRAWN_SESSION_ACTIVATION_MODE: "opt_in",
         BRAWN_SIDEBAR_TITLE_STATUS: "true",
       },
-      pluginRoot: plugins,
     });
     assert.equal(effective.default_executor, "codex");
     assert.equal(effective.session_activation_mode, "opt_in");
@@ -253,8 +244,8 @@ test("unified settings persist atomically, preserve unknown keys, and reject inv
     assert.equal(readConfig(state).default_executor, "claude");
     assert.equal(readConfig(state).session_activation_mode, "always_on");
 
-    updateUnifiedSettings(state, { disabled_executors: [] }, { env: {}, pluginRoot: plugins });
-    assert.equal(setDefaultExecutor(state, "codex", { env: {}, pluginRoot: plugins }), "codex");
+    updateUnifiedSettings(state, { disabled_executors: [] }, { env: {} });
+    assert.equal(setDefaultExecutor(state, "codex", { env: {} }), "codex");
     assert.equal(readConfig(state).default_executor, "codex");
     assert.equal(readConfig(state).keep_me, 42);
 
@@ -267,7 +258,7 @@ test("unified settings persist atomically, preserve unknown keys, and reject inv
       [{ disabled_executors: "dsh" }, /disabled_executors must be an array/],
     ] as Array<[Record<string, unknown>, RegExp]>) {
       assert.throws(
-        () => updateUnifiedSettings(state, patch, { env: {}, pluginRoot: plugins }),
+        () => updateUnifiedSettings(state, patch, { env: {} }),
         pattern,
       );
       assert.equal(fs.readFileSync(configPath, "utf8"), before);
@@ -586,7 +577,7 @@ test("pluginRoot config.json is ignored while state config and env overrides dri
       "utf8",
     );
     assert.equal(
-      resolveGranularity(fixture.state, { env: {}, pluginRoot: fixture.plugins }),
+      resolveGranularity(fixture.state, { env: {} }),
       "balanced",
     );
     assert.equal(
@@ -605,13 +596,12 @@ test("pluginRoot config.json is ignored while state config and env overrides dri
 
     // Granularity is env-only now; persisted legacy key is ignored.
     assert.equal(
-      resolveGranularity(fixture.state, { env: {}, pluginRoot: fixture.plugins }),
+      resolveGranularity(fixture.state, { env: {} }),
       "balanced",
     );
     assert.equal(
       resolveGranularity(fixture.state, {
         env: { BRAWN_GRANULARITY: "coarse" },
-        pluginRoot: fixture.plugins,
       }),
       "coarse",
     );
@@ -621,7 +611,6 @@ test("pluginRoot config.json is ignored while state config and env overrides dri
     );
     const settings = readUnifiedSettings(fixture.state, {
       env: {},
-      pluginRoot: fixture.plugins,
     });
     assert.equal(settings.default_executor, "claude");
     assert.deepEqual(settings.env_overrides, {});
@@ -631,7 +620,6 @@ test("pluginRoot config.json is ignored while state config and env overrides dri
       env: {
         BRAWN_DEFAULT_EXECUTOR: "codex",
       },
-      pluginRoot: fixture.plugins,
     });
     assert.equal(overridden.default_executor, "codex");
     assert.deepEqual(overridden.env_overrides, {
@@ -684,7 +672,6 @@ test("legacy keys in config.json never break readUnifiedSettings and are preserv
     );
     const read = readUnifiedSettings(fixture.state, {
       env: {},
-      pluginRoot: fixture.plugins,
     });
     assert.equal(read.default_executor, "claude");
     assert.equal(read.language, "auto");
@@ -702,7 +689,7 @@ test("legacy keys in config.json never break readUnifiedSettings and are preserv
     updateUnifiedSettings(
       fixture.state,
       { language: "en" },
-      { env: {}, pluginRoot: fixture.plugins },
+      { env: {} },
     );
     const disk = readConfig(fixture.state);
     assert.equal(disk.language, "en");
@@ -721,7 +708,7 @@ test("disabled_executors normalizes canonically, validates strictly, and auto-fa
     const saved = updateUnifiedSettings(
       fixture.state,
       { disabled_executors: ["agy", "claude", "agy"] },
-      { env: {}, pluginRoot: fixture.plugins },
+      { env: {} },
     );
     assert.deepEqual(saved.disabled_executors, ["claude", "agy"]);
     assert.equal(saved.default_executor, "dsh");
@@ -732,7 +719,6 @@ test("disabled_executors normalizes canonically, validates strictly, and auto-fa
       { disabled_executors: ["dsh", "agy"] },
       {
         env: {},
-        pluginRoot: fixture.plugins,
         availableExecutors: ["codex"],
       },
     );
@@ -743,7 +729,7 @@ test("disabled_executors normalizes canonically, validates strictly, and auto-fa
     const fallbackEnabled = updateUnifiedSettings(
       fixture.state,
       { disabled_executors: ["dsh", "codex"] },
-      { env: {}, pluginRoot: fixture.plugins },
+      { env: {} },
     );
     assert.equal(fallbackEnabled.default_executor, "claude");
 
@@ -751,12 +737,12 @@ test("disabled_executors normalizes canonically, validates strictly, and auto-fa
     updateUnifiedSettings(
       fixture.state,
       { disabled_executors: [], default_executor: "dsh" },
-      { env: {}, pluginRoot: fixture.plugins },
+      { env: {} },
     );
     const withEnv = updateUnifiedSettings(
       fixture.state,
       { disabled_executors: ["dsh"] },
-      { env: { BRAWN_DEFAULT_EXECUTOR: "dsh" }, pluginRoot: fixture.plugins },
+      { env: { BRAWN_DEFAULT_EXECUTOR: "dsh" } },
     );
     assert.equal(withEnv.default_executor, "dsh");
     assert.equal(readConfig(fixture.state).default_executor, "dsh");
@@ -767,7 +753,7 @@ test("disabled_executors normalizes canonically, validates strictly, and auto-fa
         updateUnifiedSettings(
           fixture.state,
           { default_executor: "dsh" },
-          { env: {}, pluginRoot: fixture.plugins },
+          { env: {} },
         ),
       /Cannot set disabled executor/,
     );
@@ -778,7 +764,7 @@ test("disabled_executors normalizes canonically, validates strictly, and auto-fa
         updateUnifiedSettings(
           fixture.state,
           { disabled_executors: "dsh" },
-          { env: {}, pluginRoot: fixture.plugins },
+          { env: {} },
         ),
       /must be an array/,
     );
@@ -787,7 +773,7 @@ test("disabled_executors normalizes canonically, validates strictly, and auto-fa
         updateUnifiedSettings(
           fixture.state,
           { disabled_executors: ["dsh", "bogus"] },
-          { env: {}, pluginRoot: fixture.plugins },
+          { env: {} },
         ),
       /Invalid disabled_executors/,
     );

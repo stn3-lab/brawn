@@ -6,7 +6,7 @@
 
 import * as path from "node:path";
 
-import type { JobManager } from "../../jobs/jobs";
+import type { JobManager } from "../../jobs/manager";
 import { normalizeConversationId } from "../../shared/conversation_id";
 import { safeRealpath } from "../../shared/utils";
 import { asInt, isDict } from "./shared";

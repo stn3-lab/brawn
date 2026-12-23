@@ -7,8 +7,8 @@ import * as path from "node:path";
 import WebSocket from "ws";
 
 import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
-import { ContextMonitor } from "../../src/cockpit/context_monitor";
-import { JobManager } from "../../src/jobs/jobs";
+import { ContextMonitor } from "../../src/cockpit/context/monitor";
+import { JobManager } from "../../src/jobs/manager";
 import { createDaemonServer, type DaemonServer } from "../../src/daemon/server";
 
 const TOKEN = "ui-http-token";

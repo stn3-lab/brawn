@@ -17,7 +17,7 @@ import {
   type SpawnCommand,
 } from "../../shared/utils";
 import type { WakeSendResult } from "../types";
-import { readHub, refreshHub, type LsHubInfo, type LsHubInput } from "./ls_hub";
+import { listHubs, refreshHub, type LsHubInfo, type LsHubInput } from "./ls_hub";
 import { resolveAntigravityDataDir } from "./platform_discovery";
 
 const AGENTAPI_WRAPPER_MAX_BYTES = 4096;
@@ -257,7 +257,7 @@ export async function sendWake(
             projectId: null,
             workspace: null,
           }
-        : readHub(options.daemonDir);
+        : listHubs({ daemonDir: options.daemonDir })[0] ?? null;
     if (!hub || !hub.httpPort || !hub.csrfToken) {
       return { ok: false, detail: "language server hub descriptor not found" };
     }

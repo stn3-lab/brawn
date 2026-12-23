@@ -3,16 +3,15 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as jobs from "../jobs/jobs";
-import { JobManager } from "../jobs/jobs";
+import { JobManager } from "../jobs/manager";
 import * as pending from "./pending_completions";
 import { addPendingCompletion, autoConfirmPendingForJob, listPendingCompletions, pruneStalePendingCompletions, readPendingCompletions, writePendingCompletions, type PendingCompletion } from "./pending_completions";
 import { spawn, spawnSync } from "node:child_process";
 import { classifyDshEvents } from "../jobs/dsh";
 import * as git_ops from "../jobs/git_ops";
-import * as notifier from "./notifier";
+import { reportPendingCompletions } from "./tick";
 import { GenericHostAdapter } from "../adapters/generic_adapter";
-import { ContextMonitor } from "../cockpit/context_monitor";
+import { ContextMonitor } from "../cockpit/context/monitor";
 import { createDaemonServer } from "../daemon/server";
 
 type Dict = Record<string, any>;
@@ -331,7 +330,7 @@ function initRepo(root: string): string {
   return repo;
 }
 
-function seedMeta(manager: jobs.JobManager, meta: Dict): void {
+function seedMeta(manager: JobManager, meta: Dict): void {
   const jobId = String(meta.job_id);
   const jobDir = path.join(manager.jobsDir, jobId);
   fs.mkdirSync(jobDir, { recursive: true });
@@ -396,7 +395,7 @@ test("M2/M6 report confirms only the delivered ids and merges into one wake", as
     pending.addPendingCompletion(stateDir, pendingItem("job-b", conversation, 1001));
 
     const sends: string[] = [];
-    const outcome = await notifier.reportPendingCompletions({
+    const outcome = await reportPendingCompletions({
     verifyDelivery: false,
       stateDir,
       conversationId: conversation,
@@ -466,7 +465,7 @@ test("M3/M5 confirm and server dismissal reject an unscoped wipe", async () => {
     // empty env keeps an ambient ANTIGRAVITY_CONVERSATION_ID from the shell
     // that runs the tests out of the manager; otherwise an "unscoped" dismiss
     // silently adopts that host conversation and hides the guard under test.
-    const manager = new jobs.JobManager(stateDir, { env: {} });
+    const manager = new JobManager(stateDir, { env: {} });
     const monitor = new ContextMonitor({ stateDir });
     const srv = createDaemonServer({
       manager,
@@ -578,7 +577,7 @@ test("explicit empty ids: [] selector matches nothing instead of the entire conv
       }),
       [],
     );
-    const report = await notifier.reportPendingCompletions({
+    const report = await reportPendingCompletions({
       stateDir,
       conversationId: CONV,
       ids: [],

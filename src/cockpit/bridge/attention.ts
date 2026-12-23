@@ -100,14 +100,11 @@ export function batchLatestTimestamp(job: Dict): number | null {
 /** Persisted explicit resolution on any attempt in a folded chain. */
 function explicitResolutionFor(
   ordered: Dict[],
-): { job: Dict; resolution: TaskResolution | null } | null {
+): { job: Dict; resolution: TaskResolution } | null {
   for (const job of [...ordered].reverse()) {
     const resolution = normalizeTaskResolution(job.resolution);
     if (resolution !== null) {
       return { job, resolution };
-    }
-    if (job.resolved_by_brain === true) {
-      return { job, resolution: null };
     }
   }
   return null;
@@ -315,8 +312,7 @@ export function attentionForJobs(
         ? [...ordered.slice(0, -1)].reverse().find((job) => failureCodeFor(job) !== null) ?? null
         : null;
     // Unified persisted resolution (resumed / superseded / dismissed) wins
-    // over every deterministic rule below. Legacy `resolved_by_brain` is still
-    // honoured for tasks written before `resolution` existed.
+    // over every deterministic rule below.
     const explicit = explicitResolutionFor(ordered);
     if (
       explicit !== null &&
@@ -329,10 +325,8 @@ export function attentionForJobs(
             ? earlierFailure
             : latest;
       const resolution = explicit.resolution;
-      const kind = resolution?.kind ?? null;
-      const explicitBrain =
-        explicit.job.resolved_by_brain === true &&
-        asString(explicit.job.resolved_by) === "brain";
+      const kind = resolution.kind;
+      const explicitBrain = asString(explicit.job.resolved_by) === "brain";
       const resolvedAt =
         resolutionTimestamp(resolution) ??
         asNumber(explicit.job.resolved_at, Number.NaN);

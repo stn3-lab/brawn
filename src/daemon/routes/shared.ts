@@ -3,8 +3,8 @@
 import * as path from "node:path";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
-import type { ContextMonitor } from "../../cockpit/context_monitor";
-import type { JobManager } from "../../jobs/jobs";
+import type { ContextMonitor } from "../../cockpit/context/monitor";
+import type { JobManager } from "../../jobs/manager";
 import { ACTIVE_TASK_STATUSES, statusText } from "../../jobs/status";
 import { SERVER_VERSION } from "../../shared/constants";
 import { normalizeConversationId } from "../../shared/conversation_id";

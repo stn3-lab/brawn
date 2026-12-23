@@ -102,8 +102,6 @@ interface PresenceLockInspection {
   lockFile: string;
   state: PresenceLockState;
   exists: boolean;
-  /** First holder, kept for backwards compatibility. */
-  ownerPid: number | null;
   /** Every pid holding the lock file open. */
   ownerPids: number[];
   aliveOwnerPids: number[];
@@ -263,11 +261,6 @@ function findLiveHub(
   return httpsPort !== null ? (hubs.find((hub) => hub.httpsPort === httpsPort) ?? null) : null;
 }
 
-/** Backwards-compatible first-live-hub reader (with pid filtering). */
-export function readHub(daemonDir = defaultDaemonDir()): LsHubInfo | null {
-  return listHubs({ daemonDir })[0] ?? null;
-}
-
 interface LockOwnerProbe {
   ok: boolean;
   pids: number[];
@@ -338,7 +331,7 @@ export function inspectPresenceLock(
   if (!exists) {
     return {
       conversationId: id, lockFile, state: "absent", exists: false,
-      ownerPid: null, ownerPids: [], aliveOwnerPids: [], ownerAlive: false, degraded: false, error: null,
+      ownerPids: [], aliveOwnerPids: [], ownerAlive: false, degraded: false, error: null,
     };
   }
   const probe = probeLockOwners(lockFile, options);
@@ -349,7 +342,7 @@ export function inspectPresenceLock(
     : probe.degraded ? "advisory" : probe.pids.length === 0 ? "unheld" : "held";
   return {
     conversationId: id, lockFile, state, exists: true,
-    ownerPid: probe.pids[0] ?? null, ownerPids: probe.pids, aliveOwnerPids,
+    ownerPids: probe.pids, aliveOwnerPids,
     ownerAlive: aliveOwnerPids.length > 0, degraded: probe.degraded, error: probe.error,
   };
 }
@@ -423,7 +416,8 @@ interface LockHubMatch {
 }
 
 function matchLockOwnerHub(liveHubs: LsHubInfo[], lock: PresenceLockInspection): LockHubMatch {
-  const base = { hub: null, lockedByLiveHub: false, ownerPid: lock.ownerPid, ownerState: lock.state, defer: false };
+  const firstOwnerPid = lock.ownerPids[0] ?? null;
+  const base = { hub: null, lockedByLiveHub: false, ownerPid: firstOwnerPid, ownerState: lock.state, defer: false };
   if (lock.state === "indeterminate") {
     return { ...base, defer: true, reason: "owner_unknown", detail: lock.error ?? "presence lock ownership indeterminate" };
   }
@@ -442,7 +436,7 @@ function matchLockOwnerHub(liveHubs: LsHubInfo[], lock: PresenceLockInspection):
       return {
         hub: ownerHubs[0],
         lockedByLiveHub: true,
-        ownerPid: ownerHubs[0].pid ?? lock.ownerPid,
+        ownerPid: ownerHubs[0].pid ?? firstOwnerPid,
         ownerState: lock.state,
         defer: false,
         reason: "presence_lock",
@@ -452,7 +446,7 @@ function matchLockOwnerHub(liveHubs: LsHubInfo[], lock: PresenceLockInspection):
     return {
       hub: null,
       lockedByLiveHub: true,
-      ownerPid: lock.aliveOwnerPids[0] ?? lock.ownerPid,
+      ownerPid: lock.aliveOwnerPids[0] ?? firstOwnerPid,
       ownerState: lock.state,
       defer: true,
       reason: ownerHubs.length === 0 ? "owner_hub_missing" : "ambiguous",
@@ -473,7 +467,7 @@ export async function resolveTargetHubsForConversation(
   const cid = asString(conversationId);
   const liveHubs = injectedLiveHubs(options) ?? listHubs(options);
   const lock = cid ? inspectPresenceLock(cid, options) : null;
-  const ownerPid = lock?.ownerPid ?? null;
+  const ownerPid = lock?.ownerPids[0] ?? null;
   const finish = (
     hub: LsHubInfo | null,
     reason: HubResolutionReason,
@@ -707,7 +701,7 @@ export function resolveLsConnection(
   const address = normalizeLoopbackUrl(asString(env.ANTIGRAVITY_LS_ADDRESS));
   const token = asString(env.ANTIGRAVITY_CSRF_TOKEN);
   if (address && token) return { address, token };
-  const hub = readHub(daemonDir);
+  const hub = listHubs({ daemonDir })[0] ?? null;
   if (!hub) return null;
   return {
     address: `http://127.0.0.1:${hub.httpPort}`,

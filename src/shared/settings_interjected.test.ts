@@ -77,7 +77,7 @@ test("legacy interjected wake keys in config.json are preserved on disk and igno
       interjected_wake_mode: "manual",
       interjected_wake_grace_sec: 240,
     });
-    const read = readUnifiedSettings(stateDir, { env: {}, pluginRoot: stateDir });
+    const read = readUnifiedSettings(stateDir, { env: {} });
     assert.equal("interjected_wake_mode" in read, false);
     assert.equal("interjected_wake_grace_sec" in read, false);
 
@@ -85,12 +85,12 @@ test("legacy interjected wake keys in config.json are preserved on disk and igno
     updateUnifiedSettings(
       stateDir,
       { interjected_wake_mode: "whenever", interjected_wake_grace_sec: 999 },
-      { env: {}, pluginRoot: stateDir },
+      { env: {} },
     );
     assert.equal(readConfig(stateDir).interjected_wake_mode, "manual");
     assert.equal(readConfig(stateDir).interjected_wake_grace_sec, 240);
 
-    resetUnifiedSettings(stateDir, { env: {}, pluginRoot: stateDir });
+    resetUnifiedSettings(stateDir, { env: {} });
     assert.equal(readConfig(stateDir).keep_me, 42, "unknown keys are preserved");
     assert.equal(readConfig(stateDir).interjected_wake_mode, "manual");
   } finally {

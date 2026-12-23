@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, it } from "vitest";
 
-import * as jobs from "./jobs";
+import { JobManager } from "./manager";
 import { loadAgentProfiles, resolveAgentProfile } from "./profiles";
 
 const TEMP_DIRS: string[] = [];
@@ -33,12 +33,12 @@ describe("AgentProfile registry", () => {
   it("loads built-in defaults and exports loaders from jobs.ts", () => {
     const builtins = loadAgentProfiles();
     assert.ok(builtins.length >= 4);
-    assert.equal(jobs.loadAgentProfiles().length, builtins.length);
+    assert.equal(loadAgentProfiles().length, builtins.length);
 
     const dshProfile = resolveAgentProfile("dsh-implementer");
     assert.ok(dshProfile);
     assert.equal(dshProfile.harness, "dsh");
-    assert.equal(jobs.resolveAgentProfile("claude-reviewer")?.harness, "claude");
+    assert.equal(resolveAgentProfile("claude-reviewer")?.harness, "claude");
     assert.equal(resolveAgentProfile("does-not-exist"), null);
   });
 
@@ -155,7 +155,7 @@ describe("AgentProfile registry", () => {
       reasoningEffort?: string;
     }> = [];
 
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       probeCapabilities: () => ({
         dsh: true,
         claude: true,
@@ -300,7 +300,7 @@ rl.on("line", (line) => {
       system_prompt: "Always respond concisely.",
     });
 
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       probeCapabilities: () => ({
         dsh: true,
         claude: true,

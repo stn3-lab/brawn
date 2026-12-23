@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { JobManager } from "./jobs";
+import { JobManager } from "./manager";
 import {
   isTaskResolved,
   isTerminalFailureStatus,
@@ -75,10 +75,6 @@ test("isTaskResolved understands the canonical shape and historical child jobs",
       { job_id: "resolved", status: "failed", resolution: { kind: "dismissed", at: "2024-01-01T00:00:00.000Z" } },
       [],
     ),
-    true,
-  );
-  assert.equal(
-    isTaskResolved({ job_id: "old-brain", status: "failed", resolved_by_brain: true }, []),
     true,
   );
   assert.equal(normalizeTaskResolution({ kind: "nope", at: "x" }), null);

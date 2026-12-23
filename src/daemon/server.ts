@@ -4,8 +4,8 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 import type { Duplex } from "node:stream";
 
-import type { ContextMonitor } from "../cockpit/context_monitor";
-import type { JobManager } from "../jobs/jobs";
+import type { ContextMonitor } from "../cockpit/context/monitor";
+import type { JobManager } from "../jobs/manager";
 import type { HostAdapter } from "../adapters/types";
 import { HostAdapterRegistry } from "../adapters/registry";
 import { SERVER_VERSION } from "../shared/constants";

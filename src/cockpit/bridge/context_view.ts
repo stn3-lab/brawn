@@ -6,7 +6,8 @@ import {
   DEFAULT_TTL_WARNING_MINUTES,
 } from "../../shared/settings";
 import { roundHalfEven } from "../../shared/utils";
-import type { ContextMonitor, SessionTokenUsage } from "../context_monitor";
+import type { ContextMonitor } from "../context/monitor";
+import type { SessionTokenUsage } from "../context/types";
 import { isTaskResolved } from "../../jobs/resolution";
 import {
   asInt,

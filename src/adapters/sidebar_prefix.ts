@@ -13,7 +13,7 @@ const SIDEBAR_PREFIXES: SidebarPrefixSet = {
 };
 
 /** Return the single emoji sidebar prefix set (`⚡ `, `🔴 `, `🔔 `). */
-export function sidebarPrefixes(_style?: unknown): SidebarPrefixSet {
+export function sidebarPrefixes(): SidebarPrefixSet {
   return SIDEBAR_PREFIXES;
 }
 

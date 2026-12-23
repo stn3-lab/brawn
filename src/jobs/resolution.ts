@@ -7,8 +7,7 @@
 //   resolution: { kind, at, by_task_id?, reason? }
 //
 // `isTaskResolved` also understands historical tasks that predate this field:
-// an old failed parent already has a child job, and an old explicit resolve
-// stored `resolved_by_brain`.
+// an old failed parent already has a child job.
 
 import { asString } from "../shared/utils";
 import {
@@ -91,9 +90,6 @@ export function isTaskResolved(
     return false;
   }
   if (normalizeTaskResolution(task.resolution) !== null) {
-    return true;
-  }
-  if (task.resolved_by_brain === true) {
     return true;
   }
   const status = statusText(task.status);

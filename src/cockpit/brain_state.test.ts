@@ -4,12 +4,9 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-  attentionForJobs,
-  buildCockpitState,
-  computeBrainState,
-  lifecycleFor,
-} from "./cockpit_bridge";
+import { attentionForJobs } from "./bridge/attention";
+import { buildCockpitState, computeBrainState } from "./bridge/state_builder";
+import { lifecycleFor } from "./bridge/jobs_view";
 import {
   BRAIN_HOOK_FRESH_SEC,
   clearBrainRpcCache,
@@ -19,14 +16,10 @@ import {
   recordBrainIdle,
   recordBrainRunning,
 } from "./brain_state";
-import {
-  ContextMonitor,
-  CLAUDE_CONTEXT_WINDOW,
-  DEFAULT_CONTEXT_WINDOW,
-  reconcileContextBuckets,
-  windowLimitFor,
-} from "./context_monitor";
-import { JobManager } from "../jobs/jobs";
+import { ContextMonitor } from "./context/monitor";
+import { CLAUDE_CONTEXT_WINDOW, DEFAULT_CONTEXT_WINDOW } from "./context/types";
+import { reconcileContextBuckets, windowLimitFor } from "./context/helpers";
+import { JobManager } from "../jobs/manager";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,
@@ -39,7 +32,7 @@ import {
   writePendingCompletions,
   readPendingCompletions,
 } from "../wake/pending_completions";
-import { runNotifierTick } from "../wake/notifier";
+import { runNotifierTick } from "../wake/tick";
 /// <reference lib="dom" />
 
 (() => {

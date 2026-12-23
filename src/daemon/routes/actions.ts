@@ -19,7 +19,7 @@ import {
   readUpdateCache,
 } from "../../shared/updater";
 import { dismissAttention } from "../../wake/attention";
-import { reportPendingCompletions } from "../../wake/notifier";
+import { reportPendingCompletions } from "../../wake/tick";
 import {
   confirmPendingCompletions,
   holdPendingCompletions,

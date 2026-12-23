@@ -2,7 +2,7 @@
 
 import * as fs from "node:fs";
 
-import * as stream_parser from "../../telemetry/stream_parser";
+import { parseStdout, parseText } from "../../telemetry/parsers/tracker";
 import { findExecutable, type EnvironmentCapabilities } from "../capabilities";
 import { PRIVATE_FILE_MODE, applyPrivateFileMode } from "../../shared/utils";
 import type {
@@ -82,8 +82,8 @@ export function scanCodexJsonl(
 ): [string | null, string | null, string] {
   const snapshot =
     preloadedRaw !== undefined
-      ? stream_parser.parseText(preloadedRaw)
-      : stream_parser.parseStdout(stdoutPath, "codex");
+      ? parseText(preloadedRaw)
+      : parseStdout(stdoutPath, "codex");
   return [
     snapshot.session_id ?? null,
     snapshot.last_event ?? null,

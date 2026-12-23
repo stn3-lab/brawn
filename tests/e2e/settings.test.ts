@@ -5,9 +5,9 @@ import * as fs from "node:fs";
 import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
-import { JobManager } from "../../src/jobs/jobs";
-import { ContextMonitor } from "../../src/cockpit/context_monitor";
-import { buildCockpitState } from "../../src/cockpit/cockpit_bridge";
+import { JobManager } from "../../src/jobs/manager";
+import { ContextMonitor } from "../../src/cockpit/context/monitor";
+import { buildCockpitState } from "../../src/cockpit/bridge/state_builder";
 import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
 import { createDaemonServer } from "../../src/daemon/server";
 import { DEFAULT_UNIFIED_SETTINGS, configPath, readConfig, readUnifiedSettings, resetUnifiedSettings, resolveDefaultExecutor, updateUnifiedSettings } from "../../src/shared/settings";
@@ -293,7 +293,7 @@ test("corrupt config.json warns on stderr and falls back to safe defaults", () =
     warnings.push(args.map(String).join(" "));
   };
   try {
-    const settings = readUnifiedSettings(state, { env: {}, pluginRoot: base });
+    const settings = readUnifiedSettings(state, { env: {} });
     assert.equal(settings.default_executor, "dsh");
     assert.equal(settings.session_activation_mode, "opt_in");
     assert.equal(settings.sidebar_title_status, true);
@@ -319,7 +319,7 @@ test("default_executor drives dispatch resolution, dashboard, and cockpit", () =
   updateUnifiedSettings(
     fixture.state,
     { default_executor: "codex" },
-    { env: {}, pluginRoot: fixture.plugins },
+    { env: {} },
   );
   assert.equal(fixture.manager.getDefaultExecutor(), "codex");
   // This is the exact resolver `dispatchTask` uses when no executor is given.
@@ -336,7 +336,7 @@ test("default_executor drives dispatch resolution, dashboard, and cockpit", () =
   updateUnifiedSettings(
     envFixture.state,
     { default_executor: "codex" },
-    { env: {}, pluginRoot: envFixture.plugins },
+    { env: {} },
   );
   assert.equal(envFixture.manager.getDefaultExecutor(), "claude");
   assert.equal(
@@ -351,7 +351,7 @@ test("malformed BRAWN_DEFAULT_EXECUTOR never crashes cockpit or dashboard", () =
   updateUnifiedSettings(
     fixture.state,
     { default_executor: "codex" },
-    { env: {}, pluginRoot: fixture.plugins },
+    { env: {} },
   );
   const warnings: string[] = [];
   const original = console.error;
@@ -365,7 +365,6 @@ test("malformed BRAWN_DEFAULT_EXECUTOR never crashes cockpit or dashboard", () =
     assert.equal(cockpit.settings.default_executor, "codex");
     const state = readUnifiedSettings(fixture.state, {
       env: { BRAWN_DEFAULT_EXECUTOR: "bogus" },
-      pluginRoot: fixture.plugins,
     });
     assert.equal(state.default_executor, "codex");
     // A malformed env value is ignored by the resolver, so no lock is shown.
@@ -920,7 +919,7 @@ test("reset settings via /api/settings restores defaults, keeps unrelated keys, 
     assert.equal(config.context_warn_pct, 75);
 
     // reset: true on /api/settings is equivalent.
-    updateUnifiedSettings(fixture.state, { language: "en" }, { env: {}, pluginRoot: fixture.plugins });
+    updateUnifiedSettings(fixture.state, { language: "en" }, { env: {} });
     const viaFlag = await postSettings({
       settings: {},
       reset: true,
@@ -1137,7 +1136,6 @@ test("legacy stored config keys never break reads and context thresholds stay fi
   });
   const settings = readUnifiedSettings(state, {
     env: {},
-    pluginRoot: path.join(base, "plugins"),
   });
   assert.equal(settings.language, "zh");
   assert.deepEqual(Object.keys(settings).sort(), [
@@ -1160,7 +1158,6 @@ test("monitor.resetSettings honours scoped env options and rewrites config", () 
   });
   const reset = fixture.monitor.resetSettings({
     env: { BRAWN_DEFAULT_EXECUTOR: "codex" },
-    pluginRoot: fixture.plugins,
   });
   assert.equal(reset.default_executor, "codex", "scoped env wins on the reset read");
   assert.equal(reset.language, "auto");

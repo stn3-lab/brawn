@@ -4,16 +4,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import * as telemetry from "./telemetry";
-import {
-  orbState,
-  orbStatusText,
-} from "./stream_parser";
+import { orbState, orbStatusText } from "./parsers/activity";
 import {
   normalizeAllowedPaths,
   normalizeMaxConsecutiveErrors,
   normalizeMaxTurns,
 } from "./limits";
-import * as jobs from "../jobs/jobs";
+import { JobManager } from "../jobs/manager";
 type Dict = Record<string, any>;
 
 function jsonl(...events: Dict[]): string {
@@ -39,7 +36,7 @@ function readTele(text: string, executor = "claude"): Dict {
   return withTempFile(text, (stdoutPath) => telemetry.readTelemetry(stdoutPath, executor));
 }
 
-function writeJobWithMeta(manager: jobs.JobManager, meta: Dict, stdout = "", summary = ""): void {
+function writeJobWithMeta(manager: JobManager, meta: Dict, stdout = "", summary = ""): void {
   const jobId = String(meta.job_id);
   const jobDir = path.join(manager.jobsDir, jobId);
   fs.mkdirSync(jobDir, { recursive: true });
@@ -63,7 +60,7 @@ function writeJobWithMeta(manager: jobs.JobManager, meta: Dict, stdout = "", sum
   manager.saveMeta(meta);
 }
 
-async function waitForTerminal(manager: jobs.JobManager, jobId: string, timeoutMs = 20000): Promise<Dict> {
+async function waitForTerminal(manager: JobManager, jobId: string, timeoutMs = 20000): Promise<Dict> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     const meta = manager.loadMeta(jobId);
@@ -620,7 +617,7 @@ test("circuit breaker terminates job", async () => {
       "await new Promise((r) => setTimeout(r, 50));" +
       "}" +
       "setTimeout(() => {}, 30000);";
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       buildCliCommand: () => [[process.execPath, "-e", script], null],
       loopCheckIntervalSec: 0.05,
     });
@@ -662,7 +659,7 @@ test("max turns guard", async () => {
       "await new Promise((r) => setTimeout(r, 50));" +
       "}" +
       "setTimeout(() => {}, 30000);";
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       buildCliCommand: () => [[process.execPath, "-e", script], null],
       loopCheckIntervalSec: 0.05,
     });
@@ -688,7 +685,7 @@ test("dispatch persists limits and resume inherits", async () => {
   const stateDir = tmpDir();
   const projectDir = tmpDir();
   try {
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       buildCliCommand: () => [[process.execPath, "-e", ""], null],
     });
     const first = await manager.dispatchTask({
@@ -907,7 +904,7 @@ test("rollup totals and hotspot", () => {
 test("every job exposes telemetry loop and verification", async () => {
   const stateDir = tmpDir();
   try {
-    const manager = new jobs.JobManager(stateDir);
+    const manager = new JobManager(stateDir);
     writeJobWithMeta(manager, { job_id: "j-one", batch_id: "h2" });
     const state = manager.getDashboardState({ batchId: "h2", selectedJobId: "j-one" });
     const job = state.jobs[0];
@@ -953,7 +950,7 @@ test("legacy meta.json with gate_status/checks loads without errors", async () =
     },
   };
   try {
-    const manager = new jobs.JobManager(stateDir);
+    const manager = new JobManager(stateDir);
     writeJobWithMeta(
       manager,
       {

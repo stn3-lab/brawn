@@ -30,7 +30,7 @@ test("dsh reasoning efforts are env-only and default to inherit for every role",
       "dsh_explorer_reasoning_effort" in DEFAULT_UNIFIED_SETTINGS,
       false,
     );
-    const settings = readUnifiedSettings(state, { env: {}, pluginRoot: plugins });
+    const settings = readUnifiedSettings(state, { env: {} });
     assert.equal("dsh_reasoning_effort" in settings, false);
     assert.equal(resolveDshReasoningEffort("implementer", {}), "inherit");
     assert.equal(resolveDshReasoningEffort("explorer", {}), "inherit");

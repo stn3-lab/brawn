@@ -7,24 +7,10 @@ import * as path from "node:path";
 import { inferOutcomeFromLog } from "./outcome";
 import { analyzeStdout, clearCache, readTelemetry } from "./telemetry";
 import { fileStatSig } from "../shared/utils";
-import {
-  MODEL_SCAN_BYTES,
-  clearSnapshotCache,
-  extractAgyTranscriptModel,
-  extractDshProfileModel,
-  extractExecutedCommands,
-  extractModel,
-  modelProvider,
-  normalizeModelName,
-  orbState,
-  orbStatusText,
-  parseStdout,
-  parseText,
-  seedSnapshotCache,
-  summarizeActivity,
-  unwrapCommand,
-  vendor,
-} from "./stream_parser";
+import { MODEL_SCAN_BYTES, extractAgyTranscriptModel, extractDshProfileModel, extractModel, modelProvider, normalizeModelName, vendor } from "./parsers/model";
+import { clearSnapshotCache, parseStdout, parseText, seedSnapshotCache } from "./parsers/tracker";
+import { extractExecutedCommands, unwrapCommand } from "./parsers/commands";
+import { orbState, orbStatusText, summarizeActivity } from "./parsers/activity";
 // Unit coverage for the CLI stream parser (`src/telemetry/stream_parser.ts`):
 // Claude stream-json steps, Codex JSONL dedupe, model/vendor resolution, orb
 // state, stdout memoization and bounded scans.

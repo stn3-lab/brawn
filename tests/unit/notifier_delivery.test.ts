@@ -6,7 +6,9 @@ import * as path from "node:path";
 import { createRequire } from "node:module";
 import { EventEmitter } from "node:events";
 
-import * as notifier from "../../src/wake/notifier";
+import { MAX_WAKE_ATTEMPTS } from "../../src/wake/delivery_state";
+import { buildNotification } from "../../src/wake/notification_builder";
+import { runNotifierTick, verifyWakeDelivery } from "../../src/wake/tick";
 import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
 import { sendWake } from "../../src/adapters/agy/agentapi";
 import { conversationTranscriptPath } from "../../src/adapters/agy/conversation_store";
@@ -143,7 +145,7 @@ test.skipIf(!DatabaseSyncCtor)("verified step advancement marks notified and rec
     const dbPath = createConversationDb(appDataDir);
     const { metaPath } = writeJob(stateDir);
     let deliveredToken = "";
-    const result = await notifier.runNotifierTick({
+    const result = await runNotifierTick({
       stateDir,
       appDataDir,
       resolveTarget: target,
@@ -179,7 +181,7 @@ test.skipIf(!DatabaseSyncCtor)("exit 0 without a step advance never marks notifi
     createConversationDb(appDataDir);
     const { metaPath } = writeJob(stateDir);
     let deliveries = 0;
-    const first = await notifier.runNotifierTick({
+    const first = await runNotifierTick({
       stateDir,
       appDataDir,
       resolveTarget: target,
@@ -200,7 +202,7 @@ test.skipIf(!DatabaseSyncCtor)("exit 0 without a step advance never marks notifi
     assert.ok(meta.wake_delivery.next_retry_at > 0);
 
     // A second immediate tick is held by the bounded backoff.
-    const held = await notifier.runNotifierTick({
+    const held = await runNotifierTick({
       stateDir,
       appDataDir,
       resolveTarget: target,
@@ -217,7 +219,7 @@ test.skipIf(!DatabaseSyncCtor)("exit 0 without a step advance never marks notifi
 
     // After the backoff expires a verified retry succeeds.
     const dbPath = path.join(appDataDir, "conversations", `${CONVERSATION}.db`);
-    const retried = await notifier.runNotifierTick({
+    const retried = await runNotifierTick({
       stateDir,
       appDataDir,
       resolveTarget: target,
@@ -248,7 +250,7 @@ test.skipIf(!DatabaseSyncCtor)("a correlation marker in the transcript also veri
     const transcript = conversationTranscriptPath(CONVERSATION, appDataDir);
     fs.mkdirSync(path.dirname(transcript), { recursive: true });
     fs.writeFileSync(transcript, "");
-    const result = await notifier.runNotifierTick({
+    const result = await runNotifierTick({
       stateDir,
       appDataDir,
       resolveTarget: target,
@@ -279,7 +281,7 @@ test.skipIf(!DatabaseSyncCtor)("missing owner hub queues pending without deliver
     createConversationDb(appDataDir);
     const { metaPath } = writeJob(stateDir);
     let deliveries = 0;
-    const result = await notifier.runNotifierTick({
+    const result = await runNotifierTick({
       stateDir,
       appDataDir,
       resolveTarget: () => ({
@@ -311,7 +313,7 @@ test.skipIf(!DatabaseSyncCtor)("missing owner hub queues pending without deliver
 });
 
 test("wake message carries a compact correlation token without bloating", () => {
-  const message = notifier.buildNotification(
+  const message = buildNotification(
     [
       {
         job_id: "codex-token-1",
@@ -338,7 +340,7 @@ test.skipIf(!DatabaseSyncCtor)("retry delay is at least the inflight TTL and cle
     createConversationDb(appDataDir);
     const { metaPath } = writeJob(stateDir);
     const now = 100_000;
-    const result = await notifier.runNotifierTick({
+    const result = await runNotifierTick({
       stateDir,
       appDataDir,
       resolveTarget: target,
@@ -363,7 +365,7 @@ test.skipIf(!DatabaseSyncCtor)("a late-arriving previous wake is recovered inste
     const dbPath = createConversationDb(appDataDir);
     const { metaPath } = writeJob(stateDir);
     let deliveries = 0;
-    await notifier.runNotifierTick({
+    await runNotifierTick({
       stateDir,
       appDataDir,
       resolveTarget: target,
@@ -382,7 +384,7 @@ test.skipIf(!DatabaseSyncCtor)("a late-arriving previous wake is recovered inste
     const nonce = meta.wake_delivery.last_wake_nonce;
     assert.ok(nonce);
     await new Promise((resolve) => setTimeout(resolve, 120));
-    const second = await notifier.runNotifierTick({
+    const second = await runNotifierTick({
       stateDir,
       appDataDir,
       resolveTarget: target,
@@ -413,7 +415,7 @@ test.skipIf(!DatabaseSyncCtor)("permanent failures stop at MAX_WAKE_ATTEMPTS", a
     const { metaPath } = writeJob(stateDir);
     const meta = readMeta(metaPath);
     meta.wake_delivery = {
-      attempts: notifier.MAX_WAKE_ATTEMPTS,
+      attempts: MAX_WAKE_ATTEMPTS,
       verified: false,
       next_retry_at: 0,
       last_wake_nonce: "gmw-never",
@@ -421,7 +423,7 @@ test.skipIf(!DatabaseSyncCtor)("permanent failures stop at MAX_WAKE_ATTEMPTS", a
     };
     fs.writeFileSync(metaPath, JSON.stringify(meta));
     let deliveries = 0;
-    const result = await notifier.runNotifierTick({
+    const result = await runNotifierTick({
       stateDir,
       appDataDir,
       resolveTarget: target,
@@ -466,7 +468,7 @@ test("independent conversations are verified concurrently", async () => {
     write("b", b);
     let active = 0;
     let maxActive = 0;
-    const result = await notifier.runNotifierTick({
+    const result = await runNotifierTick({
       stateDir,
       appDataDir,
       resolveTarget: target,
@@ -494,7 +496,7 @@ test.skipIf(!DatabaseSyncCtor)("CSRF tokens are scrubbed from persisted errors a
   try {
     createConversationDb(appDataDir);
     const { metaPath } = writeJob(stateDir);
-    await notifier.runNotifierTick({
+    await runNotifierTick({
       stateDir,
       appDataDir,
       resolveTarget: target,
@@ -552,7 +554,7 @@ test("verifyWakeDelivery awaits async readMarker and rejects Promise.resolve(fal
     transcript: { path: "", available: false, size: 0, mtime: 0 },
     authoritative: false,
   };
-  const miss = await notifier.verifyWakeDelivery({
+  const miss = await verifyWakeDelivery({
     conversationId: CONVERSATION,
     wakeToken: "brw-async-false",
     baseline,
@@ -564,7 +566,7 @@ test("verifyWakeDelivery awaits async readMarker and rejects Promise.resolve(fal
   });
   assert.equal(miss.verified, false);
 
-  const hit = await notifier.verifyWakeDelivery({
+  const hit = await verifyWakeDelivery({
     conversationId: CONVERSATION,
     wakeToken: "brw-async-true",
     baseline,
@@ -589,7 +591,7 @@ test("runNotifierTick skips AGY transcript reads under GenericHostAdapter or BRA
     fs.mkdirSync(path.dirname(transcript), { recursive: true });
     fs.writeFileSync(transcript, `[Brawn] ${jobId} 完成\n`, "utf8");
 
-    const res = await notifier.runNotifierTick({
+    const res = await runNotifierTick({
       stateDir,
       appDataDir,
       env: { BRAWN_HOST: "generic" },

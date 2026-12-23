@@ -4,18 +4,13 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { probeEnvironmentCapabilities } from "../jobs/capabilities";
-import {
-  attentionForJobs,
-  buildCockpitState,
-  lifecycleFor,
-  computeBrainState,
-} from "./cockpit_bridge";
-import {
-  ContextMonitor,
-  sessionUsageFromSteps,
-} from "./context_monitor";
+import { attentionForJobs } from "./bridge/attention";
+import { buildCockpitState, computeBrainState } from "./bridge/state_builder";
+import { lifecycleFor } from "./bridge/jobs_view";
+import { ContextMonitor } from "./context/monitor";
+import { sessionUsageFromSteps } from "./context/helpers";
 import { dismissAttention } from "../wake/attention";
-import { JobManager } from "../jobs/jobs";
+import { JobManager } from "../jobs/manager";
 import {
   DEFAULT_UNIFIED_SETTINGS,
   readConfig,

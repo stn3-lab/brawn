@@ -22,7 +22,6 @@ import {
   SESSION_ACTIVATION_MODES,
   SESSION_ACTIVATION_MODE_SET,
   SETTINGS_LIMITS,
-  SIDEBAR_TITLE_STYLE_SET,
   UNIFIED_KEYS,
   isDict,
   type DelegationGranularity,
@@ -36,7 +35,6 @@ import {
   type SettingsPatch,
   type SettingsReadOptions,
   type SettingsWriteOptions,
-  type SidebarTitleStyle,
   type UnifiedSettings,
 } from "./types";
 
@@ -56,7 +54,6 @@ export const normalizeExecutor = makeEnumNormalizer<ExecutorName>(EXECUTOR_SET);
 export const normalizeGranularity = makeEnumNormalizer<DelegationGranularity>(GRANULARITY_SET);
 export const normalizeInterjectedWakeMode = makeEnumNormalizer<InterjectedWakeMode>(INTERJECTED_WAKE_MODE_SET);
 export const normalizeLanguage = makeEnumNormalizer<Language>(LANGUAGE_SET);
-export const normalizeSidebarTitleStyle = makeEnumNormalizer<SidebarTitleStyle>(SIDEBAR_TITLE_STYLE_SET);
 /** Strictly validate a `dsh` effort value; unknown values return null. */
 export const normalizeDshReasoningEffort = makeEnumNormalizer<DshReasoningEffort>(DSH_REASONING_EFFORT_SET);
 export const normalizeSessionActivationMode = makeEnumNormalizer<SessionActivationMode>(SESSION_ACTIVATION_MODE_SET);
@@ -106,22 +103,11 @@ function resolveEnvBool(envKey: string, fallback: boolean, options: SettingsRead
   return value !== null ? value : fallback;
 }
 
-/**
- * Resolve the effort a `dsh` job should use (env-only).
- * Also tolerates the legacy `(settings, role, env)` argument order.
- */
+/** Resolve the effort a `dsh` job should use (env-only). */
 export function resolveDshReasoningEffort(
-  roleOrSettings?: string | null | { dsh_reasoning_effort?: unknown; dsh_explorer_reasoning_effort?: unknown },
-  envOrRole?: Record<string, string | undefined> | string | null,
-  envFallback?: Record<string, string | undefined>,
+  role?: string | null,
+  env: Record<string, string | undefined> = process.env,
 ): DshReasoningEffort {
-  const isLegacy = typeof roleOrSettings === "object" && roleOrSettings !== null;
-  const role = isLegacy ? (typeof envOrRole === "string" ? envOrRole : null) : roleOrSettings;
-  const env = isLegacy
-    ? (envFallback ?? process.env)
-    : typeof envOrRole === "object" && envOrRole !== null
-      ? envOrRole
-      : process.env;
   const base = normalizeDshReasoningEffort(env.BRAWN_DSH_REASONING_EFFORT) ?? DEFAULT_DSH_REASONING_EFFORT;
   if (role === "explorer") {
     const explorer =
@@ -202,11 +188,6 @@ export function resolveSidebarTitleStatus(stateDir: string, options: SettingsRea
   return typeof stateValue === "boolean" ? stateValue : DEFAULT_UNIFIED_SETTINGS.sidebar_title_status;
 }
 
-/** Sidebar titles always render the single emoji style (`⚡`/`🔴`/`🔔`). */
-export function resolveSidebarTitleStyle(_stateDir?: string, _options: SettingsReadOptions = {}): SidebarTitleStyle {
-  return "emoji";
-}
-
 /** Resolve automatic cockpit-panel toggle (env-only): `BRAWN_AUTO_OPEN_PANEL` -> `true`. */
 export function resolveAutoOpenPanel(_stateDir?: string, options: SettingsReadOptions = {}): boolean {
   return resolveEnvBool("BRAWN_AUTO_OPEN_PANEL", DEFAULT_AUTO_OPEN_PANEL, options);
@@ -273,7 +254,7 @@ export function readUnifiedSettings(stateDir: string, options: SettingsReadOptio
   const env = options.env ?? process.env;
   return {
     session_activation_mode: resolveSessionActivationMode(stateDir, options),
-    default_executor: resolveDefaultExecutorSafe(options.pluginRoot, stateDir, env),
+    default_executor: resolveDefaultExecutorSafe(undefined, stateDir, env),
     disabled_executors: normalizeDisabledExecutors(config.disabled_executors, false) ?? [],
     language: normalizeLanguage(config.language) ?? DEFAULT_UNIFIED_SETTINGS.language,
     sidebar_title_status: resolveSidebarTitleStatus(stateDir, options),

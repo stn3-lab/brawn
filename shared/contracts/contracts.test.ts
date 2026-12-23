@@ -19,9 +19,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { buildCockpitState } from "../../src/cockpit/cockpit_bridge";
-import { ContextMonitor } from "../../src/cockpit/context_monitor";
-import { JobManager } from "../../src/jobs/jobs";
+import { buildCockpitState } from "../../src/cockpit/bridge/state_builder";
+import { ContextMonitor } from "../../src/cockpit/context/monitor";
+import { JobManager } from "../../src/jobs/manager";
 import { normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
 import type { CockpitStateWire } from "./cockpit";
 import type { ContextMonitorPayload } from "./monitor";

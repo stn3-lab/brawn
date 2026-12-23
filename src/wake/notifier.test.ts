@@ -3,9 +3,11 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as notifier from "./notifier";
+import { type JobSnapshot, logTail, readJobSnapshot } from "./snapshot";
+import { superviseRunningJob, terminateJobProcess } from "./reconcile";
+import { buildNotification, conversationIdle } from "./notification_builder";
+import { runNotifierTick, verifyWakeDelivery } from "./tick";
 import * as pending from "./pending_completions";
-import * as jobs from "../jobs/jobs";
 import * as dsh from "../jobs/dsh";
 import * as wake from "../adapters/agy/wake_anchor";
 import { conversationTranscriptPath } from "../adapters/agy/conversation_store";
@@ -110,7 +112,7 @@ test("notifies a finished job once and stamps meta", async () => {
   const jobDir = writeJob(stateDir, { jobId: "codex-010203-abcd", summary: "Implemented the panel." });
   const sends: Array<{ to: string; message: string }> = [];
 
-  const first = await notifier.runNotifierTick({
+  const first = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -126,7 +128,7 @@ test("notifies a finished job once and stamps meta", async () => {
   assert.match(sends[0].message, /Implemented the panel\./);
   assert.ok(typeof readMeta(jobDir).notified_at === "number");
 
-  const second = await notifier.runNotifierTick({
+  const second = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -151,7 +153,7 @@ test("unchanged wake anchor keeps the normal automatic wake-up", async () => {
     wakeAnchor: { user_turns: 1, last_user_ts: 1000, step_count: 1, captured_at: 1000 },
   });
   const sends: string[] = [];
-  const result = await notifier.runNotifierTick({
+  const result = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -180,7 +182,7 @@ test("advanced wake anchor idles, debounces, then wakes with a continuity note",
   });
   let sends = 0;
   const now = 1_700_000_000;
-  const started = await notifier.runNotifierTick({
+  const started = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -205,7 +207,7 @@ test("advanced wake anchor idles, debounces, then wakes with a continuity note",
   assert.equal(pending.readPendingCompletions(stateDir).length, 0);
 
   // The quiet window elapsed with no new user turn: deliver normally.
-  const delivered = await notifier.runNotifierTick({
+  const delivered = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -259,7 +261,7 @@ test("running and origin-less jobs are never announced", async () => {
   writeJob(stateDir, { jobId: "codex-010204-beef", status: "running" });
   writeJob(stateDir, { jobId: "codex-010205-cafe", conversation: null });
   const sends: string[] = [];
-  const result = await notifier.runNotifierTick({
+  const result = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -280,7 +282,7 @@ test("parallel jobs in one conversation collapse into a single wake-up", async (
   writeJob(stateDir, { jobId: "codex-010206-aaaa", batchId, title: "收敛入口" });
   writeJob(stateDir, { jobId: "claude-010207-bbbb", batchId, title: "单页驾驶舱" });
   const sends: string[] = [];
-  const result = await notifier.runNotifierTick({
+  const result = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -306,7 +308,7 @@ test("does not interrupt a conversation that is still writing", async () => {
   fs.writeFileSync(transcript, "{}\n");
 
   let sends = 0;
-  const busy = await notifier.runNotifierTick({
+  const busy = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -320,7 +322,7 @@ test("does not interrupt a conversation that is still writing", async () => {
   assert.equal(busy.sent.length, 0);
   assert.equal(sends, 0);
 
-  const idle = await notifier.runNotifierTick({
+  const idle = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -353,7 +355,7 @@ test("a Stop hook verdict overrides transcript quiet-time guessing", async () =>
   );
 
   let sends = 0;
-  const result = await notifier.runNotifierTick({
+  const result = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -386,7 +388,7 @@ test("a Stop hook saying still-busy suppresses the wake-up", async () => {
   );
 
   let sends = 0;
-  const result = await notifier.runNotifierTick({
+  const result = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -412,7 +414,7 @@ test("a bare job id in the transcript is not treated as an acknowledgement", asy
   fs.writeFileSync(transcript, `{"content":"dispatched codex-010209-eeee","status":"running"}\n`);
 
   let sends = 0;
-  const result = await notifier.runNotifierTick({
+  const result = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -441,7 +443,7 @@ test("skips jobs whose wake-up line is already in the transcript", async () => {
   );
 
   let sends = 0;
-  const result = await notifier.runNotifierTick({
+  const result = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -459,7 +461,7 @@ test("skips jobs whose wake-up line is already in the transcript", async () => {
 test("a delivery failure leaves the job pending for the next tick", async () => {
   const stateDir = tmpRoot();
   const jobDir = writeJob(stateDir, { jobId: "codex-010210-ffff" });
-  const failed = await notifier.runNotifierTick({
+  const failed = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -469,7 +471,7 @@ test("a delivery failure leaves the job pending for the next tick", async () => 
   assert.equal(failed.sent.length, 0);
   assert.equal(readMeta(jobDir).notified_at, null);
 
-  const retried = await notifier.runNotifierTick({
+  const retried = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -481,7 +483,7 @@ test("a delivery failure leaves the job pending for the next tick", async () => 
 });
 
 test("notification stays compact so the wake-up is cheap", () => {
-  const jobs: notifier.JobSnapshot[] = [
+  const jobs: JobSnapshot[] = [
     {
       job_id: "codex-010211-0001",
       status: "failed",
@@ -494,13 +496,13 @@ test("notification stays compact so the wake-up is cheap", () => {
       notified_at: null,
     },
   ];
-  const message = notifier.buildNotification(jobs, { maxChars: 1200 });
+  const message = buildNotification(jobs, { maxChars: 1200 });
   assert.ok(message.length <= 1200, `message was ${message.length} chars`);
   assert.match(message, /失败/);
 });
 
 test("logTail keeps only the last meaningful lines", () => {
-  const tail = notifier.logTail("a\n\n b \n\nc\n");
+  const tail = logTail("a\n\n b \n\nc\n");
   assert.equal(tail, "a\nb\nc");
 });
 
@@ -519,7 +521,7 @@ test("recovers a job orphaned by a server restart", async () => {
       origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
     }),
   );
-  const result = await notifier.runNotifierTick({
+  const result = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -544,7 +546,7 @@ test("leaves a healthy running job alone", async () => {
       origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
     }),
   );
-  const result = await notifier.runNotifierTick({
+  const result = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -585,7 +587,7 @@ test("an orphaned job whose log completed is reported as completed", async () =>
   const settledAt = Date.now() / 1000 - 60;
   fs.utimesSync(path.join(jobDir, "stdout.log"), settledAt, settledAt);
   const messages: string[] = [];
-  await notifier.runNotifierTick({
+  await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -636,7 +638,7 @@ test("an orphaned dsh job is recovered from final or turn_end", async () => {
     );
     const settledAt = Date.now() / 1000 - 60;
     fs.utimesSync(path.join(jobDir, "stdout.log"), settledAt, settledAt);
-    await notifier.runNotifierTick({
+    await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
       stateDir,
@@ -673,7 +675,7 @@ test("a mid-turn kill is never mistaken for a completed run", async () => {
   );
   const settledAt = Date.now() / 1000 - 60;
   fs.utimesSync(path.join(jobDir, "stdout.log"), settledAt, settledAt);
-  await notifier.runNotifierTick({
+  await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -689,7 +691,7 @@ test("staggered completions coalesce while siblings run, then wake immediately w
   const appDataDir = tmpRoot();
   writeJob(stateDir, { jobId: "codex-010216-aaaa", conversation });
   let sends = 0;
-  await notifier.runNotifierTick({
+  await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -716,7 +718,7 @@ test("staggered completions coalesce while siblings run, then wake immediately w
   runningMeta.created_at = Date.now() / 1000 - 1_200;
   fs.writeFileSync(runningMetaPath, JSON.stringify(runningMeta, null, 2));
 
-  const coalesced = await notifier.runNotifierTick({
+  const coalesced = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -737,7 +739,7 @@ test("staggered completions coalesce while siblings run, then wake immediately w
   runningMeta.status = "completed";
   runningMeta.exit_code = 0;
   fs.writeFileSync(runningMetaPath, JSON.stringify(runningMeta, null, 2));
-  const flushed = await notifier.runNotifierTick({
+  const flushed = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -763,7 +765,7 @@ test("queued or pending siblings do not hold completed wakes in the coalesce win
   const appDataDir = tmpRoot();
   writeJob(stateDir, { jobId: "codex-020101-aaaa", conversation });
   let sends = 0;
-  await notifier.runNotifierTick({
+  await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -788,7 +790,7 @@ test("queued or pending siblings do not hold completed wakes in the coalesce win
     fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
   }
 
-  const res = await notifier.runNotifierTick({
+  const res = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
     stateDir,
@@ -832,7 +834,7 @@ test("conversationIdle preserves transcript fallback for hook-idle and rejects f
     "utf8",
   );
   assert.equal(
-    notifier.conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
+    conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
     false,
     "hook-idle must not bypass fresh transcript activity",
   );
@@ -840,7 +842,7 @@ test("conversationIdle preserves transcript fallback for hook-idle and rejects f
   // Once the transcript settles past grace, fallback allows idle.
   fs.utimesSync(transcript, nowSec - 12, nowSec - 12);
   assert.equal(
-    notifier.conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
+    conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
     true,
   );
 
@@ -854,7 +856,7 @@ test("conversationIdle preserves transcript fallback for hook-idle and rejects f
     "utf8",
   );
   assert.equal(
-    notifier.conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
+    conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
     false,
     "future-dated Stop stamp must be rejected",
   );
@@ -877,7 +879,7 @@ test("conversationIdle preserves transcript fallback for hook-idle and rejects f
     "utf8",
   );
   assert.equal(
-    notifier.conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
+    conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
     true,
     "future-dated hook stamp (age < 0) must be ignored in favor of transcript fallback",
   );
@@ -903,7 +905,7 @@ test("verifyWakeDelivery uses progressive 50->100->250ms polling and settles fas
   // Deterministic progressive backoff schedule verification (50 -> 100 -> 250 -> 250)
   const sleepCalls: number[] = [];
   let markerChecks = 0;
-  const scheduled = await notifier.verifyWakeDelivery({
+  const scheduled = await verifyWakeDelivery({
     conversationId: baseline.conversationId,
     wakeToken: "brw-backoff",
     baseline,
@@ -926,7 +928,7 @@ test("verifyWakeDelivery uses progressive 50->100->250ms polling and settles fas
   setTimeout(() => {
     seen = true;
   }, 30);
-  const fast = await notifier.verifyWakeDelivery({
+  const fast = await verifyWakeDelivery({
     conversationId: baseline.conversationId,
     wakeToken: "brw-fast",
     baseline,
@@ -979,7 +981,7 @@ test("a restarted server keeps a detached running job supervised", async () => {
     );
     fs.writeFileSync(path.join(jobDir, "stdout.log"), "working\n");
 
-    assert.equal(notifier.superviseRunningJob(jobDir, nowSec), "ok");
+    assert.equal(superviseRunningJob(jobDir, nowSec), "ok");
     const refreshed = readMeta(jobDir);
     assert.notEqual(refreshed.heartbeat_at, "2026-01-01T00:00:00Z");
     assert.equal(refreshed.status, "running");
@@ -987,7 +989,7 @@ test("a restarted server keeps a detached running job supervised", async () => {
     // Now make the output look stale enough to trip the idle budget.
     const old = nowSec - 5000;
     fs.utimesSync(path.join(jobDir, "stdout.log"), new Date(old * 1000), new Date(old * 1000));
-    assert.equal(notifier.superviseRunningJob(jobDir, nowSec), "timed_out");
+    assert.equal(superviseRunningJob(jobDir, nowSec), "timed_out");
     const timedOut = readMeta(jobDir);
     assert.equal(timedOut.status, "timed_out");
     assert.equal(timedOut.timeout_reason, "idle");
@@ -1003,7 +1005,7 @@ test("a restarted server keeps a detached running job supervised", async () => {
 test("termination verifies Windows taskkill liveness and falls back to SIGKILL", () => {
   let alive = true;
   const signals: string[] = [];
-  const ok = notifier.terminateJobProcess(4242, {
+  const ok = terminateJobProcess(4242, {
     platform: "win32",
     taskkill: () => true,
     isAlive: () => alive,
@@ -1015,7 +1017,7 @@ test("termination verifies Windows taskkill liveness and falls back to SIGKILL",
   assert.equal(ok, true);
   assert.deepEqual(signals, ["4242:SIGKILL"]);
 
-  const alreadyGone = notifier.terminateJobProcess(4243, {
+  const alreadyGone = terminateJobProcess(4243, {
     platform: "win32",
     taskkill: () => true,
     isAlive: () => false,
@@ -1028,7 +1030,7 @@ test("termination verifies Windows taskkill liveness and falls back to SIGKILL",
 
 test("termination reports failure when Windows fallback cannot kill", () => {
   const signals: string[] = [];
-  const ok = notifier.terminateJobProcess(4343, {
+  const ok = terminateJobProcess(4343, {
     platform: "win32",
     taskkill: () => false,
     isAlive: () => true,
@@ -1043,7 +1045,7 @@ test("termination reports failure when Windows fallback cannot kill", () => {
 test("termination sends SIGKILL when POSIX SIGTERM does not finish the process", () => {
   let alive = true;
   const signals: string[] = [];
-  const ok = notifier.terminateJobProcess(4444, {
+  const ok = terminateJobProcess(4444, {
     platform: "darwin",
     isAlive: () => alive,
     kill: (target, signal) => {
@@ -1058,7 +1060,7 @@ test("termination sends SIGKILL when POSIX SIGTERM does not finish the process",
 test("termination falls back to the pid when the POSIX process group is unavailable", () => {
   let alive = true;
   const signals: string[] = [];
-  const ok = notifier.terminateJobProcess(4545, {
+  const ok = terminateJobProcess(4545, {
     platform: "linux",
     isAlive: () => alive,
     kill: (target, signal) => {
@@ -1070,7 +1072,7 @@ test("termination falls back to the pid when the POSIX process group is unavaila
   assert.equal(ok, true);
   assert.deepEqual(signals, ["-4545:SIGTERM", "4545:SIGTERM"]);
 
-  const stuck = notifier.terminateJobProcess(4546, {
+  const stuck = terminateJobProcess(4546, {
     platform: "linux",
     isAlive: () => true,
     kill: (_target, signal) => {
@@ -1092,7 +1094,7 @@ test("buildNotification includes concise failure-closure reminder for failed and
     notified_at: null,
   };
 
-  const completedMsg = notifier.buildNotification(
+  const completedMsg = buildNotification(
     [{ ...baseJob, status: "completed" }],
     { wakeToken: "brw-1234" },
   );
@@ -1104,17 +1106,17 @@ test("buildNotification includes concise failure-closure reminder for failed and
   assert.match(completedMsg, /dsh-010219-1111/);
   assert.match(completedMsg, /Done\./);
 
-  const worktreeMsg = notifier.buildNotification([
+  const worktreeMsg = buildNotification([
     { ...baseJob, status: "completed", worktree_branch: "brawn/dsh-010219-1111" },
   ]);
   assert.match(worktreeMsg, /^worktree: brawn\/dsh-010219-1111$/m);
 
-  const canceledMsg = notifier.buildNotification([
+  const canceledMsg = buildNotification([
     { ...baseJob, status: "canceled" },
   ]);
   assert.doesNotMatch(canceledMsg, /cancel_task/);
 
-  const failedMsg = notifier.buildNotification([
+  const failedMsg = buildNotification([
     { ...baseJob, status: "failed", exit_code: 1, summary: "Tests failed" },
   ]);
   assert.match(failedMsg, /exit 1/);
@@ -1122,7 +1124,7 @@ test("buildNotification includes concise failure-closure reminder for failed and
   assert.match(failedMsg, /supersedes/);
   assert.match(failedMsg, /cancel_task/);
 
-  const reviewMsg = notifier.buildNotification([
+  const reviewMsg = buildNotification([
     {
       ...baseJob,
       status: "completed",
@@ -1145,9 +1147,9 @@ test("buildNotification includes concise failure-closure reminder for failed and
       verification: { review: { status: "changes_requested" } },
     }),
   );
-  const snap = notifier.readJobSnapshot(jobDir);
+  const snap = readJobSnapshot(jobDir);
   assert.equal(snap?.review_status, "changes_requested");
-  assert.match(notifier.buildNotification([snap!]), /cancel_task/);
+  assert.match(buildNotification([snap!]), /cancel_task/);
 });
 
 test("resolveAgentapiInvocation unwraps Windows agentapi.bat to language_server.exe without cmd.exe", () => {

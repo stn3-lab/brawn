@@ -9,7 +9,14 @@ import { spawn } from "node:child_process";
 
 import * as git_ops from "./git_ops";
 import { inferOutcomeFromLog, logQuietSec } from "../telemetry/outcome";
-import * as stream_parser from "../telemetry/stream_parser";
+import {
+  MODEL_SCAN_BYTES,
+  extractAgyTranscriptModel,
+  extractDshProfileModel,
+  extractModel,
+  normalizeModelName,
+} from "../telemetry/parsers/model";
+import { seedSnapshotCache } from "../telemetry/parsers/tracker";
 import * as telemetry from "../telemetry/telemetry";
 import {
   PRIVATE_FILE_MODE,
@@ -90,17 +97,17 @@ function readStdoutSnapshot(stdoutPath: string, executor: string): StdoutSnapsho
       const text = bytes.toString("utf8");
       return {
         telemetryText: text,
-        modelHead: bytes.subarray(0, Math.min(read, stream_parser.MODEL_SCAN_BYTES)).toString("utf8"),
+        modelHead: bytes.subarray(0, Math.min(read, MODEL_SCAN_BYTES)).toString("utf8"),
         modelTail:
-          scanTail && read > stream_parser.MODEL_SCAN_BYTES
-            ? bytes.subarray(read - stream_parser.MODEL_SCAN_BYTES).toString("utf8")
+          scanTail && read > MODEL_SCAN_BYTES
+            ? bytes.subarray(read - MODEL_SCAN_BYTES).toString("utf8")
             : null,
         fullText: text,
         size,
         mtimeNs: stat.mtimeNs,
       };
     }
-    const headBuffer = Buffer.allocUnsafe(Math.min(stream_parser.MODEL_SCAN_BYTES, size));
+    const headBuffer = Buffer.allocUnsafe(Math.min(MODEL_SCAN_BYTES, size));
     const headRead = readAll(fd, headBuffer, 0);
     const tailStart = Math.max(0, size - telemetry.MAX_SCAN_BYTES);
     const tailBuffer = Buffer.allocUnsafe(size - tailStart);
@@ -110,7 +117,7 @@ function readStdoutSnapshot(stdoutPath: string, executor: string): StdoutSnapsho
       telemetryText: tailBytes.toString("utf8"),
       modelHead: headBuffer.subarray(0, headRead).toString("utf8"),
       modelTail: scanTail
-        ? tailBytes.subarray(Math.max(0, tailRead - stream_parser.MODEL_SCAN_BYTES)).toString("utf8")
+        ? tailBytes.subarray(Math.max(0, tailRead - MODEL_SCAN_BYTES)).toString("utf8")
         : null,
       fullText: null,
       size,
@@ -625,7 +632,7 @@ export async function spawnWorker(
     if (fs.existsSync(stdoutPath)) {
       if (adapter !== null) {
         if (stdoutSnapshot !== null && stdoutSnapshot.fullText !== null) {
-          stream_parser.seedSnapshotCache(
+          seedSnapshotCache(
             stdoutPath,
             stdoutSnapshot.fullText,
             {
@@ -691,8 +698,8 @@ export async function spawnWorker(
 
   if (!meta.resolved_model) {
     let discoveredModel =
-      stream_parser.normalizeModelName(meta.model ?? null) ??
-      stream_parser.extractModel(
+      normalizeModelName(meta.model ?? null) ??
+      extractModel(
         stdoutPath,
         executor,
         stdoutSnapshot === null
@@ -704,7 +711,7 @@ export async function spawnWorker(
             },
       );
     if (!discoveredModel && executor === "agy") {
-      discoveredModel = stream_parser.extractAgyTranscriptModel(
+      discoveredModel = extractAgyTranscriptModel(
         typeof meta.session_id === "string" ? meta.session_id : null,
         {
           antigravityDirs: host.appDataDir ? [host.appDataDir] : undefined,
@@ -713,7 +720,7 @@ export async function spawnWorker(
       );
     }
     if (!discoveredModel && executor === "dsh") {
-      discoveredModel = stream_parser.extractDshProfileModel({
+      discoveredModel = extractDshProfileModel({
         jobDir: path.dirname(stdoutPath),
         env: host.childEnv(),
       });

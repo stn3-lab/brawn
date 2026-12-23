@@ -3,9 +3,9 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { buildCockpitState } from "./cockpit_bridge";
-import { ContextMonitor } from "./context_monitor";
-import { JobManager } from "../jobs/jobs";
+import { buildCockpitState } from "./bridge/state_builder";
+import { ContextMonitor } from "./context/monitor";
+import { JobManager } from "../jobs/manager";
 
 type Dict = Record<string, any>;
 

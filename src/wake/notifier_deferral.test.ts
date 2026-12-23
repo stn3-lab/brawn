@@ -4,7 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import * as notifier from "./notifier";
+import { readJobSnapshot } from "./snapshot";
+import { type NotifierTickResult, runNotifierTick } from "./tick";
 import { checkQuietIdleDebounce, confirmedIdleSinceSec } from "./notification_builder";
 import * as pending from "./pending_completions";
 import { clearWakeAnchorCache } from "../adapters/agy/wake_anchor";
@@ -127,8 +128,8 @@ async function tick(
   nowSec: number,
   sends: string[],
   extra: Record<string, unknown> = {},
-): Promise<notifier.NotifierTickResult> {
-  return notifier.runNotifierTick({
+): Promise<NotifierTickResult> {
+  return runNotifierTick({
     stateDir,
     appDataDir,
     now: () => nowSec,
@@ -394,7 +395,7 @@ test("already-idle brain past debounce threshold wakes immediately while respect
     fs.rmSync(path.join(stateDir, "brain_state.json"));
 
     // 2) An explicit env override longer than 20s (e.g. 30s) still holds for remaining 10s.
-    const envHeld = await notifier.runNotifierTick({
+    const envHeld = await runNotifierTick({
       stateDir,
       appDataDir,
       now: () => now,
@@ -535,7 +536,7 @@ test("stale pre-job last_user_ts and pre-dispatch idle proof never skip quiet-id
     directMeta.created_at = now - 60;
     directMeta.finished_at = now - 2;
     fs.writeFileSync(directMetaPath, JSON.stringify(directMeta, null, 2), "utf8");
-    const directSnapshot = notifier.readJobSnapshot(directDir)!;
+    const directSnapshot = readJobSnapshot(directDir)!;
     const directReason = checkQuietIdleDebounce(
       directDir,
       directSnapshot,

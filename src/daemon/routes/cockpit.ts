@@ -1,6 +1,6 @@
 // Cockpit state and delegation benchmark read endpoints.
 
-import { buildCockpitState } from "../../cockpit/cockpit_bridge";
+import { buildCockpitState } from "../../cockpit/bridge/state_builder";
 import { getDoctorSnapshotAsync } from "../../cockpit/doctor";
 import { probeEnvironmentCapabilities } from "../../jobs/capabilities";
 import { ALL_PROJECTS_ROOT } from "../../jobs/types";

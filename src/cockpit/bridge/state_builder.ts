@@ -6,7 +6,7 @@ import {
   type EnvironmentCapabilities,
 } from "../../jobs/capabilities";
 import { hasDshTuiProfile } from "../../jobs/dsh";
-import type { JobManager } from "../../jobs/jobs";
+import type { JobManager } from "../../jobs/manager";
 import { cockpitDashboardJob } from "../../jobs/projection";
 import {
   GLOBAL_ROLLUP_KEY,
@@ -48,7 +48,7 @@ import {
   detectBrainActivitySync,
   type BrainActivityResult,
 } from "../brain_state";
-import type { ContextMonitor } from "../context_monitor";
+import type { ContextMonitor } from "../context/monitor";
 import { attentionForJobs } from "./attention";
 import { cockpitContext, sessionScorecardFor } from "./context_view";
 import { priorityFor, pulseFor } from "./jobs_view";
@@ -456,7 +456,6 @@ export function buildCockpitState(
       : {}),
   };
   const unifiedSettings = readUnifiedSettings(jobManager.stateDir, {
-    pluginRoot: jobManager.pluginRoot,
     env: jobManager.environment(),
   });
   const settings: CockpitSettingsWire = { ...unifiedSettings };

@@ -13,9 +13,10 @@ import {
   brainStatePath,
   readAllBrainHookStates,
 } from "../cockpit/brain_state";
-import { buildCockpitState } from "../cockpit/cockpit_bridge";
-import { ContextMonitor } from "../cockpit/context_monitor";
-import { ensureStateDir, JobManager } from "../jobs/jobs";
+import { buildCockpitState } from "../cockpit/bridge/state_builder";
+import { ContextMonitor } from "../cockpit/context/monitor";
+import { ensureStateDir } from "../jobs/helpers";
+import { JobManager } from "../jobs/manager";
 import { ACTIVE_TASK_STATUSES } from "../jobs/status";
 import {
   pendingCompletionsPath,
@@ -53,9 +54,9 @@ import {
   startNotifier,
   type NotifierHandle,
   type NotifierOptions,
-} from "../wake/notifier";
+} from "../wake/tick";
 
-export { JobManager } from "../jobs/jobs";
+export { JobManager } from "../jobs/manager";
 export { resolveStateDir } from "../shared/constants";
 
 export interface StartDaemonOptions {

@@ -28,9 +28,9 @@ import {
 } from "./index";
 import type { HostAdapter } from "./types";
 import { readConversationState } from "../shared/conversation_state";
-import { JobManager } from "../jobs/jobs";
-import { ContextMonitor } from "../cockpit/context_monitor";
-import { buildCockpitState } from "../cockpit/cockpit_bridge";
+import { JobManager } from "../jobs/manager";
+import { ContextMonitor } from "../cockpit/context/monitor";
+import { buildCockpitState } from "../cockpit/bridge/state_builder";
 import { createDaemonServer } from "../daemon/server";
 import { addPendingCompletion } from "../wake/pending_completions";
 import { checkEdit, setGuardHostAdapter } from "../guard/path_rules";

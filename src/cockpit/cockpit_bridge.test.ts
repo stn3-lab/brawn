@@ -3,19 +3,13 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import {
-  buildCockpitState,
-  attentionForJobs,
-  lifecycleFor,
-  computeBrainState,
-} from "./cockpit_bridge";
+import { buildCockpitState, computeBrainState } from "./bridge/state_builder";
+import { attentionForJobs } from "./bridge/attention";
+import { lifecycleFor } from "./bridge/jobs_view";
 import { dismissAttention } from "../wake/attention";
-import {
-  ContextMonitor,
-  sessionUsageFromSteps,
-} from "./context_monitor";
-import * as jobs from "../jobs/jobs";
-import { JobManager } from "../jobs/jobs";
+import { ContextMonitor } from "./context/monitor";
+import { sessionUsageFromSteps } from "./context/helpers";
+import { JobManager } from "../jobs/manager";
 import {
   addPendingCompletion,
   writePendingCompletions,
@@ -69,7 +63,7 @@ interface Fixture {
   plugins: string;
   state: string;
   project: string;
-  manager: jobs.JobManager;
+  manager: JobManager;
   monitor: ContextMonitor;
 }
 
@@ -89,7 +83,7 @@ function setup(): Fixture {
   ]) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  const manager = new jobs.JobManager(state, {
+  const manager = new JobManager(state, {
     pluginRoot: plugins,
     now: () => NOW_SEC,
     env: {},
@@ -297,7 +291,7 @@ test("buildCockpitState exposes the unified snake_case schema", () => {
 test("cockpit capabilities reflect the selected host environment", () => {
   const fixture = setup();
   try {
-    const manager = new jobs.JobManager(fixture.state, {
+    const manager = new JobManager(fixture.state, {
       pluginRoot: fixture.plugins,
       now: () => NOW_SEC,
       env: { HOME: fixture.base, USERPROFILE: fixture.base },

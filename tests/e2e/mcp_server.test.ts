@@ -7,10 +7,10 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
-import type { ContextMonitor } from "../../src/cockpit/context_monitor";
+import type { ContextMonitor } from "../../src/cockpit/context/monitor";
 import { daemonVersion, writeDaemonMetadata } from "../../src/daemon/lifecycle";
 import { createDaemonServer } from "../../src/daemon/server";
-import { JobManager } from "../../src/jobs/jobs";
+import { JobManager } from "../../src/jobs/manager";
 import { cleanup, initRepo, real, tmp, type Dict } from "../helpers/serverHarness";
 
 const EXPECTED = [

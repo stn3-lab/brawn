@@ -16,7 +16,7 @@ import {
   removeWorktree,
   runGit,
 } from "./git_ops";
-import { JobManager } from "./jobs";
+import { JobManager } from "./manager";
 
 (() => {
 function tmpDir(prefix = "brawn-util-"): string {

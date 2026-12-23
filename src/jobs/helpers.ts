@@ -9,7 +9,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import * as stream_parser from "../telemetry/stream_parser";
+import { orbState, orbStatusText } from "../telemetry/parsers/activity";
+import { modelProvider as parserModelProvider, vendor as parserVendor } from "../telemetry/parsers/model";
 import {
   PLUGIN_ROOT,
   PACKAGE_ID,
@@ -178,7 +179,6 @@ export function getDelegationGranularity(
   options: { pluginRoot?: string; env?: Record<string, string | undefined> } = {},
 ): string {
   return resolveGranularity(stateDir, {
-    pluginRoot: options.pluginRoot ?? PLUGIN_ROOT,
     env: options.env ?? process.env,
   });
 }
@@ -208,7 +208,6 @@ export function setDefaultExecutor(
   options: { pluginRoot?: string; env?: Record<string, string | undefined> } = {},
 ): (typeof VALID_EXECUTORS)[number] {
   return setDefaultExecutorSetting(stateDir, executor, {
-    pluginRoot: options.pluginRoot ?? PLUGIN_ROOT,
     env: options.env ?? {},
   });
 }
@@ -401,14 +400,14 @@ export function idleState(status: string, idleSec: number): string | null {
 }
 
 export function vendor(executor?: string | null): string {
-  return stream_parser.vendor(executor);
+  return parserVendor(executor);
 }
 
 export function modelProvider(resolvedModel?: string | null): string {
-  return stream_parser.modelProvider(resolvedModel);
+  return parserModelProvider(resolvedModel);
 }
 
-/** Snake_case positional wrapper around `stream_parser.orbState`. */
+/** Snake_case positional wrapper around `orbState`. */
 export function _orb_state(
   status: string | null | undefined,
   idle_state?: string | null,
@@ -417,7 +416,7 @@ export function _orb_state(
   role?: string | null,
   loop_health?: string | null,
 ): string {
-  return stream_parser.orbState(status, {
+  return orbState(status, {
     idleState: idle_state ?? null,
     stage: stage ?? null,
     phase: phase ?? null,
@@ -426,7 +425,7 @@ export function _orb_state(
   });
 }
 
-/** Snake_case positional wrapper around `stream_parser.orbStatusText`. */
+/** Snake_case positional wrapper around `orbStatusText`. */
 export function _orb_status_text(
   orb_state: string,
   status?: string | null,
@@ -435,7 +434,7 @@ export function _orb_status_text(
   phase?: string | null,
   loop_health?: string | null,
 ): string {
-  return stream_parser.orbStatusText(orb_state, {
+  return orbStatusText(orb_state, {
     status: status ?? null,
     idleSec: idle_sec ?? null,
     stage: stage ?? null,

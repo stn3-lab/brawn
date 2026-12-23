@@ -10,7 +10,7 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { HostAdapter } from "../../src/adapters/types";
 import { createDaemonServer, type DaemonServer } from "../../src/daemon/server";
 import type { DaemonMetadata } from "../../src/daemon/types";
-import type { JobManager } from "../../src/jobs/jobs";
+import type { JobManager } from "../../src/jobs/manager";
 import { DaemonClient, type FetchLike } from "../../src/mcp/daemon_client";
 import { createBrawnServer } from "../../src/mcp/server";
 import { resolveConversationId, TOOL_NAMES } from "../../src/mcp/tools";

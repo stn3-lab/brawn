@@ -13,7 +13,7 @@ import {
   waitForWarmPoolIdle,
   WARM_POOL_DIR_PREFIX,
 } from "./git_ops";
-import { JobManager } from "./jobs";
+import { JobManager } from "./manager";
 import {
   DEFAULT_ORPHAN_GRACE_SEC,
   DEFAULT_RETENTION_MAX_DAYS,

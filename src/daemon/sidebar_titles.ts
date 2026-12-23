@@ -12,7 +12,7 @@ import {
   ABNORMAL_FAILURE_STATUSES,
   statusText,
 } from "../jobs/status";
-import type { JobManager } from "../jobs/jobs";
+import type { JobManager } from "../jobs/manager";
 import {
   findAttentionDismissal,
   readAttentionDismissed,

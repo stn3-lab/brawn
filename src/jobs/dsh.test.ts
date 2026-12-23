@@ -15,7 +15,7 @@ import {
   roundHalfEven,
   safeRealpath,
 } from "../shared/utils";
-import { JobManager } from "./jobs";
+import { JobManager } from "./manager";
 import {
   applyWorktreeToRepo,
   createWorktree,
@@ -30,19 +30,10 @@ import {
 } from "./dsh";
 import { dshAdapter } from "./executors/dsh";
 import { inferOutcomeFromLog } from "../telemetry/outcome";
-import {
-  MODEL_SCAN_BYTES,
-  extractModel,
-  modelProvider,
-  normalizeModelName,
-  orbState,
-  orbStatusText,
-  parseStdout,
-  parseText,
-  summarizeActivity,
-  unwrapCommand,
-  vendor,
-} from "../telemetry/stream_parser";
+import { MODEL_SCAN_BYTES, extractModel, modelProvider, normalizeModelName, vendor } from "../telemetry/parsers/model";
+import { orbState, orbStatusText, summarizeActivity } from "../telemetry/parsers/activity";
+import { parseStdout, parseText } from "../telemetry/parsers/tracker";
+import { unwrapCommand } from "../telemetry/parsers/commands";
 import {
   cleanup,
   initRepo,

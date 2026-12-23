@@ -186,16 +186,6 @@ export function readJobSnapshot(jobDir: string): JobSnapshot | null {
     wake_delivery: isDict(meta.wake_delivery)
       ? (() => {
           const wd = meta.wake_delivery;
-          const legacyPid = Number.isInteger(wd.target_hub_pid)
-            ? Number(wd.target_hub_pid)
-            : null;
-          const legacyPort = Number.isInteger(wd.target_http_port)
-            ? Number(wd.target_http_port)
-            : null;
-          const legacyVersion =
-            typeof wd.target_ls_version === "string"
-              ? wd.target_ls_version
-              : null;
           const targetHub = isDict(wd.target_hub)
             ? {
                 pid: Number.isInteger(wd.target_hub.pid)
@@ -209,13 +199,7 @@ export function readJobSnapshot(jobDir: string): JobSnapshot | null {
                     ? wd.target_hub.ls_version
                     : null,
               }
-            : legacyPid !== null || legacyPort !== null || legacyVersion !== null
-              ? {
-                  pid: legacyPid,
-                  http_port: legacyPort,
-                  ls_version: legacyVersion,
-                }
-              : null;
+            : null;
           return {
             at: Number(wd.at) || 0,
             target_hub: targetHub,

@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { verifyWakeDelivery } from "../../src/wake/notifier";
+import { verifyWakeDelivery } from "../../src/wake/tick";
 import {
   conversationStoreCapabilities,
   isNodeSqliteAvailable,

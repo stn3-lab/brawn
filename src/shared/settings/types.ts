@@ -1,9 +1,6 @@
 // Unified settings types, enums, defaults, and bounds.
 
-import type {
-  ExecutorName,
-  SidebarTitleStyle,
-} from "../../../shared/contracts/cockpit";
+import type { ExecutorName } from "../../../shared/contracts/cockpit";
 
 export type Dict = Record<string, unknown>;
 
@@ -20,13 +17,6 @@ export type DelegationGranularity = (typeof GRANULARITIES)[number];
 
 export const LANGUAGES = ["auto", "zh", "en"] as const;
 export type Language = (typeof LANGUAGES)[number];
-
-/** @deprecated Sidebar titles now use the single emoji prefix set (`⚡`/`🔴`/`🔔`). */
-export const SIDEBAR_TITLE_STYLES = [
-  "emoji",
-  "symbols",
-] as const satisfies readonly SidebarTitleStyle[];
-export type { SidebarTitleStyle };
 
 /** Interjected completion return policy (`auto_after_grace` by default). */
 export const INTERJECTED_WAKE_MODES = ["auto_after_grace", "manual"] as const;
@@ -81,11 +71,6 @@ export interface UnifiedSettings {
   /** Prefix managed conversation titles with live job status (default on). */
   sidebar_title_status: boolean;
   env_overrides: SettingsEnvOverrides;
-  /**
-   * @deprecated Env-only (`resolveAutoOpenPanel`); never emitted on settings
-   * objects. Kept optional only so untouched Wave-1 routes typecheck cleanly.
-   */
-  auto_open_panel?: boolean;
 }
 
 export const DEFAULT_UNIFIED_SETTINGS: UnifiedSettings = {
@@ -103,8 +88,6 @@ export const SETTINGS_LIMITS = {
 
 export interface SettingsReadOptions {
   env?: Record<string, string | undefined>;
-  /** @deprecated Ignored; settings now resolve exclusively from `<stateDir>/config.json`, env, and defaults. */
-  pluginRoot?: string;
 }
 
 export interface SettingsWriteOptions extends SettingsReadOptions {
@@ -125,7 +108,6 @@ export interface SettingsPatch {
 export const EXECUTOR_SET = new Set<string>(EXECUTOR_NAMES);
 export const GRANULARITY_SET = new Set<string>(GRANULARITIES);
 export const LANGUAGE_SET = new Set<string>(LANGUAGES);
-export const SIDEBAR_TITLE_STYLE_SET = new Set<string>(SIDEBAR_TITLE_STYLES);
 export const INTERJECTED_WAKE_MODE_SET = new Set<string>(INTERJECTED_WAKE_MODES);
 export const DSH_REASONING_EFFORT_SET = new Set<string>(DSH_REASONING_EFFORTS);
 export const SESSION_ACTIVATION_MODE_SET = new Set<string>(SESSION_ACTIVATION_MODES);

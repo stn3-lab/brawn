@@ -6,7 +6,8 @@ import { afterEach, describe, it } from "vitest";
 
 import { decide } from "../../guard/hook_guard";
 import { inferOutcomeFromLog } from "../../telemetry/outcome";
-import * as stream_parser from "../../telemetry/stream_parser";
+import { extractModel } from "../../telemetry/parsers/model";
+import { parseText } from "../../telemetry/parsers/tracker";
 import * as telemetry from "../../telemetry/telemetry";
 import { JobManager } from "../manager";
 import { spawnWorker } from "../runner";
@@ -216,9 +217,9 @@ describe("agy executor adapter", () => {
     const lastMsgPath = path.join(dir, "last_message.md");
     fs.writeFileSync(stdoutPath, `${SAMPLE_AGY_STREAM}\n`, "utf8");
 
-    assert.equal(stream_parser.extractModel(stdoutPath, "agy"), "gemini-4-neon-high");
+    assert.equal(extractModel(stdoutPath, "agy"), "gemini-4-neon-high");
 
-    const snap = stream_parser.parseText(SAMPLE_AGY_STREAM);
+    const snap = parseText(SAMPLE_AGY_STREAM);
     assert.equal(snap.session_id, "4709d303-c100-49f6-a43c-482d8dd9af74");
     assert.equal(snap.last_text, "com.stn3.brawn");
     assert.equal(snap.is_error, false);

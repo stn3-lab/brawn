@@ -6,7 +6,7 @@ import * as path from "node:path";
 
 import type { HostAdapter } from "../adapters/types";
 import { sidebarPrefixes, stripManagedPrefix } from "../adapters/sidebar_prefix";
-import type { JobManager } from "../jobs/jobs";
+import type { JobManager } from "../jobs/manager";
 import { mergeConversationState } from "../shared/conversation_state";
 import { dismissAttention } from "../wake/attention";
 import {

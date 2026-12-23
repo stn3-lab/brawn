@@ -5,8 +5,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 
-import * as context_monitor from "../../src/cockpit/context_monitor";
-import * as jobs from "../../src/jobs/jobs";
+import { ContextMonitor } from "../../src/cockpit/context/monitor";
+import { JobManager } from "../../src/jobs/manager";
+import { ensureStateDir } from "../../src/jobs/helpers";
 import { PACKAGE_ID, SERVER_VERSION, resolveStateDir } from "../../src/shared/constants";
 import { evaluateHook } from "../../src/guard/hook_guard";
 
@@ -386,7 +387,7 @@ test("dispatch advertises no wait command", async () => {
     const projectDir = path.join(dir, "project");
     fs.mkdirSync(pluginRoot, { recursive: true });
     fs.mkdirSync(projectDir, { recursive: true });
-    const manager = new jobs.JobManager(path.join(dir, "state"), {
+    const manager = new JobManager(path.join(dir, "state"), {
       pluginRoot,
       buildCliCommand: () => [[process.execPath, "-e", ""], null],
     });
@@ -408,7 +409,7 @@ test("ensure state dir writes package id", () => {
   const dir = tmp();
   try {
     const target = path.join(dir, "state");
-    jobs.ensureStateDir(target);
+    ensureStateDir(target);
     assert.equal(fs.readFileSync(path.join(target, ".package-id"), "utf8").trim(), PACKAGE_ID);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -419,7 +420,7 @@ test("context monitor default state dir", () => {
   withEnv(
     { PLUGIN_DATA: "", BRAWN_STATE_DIR: "" },
     () => {
-      const fresh = new context_monitor.ContextMonitor({
+      const fresh = new ContextMonitor({
         antigravityDir: "/tmp/agy-brand-test",
         pluginsDir: "/tmp/agy-brand-plugins",
       });
@@ -435,7 +436,7 @@ test("context monitor honours BRAWN_STATE_DIR", () => {
     withEnv(
       { PLUGIN_DATA: "", BRAWN_STATE_DIR: custom },
       () => {
-        const monitor = new context_monitor.ContextMonitor({
+        const monitor = new ContextMonitor({
           antigravityDir: path.join(dir, "agy"),
           pluginsDir: path.join(dir, "plugins"),
         });
@@ -483,7 +484,7 @@ test("context monitor scans only its configured job directory", () => {
     withEnv(
       { PLUGIN_DATA: "", BRAWN_STATE_DIR: "" },
       () => {
-        const monitor = new context_monitor.ContextMonitor({
+        const monitor = new ContextMonitor({
           antigravityDir: agy,
           pluginsDir: plugins,
           stateDir: primary,
@@ -509,7 +510,7 @@ test("explicit state dir stays isolated", () => {
     seedMonitorJob(other, "old-job", 1, 1);
     const explicit = path.join(dir, "custom-state");
     fs.mkdirSync(path.join(explicit, "jobs"), { recursive: true });
-    const monitor = new context_monitor.ContextMonitor({
+    const monitor = new ContextMonitor({
       antigravityDir: agy,
       pluginsDir: plugins,
       stateDir: explicit,

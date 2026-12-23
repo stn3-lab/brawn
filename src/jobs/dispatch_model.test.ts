@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import * as jobs from "./jobs";
+import { JobManager } from "./manager";
 import { cleanup, initRepo, tmp, withEnvAsync } from "../../tests/helpers/serverHarness";
 
 function managerFor(
@@ -11,8 +11,8 @@ function managerFor(
   codexHome: string,
   capture: (model: string | null) => void,
   env: Record<string, string | undefined> = { ...process.env, CODEX_HOME: codexHome },
-): jobs.JobManager {
-  return new jobs.JobManager(stateDir, {
+): JobManager {
+  return new JobManager(stateDir, {
     env,
     probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agentapi: true }),
     buildCliCommand: (_executor, _prompt, _cwd, _mode, _lastMsg, model) => {
@@ -213,7 +213,7 @@ test("agy subagent resolves and persists default model from antigravity-cli tran
       "utf8",
     );
 
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       env: { ...process.env, HOME: fakeHome },
       probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agy: true, agentapi: true }),
       buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
@@ -267,7 +267,7 @@ test("dsh resolves and persists resolved_model and model_provider from cordis.pa
       "utf8",
     );
 
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       env: { ...process.env, HOME: fakeHome, DSH_HOME: undefined, BRAWN_DSH_PROFILE: undefined, BRAWN_DSH_PATCH: undefined },
       probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agy: true, agentapi: true }),
       buildCliCommand: () => [

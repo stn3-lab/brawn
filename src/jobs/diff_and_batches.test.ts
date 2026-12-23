@@ -9,17 +9,14 @@ import {
 } from "node:child_process";
 import * as git_ops from "./git_ops";
 import { buildVerificationReceipt } from "./actions";
-import * as jobs from "./jobs";
-import {
-  buildCockpitState,
-  attentionForJobs,
-} from "../cockpit/cockpit_bridge";
-import { ContextMonitor } from "../cockpit/context_monitor";
+import { JobManager } from "./manager";
+import { buildCockpitState } from "../cockpit/bridge/state_builder";
+import { attentionForJobs } from "../cockpit/bridge/attention";
+import { ContextMonitor } from "../cockpit/context/monitor";
 import { TOOL_DEFINITIONS } from "../mcp/tools";
 import * as dsh from "./dsh";
 import { classifyDshEvents } from "./dsh";
 import * as pending from "../wake/pending_completions";
-import * as notifier from "../wake/notifier";
 import {
   tmp,
   cleanup,
@@ -142,7 +139,7 @@ test("job final_diff_summary freezes only the task's incremental changes", async
   try {
     const repo = initRepo(root);
     fs.writeFileSync(path.join(repo, "wip.txt"), "pre-existing edit\n", "utf8");
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       buildCliCommand: () => [
         [
           process.execPath,
@@ -202,7 +199,7 @@ test("resume inherits the chain root's workspace baseline", async () => {
   const root = tmp();
   try {
     const repo = initRepo(root);
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
     });
     const first = await manager.dispatchTask({
@@ -234,7 +231,7 @@ test("resume inherits the parent's deduplicated depends_on", async () => {
   const stateDir = tmp();
   const root = tmp();
   try {
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
     });
     const first = await manager.dispatchTask({
@@ -294,7 +291,7 @@ interface Fixture {
   plugins: string;
   state: string;
   project: string;
-  manager: jobs.JobManager;
+  manager: JobManager;
   monitor: ContextMonitor;
 }
 
@@ -313,7 +310,7 @@ function setup(): Fixture {
   ]) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  const manager = new jobs.JobManager(state, {
+  const manager = new JobManager(state, {
     pluginRoot: plugins,
     now: () => NOW_SEC,
     env: {},
@@ -622,12 +619,12 @@ test("manage_job(resolve) persists the brain verdict and clears attention", asyn
       reason: "superseded by the new executor contract",
     })) as Dict;
     assert.equal(result.resolved, true);
-    assert.equal(result.resolved_by_brain, true);
     assert.equal(result.resolved_reason, "superseded by the new executor contract");
     assert.equal(result.resolved_at, NOW_SEC);
+    assert.equal((result.resolution as Dict)?.kind, "dismissed");
 
     const meta = fixture.manager.loadMeta("write-fail");
-    assert.equal(meta.resolved_by_brain, true);
+    assert.equal(meta.resolution?.kind, "dismissed");
     assert.equal(meta.resolved_reason, "superseded by the new executor contract");
     assert.equal(meta.resolved_at, NOW_SEC);
     assert.equal(meta.resolved_by, "brain");
@@ -664,7 +661,7 @@ test("manage_job(resolve) refuses a running or already-completed job", async () 
         /only failed, timed_out, interrupted, or canceled jobs/,
         `${jobId} must be refused`,
       );
-      assert.equal(fixture.manager.loadMeta(jobId).resolved_by_brain, undefined);
+      assert.equal(fixture.manager.loadMeta(jobId).resolution, undefined);
     }
   } finally {
     cleanup(fixture.base);
@@ -730,7 +727,7 @@ function initRepo(root: string): string {
   return repo;
 }
 
-function seedMeta(manager: jobs.JobManager, meta: Dict): void {
+function seedMeta(manager: JobManager, meta: Dict): void {
   const jobId = String(meta.job_id);
   const jobDir = path.join(manager.jobsDir, jobId);
   fs.mkdirSync(jobDir, { recursive: true });
@@ -828,7 +825,7 @@ test("M10 terminal includeDiff uses the frozen baseline..end_tree range", async 
   const root = tmp();
   try {
     const repo = initRepo(root);
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       buildCliCommand: () => [
         [
           process.execPath,
@@ -887,7 +884,7 @@ test("getTaskDetails keeps default inline diff envelope under 9.5KB while preser
   const root = tmp("brawn-diff-cap-");
   try {
     const repo = initRepo(root);
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agentapi: true }),
       buildCliCommand: () => {
         // Write 180 long lines (~21.6 KB) plus a verification command and trailing shell calls.
@@ -947,7 +944,7 @@ test("getTaskDetails surfaces deterministic executed commands from stdout JSONL"
   const root = tmp("brawn-cmds-");
   try {
     const repo = initRepo(root);
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agentapi: true }),
       buildCliCommand: () => {
         const script =
@@ -1034,7 +1031,7 @@ test("reorderDiffSourceFirst places source files before test files and preserves
   const root = tmp("brawn-src-first-");
   try {
     const repo = initRepo(root);
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       probeCapabilities: () => ({ dsh: true, claude: true, codex: true, agentapi: true }),
       buildCliCommand: () => {
         const script =

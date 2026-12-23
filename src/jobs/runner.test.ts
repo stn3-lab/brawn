@@ -36,7 +36,7 @@ vi.mock("node:fs", async (importOriginal) => {
 });
 
 import * as fs from "node:fs";
-import { JobManager } from "./jobs";
+import { JobManager } from "./manager";
 
 async function waitForTerminal(
   manager: JobManager,

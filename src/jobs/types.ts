@@ -330,7 +330,6 @@ export interface JobMetaIndexEntry {
   jobDir: string;
   jobName: string;
   source: string;
-  primary: boolean;
   size: number;
   mtimeNs: bigint;
   ctimeNs: bigint;
@@ -344,7 +343,6 @@ export interface JobMetaIndex {
   pendingDirs: Set<string>;
   dirSig: { mtimeNs: bigint; ctimeNs: bigint; nlink: bigint; size: bigint } | null;
   seeded: boolean;
-  includesLegacy: boolean;
   dirty: boolean;
   disposed: boolean;
   watcher: fs.FSWatcher | null;

@@ -22,12 +22,7 @@ import {
   writePendingCompletions,
   type PendingCompletion,
 } from "./pending_completions";
-import {
-  reportPendingCompletions,
-  runAutoReturnTick,
-  runNotifierTick,
-  verifyWakeDelivery,
-} from "./notifier";
+import { reportPendingCompletions, runAutoReturnTick, runNotifierTick, verifyWakeDelivery } from "./tick";
 
 const CONV = "a1a1a1a1-1111-4111-8111-111111111111";
 const CONV_B = "b2b2b2b2-2222-4222-8222-222222222222";

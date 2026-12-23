@@ -3,7 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { ORPHAN_LOG_SETTLE_SEC } from "../jobs/jobs";
+import { ORPHAN_LOG_SETTLE_SEC } from "../jobs/types";
 import { ACTIVE_TASK_STATUSES } from "../jobs/status";
 import { isDict, atomicWriteJson, isPidAlive, terminateProcessGroupSync, type ProcessGroupTerminationHooks } from "../shared/utils";
 import { inferOutcomeFromLog, logQuietSec } from "../telemetry/outcome";

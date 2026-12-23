@@ -390,7 +390,7 @@ export class JobManager implements JobManagerHost {
   loadActiveContext(): Dict | null { return loadActiveContext(this); }
   environment(): Record<string, string | undefined> { return this.env; }
   getSettings(): UnifiedSettings {
-    return readUnifiedSettings(this.stateDir, { pluginRoot: this.pluginRoot, env: this.env });
+    return readUnifiedSettings(this.stateDir, { env: this.env });
   }
   updateSettings(patch: Dict): UnifiedSettings {
     let availableExecutors: ExecutorName[] | undefined;
@@ -403,7 +403,6 @@ export class JobManager implements JobManagerHost {
       }
     }
     return updateUnifiedSettings(this.stateDir, patch, {
-      pluginRoot: this.pluginRoot,
       env: this.env,
       availableExecutors,
     });

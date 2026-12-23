@@ -7,12 +7,12 @@ import * as path from "node:path";
 import WebSocket from "ws";
 
 import { GenericHostAdapter } from "../../adapters/generic_adapter";
-import { ContextMonitor } from "../../cockpit/context_monitor";
+import { ContextMonitor } from "../../cockpit/context/monitor";
 import {
   TOPOLOGY_RECENT_SETTLED_DETAIL_COUNT,
   TOPOLOGY_SETTLED_NODES_MAX,
 } from "../../cockpit/bridge/topology";
-import { JobManager } from "../../jobs/jobs";
+import { JobManager } from "../../jobs/manager";
 import { addPendingCompletion } from "../../wake/pending_completions";
 import {
   createDaemonServer,

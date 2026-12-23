@@ -246,7 +246,6 @@ export class ContextMonitor {
   resetSettings(options: SettingsReadOptions = {}): MonitorSettingsV2 {
     resetUnifiedSettings(this.stateDir, {
       env: options.env ?? process.env,
-      pluginRoot: options.pluginRoot,
     });
     return this.loadSettings(options);
   }

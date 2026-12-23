@@ -3,32 +3,21 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as monitorModule from "./context_monitor";
-import {
-  ContextMonitor,
-  DEFAULT_SETTINGS,
-  VALID_WINDOWS,
-  estimateTokens,
-  windowLimitFor,
-  sessionUsageFromSteps,
-  CLAUDE_CONTEXT_WINDOW,
-  DEFAULT_CONTEXT_WINDOW,
-  reconcileContextBuckets,
-} from "./context_monitor";
+import { SURFACE } from "./context/types";
+import { ContextMonitor } from "./context/monitor";
+import { DEFAULT_SETTINGS, VALID_WINDOWS, CLAUDE_CONTEXT_WINDOW, DEFAULT_CONTEXT_WINDOW } from "./context/types";
+import { estimateTokens, windowLimitFor, sessionUsageFromSteps, reconcileContextBuckets } from "./context/helpers";
 import {
   formatLocalIso,
   atomicWriteJson,
   withFileLock,
 } from "../shared/utils";
 import { probeEnvironmentCapabilities } from "../jobs/capabilities";
-import {
-  attentionForJobs,
-  buildCockpitState,
-  lifecycleFor,
-  computeBrainState,
-} from "./cockpit_bridge";
+import { attentionForJobs } from "./bridge/attention";
+import { buildCockpitState, computeBrainState } from "./bridge/state_builder";
+import { lifecycleFor } from "./bridge/jobs_view";
 import { dismissAttention } from "../wake/attention";
-import { JobManager } from "../jobs/jobs";
+import { JobManager } from "../jobs/manager";
 import { JobTelemetryMonitor } from "./context/jobs_reader";
 import {
   DEFAULT_UNIFIED_SETTINGS,
@@ -39,7 +28,7 @@ import {
   resolveDefaultExecutor,
   resolveGranularity,
 } from "../shared/settings";
-import { runNotifierTick } from "../wake/notifier";
+import { runNotifierTick } from "../wake/tick";
 import { readPendingCompletions } from "../wake/pending_completions";
 /// <reference lib="dom" />
 // Context monitor, cockpit bridge, settings, and attention integration coverage.
@@ -772,7 +761,7 @@ test("executor aggregation with backfill", () => {
       "utf8",
     );
     fs.writeFileSync(
-      path.join(legacyDir, "job.json"),
+      path.join(legacyDir, "meta.json"),
       JSON.stringify({
         job_id: "codex-legacy",
         executor: "codex",
@@ -864,7 +853,7 @@ test("backfill is cached by signature", () => {
       pluginsDir: plugins,
       stateDir: state,
       clock: () => NOW,
-      analyzeStdout: ((...args: Parameters<typeof monitorModule.estimateTokens>) => {
+      analyzeStdout: ((...args: Parameters<typeof estimateTokens>) => {
         calls.count += 1;
         return { telemetry: {}, checks: {} };
       }) as any,
@@ -1060,7 +1049,7 @@ test("subagent only transcript is labelled", () => {
 // ---------------------------------------------------------------------------
 
 test("tool metadata and resource contract", () => {
-  assert.equal(monitorModule.SURFACE, "context_monitor");
+  assert.equal(SURFACE, "context_monitor");
   assert.deepEqual([...VALID_WINDOWS], ["5h", "today", "7d", "all"]);
   assert.equal(DEFAULT_SETTINGS.default_executor, "dsh");
   assert.equal(DEFAULT_SETTINGS.sidebar_title_status, true);
@@ -1320,22 +1309,6 @@ test("loadCockpitMetaSnapshot monitor metas match directory scan after normaliza
       "utf8",
     );
 
-    const legacyDir = path.join(manager.jobsDir, "legacy-job");
-    fs.mkdirSync(legacyDir, { recursive: true });
-    const legacyStdout = path.join(legacyDir, "stdout.log");
-    fs.writeFileSync(legacyStdout, "", "utf8");
-    fs.writeFileSync(
-      path.join(legacyDir, "job.json"),
-      JSON.stringify({
-        job_id: "legacy-job",
-        executor: "codex",
-        status: "completed",
-        created_at: jobNow - 500,
-        stdout_path: legacyStdout,
-      }),
-      "utf8",
-    );
-
     const snapshot = manager.loadCockpitMetaSnapshot();
     const dashboardById = new Map(
       snapshot.dashboardMetas.map((meta) => [String(meta.job_id), meta]),
@@ -1343,13 +1316,11 @@ test("loadCockpitMetaSnapshot monitor metas match directory scan after normaliza
     const monitorById = new Map(
       snapshot.monitorMetas.map((entry) => [String(entry.meta.job_id), entry.meta]),
     );
-    assert.equal(dashboardById.has("legacy-job"), false);
     assert.equal(dashboardById.get("backfill-job")?.project_root, expectedRoot);
     assert.equal(dashboardById.get("dead-job")?.status, "interrupted");
     assert.equal(dashboardById.get("dead-job")?.finished_at, jobNow);
     assert.equal(monitorById.get("backfill-job")?.project_root, expectedRoot);
     assert.equal(monitorById.get("dead-job")?.status, "interrupted");
-    assert.equal(monitorById.get("legacy-job")?.project_root, undefined);
 
     const monitor = makeMonitor(
       antigravity,

@@ -10,8 +10,8 @@ import WebSocket from "ws";
 
 import { GenericHostAdapter } from "../adapters/generic_adapter";
 import type { HostAdapter, HostHookEvent } from "../adapters/types";
-import type { ContextMonitor } from "../cockpit/context_monitor";
-import { JobManager } from "../jobs/jobs";
+import type { ContextMonitor } from "../cockpit/context/monitor";
+import { JobManager } from "../jobs/manager";
 import { startDaemon } from "./index";
 import { createDaemonServer, type DaemonServer } from "./server";
 import { assertMutationScope, pickBody, pickString } from "./routes/shared";

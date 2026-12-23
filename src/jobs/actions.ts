@@ -5,7 +5,8 @@
 import * as fs from "node:fs";
 
 import * as git_ops from "./git_ops";
-import * as stream_parser from "../telemetry/stream_parser";
+import { extractExecutedCommands, type ExecutedCommandRecord } from "../telemetry/parsers/commands";
+import { parseStdout } from "../telemetry/parsers/tracker";
 import * as telemetry from "../telemetry/telemetry";
 import { invalidateDoctorCache } from "../cockpit/doctor";
 import {
@@ -209,7 +210,7 @@ export interface VerificationReceipt {
 }
 
 export interface VerificationReceiptInput {
-  commands: stream_parser.ExecutedCommandRecord[];
+  commands: ExecutedCommandRecord[];
   changedFiles: string[];
   diffScope: telemetry.DiffScope;
   diffText?: string | null;
@@ -411,7 +412,7 @@ function assembleTaskDetails(
     );
   }
   const resolvedDiffScope = withPersistedDiffEvidence(diffScope, meta);
-  const executedCommands = stream_parser.extractExecutedCommands(stdoutPath, 6);
+  const executedCommands = extractExecutedCommands(stdoutPath, 6);
   const rawFullDiff =
     includeDiff && gitInfo !== null && typeof gitInfo.diff === "string"
       ? git_ops.reorderDiffSourceFirst(gitInfo.diff)
@@ -770,13 +771,12 @@ export async function manageJob(
     const reason = normalizeResolutionReason(options.reason);
     const latest = host.loadMeta(jobId);
     const existing = normalizeTaskResolution(latest.resolution);
-    if (existing !== null || latest.resolved_by_brain === true) {
+    if (existing !== null) {
       return {
         job_id: jobId,
         status: latest.status,
         resolved: true,
         already_resolved: true,
-        resolved_by_brain: latest.resolved_by_brain === true,
         resolved_reason: latest.resolved_reason ?? null,
         resolved_at: latest.resolved_at ?? null,
         resolution: existing,
@@ -787,15 +787,12 @@ export async function manageJob(
       nowSec: host.clock(),
       reason,
     });
-    // Keep the legacy flag for older readers; `resolution` is canonical.
-    latest.resolved_by_brain = true;
     latest.resolved_by = "brain";
     host.saveMeta(latest);
     return {
       job_id: jobId,
       status: latest.status,
       resolved: true,
-      resolved_by_brain: true,
       resolved_reason: reason,
       resolved_at: latest.resolved_at,
       resolution,
@@ -857,7 +854,7 @@ export async function waitOrPoll(
     const lastMsgPath = String(meta.last_msg_path);
 
     if (meta.status === "running") {
-      const snapshot = stream_parser.parseStdout(stdoutPath, meta.executor);
+      const snapshot = parseStdout(stdoutPath, meta.executor);
       if (snapshot.session_id) {
         item.session_id = snapshot.session_id;
       }

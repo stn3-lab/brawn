@@ -131,16 +131,6 @@ export interface TranscriptTail {
   reason: string | null;
 }
 
-const LEGACY_TOP_KEYS = new Set([
-  "version",
-  "conversation_id",
-  "conversationId",
-  "status",
-  "updated_at",
-  "updatedAt",
-  "at",
-  "conversations",
-]);
 const PENDING_STEP_STATUSES = new Set([
   "RUNNING",
   "IN_PROGRESS",
@@ -191,34 +181,20 @@ function normalizeHookState(
   };
 }
 
-/**
- * Read every per-conversation hook record stored in `brain_state.json`.
- *
- * Supports canonical `{ version: 1, conversations }` plus legacy flat/bare maps.
- */
+/** Read every per-conversation hook record stored in `brain_state.json`. */
 export function readAllBrainHookStates(
   stateDir: string,
 ): Map<string, BrainHookState> {
   const result = new Map<string, BrainHookState>();
   const document = readJsonObject(brainStatePath(stateDir));
-  const recordEntry = (candidate: BrainHookState | null): void => {
-    if (!candidate) return;
+  if (!isDict(document.conversations)) return result;
+  for (const [key, value] of Object.entries(document.conversations)) {
+    if (!isDict(value)) continue;
+    const candidate = normalizeHookState({ conversation_id: key, ...value }, null);
+    if (!candidate) continue;
     const existing = result.get(candidate.conversation_id);
     if (!existing || candidate.updated_at >= existing.updated_at) {
       result.set(candidate.conversation_id, candidate);
-    }
-  };
-  if (isDict(document.conversations)) {
-    for (const [key, value] of Object.entries(document.conversations)) {
-      if (isDict(value)) {
-        recordEntry(normalizeHookState({ conversation_id: key, ...value }, null));
-      }
-    }
-  }
-  recordEntry(normalizeHookState(document, null));
-  for (const [key, value] of Object.entries(document)) {
-    if (!LEGACY_TOP_KEYS.has(key) && isDict(value)) {
-      recordEntry(normalizeHookState({ conversation_id: key, ...value }, null));
     }
   }
   return result;

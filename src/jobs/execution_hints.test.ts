@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { JobManager } from "./jobs";
+import { JobManager } from "./manager";
 import type { CliBuildExtras } from "./types";
 import {
   EXECUTION_HINTS_ENV,

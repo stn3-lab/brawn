@@ -16,7 +16,7 @@ import {
   sendJson,
   type RouteContext,
 } from "./shared";
-import type { JobManager } from "../../jobs/jobs";
+import type { JobManager } from "../../jobs/manager";
 
 export async function usableExecutorsForManager(
   manager: JobManager,
@@ -50,7 +50,6 @@ export async function handleSettings(ctx: RouteContext): Promise<void> {
   const body = await readJsonBody(req);
   const options = {
     env: deps.manager.environment?.() ?? process.env,
-    pluginRoot: deps.manager.pluginRoot,
   };
   const reset = body.reset === true || body.action === "reset";
   let touchesSidebarTitle = reset;

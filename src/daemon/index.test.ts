@@ -7,7 +7,7 @@ import * as path from "node:path";
 import { GenericHostAdapter } from "../adapters/generic_adapter";
 import type { HostAdapter } from "../adapters/types";
 import { startDaemon } from "./index";
-import { JobManager } from "../jobs/jobs";
+import { JobManager } from "../jobs/manager";
 import { readDaemonMetadata } from "./lifecycle";
 import type { HubTargetResolution } from "../adapters/agy/ls_hub";
 

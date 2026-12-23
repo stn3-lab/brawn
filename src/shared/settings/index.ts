@@ -31,7 +31,6 @@ export {
   LANGUAGES,
   SESSION_ACTIVATION_MODES,
   SETTINGS_LIMITS,
-  SIDEBAR_TITLE_STYLES,
   type DelegationGranularity,
   type DshReasoningEffort,
   type ExecutorName,
@@ -42,7 +41,6 @@ export {
   type SettingsPatch,
   type SettingsReadOptions,
   type SettingsWriteOptions,
-  type SidebarTitleStyle,
   type UnifiedSettings,
 } from "./types";
 
@@ -60,7 +58,6 @@ export {
   normalizeInterjectedWakeMode,
   normalizeLanguage,
   normalizeSessionActivationMode,
-  normalizeSidebarTitleStyle,
   pickUnifiedSettingsPatch,
   readUnifiedSettings,
   resetUnifiedSettings,
@@ -74,7 +71,6 @@ export {
   resolvePollGuardEnabled,
   resolveSessionActivationMode,
   resolveSidebarTitleStatus,
-  resolveSidebarTitleStyle,
   resolveStrictDelegate,
   resolveUpdateCheckEnabled,
   setDefaultExecutor,

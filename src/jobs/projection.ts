@@ -4,7 +4,14 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import * as stream_parser from "../telemetry/stream_parser";
+import { summarizeActivity } from "../telemetry/parsers/activity";
+import {
+  extractAgyTranscriptModel,
+  extractDshProfileModel,
+  extractModel,
+  normalizeModelName,
+} from "../telemetry/parsers/model";
+import { parseStdout } from "../telemetry/parsers/tracker";
 import * as telemetry from "../telemetry/telemetry";
 import { roundHalfEven, safeRealpath } from "../shared/utils";
 import { ALL_PROJECTS_ROOT, type Dict, type JobManagerHost } from "./types";
@@ -255,8 +262,8 @@ export function dashboardJob(
     loopWarningReason = meta.loop_warning_reason || loopWarningReason;
   }
 
-  const snapshot = stream_parser.parseStdout(stdoutPath, meta.executor ?? null);
-  const activity = stream_parser.summarizeActivity(
+  const snapshot = parseStdout(stdoutPath, meta.executor ?? null);
+  const activity = summarizeActivity(
     String(meta.status ?? ""),
     snapshot.steps,
     snapshot.last_event,
@@ -295,20 +302,20 @@ export function dashboardJob(
   const resolvedSessionId = snapshot.session_id || meta.session_id || null;
   const normalizedExecutor = String(meta.executor ?? "").trim().toLowerCase();
   let resolvedModel =
-    stream_parser.normalizeModelName(meta.model ?? null) ??
-    stream_parser.normalizeModelName(meta.resolved_model ?? null);
+    normalizeModelName(meta.model ?? null) ??
+    normalizeModelName(meta.resolved_model ?? null);
   let resolvedFromDshProfile = false;
   if (!resolvedModel) {
-    resolvedModel = stream_parser.extractModel(stdoutPath, meta.executor ?? null);
+    resolvedModel = extractModel(stdoutPath, meta.executor ?? null);
   }
   if (!resolvedModel && normalizedExecutor === "agy") {
-    resolvedModel = stream_parser.extractAgyTranscriptModel(resolvedSessionId, {
+    resolvedModel = extractAgyTranscriptModel(resolvedSessionId, {
       antigravityDirs: host.appDataDir ? [host.appDataDir] : undefined,
       env: host.environment(),
     });
   }
   if (!resolvedModel && normalizedExecutor === "dsh") {
-    resolvedModel = stream_parser.extractDshProfileModel({
+    resolvedModel = extractDshProfileModel({
       jobDir: path.dirname(stdoutPath),
       env: host.childEnv(),
     });
@@ -534,7 +541,6 @@ export function dashboardJob(
     // Persisted resolution. `cockpit_bridge` and sidebar badges read this to
     // clear attention (resumed / superseded / dismissed) on every later poll.
     resolution: normalizeTaskResolution(meta.resolution),
-    resolved_by_brain: meta.resolved_by_brain === true,
     resolved_by: typeof meta.resolved_by === "string" ? meta.resolved_by : null,
     resolved_by_job_id:
       typeof meta.resolved_by_job_id === "string" ? meta.resolved_by_job_id : null,

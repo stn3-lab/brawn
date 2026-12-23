@@ -12,7 +12,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import * as stream_parser from "../../telemetry/stream_parser";
+import { parseStdout, parseText } from "../../telemetry/parsers/tracker";
 import {
   executableEnvValue,
   executableNames,
@@ -268,8 +268,8 @@ export function extractAgyResult(
 
   const snapshot =
     preloadedRaw !== undefined
-      ? stream_parser.parseStdout(stdoutPath, "agy")
-      : stream_parser.parseText(raw);
+      ? parseStdout(stdoutPath, "agy")
+      : parseText(raw);
   let sessionId: string | null = snapshot.session_id ?? null;
   let summary: string = snapshot.last_text || "";
   let failed = false;

@@ -8,12 +8,12 @@ import {
   spawn,
   spawnSync,
 } from "node:child_process";
-import * as jobs from "./jobs";
+import { JobManager } from "./manager";
+import { normalizeIdleTimeout, normalizeTimeout } from "./helpers";
 import { ROLE_PREAMBLES } from "./types";
 import * as dsh from "./dsh";
 import * as git_ops from "./git_ops";
-import * as stream_parser from "../telemetry/stream_parser";
-import { ContextMonitor } from "../cockpit/context_monitor";
+import { ContextMonitor } from "../cockpit/context/monitor";
 import * as pending from "../wake/pending_completions";
 import { safeRealpath } from "../shared/utils";
 import {
@@ -127,7 +127,7 @@ function writeDshBinary(binDir: string, payload: string): string {
   return bin;
 }
 
-function writeJob(mgr: jobs.JobManager, meta: Dict, stdout = "", summary = ""): void {
+function writeJob(mgr: JobManager, meta: Dict, stdout = "", summary = ""): void {
   const jobId = String(meta.job_id);
   const jobDir = path.join(mgr.jobsDir, jobId);
   fs.mkdirSync(jobDir, { recursive: true });
@@ -240,7 +240,7 @@ async function runEntrypoint(
 test("dashboard activity idle and last activity", () => {
   const stateDir = tmp();
   try {
-    const manager = new jobs.JobManager(stateDir);
+    const manager = new JobManager(stateDir);
     const now = Date.now() / 1000;
     const jobId = "codex-activity";
     const jobDir = path.join(manager.jobsDir, jobId);
@@ -318,7 +318,7 @@ test("dashboard activity idle and last activity", () => {
 test("dashboard idle state warn and stalled from heartbeat", () => {
   const stateDir = tmp();
   try {
-    const manager = new jobs.JobManager(stateDir);
+    const manager = new JobManager(stateDir);
     const now = Date.now() / 1000;
     for (const [jobId, idleSec, expected] of [
       ["running-active", 30, "active"],
@@ -358,7 +358,7 @@ test("resume chain aggregates root and attempts", async () => {
   const stateDir = tmp();
   const projectDir = tmp();
   try {
-    const manager = new jobs.JobManager(stateDir, { buildCliCommand: () => sleepCommand(0.02) });
+    const manager = new JobManager(stateDir, { buildCliCommand: () => sleepCommand(0.02) });
     const first = await manager.dispatchTask({
       executor: "codex",
       prompt: "plan",
@@ -400,7 +400,7 @@ test("resume chain aggregates root and attempts", async () => {
 test("orphaned running job is reconciled as interrupted", async () => {
   const stateDir = tmp();
   try {
-    const manager = new jobs.JobManager(stateDir);
+    const manager = new JobManager(stateDir);
     const dead = spawn(process.execPath, ["-e", "process.exit(0)"]);
     await new Promise<void>((resolve) => dead.once("exit", () => resolve()));
     const deadPid = dead.pid!;
@@ -451,7 +451,7 @@ test("orphaned running job is reconciled as interrupted", async () => {
 test("liveness reads a finished turn from the log instead of guessing interrupted", async () => {
   const stateDir = tmp();
   try {
-    const manager = new jobs.JobManager(stateDir);
+    const manager = new JobManager(stateDir);
     const dead = spawn(process.execPath, ["-e", "process.exit(0)"]);
     await new Promise<void>((resolve) => dead.once("exit", () => resolve()));
     const deadPid = dead.pid!;
@@ -505,7 +505,7 @@ test("liveness reads a finished turn from the log instead of guessing interrupte
 test("liveness ignores jobs without pid and live pids", async () => {
   const stateDir = tmp();
   try {
-    const manager = new jobs.JobManager(stateDir);
+    const manager = new JobManager(stateDir);
     for (const [jobId, pid] of [
       ["codex-no-pid", null],
       ["codex-live-pid", process.pid],
@@ -545,13 +545,13 @@ test("liveness ignores jobs without pid and live pids", async () => {
 // ---------------------------------------------------------------------------
 
 test("timeout defaults clamps and zero idle disable", async () => {
-  assert.equal(jobs.normalizeTimeout(null), 14400);
-  assert.equal(jobs.normalizeTimeout(5), 30);
-  assert.equal(jobs.normalizeTimeout(999999), 86400);
+  assert.equal(normalizeTimeout(null), 14400);
+  assert.equal(normalizeTimeout(5), 30);
+  assert.equal(normalizeTimeout(999999), 86400);
   const stateDir = tmp();
   const projectDir = tmp();
   try {
-    const manager = new jobs.JobManager(stateDir, { buildCliCommand: () => sleepCommand(0) });
+    const manager = new JobManager(stateDir, { buildCliCommand: () => sleepCommand(0) });
     const defaultJob = await manager.dispatchTask({ executor: "codex", prompt: "default", cwd: projectDir });
     const disabledJob = await manager.dispatchTask({
       executor: "codex",
@@ -576,16 +576,16 @@ test("idle timeout marks reason idle", async () => {
   const stateDir = tmp();
   const projectDir = tmp();
   try {
-    assert.equal(jobs.normalizeIdleTimeout(null), 1080);
-    assert.equal(jobs.normalizeIdleTimeout(5), 60);
-    assert.equal(jobs.normalizeIdleTimeout(5000), 5000);
-    assert.equal(jobs.normalizeIdleTimeout(0), 0);
-    assert.equal(jobs.normalizeIdleTimeout(99999), 7200);
+    assert.equal(normalizeIdleTimeout(null), 1080);
+    assert.equal(normalizeIdleTimeout(5), 60);
+    assert.equal(normalizeIdleTimeout(5000), 5000);
+    assert.equal(normalizeIdleTimeout(0), 0);
+    assert.equal(normalizeIdleTimeout(99999), 7200);
     // The normalizer clamps below 60; accelerate the injected clock so the
     // dispatcher observes a genuinely idle 60-second window in milliseconds.
     // Step by 30s/poll so idle (60s) trips before wall clock (120s).
     let fakeNow = Date.now() / 1000;
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       buildCliCommand: () => [[process.execPath, "-e", "setTimeout(() => {}, 30000)"], null],
       now: () => {
         const value = fakeNow;
@@ -625,7 +625,7 @@ test("cancel while spawn waits for lock is not lost", async () => {
   const stateDir = tmp();
   const projectDir = tmp();
   try {
-    const manager = new jobs.JobManager(stateDir);
+    const manager = new JobManager(stateDir);
     const jobId = "codex-race";
     const jobDir = path.join(manager.jobsDir, jobId);
     fs.mkdirSync(jobDir, { recursive: true });
@@ -684,7 +684,7 @@ test("cancel after a server restart kills the detached worker pid", async () => 
   });
   child.unref();
   try {
-    const manager = new jobs.JobManager(stateDir);
+    const manager = new JobManager(stateDir);
     const jobId = "codex-detached";
     const jobDir = path.join(manager.jobsDir, jobId);
     fs.mkdirSync(jobDir, { recursive: true });
@@ -738,7 +738,7 @@ test("cancel after a server restart kills the detached worker pid", async () => 
 // Project isolation
 // ---------------------------------------------------------------------------
 
-async function dispatchAndWait(manager: jobs.JobManager, project: string, options: Dict = {}): Promise<Dict> {
+async function dispatchAndWait(manager: JobManager, project: string, options: Dict = {}): Promise<Dict> {
   const job = await manager.dispatchTask({
     executor: "codex",
     prompt: "x",
@@ -756,7 +756,7 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
   const pluginDir = tmp("brawn-disabled-plugin-");
   try {
     const launched: string[] = [];
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       pluginRoot: pluginDir,
       env: {},
       probeCapabilities: () => ({
@@ -812,7 +812,7 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
     //    4a. When agy is still enabled in Settings (only dsh/claude/codex disabled) but agy is
     //        unavailable, never fall back to disabled executors and NEVER tell the user that
     //        no enabled local agents exist in Settings — name the enabled executor ('agy') instead.
-    const capManager = new jobs.JobManager(stateDir, {
+    const capManager = new JobManager(stateDir, {
       pluginRoot: pluginDir,
       env: {},
       probeCapabilities: () => ({
@@ -841,7 +841,7 @@ test("dispatchTask and resumeTask hard-enforce disabled_executors and never fall
     );
 
     // 5. BRAWN_DEFAULT_EXECUTOR pointing to a disabled executor is still hard-rejected.
-    const pinnedManager = new jobs.JobManager(stateDir, {
+    const pinnedManager = new JobManager(stateDir, {
       pluginRoot: pluginDir,
       env: { BRAWN_DEFAULT_EXECUTOR: "dsh" },
       probeCapabilities: () => ({
@@ -878,7 +878,7 @@ test("dispatchTask retries once with forceRefresh on cached probe failure and re
 
     // 1. Cached check returns agy: false; forceRefresh retry returns agy: true -> dispatch succeeds.
     const refreshFlags: boolean[] = [];
-    const recoveringManager = new jobs.JobManager(stateDir, {
+    const recoveringManager = new JobManager(stateDir, {
       pluginRoot: pluginDir,
       env: { PATH: binDir, BRAWN_AGY_BIN: agyBin, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
       probeCapabilities: (options) => {
@@ -912,7 +912,7 @@ test("dispatchTask retries once with forceRefresh on cached probe failure and re
     // 2. When enabled agy binary exists on disk but fails probe even after forceRefresh,
     //    error names 'agy' and its probe failure instead of blaming Settings.
     const failingFlags: boolean[] = [];
-    const failingManager = new jobs.JobManager(stateDir, {
+    const failingManager = new JobManager(stateDir, {
       pluginRoot: pluginDir,
       env: { PATH: binDir, BRAWN_AGY_BIN: agyBin, BRAWN_DISABLE_PATH_FALLBACKS: "1" },
       probeCapabilities: (options) => {
@@ -955,7 +955,7 @@ test("resume_task preserves parent origin_conversation_id so auto-wakeup works",
     const projectDir = path.join(dir, "proj");
     fs.mkdirSync(path.join(stateDir, "jobs", "parent-1"), { recursive: true });
     fs.mkdirSync(projectDir, { recursive: true });
-    const manager = new jobs.JobManager(stateDir, {
+    const manager = new JobManager(stateDir, {
       env: {},
       buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
     });
@@ -1004,7 +1004,7 @@ test("saveMeta writes atomically without meta.json.tmp and loadMeta deep-clones 
   const stateDir = tmp("brawn-meta-cache-");
   const projectDir = tmp("brawn-meta-proj-");
   try {
-    const manager = new jobs.JobManager(stateDir);
+    const manager = new JobManager(stateDir);
     const jobId = "codex-cache-safety";
     manager.saveMeta({
       job_id: jobId,
@@ -1051,7 +1051,7 @@ test("write-through saveMeta populates index, detects external disk edits, and r
   const stateDir = tmp("brawn-index-");
   const projectDir = tmp("brawn-index-proj-");
   try {
-    const manager = new jobs.JobManager(stateDir);
+    const manager = new JobManager(stateDir);
     const termId = "codex-terminal-1";
     const runId = "codex-running-1";
     manager.saveMeta({
@@ -1138,7 +1138,7 @@ test("job index picks up meta.json created later inside a pre-existing empty job
   const stateDir = tmp("brawn-pending-dir-");
   const projectDir = tmp("brawn-pending-proj-");
   try {
-    const manager = new jobs.JobManager(stateDir);
+    const manager = new JobManager(stateDir);
     const pendingId = "dsh-preexisting-empty";
     const pendingDir = path.join(manager.jobsDir, pendingId);
     fs.mkdirSync(pendingDir, { recursive: true });
@@ -1177,7 +1177,7 @@ test("job index picks up meta.json created later inside a pre-existing empty job
 test("jobsDir watcher recovers from error and is never recreated after dispose", () => {
   const stateDir = tmp("brawn-watcher-lifecycle-");
   try {
-    const manager = new jobs.JobManager(stateDir, { watchJobsDir: true });
+    const manager = new JobManager(stateDir, { watchJobsDir: true });
     manager.loadAllMetas();
     const firstWatcher = manager.metaIndex.watcher;
     assert.ok(firstWatcher !== null, "expected watcher to attach when watchJobsDir is true");

@@ -6,8 +6,8 @@ import * as path from "node:path";
 
 import WebSocket from "ws";
 
-import type { ContextMonitor } from "../cockpit/context_monitor";
-import type { JobManager } from "../jobs/jobs";
+import type { ContextMonitor } from "../cockpit/context/monitor";
+import type { JobManager } from "../jobs/manager";
 import type { HostAdapter } from "../adapters/types";
 import {
   readPanelPresence,
@@ -59,17 +59,17 @@ async function buildFixture(
   const tasks: Dict[] = [];
   const dispatched: Dict[] = [];
   const opened: string[] = [];
-  const settings: Dict = readUnifiedSettings(dir, { env, pluginRoot: dir });
+  const settings: Dict = readUnifiedSettings(dir, { env });
   const manager = {
     stateDir: dir,
     pluginRoot: dir,
     appDataDir: dir,
     environment: () => env,
     now: () => 1_700_000_000,
-    getSettings: () => readUnifiedSettings(dir, { env, pluginRoot: dir }),
+    getSettings: () => readUnifiedSettings(dir, { env }),
     updateSettings: (patch: Dict) => {
       Object.assign(settings, patch);
-      return updateUnifiedSettings(dir, patch, { env, pluginRoot: dir });
+      return updateUnifiedSettings(dir, patch, { env });
     },
     loadAllMetas: () => tasks.map((task) => ({ ...task })),
     loadMeta: (jobId: string) => tasks.find((task) => task.job_id === jobId) ?? {},
@@ -177,7 +177,7 @@ test("auto_open_panel is env-only and omitted from /api/settings", async () => {
   const patchedBody = (await patched.json()) as Dict;
   assert.equal("auto_open_panel" in patchedBody.settings, false);
 
-  const stored = readUnifiedSettings(standalone.dir, { env: {}, pluginRoot: standalone.dir });
+  const stored = readUnifiedSettings(standalone.dir, { env: {} });
   assert.equal("auto_open_panel" in stored, false);
   assert.equal(resolveAutoOpenPanel(standalone.dir, { env: {} }), true);
 });

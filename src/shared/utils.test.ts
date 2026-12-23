@@ -25,17 +25,13 @@ import {
   __testReclaimStaleLock,
 } from "./utils";
 import { probeEnvironmentCapabilities } from "../jobs/capabilities";
-import {
-  attentionForJobs,
-  buildCockpitState,
-  lifecycleFor,
-} from "../cockpit/cockpit_bridge";
-import {
-  ContextMonitor,
-  sessionUsageFromSteps,
-} from "../cockpit/context_monitor";
+import { attentionForJobs } from "../cockpit/bridge/attention";
+import { buildCockpitState } from "../cockpit/bridge/state_builder";
+import { lifecycleFor } from "../cockpit/bridge/jobs_view";
+import { ContextMonitor } from "../cockpit/context/monitor";
+import { sessionUsageFromSteps } from "../cockpit/context/helpers";
 import { dismissAttention } from "../wake/attention";
-import { JobManager } from "../jobs/jobs";
+import { JobManager } from "../jobs/manager";
 import { GenericHostAdapter } from "../adapters/generic_adapter";
 import { createDaemonServer } from "../daemon/server";
 import {

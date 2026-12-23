@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { execFile, spawnSync } from "node:child_process";
 
-import * as jobs from "../../src/jobs/jobs";
+import { JobManager } from "../../src/jobs/manager";
 
 export type Dict = Record<string, any>;
 
@@ -66,7 +66,7 @@ export async function withEnvAsync<T>(values: Record<string, string | undefined>
   }
 }
 
-export function writeJob(mgr: jobs.JobManager, meta: Dict, stdout = "", summary = ""): void {
+export function writeJob(mgr: JobManager, meta: Dict, stdout = "", summary = ""): void {
   const jobId = String(meta.job_id);
   const jobDir = path.join(mgr.jobsDir, jobId);
   fs.mkdirSync(jobDir, { recursive: true });

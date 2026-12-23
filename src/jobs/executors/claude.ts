@@ -2,7 +2,7 @@
 
 import * as fs from "node:fs";
 
-import * as stream_parser from "../../telemetry/stream_parser";
+import { parseStdout, parseText } from "../../telemetry/parsers/tracker";
 import { findExecutable, type EnvironmentCapabilities } from "../capabilities";
 import { isDict } from "../helpers";
 import { PRIVATE_FILE_MODE, applyPrivateFileMode } from "../../shared/utils";
@@ -92,8 +92,8 @@ export function extractClaudeResult(
 
   const snapshot =
     preloadedRaw !== undefined
-      ? stream_parser.parseStdout(stdoutPath, "claude")
-      : stream_parser.parseText(raw);
+      ? parseStdout(stdoutPath, "claude")
+      : parseText(raw);
   let sessionId: string | null = snapshot.session_id ?? null;
   let summary: string = snapshot.last_text || "";
 

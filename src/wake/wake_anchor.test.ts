@@ -10,12 +10,12 @@ import {
 import * as dsh from "../jobs/dsh";
 import { classifyDshEvents } from "../jobs/dsh";
 import * as git_ops from "../jobs/git_ops";
-import * as jobs from "../jobs/jobs";
+import { JobManager } from "../jobs/manager";
 import * as pending from "./pending_completions";
-import * as notifier from "./notifier";
+import { runNotifierTick } from "./tick";
 import * as wake from "../adapters/agy/wake_anchor";
-import { buildCockpitState } from "../cockpit/cockpit_bridge";
-import { ContextMonitor } from "../cockpit/context_monitor";
+import { buildCockpitState } from "../cockpit/bridge/state_builder";
+import { ContextMonitor } from "../cockpit/context/monitor";
 import {
   decide,
   isWakePromptPayload,
@@ -94,7 +94,7 @@ function initRepo(root: string): string {
   return repo;
 }
 
-function seedMeta(manager: jobs.JobManager, meta: Dict): void {
+function seedMeta(manager: JobManager, meta: Dict): void {
   const jobId = String(meta.job_id);
   const jobDir = path.join(manager.jobsDir, jobId);
   fs.mkdirSync(jobDir, { recursive: true });
@@ -267,7 +267,7 @@ interface Fixture {
   plugins: string;
   state: string;
   project: string;
-  manager: jobs.JobManager;
+  manager: JobManager;
   monitor: ContextMonitor;
 }
 
@@ -286,7 +286,7 @@ function setup(): Fixture {
   ]) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  const manager = new jobs.JobManager(state, {
+  const manager = new JobManager(state, {
     pluginRoot: plugins,
     now: () => NOW_SEC,
     env: {},
@@ -376,7 +376,7 @@ test("the notifier records a wake token before delivery and a failed delivery re
     // Successful delivery: the token is present DURING delivery, then consumed
     // by the target's PreInvocation hook.
     let tokenDuringDelivery = false;
-    const sent = await notifier.runNotifierTick({
+    const sent = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
       stateDir: fixture.state,
@@ -404,7 +404,7 @@ test("the notifier records a wake token before delivery and a failed delivery re
         wake_anchor: null,
       }),
     );
-    const failed = await notifier.runNotifierTick({
+    const failed = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
       stateDir: fixture.state,

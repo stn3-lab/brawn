@@ -32,7 +32,6 @@ export function createJobMetaIndex(): JobMetaIndex {
     pendingDirs: new Set(),
     dirSig: null,
     seeded: false,
-    includesLegacy: false,
     dirty: false,
     disposed: false,
     watcher: null,
@@ -100,15 +99,14 @@ function upsertIndexEntry(
   jobName: string,
   jobDir: string,
   source: string,
-  primary: boolean,
   sig: FileSig,
   value: Dict,
 ): void {
-  const entry: JobMetaIndexEntry = { jobDir, jobName, source, primary, ...sig, value };
+  const entry: JobMetaIndexEntry = { jobDir, jobName, source, ...sig, value };
   host.metaIndex.entries.set(jobName, entry);
   host.metaIndex.pendingDirs.delete(jobName);
   host.metaCache.set(source, { size: sig.size, mtimeNs: sig.mtimeNs, value });
-  if (primary && isRunningStatus(value.status)) host.metaIndex.activeJobIds.add(jobName);
+  if (isRunningStatus(value.status)) host.metaIndex.activeJobIds.add(jobName);
   else host.metaIndex.activeJobIds.delete(jobName);
 }
 
@@ -141,9 +139,8 @@ export function metaPath(host: JobManagerHost, jobId: string): string {
 }
 
 export function metaSources(host: JobManagerHost): string[] {
-  syncJobIndex(host, false);
+  syncJobIndex(host);
   return [...host.metaIndex.entries.values()]
-    .filter((entry) => entry.primary)
     .map((entry) => entry.source)
     .sort();
 }
@@ -159,7 +156,7 @@ export function saveMeta(host: JobManagerHost, meta: Dict): void {
     evictJobIndexEntries(host, [jobId]);
     return;
   }
-  upsertIndexEntry(host, jobId, path.dirname(target), target, true, sig, structuredClone(withIdentity));
+  upsertIndexEntry(host, jobId, path.dirname(target), target, sig, structuredClone(withIdentity));
   if (host.metaIndex.seeded) host.metaIndex.dirSig = statDirSig(host.jobsDir);
 }
 
@@ -180,7 +177,7 @@ export function loadMeta(host: JobManagerHost, jobId: string): Dict {
     throw new Error(`Invalid meta for job_id: ${jobId}`);
   }
   const normalized = ensureProjectIdentity(raw);
-  upsertIndexEntry(host, jobId, path.dirname(target), target, true, sig, normalized);
+  upsertIndexEntry(host, jobId, path.dirname(target), target, sig, normalized);
   return structuredClone(normalized);
 }
 
@@ -210,7 +207,6 @@ function normalizeAndIndexDiskEntry(
   jobName: string,
   jobDir: string,
   source: string,
-  primary: boolean,
   sig: FileSig,
 ): void {
   const raw = parseJsonDict(source);
@@ -219,29 +215,22 @@ function normalizeAndIndexDiskEntry(
     if (statDirSig(jobDir) !== null) host.metaIndex.pendingDirs.add(jobName);
     return;
   }
-  if (primary && raw.job_id) {
+  if (raw.job_id) {
     const hadIdentity = typeof raw.project_root === "string" && Boolean(raw.project_root);
     ensureProjectIdentity(raw);
     if (!hadIdentity && !host.readOnly) {
       try { host.saveMeta(raw); return; } catch { /* fall through */ }
     }
   }
-  upsertIndexEntry(host, jobName, jobDir, source, primary, sig, raw);
+  upsertIndexEntry(host, jobName, jobDir, source, sig, raw);
 }
 
-function probeJobDirEntry(host: JobManagerHost, jobName: string, includeLegacy: boolean): void {
+function probeJobDirEntry(host: JobManagerHost, jobName: string): void {
   const index = host.metaIndex;
   const jobDir = path.join(host.jobsDir, jobName);
-  const primaryPath = path.join(jobDir, "meta.json");
-  let sig = statFileSig(primaryPath);
-  const primary = sig !== null;
-  let source = primary ? primaryPath : "";
-  if (!primary && includeLegacy) {
-    const legacyPath = path.join(jobDir, "job.json");
-    sig = statFileSig(legacyPath);
-    if (sig) source = legacyPath;
-  }
-  if (!source || !sig) {
+  const source = path.join(jobDir, "meta.json");
+  const sig = statFileSig(source);
+  if (!sig) {
     evictJobIndexEntries(host, [jobName]);
     if (statDirSig(jobDir) !== null) index.pendingDirs.add(jobName);
     return;
@@ -251,10 +240,10 @@ function probeJobDirEntry(host: JobManagerHost, jobName: string, includeLegacy: 
     index.pendingDirs.delete(jobName);
     return;
   }
-  normalizeAndIndexDiskEntry(host, jobName, jobDir, source, primary, sig);
+  normalizeAndIndexDiskEntry(host, jobName, jobDir, source, sig);
 }
 
-function syncJobIndex(host: JobManagerHost, includeLegacy: boolean): void {
+function syncJobIndex(host: JobManagerHost): void {
   ensureJobsDirWatcher(host);
   const index = host.metaIndex;
   const currentDirSig = statDirSig(host.jobsDir);
@@ -264,13 +253,12 @@ function syncJobIndex(host: JobManagerHost, includeLegacy: boolean): void {
     index.pendingDirs.clear();
     host.metaCache.clear();
     index.dirSig = null;
-    index.seeded = index.includesLegacy = index.dirty = false;
+    index.seeded = index.dirty = false;
     return;
   }
   const needsFullScan =
     !index.seeded ||
     index.dirty ||
-    (includeLegacy && !index.includesLegacy) ||
     !sameDirSig(index.dirSig, currentDirSig);
   if (!needsFullScan) {
     for (const [jobName, entry] of [...index.entries.entries()]) {
@@ -279,11 +267,11 @@ function syncJobIndex(host: JobManagerHost, includeLegacy: boolean): void {
         evictJobIndexEntries(host, [jobName]);
         if (statDirSig(entry.jobDir) !== null) index.pendingDirs.add(jobName);
       } else if (!sameFileSig(entry, sig)) {
-        normalizeAndIndexDiskEntry(host, jobName, entry.jobDir, entry.source, entry.primary, sig);
+        normalizeAndIndexDiskEntry(host, jobName, entry.jobDir, entry.source, sig);
       }
     }
     for (const jobName of [...index.pendingDirs]) {
-      probeJobDirEntry(host, jobName, includeLegacy);
+      probeJobDirEntry(host, jobName);
     }
     return;
   }
@@ -297,12 +285,11 @@ function syncJobIndex(host: JobManagerHost, includeLegacy: boolean): void {
     if (!present.has(jobName)) index.pendingDirs.delete(jobName);
   }
   for (const jobName of names) {
-    probeJobDirEntry(host, jobName, includeLegacy);
+    probeJobDirEntry(host, jobName);
   }
   index.dirSig = statDirSig(host.jobsDir) ?? currentDirSig;
   index.seeded = true;
   index.dirty = false;
-  index.includesLegacy = index.includesLegacy || includeLegacy;
 }
 
 function collectDashboardMetas(host: JobManagerHost): Dict[] {
@@ -310,7 +297,7 @@ function collectDashboardMetas(host: JobManagerHost): Dict[] {
   const seen = new Set<string>();
   const active = host.metaIndex.activeJobIds;
   for (const entry of host.metaIndex.entries.values()) {
-    if (!entry.primary || !entry.value.job_id) continue;
+    if (!entry.value.job_id) continue;
     const jobId = String(entry.value.job_id);
     if (seen.has(jobId)) continue;
     seen.add(jobId);
@@ -322,7 +309,7 @@ function collectDashboardMetas(host: JobManagerHost): Dict[] {
 }
 
 export function loadAllMetas(host: JobManagerHost): Dict[] {
-  syncJobIndex(host, false);
+  syncJobIndex(host);
   return collectDashboardMetas(host);
 }
 
@@ -330,7 +317,7 @@ export function loadCockpitMetaSnapshot(host: JobManagerHost): {
   dashboardMetas: Dict[];
   monitorMetas: Array<{ meta: Dict; jobDir: string; jobName: string }>;
 } {
-  syncJobIndex(host, true);
+  syncJobIndex(host);
   const dashboardMetas = collectDashboardMetas(host);
   const byId = new Map(dashboardMetas.map((meta) => [String(meta.job_id), meta]));
   const entries = [...host.metaIndex.entries.values()].sort((a, b) =>
@@ -339,9 +326,7 @@ export function loadCockpitMetaSnapshot(host: JobManagerHost): {
   return {
     dashboardMetas,
     monitorMetas: entries.map((entry) => ({
-      meta: entry.primary
-        ? byId.get(String(entry.value.job_id)) ?? structuredClone(entry.value)
-        : structuredClone(entry.value),
+      meta: byId.get(String(entry.value.job_id)) ?? structuredClone(entry.value),
       jobDir: entry.jobDir,
       jobName: entry.jobName,
     })),

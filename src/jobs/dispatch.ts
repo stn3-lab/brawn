@@ -1039,8 +1039,7 @@ function finalizeResumeParent(host: JobManagerHost, jobId: string, result: Dict)
     const latest = host.loadMeta(jobId);
     if (
       isTerminalFailureStatus(latest.status) &&
-      normalizeTaskResolution(latest.resolution) === null &&
-      latest.resolved_by_brain !== true
+      normalizeTaskResolution(latest.resolution) === null
     ) {
       const resolution = markTaskResolved(latest, {
         kind: "resumed",

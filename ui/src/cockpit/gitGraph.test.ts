@@ -34,9 +34,9 @@ import {
   taskTimestamp,
 } from "../components/GitGraphPanel";
 import * as os from "node:os";
-import { buildCockpitState } from "../../../src/cockpit/cockpit_bridge";
-import { ContextMonitor } from "../../../src/cockpit/context_monitor";
-import * as jobs from "../../../src/jobs/jobs";
+import { buildCockpitState } from "../../../src/cockpit/bridge/state_builder";
+import { ContextMonitor } from "../../../src/cockpit/context/monitor";
+import { JobManager } from "../../../src/jobs/manager";
 import { normalizeConversationId } from "../../../src/shared/conversation_id";
 import {
   EN,
@@ -1130,7 +1130,7 @@ interface Fixture {
   plugins: string;
   state: string;
   project: string;
-  manager: jobs.JobManager;
+  manager: JobManager;
   monitor: ContextMonitor;
 }
 
@@ -1151,7 +1151,7 @@ function setup(): Fixture {
   ]) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  const manager = new jobs.JobManager(state, {
+  const manager = new JobManager(state, {
     pluginRoot: plugins,
     now: () => NOW_SEC,
     env: {},

@@ -2,12 +2,15 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import * as stream_parser from "../../telemetry/stream_parser";
+import {
+  extractAgyTranscriptModel,
+  extractDshProfileModel,
+  extractModel,
+} from "../../telemetry/parsers/model";
 import { Dict } from "./types";
 import {
   epoch,
   isDir,
-  isFile,
   isRecord,
   sameSignature,
   sortedEntries,
@@ -84,16 +87,16 @@ export class JobTelemetryMonitor {
       text(meta.resolved_model) ||
       text(meta.model) ||
       text(meta.requested_model) ||
-      stream_parser.extractModel(stdoutPath, executor) ||
+      extractModel(stdoutPath, executor) ||
       (executor === "agy"
-        ? stream_parser.extractAgyTranscriptModel(text(meta.session_id) || null, {
+        ? extractAgyTranscriptModel(text(meta.session_id) || null, {
             antigravityDirs:
               this.state.supportsContextTelemetry && this.state.antigravityDir
                 ? [this.state.antigravityDir]
                 : undefined,
           })
         : executor === "dsh"
-          ? stream_parser.extractDshProfileModel({ jobDir })
+          ? extractDshProfileModel({ jobDir })
           : null) ||
       "";
     return {
@@ -116,11 +119,7 @@ export class JobTelemetryMonitor {
     const jobs: Dict[] = [];
     for (const jobName of sortedEntries(jobsDir, (entry) => isDir(path.join(jobsDir, entry)))) {
       const jobDir = path.join(jobsDir, jobName);
-      let metaPath = path.join(jobDir, "meta.json");
-      if (!isFile(metaPath)) {
-        metaPath = path.join(jobDir, "job.json");
-      }
-      const meta = this.readJsonCached(metaPath);
+      const meta = this.readJsonCached(path.join(jobDir, "meta.json"));
       if (!meta || Object.keys(meta).length === 0) {
         continue;
       }

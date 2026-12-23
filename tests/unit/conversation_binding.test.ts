@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { JobManager } from "../../src/jobs/jobs";
+import { JobManager } from "../../src/jobs/manager";
 import {
   readConversationBinding,
   resolveBindingScope,
