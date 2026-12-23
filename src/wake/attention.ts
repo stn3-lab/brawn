@@ -1,13 +1,10 @@
-// Persistence for manually dismissed cockpit attention items.
+// Persistence for manually dismissed cockpit attention items in `brawn.db`.
 //
-// A dismissal is stored in `<stateDir>/attention_dismissed.json` and keyed by
-// conversation + folded topology node root id. Writes are atomic (sibling temp
-// file + rename) so a crash can never leave a half-written JSON document.
+// Keyed by conversation + folded topology node root id inside `kv_store`
+// (`attention_dismissed`) using ACID SQLite WAL transactions.
 
-import * as fs from "node:fs";
-import * as path from "node:path";
-
-import { asString, atomicWriteJson, isDict, withFileLock } from "../shared/utils";
+import { getKv, mutateKv } from "../shared/state_db";
+import { asString, isDict } from "../shared/utils";
 
 export interface DismissedAttentionRecord {
   node_id: string;
@@ -21,9 +18,7 @@ export interface AttentionDismissedStore {
   items: Record<string, DismissedAttentionRecord>;
 }
 
-export function attentionDismissedPath(stateDir: string): string {
-  return path.join(stateDir, "attention_dismissed.json");
-}
+const ATTENTION_DISMISSED_KEY = "attention_dismissed";
 
 function asNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
@@ -33,25 +28,13 @@ function emptyStore(): AttentionDismissedStore {
   return { version: 1, items: {} };
 }
 
-/** Read and normalize the dismissal store. Missing/corrupt files are empty. */
-export function readAttentionDismissed(stateDir: string): AttentionDismissedStore {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(fs.readFileSync(attentionDismissedPath(stateDir), "utf8"));
-  } catch {
-    return emptyStore();
-  }
-  if (!isDict(raw)) {
-    return emptyStore();
-  }
-  // Accept both the wrapped format and a direct map so existing dismissals
-  // survive a format change.
+function parseAttentionStore(raw: unknown): AttentionDismissedStore {
+  if (!isDict(raw)) return emptyStore();
+  // Accept both the wrapped format and a direct map.
   const candidates = isDict(raw.items) ? raw.items : raw;
   const items: Record<string, DismissedAttentionRecord> = {};
   for (const [key, value] of Object.entries(candidates)) {
-    if (key === "version" || !isDict(value)) {
-      continue;
-    }
+    if (key === "version" || !isDict(value)) continue;
     const nodeId = asString(value.node_id) || key;
     const jobId = asString(value.job_id) || nodeId;
     const dismissedAt = asNumber(value.dismissed_at) ?? asNumber(value.at) ?? 0;
@@ -63,6 +46,16 @@ export function readAttentionDismissed(stateDir: string): AttentionDismissedStor
     };
   }
   return { version: 1, items };
+}
+
+/** Read and normalize the dismissal store. Missing/corrupt records are empty. */
+export function readAttentionDismissed(stateDir: string): AttentionDismissedStore {
+  if (!stateDir) return emptyStore();
+  try {
+    return parseAttentionStore(getKv(stateDir, ATTENTION_DISMISSED_KEY));
+  } catch {
+    return emptyStore();
+  }
 }
 
 function storeKey(conversationId: string | null, nodeId: string): string {
@@ -103,18 +96,15 @@ export function dismissAttention(
     conversation_id: conversationId,
     dismissed_at: dismissedAt,
   };
-  const target = attentionDismissedPath(stateDir);
-  return withFileLock(target, () => {
-    const store = readAttentionDismissed(stateDir);
+  return mutateKv(stateDir, ATTENTION_DISMISSED_KEY, (current) => {
+    const store = parseAttentionStore(current);
     store.items[storeKey(conversationId, nodeId)] = record;
     // A dismissal of the latest attempt should also match the folded node root
     // when the caller did not pass an explicit node_id.
     if (nodeId !== jobId) {
       store.items[storeKey(conversationId, jobId)] = record;
     }
-    fs.mkdirSync(stateDir, { recursive: true });
-    atomicWriteJson(target, store);
-    return record;
+    return { value: store, changed: true, result: record };
   });
 }
 
@@ -140,25 +130,17 @@ export function findAttentionDismissal(
   const jobIds = new Set<string>();
   for (const id of lookup.jobIds ?? lookup.job_ids ?? []) {
     const value = asString(id);
-    if (value) {
-      jobIds.add(value);
-    }
+    if (value) jobIds.add(value);
   }
-  if (nodeId) {
-    jobIds.add(nodeId);
-  }
+  if (nodeId) jobIds.add(nodeId);
   const keys = new Set<string>();
   for (const id of jobIds) {
-    if (conversationId) {
-      keys.add(storeKey(conversationId, id));
-    }
+    if (conversationId) keys.add(storeKey(conversationId, id));
     keys.add(storeKey(null, id));
   }
   for (const key of keys) {
     const record = store.items[key];
-    if (record) {
-      return record;
-    }
+    if (record) return record;
   }
   // Fall back to scanning the record fields so a dismissal written without a
   // conversation id (or before a conversation was bound) still matches.
@@ -169,17 +151,11 @@ export function findAttentionDismissal(
       record.conversation_id === conversationId;
     const jobMatch = jobIds.has(record.job_id);
     const nodeMatch = jobIds.has(record.node_id);
-    // A stale/out-of-sync polled conversation must not turn a dismissal into a
-    // silent no-op. Job ids are globally unique (`dsh-HHMMSS-xxxxxx`), so an
-    // exact `job_id` match is safe across a conversation-id mismatch. A bare
-    // node match still requires a compatible conversation to avoid leaking a
-    // dismissal from an unrelated session.
-    if (!sameConversation && !jobMatch) {
-      continue;
-    }
-    if (jobMatch || nodeMatch) {
-      return record;
-    }
+    // Job ids are globally unique (`dsh-HHMMSS-xxxxxx`), so an exact `job_id`
+    // match is safe across a conversation-id mismatch; bare node matches stay
+    // scoped to compatible conversations.
+    if (!sameConversation && !jobMatch) continue;
+    if (jobMatch || nodeMatch) return record;
   }
   return null;
 }

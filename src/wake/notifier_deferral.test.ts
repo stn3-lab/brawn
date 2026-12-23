@@ -8,6 +8,7 @@ import { readJobSnapshot } from "./snapshot";
 import { type NotifierTickResult, runNotifierTick } from "./tick";
 import { checkQuietIdleDebounce, confirmedIdleSinceSec } from "./notification_builder";
 import { recordBrainRunning } from "../cockpit/brain_state";
+import { mergeConversationState } from "../shared/conversation_state";
 import { deleteBrainStateRow, getJobMeta, jobIdFromDir, upsertJobMeta } from "../shared/state_db";
 import * as pending from "./pending_completions";
 import { clearWakeAnchorCache } from "../adapters/agy/wake_anchor";
@@ -75,13 +76,7 @@ function writeIdleState(
   idle: boolean,
   at: number,
 ): void {
-  const target = path.join(stateDir, "conversation_state", `${conversation}.json`);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(
-    target,
-    JSON.stringify({ fully_idle: idle, at }),
-    "utf8",
-  );
+  mergeConversationState(conversation, stateDir, { fully_idle: idle, at });
 }
 
 interface JobOpts {

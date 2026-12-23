@@ -324,8 +324,6 @@ export interface JobManagerHost {
   readonly stateDir: string;
   readonly jobsDir: string;
   readonly worktreesDir: string;
-  readonly activeContextPath: string;
-  readonly conversationBindingPath: string;
   readonly pluginRoot: string;
   readonly appDataDir: string;
   readonly hostAdapter: HostAdapter;

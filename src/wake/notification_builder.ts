@@ -2,10 +2,10 @@
 // coalescing, and conversation/transcript idle detection.
 
 import * as fs from "node:fs";
-import * as path from "node:path";
 
-import { conversationIdlePath } from "../shared/constants";
-import { atomicWriteText, isDict } from "../shared/utils";
+import { readConversationState } from "../shared/conversation_state";
+import { getKv, mutateKv } from "../shared/state_db";
+import { isDict } from "../shared/utils";
 import {
   BRAIN_HOOK_FRESH_SEC,
   queryConversationRunState,
@@ -216,13 +216,11 @@ export function checkQuietIdleDebounce(
     : null;
 }
 
-function wakeStampPath(stateDir: string): string {
-  return path.join(stateDir, "wake_sent.json");
-}
+const WAKE_SENT_KEY = "wake_sent";
 
 function readWakeStamps(stateDir: string): Dict {
   try {
-    const raw = JSON.parse(fs.readFileSync(wakeStampPath(stateDir), "utf8"));
+    const raw = getKv(stateDir, WAKE_SENT_KEY);
     return isDict(raw) ? raw : {};
   } catch {
     return {};
@@ -236,13 +234,17 @@ export function lastWakeAt(stateDir: string, conversationId: string): number | n
 }
 
 export function stampWake(stateDir: string, conversationId: string, nowSec: number): void {
-  const pruned: Dict = {};
-  for (const [key, value] of Object.entries(readWakeStamps(stateDir))) {
-    if (typeof value === "number" && nowSec - value < 24 * 3600) pruned[key] = value;
-  }
-  pruned[conversationId] = nowSec;
   try {
-    atomicWriteText(wakeStampPath(stateDir), `${JSON.stringify(pruned)}\n`);
+    mutateKv(stateDir, WAKE_SENT_KEY, (current) => {
+      const pruned: Dict = {};
+      if (isDict(current)) {
+        for (const [key, value] of Object.entries(current)) {
+          if (typeof value === "number" && nowSec - value < 24 * 3600) pruned[key] = value;
+        }
+      }
+      pruned[conversationId] = nowSec;
+      return { value: pruned, changed: true, result: undefined };
+    });
   } catch {
     // Coalescing is an optimisation; failing to record it only costs tokens.
   }
@@ -252,14 +254,10 @@ export function stopVerdict(
   conversationId: string,
   stateDir: string,
 ): { fullyIdle: boolean; at: number } | null {
-  try {
-    const raw = JSON.parse(fs.readFileSync(conversationIdlePath(conversationId, stateDir), "utf8"));
-    return isDict(raw) && typeof raw.at === "number"
-      ? { fullyIdle: raw.fully_idle === true, at: raw.at }
-      : null;
-  } catch {
-    return null;
-  }
+  const raw = readConversationState(conversationId, stateDir);
+  return typeof raw.at === "number"
+    ? { fullyIdle: raw.fully_idle === true, at: raw.at }
+    : null;
 }
 
 export function transcriptActivityMs(transcriptPath: string | null | undefined): number {

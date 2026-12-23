@@ -12,11 +12,12 @@ import * as git_ops from "./git_ops";
 import * as telemetry from "../telemetry/telemetry";
 import {
   getJobMeta,
+  getKv,
   listJobIds,
   listJobRows,
+  setKv,
   upsertJobMeta,
 } from "../shared/state_db";
-import { atomicWriteJson } from "../shared/utils";
 import {
   ALL_PROJECTS_NAME,
   ALL_PROJECTS_ROOT,
@@ -162,10 +163,12 @@ export function jobChainInfo(metas: Dict[]): Record<string, Dict> {
 // Active project context
 // ---------------------------------------------------------------------------
 
+const ACTIVE_CONTEXT_KEY = "active_context";
+
 export function loadActiveContext(host: JobManagerHost): Dict | null {
   let data: unknown;
   try {
-    data = JSON.parse(fs.readFileSync(host.activeContextPath, "utf8"));
+    data = getKv(host.stateDir, ACTIVE_CONTEXT_KEY, { readOnly: host.readOnly });
   } catch {
     return null;
   }
@@ -203,7 +206,7 @@ export function saveActiveContext(
     batch_id: batchId ?? null,
     updated_at: host.clock(),
   };
-  atomicWriteJson(host.activeContextPath, payload);
+  setKv(host.stateDir, ACTIVE_CONTEXT_KEY, payload);
   return payload;
 }
 

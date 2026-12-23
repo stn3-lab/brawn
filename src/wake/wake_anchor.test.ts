@@ -25,8 +25,8 @@ import {
   beginWakeInflight,
   cancelWakeInflight,
   consumeWakeInflight,
-  wakeInflightPath,
 } from "../shared/panel_session";
+import { getKv, upsertJobMeta } from "../shared/state_db";
 import { readConversationBinding, resolveBindingScope } from "./conversation_binding";
 import {
   tmp,
@@ -357,21 +357,18 @@ test("the notifier records a wake token before delivery and a failed delivery re
     const appDataDir = tmp();
     const jobDir = path.join(fixture.state, "jobs", "dsh-010203-abcd");
     fs.mkdirSync(jobDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(jobDir, "meta.json"),
-      JSON.stringify({
-        job_id: "dsh-010203-abcd",
-        status: "completed",
-        task_title: null,
-        batch_id: null,
-        exit_code: 0,
-        origin_conversation_id: conversation,
-        worktree: { branch: "brawn/x" },
-        notified_at: null,
-        finished_at: NOW_SEC - 1,
-        wake_anchor: null,
-      }),
-    );
+    upsertJobMeta(fixture.state, "dsh-010203-abcd", {
+      job_id: "dsh-010203-abcd",
+      status: "completed",
+      task_title: null,
+      batch_id: null,
+      exit_code: 0,
+      origin_conversation_id: conversation,
+      worktree: { branch: "brawn/x" },
+      notified_at: null,
+      finished_at: NOW_SEC - 1,
+      wake_anchor: null,
+    });
 
     // Successful delivery: the token is present DURING delivery, then consumed
     // by the target's PreInvocation hook.
@@ -392,18 +389,15 @@ test("the notifier records a wake token before delivery and a failed delivery re
     // Failed delivery: the marker is rolled back so a later real prompt is safe.
     const failedJob = path.join(fixture.state, "jobs", "dsh-040506-abcd");
     fs.mkdirSync(failedJob, { recursive: true });
-    fs.writeFileSync(
-      path.join(failedJob, "meta.json"),
-      JSON.stringify({
-        job_id: "dsh-040506-abcd",
-        status: "completed",
-        origin_conversation_id: conversation,
-        worktree: { branch: "brawn/y" },
-        notified_at: null,
-        finished_at: NOW_SEC - 1,
-        wake_anchor: null,
-      }),
-    );
+    upsertJobMeta(fixture.state, "dsh-040506-abcd", {
+      job_id: "dsh-040506-abcd",
+      status: "completed",
+      origin_conversation_id: conversation,
+      worktree: { branch: "brawn/y" },
+      notified_at: null,
+      finished_at: NOW_SEC - 1,
+      wake_anchor: null,
+    });
     const failed = await runNotifierTick({
     verifyDelivery: false,
     resolveTarget: testTarget,
@@ -412,10 +406,10 @@ test("the notifier records a wake token before delivery and a failed delivery re
       deliver: async () => ({ ok: false, detail: "language server down" }),
     });
     assert.equal(failed.sent.length, 0);
-    assert.equal(
-      fs.existsSync(wakeInflightPath(fixture.state)),
-      true,
-      "the marker file exists but holds no token for this conversation",
+    assert.deepEqual(
+      (getKv(fixture.state, "wake_inflight") as { entries?: unknown[] } | null)?.entries ?? [],
+      [],
+      "the inflight record exists in brawn.db but holds no token for this conversation",
     );
     assert.equal(
       consumeWakeInflight(fixture.state, conversation),

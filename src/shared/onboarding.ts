@@ -1,21 +1,21 @@
-// Persistent first-run onboarding state.
+// Persistent first-run onboarding state in `<stateDir>/brawn.db` (`kv_store`).
 //
-// Stores lightweight timestamps at `<stateDir>/onboarding.json` (atomic write,
-// private mode 0600) so existing users who already ran jobs are never nagged,
-// while brand-new installs get a concise one-time introduction via `/brawn` and
-// the Star Map sidecar card.
+// Stores lightweight timestamps so existing users who already ran jobs are
+// never nagged, while brand-new installs get a concise one-time introduction
+// via `/brawn` and the Star Map sidecar card.
 
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { atomicWriteJson, isRecord, withFileLock } from "./utils";
+import { countJobs, getKv, mutateKv } from "./state_db";
+import { isRecord } from "./utils";
 
 export interface OnboardingState {
   completed_at: number | null;
   prompt_introduced_at: number | null;
 }
 
-const ONBOARDING_LOCK_WAIT_MS = 250;
+const ONBOARDING_KEY = "onboarding";
 
 const DEFAULT_ONBOARDING_STATE: OnboardingState = {
   completed_at: null,
@@ -34,21 +34,19 @@ function nowEpochSeconds(at?: number): number {
     : Math.floor(Date.now() / 1000);
 }
 
-/** Path to the onboarding state file under `<stateDir>`. */
-export function onboardingPath(stateDir: string): string {
-  return path.join(stateDir, "onboarding.json");
+function parseOnboardingState(raw: unknown): OnboardingState {
+  if (!isRecord(raw)) return { ...DEFAULT_ONBOARDING_STATE };
+  return {
+    completed_at: optionalEpoch(raw.completed_at),
+    prompt_introduced_at: optionalEpoch(raw.prompt_introduced_at),
+  };
 }
 
-/** Read persisted onboarding timestamps; missing or corrupt files return clean defaults. */
+/** Read persisted onboarding timestamps; missing or corrupt records return clean defaults. */
 export function readOnboardingState(stateDir: string): OnboardingState {
+  if (!stateDir) return { ...DEFAULT_ONBOARDING_STATE };
   try {
-    const raw = fs.readFileSync(onboardingPath(stateDir), "utf8");
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) return { ...DEFAULT_ONBOARDING_STATE };
-    return {
-      completed_at: optionalEpoch(parsed.completed_at),
-      prompt_introduced_at: optionalEpoch(parsed.prompt_introduced_at),
-    };
+    return parseOnboardingState(getKv(stateDir, ONBOARDING_KEY));
   } catch {
     return { ...DEFAULT_ONBOARDING_STATE };
   }
@@ -58,26 +56,19 @@ function updateOnboardingState(
   stateDir: string,
   mutate: (current: OnboardingState) => OnboardingState,
 ): OnboardingState {
-  const target = onboardingPath(stateDir);
+  if (!stateDir) return { ...DEFAULT_ONBOARDING_STATE };
   try {
-    return withFileLock(
-      target,
-      () => {
-        const current = readOnboardingState(stateDir);
-        const next = mutate(current);
-        atomicWriteJson(target, next);
-        return next;
-      },
-      { maxWaitMs: ONBOARDING_LOCK_WAIT_MS },
-    );
+    return mutateKv(stateDir, ONBOARDING_KEY, (raw) => {
+      const current = parseOnboardingState(raw);
+      const next = mutate(current);
+      const changed =
+        next.completed_at !== current.completed_at ||
+        next.prompt_introduced_at !== current.prompt_introduced_at;
+      return { value: next, changed, result: next };
+    });
   } catch {
-    const fallback = mutate(readOnboardingState(stateDir));
-    try {
-      atomicWriteJson(target, fallback);
-    } catch {
-      // Fail open: onboarding state must never block a host turn or daemon action.
-    }
-    return fallback;
+    // Fail open without fabricating persisted timestamps: return what is actually on disk.
+    return readOnboardingState(stateDir);
   }
 }
 
@@ -105,8 +96,13 @@ export function markOnboardingPromptIntroduced(
   }));
 }
 
-/** True when `<stateDir>/jobs` already contains at least one historical job directory. */
+/** True when `brawn.db` or `<stateDir>/jobs` already records at least one historical job. */
 export function hasAnyHistoricalJobs(stateDir: string): boolean {
+  try {
+    if (countJobs(stateDir) > 0) return true;
+  } catch {
+    // Fall through to directory check.
+  }
   const jobsDir = path.join(stateDir, "jobs");
   try {
     for (const entry of fs.readdirSync(jobsDir, { withFileTypes: true })) {

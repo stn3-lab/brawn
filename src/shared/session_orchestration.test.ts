@@ -20,6 +20,7 @@ import {
 } from "./session_orchestration";
 import { processPreInvocation } from "../guard/hook_guard";
 import { updateUnifiedSettings } from "./settings";
+import { upsertJobMeta } from "./state_db";
 
 function tempStateDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-session-orch-"));
@@ -162,12 +163,11 @@ test("PreInvocation merges one-shot session brief and sidecar pill cleanly", () 
   const cid = "99999999-8888-4777-8666-555555555555";
   try {
     setSessionOrchestrationMode(cid, stateDir, true);
-    const jobDir = path.join(stateDir, "jobs", "dsh-101010-abcd");
-    fs.mkdirSync(jobDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(jobDir, "meta.json"),
-      JSON.stringify({ job_id: "dsh-101010-abcd", status: "running", origin_conversation_id: cid }),
-    );
+    upsertJobMeta(stateDir, "dsh-101010-abcd", {
+      job_id: "dsh-101010-abcd",
+      status: "running",
+      origin_conversation_id: cid,
+    });
     const merged = buildPreInvocationInjection({
       conversationId: cid,
       stateDir,

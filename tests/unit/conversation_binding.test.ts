@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { JobManager } from "../../src/jobs/manager";
+import { closeStateDb, getKv, setKv } from "../../src/shared/state_db";
 import {
   readConversationBinding,
   resolveBindingScope,
@@ -22,6 +23,7 @@ function tmp(prefix = "brawn-binding-"): string {
 
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
+    closeStateDb(dir);
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
@@ -65,14 +67,13 @@ test("active_conversation is isolated per LS scope", async () => {
       readConversationBinding(stateDir, { scopeKey: SCOPE_B })?.conversation_id,
       CONV_B,
     );
-    const raw = JSON.parse(
-      fs.readFileSync(path.join(stateDir, "active_conversation.json"), "utf8"),
-    ) as Record<string, unknown>;
+    const raw = getKv(stateDir, "active_conversation") as Record<string, unknown>;
     assert.deepEqual(Object.keys(raw).sort(), ["by_project", "by_scope", "version"]);
     assert.equal(raw.version, 2);
     assert.equal("conversation_id" in raw, false);
     assert.equal("at" in raw, false);
     assert.equal("latest" in raw, false);
+    assert.equal(fs.existsSync(path.join(stateDir, "active_conversation.json")), false);
   } finally {
     cleanup(stateDir);
   }
@@ -96,10 +97,7 @@ test("one scoped entry is never inherited by an unmatched window", () => {
 test("unscoped flat bindings require positive ownership", () => {
   const stateDir = tmp();
   try {
-    fs.writeFileSync(
-      path.join(stateDir, "active_conversation.json"),
-      `${JSON.stringify({ conversation_id: CONV_A, at: 10 })}\n`,
-    );
+    setKv(stateDir, "active_conversation", { conversation_id: CONV_A, at: 10 });
     assert.equal(readConversationBinding(stateDir, { scopeKey: SCOPE_A }), null);
     assert.equal(
       readConversationBinding(stateDir, {

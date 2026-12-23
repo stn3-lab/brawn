@@ -30,6 +30,7 @@ import {
 } from "../shared/settings";
 import { runNotifierTick } from "../wake/tick";
 import { readPendingCompletions } from "../wake/pending_completions";
+import { upsertJobMeta } from "../shared/state_db";
 /// <reference lib="dom" />
 // Context monitor, cockpit bridge, settings, and attention integration coverage.
 //
@@ -674,18 +675,14 @@ function writeJob(
   fs.mkdirSync(jobDir, { recursive: true });
   const stdoutPath = path.join(jobDir, "stdout.log");
   fs.writeFileSync(stdoutPath, stdout, "utf8");
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    JSON.stringify({
-      job_id: jobId,
-      executor,
-      status: "completed",
-      created_at: created.getTime() / 1000,
-      stdout_path: stdoutPath,
-      ...metaExtra,
-    }),
-    "utf8",
-  );
+  upsertJobMeta(state, jobId, {
+    job_id: jobId,
+    executor,
+    status: "completed",
+    created_at: created.getTime() / 1000,
+    stdout_path: stdoutPath,
+    ...metaExtra,
+  });
   return jobDir;
 }
 
@@ -760,16 +757,12 @@ test("executor aggregation with backfill", () => {
       ].join("\n"),
       "utf8",
     );
-    fs.writeFileSync(
-      path.join(legacyDir, "meta.json"),
-      JSON.stringify({
-        job_id: "codex-legacy",
-        executor: "codex",
-        created_at: new Date(NOW.getTime() - 10 * 60_000).getTime() / 1000,
-        stdout_path: path.join(legacyDir, "stdout.log"),
-      }),
-      "utf8",
-    );
+    upsertJobMeta(state, "codex-legacy", {
+      job_id: "codex-legacy",
+      executor: "codex",
+      created_at: new Date(NOW.getTime() - 10 * 60_000).getTime() / 1000,
+      stdout_path: path.join(legacyDir, "stdout.log"),
+    });
 
     const outside = path.join(base, "outside.json");
     fs.writeFileSync(
@@ -1274,19 +1267,15 @@ test("loadCockpitMetaSnapshot monitor metas match directory scan after normaliza
     fs.mkdirSync(backfillDir, { recursive: true });
     const backfillStdout = path.join(backfillDir, "stdout.log");
     fs.writeFileSync(backfillStdout, "", "utf8");
-    fs.writeFileSync(
-      path.join(backfillDir, "meta.json"),
-      JSON.stringify({
-        job_id: "backfill-job",
-        executor: "dsh",
-        status: "completed",
-        created_at: jobNow - 300,
-        effective_cwd: projectDir,
-        original_cwd: projectDir,
-        stdout_path: backfillStdout,
-      }),
-      "utf8",
-    );
+    upsertJobMeta(state, "backfill-job", {
+      job_id: "backfill-job",
+      executor: "dsh",
+      status: "completed",
+      created_at: jobNow - 300,
+      effective_cwd: projectDir,
+      original_cwd: projectDir,
+      stdout_path: backfillStdout,
+    });
 
     const deadDir = path.join(manager.jobsDir, "dead-job");
     fs.mkdirSync(deadDir, { recursive: true });
@@ -1294,20 +1283,16 @@ test("loadCockpitMetaSnapshot monitor metas match directory scan after normaliza
     fs.writeFileSync(deadStdout, "", "utf8");
     const quietStamp = jobNow - 60;
     fs.utimesSync(deadStdout, quietStamp, quietStamp);
-    fs.writeFileSync(
-      path.join(deadDir, "meta.json"),
-      JSON.stringify({
-        job_id: "dead-job",
-        executor: "codex",
-        status: "running",
-        pid: 99_999_999,
-        created_at: jobNow - 120,
-        project_root: expectedRoot,
-        project_name: "project",
-        stdout_path: deadStdout,
-      }),
-      "utf8",
-    );
+    upsertJobMeta(state, "dead-job", {
+      job_id: "dead-job",
+      executor: "codex",
+      status: "running",
+      pid: 99_999_999,
+      created_at: jobNow - 120,
+      project_root: expectedRoot,
+      project_name: "project",
+      stdout_path: deadStdout,
+    });
 
     const snapshot = manager.loadCockpitMetaSnapshot();
     const dashboardById = new Map(

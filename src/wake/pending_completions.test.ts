@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { JobManager } from "../jobs/manager";
+import { upsertJobMeta } from "../shared/state_db";
 import * as pending from "./pending_completions";
 import { addPendingCompletion, autoConfirmPendingForJob, listPendingCompletions, pruneStalePendingCompletions, readPendingCompletions, writePendingCompletions, type PendingCompletion } from "./pending_completions";
 import { spawn, spawnSync } from "node:child_process";
@@ -31,25 +32,22 @@ function cleanup(dir: string): void {
 }
 
 function seedJob(stateDir: string, meta: Record<string, any>): void {
-  const jobDir = path.join(stateDir, "jobs", String(meta.job_id));
+  const jobId = String(meta.job_id);
+  const jobDir = path.join(stateDir, "jobs", jobId);
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    JSON.stringify({
-      executor: "codex",
-      role: "implementer",
-      mode: "workspace_write",
-      origin_conversation_id: CONV,
-      status: "completed",
-      exit_code: 0,
-      created_at: NOW - 60,
-      finished_at: NOW - 30,
-      changed_files: [],
-      changed_files_count: 0,
-      ...meta,
-    }),
-    "utf8",
-  );
+  upsertJobMeta(stateDir, jobId, {
+    executor: "codex",
+    role: "implementer",
+    mode: "workspace_write",
+    origin_conversation_id: CONV,
+    status: "completed",
+    exit_code: 0,
+    created_at: NOW - 60,
+    finished_at: NOW - 30,
+    changed_files: [],
+    changed_files_count: 0,
+    ...meta,
+  });
 }
 
 function item(overrides: Partial<PendingCompletion> = {}): PendingCompletion {

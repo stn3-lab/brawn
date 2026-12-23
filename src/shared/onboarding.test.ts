@@ -11,9 +11,9 @@ import {
   isOnboardingNeeded,
   markOnboardingCompleted,
   markOnboardingPromptIntroduced,
-  onboardingPath,
   readOnboardingState,
 } from "./onboarding";
+import { closeStateDb, stateDbPath } from "./state_db";
 import { updateUnifiedSettings } from "./settings";
 
 function tmp(prefix = "brawn-onboarding-"): string {
@@ -56,10 +56,11 @@ test("onboarding state persists atomically with 0600 permissions and idempotent 
     });
 
     if (process.platform !== "win32") {
-      const mode = fs.statSync(onboardingPath(stateDir)).mode & 0o777;
+      const mode = fs.statSync(stateDbPath(stateDir)).mode & 0o777;
       assert.equal(mode, 0o600);
     }
   } finally {
+    closeStateDb(stateDir);
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
@@ -80,6 +81,25 @@ test("isOnboardingNeeded returns false when historical jobs exist or onboarding 
     markOnboardingCompleted(stateDir, 1_700_000_100);
     assert.equal(isOnboardingNeeded(stateDir, false), false);
   } finally {
+    closeStateDb(stateDir);
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("failed onboarding writes return actual unpersisted state instead of fabricating timestamps", () => {
+  const stateDir = tmp("brawn-onboarding-corrupt-");
+  try {
+    fs.writeFileSync(stateDbPath(stateDir), "corrupt-not-sqlite");
+    assert.deepEqual(markOnboardingCompleted(stateDir, 1_700_000_123), {
+      completed_at: null,
+      prompt_introduced_at: null,
+    });
+    assert.deepEqual(markOnboardingPromptIntroduced(stateDir, 1_700_000_123), {
+      completed_at: null,
+      prompt_introduced_at: null,
+    });
+  } finally {
+    closeStateDb(stateDir);
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });

@@ -9,6 +9,7 @@ import { ContextMonitor } from "../../src/cockpit/context/monitor";
 import { JobManager } from "../../src/jobs/manager";
 import { ensureStateDir } from "../../src/jobs/helpers";
 import { PACKAGE_ID, SERVER_VERSION, resolveStateDir } from "../../src/shared/constants";
+import { upsertJobMeta } from "../../src/shared/state_db";
 import { evaluateHook } from "../../src/guard/hook_guard";
 
 // Read-only packaging contract for the pure TypeScript/Node runtime.
@@ -451,22 +452,18 @@ test("context monitor honours BRAWN_STATE_DIR", () => {
 function seedMonitorJob(root: string, jobId: string, tokens: number, created = 1_700_000_000): void {
   const jobDir = path.join(root, "jobs", jobId);
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    JSON.stringify({
-      job_id: jobId,
-      executor: "codex",
-      role: "implementer",
-      mode: "workspace_write",
-      status: "completed",
-      created_at: created,
-      finished_at: created + 100,
-      exit_code: 0,
-      session_id: `s-${jobId}`,
-      telemetry: { total_tokens: tokens, input_tokens: tokens },
-    }),
-    "utf8",
-  );
+  upsertJobMeta(root, jobId, {
+    job_id: jobId,
+    executor: "codex",
+    role: "implementer",
+    mode: "workspace_write",
+    status: "completed",
+    created_at: created,
+    finished_at: created + 100,
+    exit_code: 0,
+    session_id: `s-${jobId}`,
+    telemetry: { total_tokens: tokens, input_tokens: tokens },
+  });
 }
 
 test("context monitor scans only its configured job directory", () => {

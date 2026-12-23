@@ -3,13 +3,10 @@
 // Antigravity's `PreInvocationHookResult` can inject a zero-token clickable
 // markdown pill (`[Brawn](sidecar://brawn/cockpit/)`). Instead of a one-shot
 // lockout that stops working as soon as the user closes the panel, the Daemon
-// persists live connected UI clients into `<stateDir>/panel_presence.json`.
-// On `PreInvocation` in Sidecar mode, the hook checks local disk only (<5ms,
+// persists live connected UI clients in `<stateDir>/brawn.db` (`kv_store`).
+// On `PreInvocation` in Sidecar mode, the hook checks local SQLite only (<5ms,
 // fail-open) and injects the pill whenever the current conversation has at
 // least one active Brawn job and is NOT currently open in any live panel.
-
-import * as fs from "node:fs";
-import * as path from "node:path";
 
 import { ACTIVE_TASK_STATUSES } from "../jobs/status";
 import { normalizeConversationId } from "./conversation_id";
@@ -17,14 +14,13 @@ import {
   readConversationState,
   updateConversationState,
 } from "./conversation_state";
-import { listActiveJobMetas } from "./state_db";
-import { atomicWriteJson, isPidAlive } from "./utils";
+import { getKv, listActiveJobMetas, setKv } from "./state_db";
+import { isPidAlive } from "./utils";
 
 /** Exact markdown pill the sidecar understands. */
 export const PANEL_PILL_MARKDOWN = "[Brawn](sidecar://brawn/cockpit/)";
 
-/** Atomic presence snapshot persisted by the local Daemon. */
-export const PANEL_PRESENCE_FILENAME = "panel_presence.json";
+const PANEL_PRESENCE_KEY = "panel_presence";
 
 export interface PanelPresenceSnapshot {
   clients: Record<string, number>;
@@ -67,11 +63,6 @@ export interface PanelPresenceWriteOptions {
   nowSec?: number;
 }
 
-/** Path to `<stateDir>/panel_presence.json`. */
-export function panelPresencePath(stateDir: string): string {
-  return path.join(stateDir, PANEL_PRESENCE_FILENAME);
-}
-
 function sanitizeClientsMap(
   raw: Record<string, unknown>,
 ): Record<string, number> {
@@ -86,9 +77,9 @@ function sanitizeClientsMap(
 }
 
 /**
- * Atomically persist `<stateDir>/panel_presence.json`.
+ * Atomically persist panel presence in `<stateDir>/brawn.db`.
  *
- * Fail-open: disk errors return false without disrupting Daemon traffic.
+ * Fail-open: DB errors return false without disrupting Daemon traffic.
  */
 export function writePanelPresence(
   stateDir: string,
@@ -110,7 +101,7 @@ export function writePanelPresence(
     total_clients: Math.max(boundSum, Math.max(0, rawTotal)),
   };
   try {
-    atomicWriteJson(panelPresencePath(stateDir), doc);
+    setKv(stateDir, PANEL_PRESENCE_KEY, doc);
     return true;
   } catch {
     return false;
@@ -118,7 +109,7 @@ export function writePanelPresence(
 }
 
 /**
- * Read `<stateDir>/panel_presence.json` locally from disk, ignoring missing,
+ * Read panel presence locally from `<stateDir>/brawn.db`, ignoring missing,
  * corrupt, or stale records whose `daemon_pid` is no longer alive.
  */
 export function readPanelPresence(
@@ -128,7 +119,7 @@ export function readPanelPresence(
   if (!stateDir) return null;
   let parsed: unknown;
   try {
-    parsed = JSON.parse(fs.readFileSync(panelPresencePath(stateDir), "utf8"));
+    parsed = getKv(stateDir, PANEL_PRESENCE_KEY);
   } catch {
     return null;
   }

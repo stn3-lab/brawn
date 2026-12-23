@@ -22,6 +22,7 @@ import {
   readPendingCompletions,
 } from "../wake/pending_completions";
 import { readOnboardingState } from "../shared/onboarding";
+import { openStateDb, upsertJobMeta } from "../shared/state_db";
 
 type Dict = Record<string, unknown>;
 
@@ -369,19 +370,13 @@ async function json(response: Response): Promise<Dict> {
 }
 
 function seedRunningJob(dataDir: string, jobId = "job-active"): void {
-  const jobDir = path.join(dataDir, "jobs", jobId);
-  fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    `${JSON.stringify({
-      job_id: jobId,
-      status: "running",
-      origin_conversation_id: "c-1",
-      project_root: "/tmp/project",
-      created_at: Math.floor(Date.now() / 1000),
-    })}
-`,
-  );
+  upsertJobMeta(dataDir, jobId, {
+    job_id: jobId,
+    status: "running",
+    origin_conversation_id: "c-1",
+    project_root: "/tmp/project",
+    created_at: Math.floor(Date.now() / 1000),
+  });
 }
 
 async function freePort(): Promise<number> {
@@ -2019,8 +2014,7 @@ test("POST /api/tasks/:id/open-native enforces auth, status 409, session_id 400,
 });
 
 test("POST /api/actions/onboarding-dismiss marks onboarding dismissed and validates kind", async () => {
-  const onboardingFile = path.join(fixture.dir, "onboarding.json");
-  fs.rmSync(onboardingFile, { force: true });
+  openStateDb(fixture.dir)?.prepare("DELETE FROM kv_store WHERE key = ?").run("onboarding");
 
   const bad = await fetch(`${fixture.base}/api/actions/onboarding-dismiss`, {
     method: "POST",
@@ -2113,22 +2107,17 @@ test("POST /api/tasks and POST /api/tasks/:id/resume map expected domain errors 
 
     // Disabled executor on POST /api/tasks/:id/resume -> HTTP 400 with readable message.
     realManager.updateSettings({ disabled_executors: ["codex"] });
-    const seedJobDir = path.join(realManager.jobsDir, "codex-010203-abcdef");
-    fs.mkdirSync(seedJobDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(seedJobDir, "meta.json"),
-      JSON.stringify({
-        job_id: "codex-010203-abcdef",
-        executor: "codex",
-        role: "implementer",
-        mode: "workspace_write",
-        status: "completed",
-        session_id: "sess-1",
-        effective_cwd: projectDir,
-        project_root: projectDir,
-        origin_conversation_id: "c-domain",
-      }),
-    );
+    upsertJobMeta(realManager.stateDir, "codex-010203-abcdef", {
+      job_id: "codex-010203-abcdef",
+      executor: "codex",
+      role: "implementer",
+      mode: "workspace_write",
+      status: "completed",
+      session_id: "sess-1",
+      effective_cwd: projectDir,
+      project_root: projectDir,
+      origin_conversation_id: "c-domain",
+    });
     const resumeDisabledRes = await fetch(
       `${bound.url}/api/tasks/codex-010203-abcdef/resume`,
       {

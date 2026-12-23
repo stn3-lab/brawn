@@ -1,13 +1,11 @@
-// Cross-process wake delivery markers.
+// Cross-process wake delivery markers stored in `<stateDir>/brawn.db` (`kv_store`).
 //
 // The guard and the notifier run in different processes, so the in-flight
 // token and wake-turn activity must survive a process boundary. Everything
 // else about side-panel binding is Daemon memory and lives in the Daemon.
 
-import * as fs from "node:fs";
-import * as path from "node:path";
-
-import { atomicWriteText, isDict, withFileLock } from "./utils";
+import { mutateKv } from "./state_db";
+import { isDict } from "./utils";
 
 /**
  * Explicit conversation scope for dashboard, cockpit, and context-monitor reads.
@@ -22,145 +20,22 @@ export type PanelConversationScope =
   | { mode: "unbound" }
   | { mode: "session"; conversationId: string };
 
-/* ------------------------------------------------------------------ *
- * Wake-in-flight marker
- *
- * A completion wake-up injected by `sendWake` eventually fires a
- * `PreInvocation` hook in the TARGET conversation. That hook looks exactly like
- * a human typing a prompt, so before the fix it moved the panel tracker and
- * hijacked a manually opened (`+`) panel that belonged to another session.
- *
- * The notifier therefore records a short-lived token *before* delivery. The
- * PreInvocation hook consumes that token atomically and skips the tracker write
- * for this wake-up only. A failed delivery removes the token so the guard state
- * never leaks into a later genuine prompt.
- * ------------------------------------------------------------------ */
-
 /** A pending wake token expires quickly; a real PreInvocation follows within seconds. */
 export const WAKE_INFLIGHT_TTL_SEC = 30;
-/** Per-conversation FIFO bound so a crash/retry loop cannot grow the file forever. */
+/** Per-conversation FIFO bound so a crash/retry loop cannot grow the queue forever. */
 export const WAKE_INFLIGHT_MAX_ENTRIES = 16;
 /** Global bound across conversations. */
 export const WAKE_INFLIGHT_MAX_TOTAL = 64;
 
-/* ------------------------------------------------------------------ *
- * Recent wake-turn marker
- *
- * PreInvocation consumes the pre-delivery wake token, so by the time the model
- * calls `open_side_panel` inside that wake turn there is no in-flight token
- * left. A short-lived per-conversation marker closes that gap: an open that
- * happens during a wake turn must never create an interactive anchor and must
- * never move the side panel away from the user's human session.
- * ------------------------------------------------------------------ */
-
 export const WAKE_ACTIVITY_TTL_SEC = 300;
 const WAKE_ACTIVITY_MAX_ENTRIES = 64;
 
-export function wakeActivityPath(stateDir: string): string {
-  return path.join(stateDir, "wake_activity.json");
-}
+const WAKE_ACTIVITY_KEY = "wake_activity";
+const WAKE_INFLIGHT_KEY = "wake_inflight";
 
 interface WakeActivityEntry {
   conversation_id: string;
   at: number;
-}
-
-function readWakeActivityEntries(stateDir: string): WakeActivityEntry[] {
-  try {
-    const raw = JSON.parse(fs.readFileSync(wakeActivityPath(stateDir), "utf8"));
-    if (!isDict(raw) || !Array.isArray(raw.entries)) return [];
-    const entries: WakeActivityEntry[] = [];
-    for (const value of raw.entries) {
-      if (!isDict(value)) continue;
-      const conversationId =
-        typeof value.conversation_id === "string" ? value.conversation_id.trim() : "";
-      const at = Number(value.at);
-      if (!conversationId || !Number.isFinite(at) || at <= 0) continue;
-      entries.push({ conversation_id: conversationId, at });
-    }
-    return entries;
-  } catch {
-    return [];
-  }
-}
-
-function writeWakeActivityEntries(
-  stateDir: string,
-  entries: readonly WakeActivityEntry[],
-): void {
-  atomicWriteText(wakeActivityPath(stateDir), `${JSON.stringify({ version: 1, entries })}\n`);
-}
-
-/** Mark that a completion wake-up is being handled in this conversation. */
-export function recordWakeActivity(
-  stateDir: string,
-  conversationId: string | null | undefined,
-  nowSec?: number,
-): void {
-  const id = typeof conversationId === "string" ? conversationId.trim() : "";
-  if (!id) return;
-  const now =
-    typeof nowSec === "number" && Number.isFinite(nowSec) && nowSec > 0
-      ? nowSec
-      : Date.now() / 1000;
-  try {
-    withFileLock(wakeActivityPath(stateDir), () => {
-      const fresh = readWakeActivityEntries(stateDir)
-        .filter((entry) => now - entry.at <= WAKE_ACTIVITY_TTL_SEC)
-        .filter((entry) => entry.conversation_id !== id);
-      fresh.push({ conversation_id: id, at: now });
-      writeWakeActivityEntries(
-        stateDir,
-        fresh.slice(Math.max(0, fresh.length - WAKE_ACTIVITY_MAX_ENTRIES)),
-      );
-    });
-  } catch {
-    // Best effort: the guard still refuses to move the tracker during wakes.
-  }
-}
-
-/**
- * Clear a conversation's wake-turn markers.
- *
- * A genuine human prompt in the same conversation supersedes an earlier
- * completion wake. Without this, the 5-minute wake marker would make a normal
- * `open_side_panel` look like a wake turn and suppress the panel binding.
- */
-export function clearWakeActivity(
-  stateDir: string,
-  conversationId: string | null | undefined,
-): boolean {
-  const id = typeof conversationId === "string" ? conversationId.trim() : "";
-  if (!id) return false;
-  let cleared = false;
-  try {
-    withFileLock(wakeActivityPath(stateDir), () => {
-      const entries = readWakeActivityEntries(stateDir);
-      const remaining = entries.filter((entry) => entry.conversation_id !== id);
-      if (remaining.length !== entries.length) {
-        // writeWakeActivityEntries uses a unique temp file + atomic rename.
-        writeWakeActivityEntries(stateDir, remaining);
-        cleared = true;
-      }
-    });
-  } catch {
-    // Best effort: the guard still treats later prompts as human turns.
-  }
-  try {
-    // Any still-pending wake token for this chat is stale once a human prompt
-    // runs; clear it so it cannot consume the human PreInvocation.
-    withFileLock(wakeInflightPath(stateDir), () => {
-      const entries = readWakeInflightEntries(stateDir);
-      const remaining = entries.filter((entry) => entry.conversation_id !== id);
-      if (remaining.length !== entries.length) {
-        writeWakeInflightEntries(stateDir, remaining);
-        cleared = true;
-      }
-    });
-  } catch {
-    // Best effort.
-  }
-  return cleared;
 }
 
 export interface WakeInflightToken {
@@ -172,21 +47,30 @@ export interface WakeInflightToken {
   expires_at: number;
 }
 
-export function wakeInflightPath(stateDir: string): string {
-  return path.join(stateDir, "wake_inflight.json");
+function normalizeNow(nowSec?: number): number {
+  return typeof nowSec === "number" && Number.isFinite(nowSec) && nowSec > 0
+    ? nowSec
+    : Date.now() / 1000;
 }
 
-function readWakeInflightEntries(stateDir: string): WakeInflightToken[] {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(fs.readFileSync(wakeInflightPath(stateDir), "utf8"));
-  } catch {
-    return [];
+function parseWakeActivityEntries(raw: unknown): WakeActivityEntry[] {
+  if (!isDict(raw) || !Array.isArray(raw.entries)) return [];
+  const entries: WakeActivityEntry[] = [];
+  for (const value of raw.entries) {
+    if (!isDict(value)) continue;
+    const conversationId =
+      typeof value.conversation_id === "string" ? value.conversation_id.trim() : "";
+    const at = Number(value.at);
+    if (!conversationId || !Number.isFinite(at) || at <= 0) continue;
+    entries.push({ conversation_id: conversationId, at });
   }
-  if (!isDict(raw)) return [];
-  const list = Array.isArray(raw.entries) ? raw.entries : [];
+  return entries;
+}
+
+function parseWakeInflightEntries(raw: unknown): WakeInflightToken[] {
+  if (!isDict(raw) || !Array.isArray(raw.entries)) return [];
   const entries: WakeInflightToken[] = [];
-  for (const value of list) {
+  for (const value of raw.entries) {
     if (!isDict(value)) continue;
     const conversationId =
       typeof value.conversation_id === "string" ? value.conversation_id.trim() : "";
@@ -198,46 +82,20 @@ function readWakeInflightEntries(stateDir: string): WakeInflightToken[] {
     entries.push({
       conversation_id: conversationId,
       token: typeof value.token === "string" ? value.token : "",
-      ts: Number.isFinite(ts) ? ts : 0,
+      ts,
       expires_at: Number.isFinite(expiresAt) ? expiresAt : 0,
     });
   }
   return entries;
 }
 
-function writeWakeInflightEntries(
-  stateDir: string,
-  entries: readonly WakeInflightToken[],
-): void {
-  atomicWriteText(
-    wakeInflightPath(stateDir),
-    `${JSON.stringify({
-      version: 2,
-      entries: entries.map((entry) => ({
-        conversation_id: entry.conversation_id,
-        token: entry.token,
-        ts: entry.ts,
-        expires_at: entry.expires_at,
-      })),
-    })}\n`,
-  );
-}
-
-/** Drop expired tokens, preserving FIFO order within each conversation. */
 function pruneWakeInflightEntries(
   entries: readonly WakeInflightToken[],
   now: number,
 ): WakeInflightToken[] {
-  return entries.filter(
-    (entry) => entry.ts > 0 && entry.expires_at > now,
-  );
+  return entries.filter((entry) => entry.ts > 0 && entry.expires_at > now);
 }
 
-/**
- * Bound the queue without breaking FIFO semantics: keep the newest
- * `WAKE_INFLIGHT_MAX_ENTRIES` per conversation and at most
- * `WAKE_INFLIGHT_MAX_TOTAL` overall (oldest entries are dropped first).
- */
 function capWakeInflightEntries(
   entries: readonly WakeInflightToken[],
 ): WakeInflightToken[] {
@@ -257,14 +115,89 @@ function capWakeInflightEntries(
     : capped.slice(capped.length - WAKE_INFLIGHT_MAX_TOTAL);
 }
 
+/** Mark that a completion wake-up is being handled in this conversation. */
+export function recordWakeActivity(
+  stateDir: string,
+  conversationId: string | null | undefined,
+  nowSec?: number,
+): void {
+  const id = typeof conversationId === "string" ? conversationId.trim() : "";
+  if (!id || !stateDir) return;
+  const now = normalizeNow(nowSec);
+  try {
+    mutateKv(stateDir, WAKE_ACTIVITY_KEY, (current) => {
+      const fresh = parseWakeActivityEntries(current)
+        .filter((entry) => now - entry.at <= WAKE_ACTIVITY_TTL_SEC)
+        .filter((entry) => entry.conversation_id !== id);
+      fresh.push({ conversation_id: id, at: now });
+      return {
+        value: {
+          version: 1,
+          entries: fresh.slice(Math.max(0, fresh.length - WAKE_ACTIVITY_MAX_ENTRIES)),
+        },
+        changed: true,
+        result: undefined,
+      };
+    });
+  } catch {
+    // Best effort: the guard still refuses to move the tracker during wakes.
+  }
+}
+
+/**
+ * Clear a conversation's wake-turn markers.
+ *
+ * A genuine human prompt in the same conversation supersedes an earlier
+ * completion wake. Without this, the 5-minute wake marker would make a normal
+ * `open_side_panel` look like a wake turn and suppress the panel binding.
+ */
+export function clearWakeActivity(
+  stateDir: string,
+  conversationId: string | null | undefined,
+): boolean {
+  const id = typeof conversationId === "string" ? conversationId.trim() : "";
+  if (!id || !stateDir) return false;
+  let cleared = false;
+  try {
+    cleared = mutateKv(
+      stateDir,
+      WAKE_ACTIVITY_KEY,
+      (current) => {
+        const entries = parseWakeActivityEntries(current);
+        const remaining = entries.filter((entry) => entry.conversation_id !== id);
+        const changed = remaining.length !== entries.length;
+        return { value: { version: 1, entries: remaining }, changed, result: changed };
+      },
+      { createIfMissing: false },
+    );
+  } catch {
+    // Best effort: the guard still treats later prompts as human turns.
+  }
+  try {
+    const clearedInflight = mutateKv(
+      stateDir,
+      WAKE_INFLIGHT_KEY,
+      (current) => {
+        const entries = parseWakeInflightEntries(current);
+        const remaining = entries.filter((entry) => entry.conversation_id !== id);
+        const changed = remaining.length !== entries.length;
+        return { value: { version: 2, entries: remaining }, changed, result: changed };
+      },
+      { createIfMissing: false },
+    );
+    if (clearedInflight) cleared = true;
+  } catch {
+    // Best effort.
+  }
+  return cleared;
+}
+
 /**
  * Append a pending wake for `conversationId` and return its token.
  *
  * Call this BEFORE the delivery attempt. Tokens form a bounded FIFO queue per
  * conversation: overlapping wakes are preserved so each later PreInvocation can
- * consume exactly its own token. Returns `null` when the marker cannot be
- * written; the delivery must still proceed (the hook then simply behaves as
- * before).
+ * consume exactly its own token.
  */
 export function beginWakeInflight(
   stateDir: string,
@@ -272,27 +205,26 @@ export function beginWakeInflight(
   nowSec?: number,
 ): string | null {
   const id = typeof conversationId === "string" ? conversationId.trim() : "";
-  if (!id) return null;
-  const now =
-    typeof nowSec === "number" && Number.isFinite(nowSec) && nowSec > 0
-      ? nowSec
-      : Date.now() / 1000;
-  const token = `${process.pid}-${Math.random().toString(36).slice(2, 10)}-${Math.floor(now * 1000)}`;
+  if (!id || !stateDir) return null;
+  const now = normalizeNow(nowSec);
   try {
-    withFileLock(wakeInflightPath(stateDir), () => {
+    return mutateKv<string>(stateDir, WAKE_INFLIGHT_KEY, (current) => {
+      const token = `${process.pid}-${Math.random().toString(36).slice(2, 10)}-${Math.floor(now * 1000)}`;
       const entries = capWakeInflightEntries(
-        pruneWakeInflightEntries(readWakeInflightEntries(stateDir), now),
+        pruneWakeInflightEntries(parseWakeInflightEntries(current), now),
       );
-      // Append (do NOT clobber earlier pending wakes for this conversation).
       entries.push({
         conversation_id: id,
         token,
         ts: now,
         expires_at: now + WAKE_INFLIGHT_TTL_SEC,
       });
-      writeWakeInflightEntries(stateDir, capWakeInflightEntries(entries));
+      return {
+        value: { version: 2, entries: capWakeInflightEntries(entries) },
+        changed: true,
+        result: token,
+      };
     });
-    return token;
   } catch {
     return null;
   }
@@ -308,7 +240,7 @@ export interface WakeClaim {
 /**
  * Atomically claim the per-conversation wake lease.
  *
- * Check-and-insert happens under the same file lock, so a manual
+ * Check-and-insert happens inside one `BEGIN IMMEDIATE` transaction so a manual
  * `report_pending` and an auto-return tick can never both inject a wake into
  * the same conversation. The loser aborts without sending anything.
  */
@@ -318,28 +250,31 @@ export function claimWakeInflight(
   nowSec?: number,
 ): WakeClaim {
   const id = typeof conversationId === "string" ? conversationId.trim() : "";
-  if (!id) return { claimed: false, token: null, reason: "invalid" };
-  const now =
-    typeof nowSec === "number" && Number.isFinite(nowSec) && nowSec > 0
-      ? nowSec
-      : Date.now() / 1000;
-  const token = `${process.pid}-${Math.random().toString(36).slice(2, 10)}-${Math.floor(now * 1000)}`;
+  if (!id || !stateDir) return { claimed: false, token: null, reason: "invalid" };
+  const now = normalizeNow(nowSec);
   try {
-    return withFileLock(wakeInflightPath(stateDir), () => {
-      const fresh = pruneWakeInflightEntries(readWakeInflightEntries(stateDir), now);
+    return mutateKv<WakeClaim>(stateDir, WAKE_INFLIGHT_KEY, (current) => {
+      const entries = parseWakeInflightEntries(current);
+      const fresh = pruneWakeInflightEntries(entries, now);
       if (fresh.some((entry) => entry.conversation_id === id)) {
-        // Persist the pruned view so expired tokens do not accumulate.
-        writeWakeInflightEntries(stateDir, capWakeInflightEntries(fresh));
-        return { claimed: false, token: null, reason: "busy" as const };
+        return {
+          value: { version: 2, entries: capWakeInflightEntries(fresh) },
+          changed: fresh.length !== entries.length,
+          result: { claimed: false, token: null, reason: "busy" },
+        };
       }
+      const token = `${process.pid}-${Math.random().toString(36).slice(2, 10)}-${Math.floor(now * 1000)}`;
       fresh.push({
         conversation_id: id,
         token,
         ts: now,
         expires_at: now + WAKE_INFLIGHT_TTL_SEC,
       });
-      writeWakeInflightEntries(stateDir, capWakeInflightEntries(fresh));
-      return { claimed: true, token, reason: "claimed" as const };
+      return {
+        value: { version: 2, entries: capWakeInflightEntries(fresh) },
+        changed: true,
+        result: { claimed: true, token, reason: "claimed" },
+      };
     });
   } catch {
     return { claimed: false, token: null, reason: "invalid" };
@@ -350,8 +285,7 @@ export function claimWakeInflight(
  * Remove one pending wake token after a failed delivery.
  *
  * A null/empty token is a strict no-op: it must never act as a wildcard delete
- * for other, still-pending wakes. When a token is supplied, only that exact
- * token is removed.
+ * for other, still-pending wakes.
  */
 export function cancelWakeInflight(
   stateDir: string,
@@ -360,19 +294,22 @@ export function cancelWakeInflight(
 ): boolean {
   const id = typeof conversationId === "string" ? conversationId.trim() : "";
   const exact = typeof token === "string" ? token.trim() : "";
-  if (!id || !exact) return false;
+  if (!id || !exact || !stateDir) return false;
   try {
-    let removed = false;
-    withFileLock(wakeInflightPath(stateDir), () => {
-      const entries = readWakeInflightEntries(stateDir);
-      const remaining = entries.filter((entry) => {
-        if (entry.conversation_id !== id || entry.token !== exact) return true;
-        removed = true;
-        return false;
-      });
-      if (removed) writeWakeInflightEntries(stateDir, remaining);
-    });
-    return removed;
+    return mutateKv(
+      stateDir,
+      WAKE_INFLIGHT_KEY,
+      (current) => {
+        let removed = false;
+        const remaining = parseWakeInflightEntries(current).filter((entry) => {
+          if (entry.conversation_id !== id || entry.token !== exact) return true;
+          removed = true;
+          return false;
+        });
+        return { value: { version: 2, entries: remaining }, changed: removed, result: removed };
+      },
+      { createIfMissing: false },
+    );
   } catch {
     return false;
   }
@@ -391,26 +328,26 @@ export function consumeWakeInflight(
   nowSec?: number,
 ): boolean {
   const id = typeof conversationId === "string" ? conversationId.trim() : "";
-  if (!id) return false;
-  const now =
-    typeof nowSec === "number" && Number.isFinite(nowSec) && nowSec > 0
-      ? nowSec
-      : Date.now() / 1000;
+  if (!id || !stateDir) return false;
+  const now = normalizeNow(nowSec);
   try {
-    let consumed = false;
-    withFileLock(wakeInflightPath(stateDir), () => {
-      const entries = readWakeInflightEntries(stateDir);
-      const fresh = pruneWakeInflightEntries(entries, now);
-      const index = fresh.findIndex((entry) => entry.conversation_id === id);
-      if (index >= 0) {
-        consumed = true;
-        fresh.splice(index, 1);
-      }
-      // Rewrite whenever the file existed so expired tokens are physically
-      // pruned; a missing file stays missing.
-      if (entries.length > 0) writeWakeInflightEntries(stateDir, fresh);
-    });
-    return consumed;
+    return mutateKv(
+      stateDir,
+      WAKE_INFLIGHT_KEY,
+      (current) => {
+        const entries = parseWakeInflightEntries(current);
+        const fresh = pruneWakeInflightEntries(entries, now);
+        const index = fresh.findIndex((entry) => entry.conversation_id === id);
+        const consumed = index >= 0;
+        if (consumed) fresh.splice(index, 1);
+        return {
+          value: { version: 2, entries: fresh },
+          changed: entries.length > 0 && (consumed || fresh.length !== entries.length),
+          result: consumed,
+        };
+      },
+      { createIfMissing: false },
+    );
   } catch {
     return false;
   }

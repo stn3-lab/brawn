@@ -1,7 +1,7 @@
 // Per-session Brawn orchestration activation & single-shot PreInvocation brief.
 //
-// Each conversation owns an optional `orchestration_enabled` flag in
-// `conversation_state/<id>.json`. When unset, the global `session_activation_mode`
+// Each conversation owns an optional `orchestration_enabled` flag in `brawn.db`
+// (`conversation_states`). When unset, the global `session_activation_mode`
 // setting decides whether a session starts in Standby (`opt_in`, default) or
 // active (`always_on`).
 //
@@ -9,15 +9,13 @@
 // High-Trust Contract brief at most once so subsequent turns keep the cloud
 // prompt cache warm.
 
-import * as fs from "node:fs";
-import * as path from "node:path";
-
 import { normalizeConversationId } from "./conversation_id";
 import { readBoundedTail } from "./utils";
 import {
   readConversationState,
   updateConversationState,
 } from "./conversation_state";
+import { listConversationStateIds } from "./state_db";
 import {
   buildPanelPillInjection,
   claimSidecarPanelPillForTurn,
@@ -240,18 +238,15 @@ export function pauseAllActiveOrchestrationSessions(
   stateDir: string,
   env: Record<string, string | undefined> = process.env,
 ): string[] {
-  const dir = path.join(stateDir, "conversation_state");
-  let entries: string[];
+  let rawIds: string[];
   try {
-    entries = fs.readdirSync(dir);
+    rawIds = listConversationStateIds(stateDir);
   } catch {
     return [];
   }
   const mode = resolveSessionActivationMode(stateDir, { env });
   const paused: string[] = [];
-  for (const entry of entries) {
-    if (!entry.endsWith(".json")) continue;
-    const rawId = entry.slice(0, -5);
+  for (const rawId of rawIds) {
     const id = normalizeConversationId(rawId);
     if (id === null) continue;
     const state = readConversationState(id, stateDir);

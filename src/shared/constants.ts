@@ -50,24 +50,6 @@ export function canonicalDefaultStateDir(): string {
 
 export const DEFAULT_STATE_DIR = canonicalDefaultStateDir();
 
-/** File the PreToolUse hook rewrites with the conversation that just called a tool. */
-export function conversationBindingPath(stateDir: string = DEFAULT_STATE_DIR): string {
-  return path.join(stateDir, "active_conversation.json");
-}
-
-/**
- * Per-conversation record written by the AGY `Stop` hook.
- *
- * `fullyIdle` is Antigravity's own answer to "is this conversation actually
- * done?", which is far more reliable than guessing from transcript mtime.
- */
-export function conversationIdlePath(
-  conversationId: string,
-  stateDir: string = DEFAULT_STATE_DIR,
-): string {
-  return path.join(stateDir, "conversation_state", `${conversationId}.json`);
-}
-
 /** Resolve the persisted state directory, honouring explicit overrides. */
 export function resolveStateDir(env: Record<string, string | undefined> = process.env): string {
   for (const key of ["PLUGIN_DATA", "BRAWN_STATE_DIR"]) {

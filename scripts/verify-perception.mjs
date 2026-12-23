@@ -89,7 +89,17 @@ function ensureBuiltBundles() {
   }
 }
 
-function writeJobFixture(jobsDir, meta, { stdout = "", stderr = "", lastMsg = "" } = {}) {
+function openSeedDb(stateDir) {
+  const db = new DatabaseSync(path.join(stateDir, "brawn.db"));
+  db.exec(
+    "PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;" +
+      "CREATE TABLE IF NOT EXISTS jobs (job_id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at REAL NOT NULL, meta_json TEXT NOT NULL);" +
+      "CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);",
+  );
+  return db;
+}
+
+function writeJobFixture(db, jobsDir, meta, { stdout = "", stderr = "", lastMsg = "" } = {}) {
   const jobDir = path.join(jobsDir, meta.job_id);
   fs.mkdirSync(jobDir, { recursive: true });
   const stdoutPath = path.join(jobDir, "stdout.log");
@@ -98,11 +108,16 @@ function writeJobFixture(jobsDir, meta, { stdout = "", stderr = "", lastMsg = ""
   fs.writeFileSync(stdoutPath, stdout, "utf8");
   fs.writeFileSync(stderrPath, stderr, "utf8");
   fs.writeFileSync(lastMsgPath, lastMsg, "utf8");
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    `${JSON.stringify({ ...meta, stdout_path: stdoutPath, stderr_path: stderrPath, last_msg_path: lastMsgPath }, null, 2)}\n`,
-    "utf8",
-  );
+  const fullMeta = {
+    ...meta,
+    stdout_path: stdoutPath,
+    stderr_path: stderrPath,
+    last_msg_path: lastMsgPath,
+  };
+  const updatedAt = fullMeta.finished_at ?? fullMeta.created_at ?? Math.floor(Date.now() / 1000);
+  db.prepare(
+    "INSERT OR REPLACE INTO jobs (job_id, status, updated_at, meta_json) VALUES (?, ?, ?, ?)",
+  ).run(fullMeta.job_id, String(fullMeta.status ?? "unknown").toLowerCase(), updatedAt, JSON.stringify(fullMeta));
 }
 
 function seedFixtures(stateDir, workspaceDir) {
@@ -123,178 +138,187 @@ function seedFixtures(stateDir, workspaceDir) {
     project_name: "perception-demo",
   };
 
-  writeJobFixture(
-    jobsDir,
-    {
-      ...base,
-      job_id: "perc-plan-01",
-      batch_id: "perc-wave-1",
-      origin_conversation_id: CONV_ALPHA,
-      task_title: "Map daemon routes & cockpit state invariants",
-      executor: "dsh",
-      model: "deepseek-v4.1-flash",
-      resolved_model: "deepseek-v4.1-flash",
-      role: "explorer",
-      phase: "explore",
-      status: "completed",
-      exit_code: 0,
-      created_at: nowSec - 420,
-      started_at: nowSec - 418,
-      finished_at: nowSec - 350,
-      telemetry: {
-        input_tokens: 42_000,
-        cached_input_tokens: 31_000,
-        net_new_input_tokens: 11_000,
-        output_tokens: 3_200,
-        total_tokens: 45_200,
-        turns: 5,
-        tool_calls: 11,
-        cost_usd: 0.04,
+  const db = openSeedDb(stateDir);
+  try {
+    writeJobFixture(
+      db,
+      jobsDir,
+      {
+        ...base,
+        job_id: "perc-plan-01",
+        batch_id: "perc-wave-1",
+        origin_conversation_id: CONV_ALPHA,
+        task_title: "Map daemon routes & cockpit state invariants",
+        executor: "dsh",
+        model: "deepseek-v4.1-flash",
+        resolved_model: "deepseek-v4.1-flash",
+        role: "explorer",
+        phase: "explore",
+        status: "completed",
+        exit_code: 0,
+        created_at: nowSec - 420,
+        started_at: nowSec - 418,
+        finished_at: nowSec - 350,
+        telemetry: {
+          input_tokens: 42_000,
+          cached_input_tokens: 31_000,
+          net_new_input_tokens: 11_000,
+          output_tokens: 3_200,
+          total_tokens: 45_200,
+          turns: 5,
+          tool_calls: 11,
+          cost_usd: 0.04,
+        },
+        final_diff_summary: {
+          changed_files: ["docs/route-map.md"],
+          changed_files_total: 1,
+          changed_file_stats: [{ path: "docs/route-map.md", additions: 48, deletions: 0 }],
+          insertions: 48,
+          deletions: 0,
+          diff_stat: " docs/route-map.md | 48 ++++\n 1 file changed, 48 insertions(+)",
+        },
       },
-      final_diff_summary: {
-        changed_files: ["docs/route-map.md"],
-        changed_files_total: 1,
-        changed_file_stats: [{ path: "docs/route-map.md", additions: 48, deletions: 0 }],
-        insertions: 48,
-        deletions: 0,
-        diff_stat: " docs/route-map.md | 48 ++++\n 1 file changed, 48 insertions(+)",
+      {
+        stdout: '{"type":"tool_use","name":"read_file","input":{"path":"src/daemon/routes/router.ts"}}\n',
+        lastMsg: "Mapped all cockpit, benchmark, and WebSocket event routes with zero regressions.",
       },
-    },
-    {
-      stdout: '{"type":"tool_use","name":"read_file","input":{"path":"src/daemon/routes/router.ts"}}\n',
-      lastMsg: "Mapped all cockpit, benchmark, and WebSocket event routes with zero regressions.",
-    },
-  );
+    );
 
-  writeJobFixture(
-    jobsDir,
-    {
-      ...base,
-      job_id: "perc-impl-02",
-      batch_id: "perc-wave-1",
-      origin_conversation_id: CONV_ALPHA,
-      depends_on: ["perc-plan-01"],
-      task_title: "Implement incremental JobMetaIndex freshness sync",
-      executor: "codex",
-      model: "gpt-5-codex",
-      resolved_model: "gpt-5-codex",
-      role: "implementer",
-      phase: "execute",
-      status: "completed",
-      exit_code: 0,
-      created_at: nowSec - 340,
-      started_at: nowSec - 338,
-      finished_at: nowSec - 180,
-      telemetry: {
-        input_tokens: 96_000,
-        cached_input_tokens: 74_000,
-        net_new_input_tokens: 22_000,
-        output_tokens: 9_800,
-        total_tokens: 105_800,
-        turns: 9,
-        tool_calls: 19,
-        cost_usd: 0.36,
+    writeJobFixture(
+      db,
+      jobsDir,
+      {
+        ...base,
+        job_id: "perc-impl-02",
+        batch_id: "perc-wave-1",
+        origin_conversation_id: CONV_ALPHA,
+        depends_on: ["perc-plan-01"],
+        task_title: "Implement incremental JobMetaIndex freshness sync",
+        executor: "codex",
+        model: "gpt-5-codex",
+        resolved_model: "gpt-5-codex",
+        role: "implementer",
+        phase: "execute",
+        status: "completed",
+        exit_code: 0,
+        created_at: nowSec - 340,
+        started_at: nowSec - 338,
+        finished_at: nowSec - 180,
+        telemetry: {
+          input_tokens: 96_000,
+          cached_input_tokens: 74_000,
+          net_new_input_tokens: 22_000,
+          output_tokens: 9_800,
+          total_tokens: 105_800,
+          turns: 9,
+          tool_calls: 19,
+          cost_usd: 0.36,
+        },
+        final_diff_summary: {
+          changed_files: ["src/jobs/store.ts", "src/jobs/store.test.ts"],
+          changed_files_total: 2,
+          changed_file_stats: [
+            { path: "src/jobs/store.ts", additions: 64, deletions: 12 },
+            { path: "src/jobs/store.test.ts", additions: 92, deletions: 4 },
+          ],
+          insertions: 156,
+          deletions: 16,
+          diff_stat:
+            " src/jobs/store.ts      | 76 ++++++-\n src/jobs/store.test.ts | 96 ++++++++\n 2 files changed, 156 insertions(+), 16 deletions(-)",
+        },
       },
-      final_diff_summary: {
-        changed_files: ["src/jobs/store.ts", "src/jobs/store.test.ts"],
-        changed_files_total: 2,
-        changed_file_stats: [
-          { path: "src/jobs/store.ts", additions: 64, deletions: 12 },
-          { path: "src/jobs/store.test.ts", additions: 92, deletions: 4 },
-        ],
-        insertions: 156,
-        deletions: 16,
-        diff_stat:
-          " src/jobs/store.ts      | 76 ++++++-\n src/jobs/store.test.ts | 96 ++++++++\n 2 files changed, 156 insertions(+), 16 deletions(-)",
+      {
+        stdout: '{"type":"tool_use","name":"run_command","input":{"command":"npx vitest run src/jobs/store.test.ts"}}\n',
+        lastMsg: "Implemented pendingDirs freshness tracking and verified all store unit tests pass.",
       },
-    },
-    {
-      stdout: '{"type":"tool_use","name":"run_command","input":{"command":"npx vitest run src/jobs/store.test.ts"}}\n',
-      lastMsg: "Implemented pendingDirs freshness tracking and verified all store unit tests pass.",
-    },
-  );
+    );
 
-  writeJobFixture(
-    jobsDir,
-    {
-      ...base,
-      job_id: "perc-active-03",
-      batch_id: "perc-wave-1",
-      origin_conversation_id: CONV_ALPHA,
-      depends_on: ["perc-impl-02"],
-      task_title: "Cross-engine review of daemon latency & WS replay",
-      executor: "claude",
-      model: "claude-sonnet-4-5",
-      resolved_model: "claude-sonnet-4-5",
-      role: "reviewer",
-      phase: "review",
-      status: "running",
-      pid: process.pid,
-      created_at: nowSec - 90,
-      started_at: nowSec - 88,
-      telemetry: {
-        input_tokens: 34_000,
-        cached_input_tokens: 22_000,
-        net_new_input_tokens: 12_000,
-        output_tokens: 1_900,
-        total_tokens: 35_900,
-        turns: 3,
-        tool_calls: 7,
-        cost_usd: 0.14,
+    writeJobFixture(
+      db,
+      jobsDir,
+      {
+        ...base,
+        job_id: "perc-active-03",
+        batch_id: "perc-wave-1",
+        origin_conversation_id: CONV_ALPHA,
+        depends_on: ["perc-impl-02"],
+        task_title: "Cross-engine review of daemon latency & WS replay",
+        executor: "claude",
+        model: "claude-sonnet-4-5",
+        resolved_model: "claude-sonnet-4-5",
+        role: "reviewer",
+        phase: "review",
+        status: "running",
+        pid: process.pid,
+        created_at: nowSec - 90,
+        started_at: nowSec - 88,
+        telemetry: {
+          input_tokens: 34_000,
+          cached_input_tokens: 22_000,
+          net_new_input_tokens: 12_000,
+          output_tokens: 1_900,
+          total_tokens: 35_900,
+          turns: 3,
+          tool_calls: 7,
+          cost_usd: 0.14,
+        },
       },
-    },
-    {
-      stdout:
-        '{"type":"tool_use","name":"read_file","input":{"path":"src/daemon/websocket.ts"}}\n' +
-        '{"type":"tool_use","name":"read_file","input":{"path":"src/daemon/routes/cockpit.ts"}}\n',
-      lastMsg: "Auditing WebSocket upgrade path and cockpit payload budget...",
-    },
-  );
-
-  const longError = [
-    "AssertionError [ERR_ASSERTION]: Expected HTTP 200 from /api/state/cockpit under 380px narrow viewport",
-    "    at verifySidePanelLayout (src/daemon/routes/cockpit.test.ts:142:11)",
-    "    at process.processTicksAndRejections (node:internal/process/task_queues:95:5)",
-    "Caused by: Upstream fixture seed returned truncated diff_stat for batch perc-wave-2",
-    "Hint: Re-run targeted verification after restoring missing worktree baseline commit.",
-  ].join("\n");
-
-  writeJobFixture(
-    jobsDir,
-    {
-      ...base,
-      job_id: "perc-fail-04",
-      batch_id: "perc-wave-2",
-      origin_conversation_id: CONV_BETA,
-      task_title: "Validate narrow-viewport fallback recovery & error card",
-      executor: "dsh",
-      model: "deepseek-v4.1-flash",
-      resolved_model: "deepseek-v4.1-flash",
-      role: "tester",
-      phase: "verify",
-      status: "failed",
-      exit_code: 1,
-      error: longError,
-      created_at: nowSec - 240,
-      started_at: nowSec - 238,
-      finished_at: nowSec - 195,
-      telemetry: {
-        input_tokens: 28_500,
-        cached_input_tokens: 14_000,
-        net_new_input_tokens: 14_500,
-        output_tokens: 2_100,
-        total_tokens: 30_600,
-        turns: 4,
-        tool_calls: 8,
-        total_errors: 2,
-        cost_usd: 0.03,
+      {
+        stdout:
+          '{"type":"tool_use","name":"read_file","input":{"path":"src/daemon/websocket.ts"}}\n' +
+          '{"type":"tool_use","name":"read_file","input":{"path":"src/daemon/routes/cockpit.ts"}}\n',
+        lastMsg: "Auditing WebSocket upgrade path and cockpit payload budget...",
       },
-    },
-    {
-      stderr: `${longError}\n`,
-      lastMsg: `Verification failed:\n${longError}`,
-    },
-  );
+    );
+
+    const longError = [
+      "AssertionError [ERR_ASSERTION]: Expected HTTP 200 from /api/state/cockpit under 380px narrow viewport",
+      "    at verifySidePanelLayout (src/daemon/routes/cockpit.test.ts:142:11)",
+      "    at process.processTicksAndRejections (node:internal/process/task_queues:95:5)",
+      "Caused by: Upstream fixture seed returned truncated diff_stat for batch perc-wave-2",
+      "Hint: Re-run targeted verification after restoring missing worktree baseline commit.",
+    ].join("\n");
+
+    writeJobFixture(
+      db,
+      jobsDir,
+      {
+        ...base,
+        job_id: "perc-fail-04",
+        batch_id: "perc-wave-2",
+        origin_conversation_id: CONV_BETA,
+        task_title: "Validate narrow-viewport fallback recovery & error card",
+        executor: "dsh",
+        model: "deepseek-v4.1-flash",
+        resolved_model: "deepseek-v4.1-flash",
+        role: "tester",
+        phase: "verify",
+        status: "failed",
+        exit_code: 1,
+        error: longError,
+        created_at: nowSec - 240,
+        started_at: nowSec - 238,
+        finished_at: nowSec - 195,
+        telemetry: {
+          input_tokens: 28_500,
+          cached_input_tokens: 14_000,
+          net_new_input_tokens: 14_500,
+          output_tokens: 2_100,
+          total_tokens: 30_600,
+          turns: 4,
+          tool_calls: 8,
+          total_errors: 2,
+          cost_usd: 0.03,
+        },
+      },
+      {
+        stderr: `${longError}\n`,
+        lastMsg: `Verification failed:\n${longError}`,
+      },
+    );
+  } finally {
+    db.close();
+  }
 }
 
 function buildIsolatedEnv(stateDir, { mode, port, preloadPath }) {

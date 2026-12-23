@@ -16,7 +16,7 @@ import {
   WARM_POOL_DIR_PREFIX,
 } from "../jobs/git_ops";
 import { recordBrainIdle, recordBrainRunning } from "../cockpit/brain_state";
-import { deleteBrainStateRow, deleteJobMetas, stateDbPath } from "../shared/state_db";
+import { deleteBrainStateRow, deleteJobMetas, stateDbPath, upsertJobMeta } from "../shared/state_db";
 import { startDaemon } from "./index";
 import { JobManager } from "../jobs/manager";
 import { readDaemonMetadata } from "./lifecycle";
@@ -124,18 +124,13 @@ test("close only removes metadata owned by this process", async () => {
 });
 
 function seedActiveJob(dataDir: string): void {
-  const jobDir = path.join(dataDir, "jobs", "job-active");
-  fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    `${JSON.stringify({
-      job_id: "job-active",
-      status: "running",
-      origin_conversation_id: "c-1",
-      project_root: "/tmp/project",
-      created_at: Math.floor(Date.now() / 1000),
-    })}\n`,
-  );
+  upsertJobMeta(dataDir, "job-active", {
+    job_id: "job-active",
+    status: "running",
+    origin_conversation_id: "c-1",
+    project_root: "/tmp/project",
+    created_at: Math.floor(Date.now() / 1000),
+  });
 }
 
 test("deferred handoff refuses to bind the existing daemon port", async () => {

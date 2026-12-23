@@ -1231,14 +1231,6 @@ function seedJob(fixture: Fixture, meta: Dict): void {
   fixture.manager.saveMeta(full);
 }
 
-function bindConversation(fixture: Fixture, conversationId: string, at = NOW_SEC - 600): void {
-  fs.writeFileSync(
-    fixture.manager.conversationBindingPath,
-    JSON.stringify({ conversation_id: conversationId, at }),
-    "utf8",
-  );
-}
-
 function cockpit(fixture: Fixture, options: Dict = {}): Dict {
   return buildCockpitState(fixture.manager, fixture.monitor, {
     projectRoot: fixture.project,

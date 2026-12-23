@@ -7,6 +7,7 @@ import { buildCockpitState, computeBrainState } from "./bridge/state_builder";
 import { attentionForJobs } from "./bridge/attention";
 import { lifecycleFor } from "./bridge/jobs_view";
 import { dismissAttention } from "../wake/attention";
+import { writeConversationBinding } from "../wake/conversation_binding";
 import { ContextMonitor } from "./context/monitor";
 import { sessionUsageFromSteps } from "./context/helpers";
 import { deleteJobMetas, listJobIds } from "../shared/state_db";
@@ -345,11 +346,10 @@ test("sidebar session scope shows every batch/round of the active conversation o
       origin_conversation_id: conversationB,
       status: "completed",
     });
-    fs.writeFileSync(
-      fixture.manager.conversationBindingPath,
-      JSON.stringify({ conversation_id: conversationA, at: NOW_SEC }),
-      "utf8",
-    );
+    writeConversationBinding(fixture.state, {
+      conversationId: conversationA,
+      at: NOW_SEC,
+    });
 
     const state = buildCockpitState(fixture.manager, fixture.monitor, {
       conversationId: conversationA,
@@ -377,11 +377,10 @@ test("sidebar session scope shows every batch/round of the active conversation o
     );
 
     // Empty state for a session with no tasks: do not fall back to other sessions.
-    fs.writeFileSync(
-      fixture.manager.conversationBindingPath,
-      JSON.stringify({ conversation_id: "cccccccc-3333-4444-a555-666677778888", at: NOW_SEC }),
-      "utf8",
-    );
+    writeConversationBinding(fixture.state, {
+      conversationId: "cccccccc-3333-4444-a555-666677778888",
+      at: NOW_SEC,
+    });
     const empty = buildCockpitState(fixture.manager, fixture.monitor, {
       conversationId: "cccccccc-3333-4444-a555-666677778888",
       scope: "session",
@@ -468,11 +467,10 @@ test("session_scorecard aggregates real job telemetry and context numbers", () =
       finished_at: NOW_SEC,
       telemetry: {},
     });
-    fs.writeFileSync(
-      fixture.manager.conversationBindingPath,
-      JSON.stringify({ conversation_id: conversation, at: NOW_SEC }),
-      "utf8",
-    );
+    writeConversationBinding(fixture.state, {
+      conversationId: conversation,
+      at: NOW_SEC,
+    });
     addPendingCompletion(fixture.state, {
       id: "codex-old",
       job_id: "codex-old",
@@ -1334,11 +1332,10 @@ test("M1 dismiss_attention matches a globally unique job across stale conversati
       created_at: NOW_SEC - 20,
       finished_at: NOW_SEC - 10,
     });
-    fs.writeFileSync(
-      fixture.manager.conversationBindingPath,
-      JSON.stringify({ conversation_id: "stale-binding-conv", at: NOW_SEC }),
-      "utf8",
-    );
+    writeConversationBinding(fixture.state, {
+      conversationId: "stale-binding-conv",
+      at: NOW_SEC,
+    });
     // Simulate a dismissal written by a caller that only knew the stale hook
     // binding; the explicit polled conversation must still resolve it.
     dismissAttention(fixture.state, {

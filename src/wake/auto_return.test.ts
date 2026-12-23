@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { conversationIdlePath } from "../shared/constants";
+import { mergeConversationState } from "../shared/conversation_state";
 import { getJobMeta, upsertJobMeta } from "../shared/state_db";
 import {
   cancelWakeInflight,
@@ -115,13 +115,11 @@ function writeIdle(
   fullyIdle: boolean,
   atSec = NOW,
 ): void {
-  const target = conversationIdlePath(conversationId, stateDir);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(
-    target,
-    JSON.stringify({ conversation_id: conversationId, fully_idle: fullyIdle, at: atSec }),
-    "utf8",
-  );
+  mergeConversationState(conversationId, stateDir, {
+    conversation_id: conversationId,
+    fully_idle: fullyIdle,
+    at: atSec,
+  });
 }
 
 function seedJob(
@@ -1199,17 +1197,11 @@ function writeOrchestrationMode(
   conversationId: string,
   enabled: boolean,
 ): void {
-  const target = conversationIdlePath(conversationId, stateDir);
-  fs.mkdirSync(path.dirname(target), { recursive: true });
-  fs.writeFileSync(
-    target,
-    JSON.stringify({
-      conversation_id: conversationId,
-      orchestration_enabled: enabled,
-      at: NOW,
-    }),
-    "utf8",
-  );
+  mergeConversationState(conversationId, stateDir, {
+    conversation_id: conversationId,
+    orchestration_enabled: enabled,
+    at: NOW,
+  });
 }
 
 test("completed job is parked in the inbox and never wakes a paused orchestration session", async () => {

@@ -1,12 +1,8 @@
 // Schedule-polling and repeated `inspect_task` throttling rules.
 
-import * as fs from "node:fs";
-import * as path from "node:path";
-
 import { ACTIVE_TASK_STATUSES } from "../jobs/status";
 import { resolveStateDir } from "../shared/constants";
-import { getJobStatus, hasActiveJobs } from "../shared/state_db";
-import { atomicWriteText } from "../shared/utils";
+import { getJobStatus, hasActiveJobs, mutateKv } from "../shared/state_db";
 import {
   type Dict,
   type HookEnv,
@@ -32,6 +28,7 @@ const JOB_ID_EXACT_RE = /^(?:dsh|claude|codex|agy|gemini|job)-\d{6}-[0-9a-f]{4,}
 // still-running task just replays the conversation. Allow the first check, then
 // require a cooldown while that task is still running.
 const DETAIL_REPEAT_COOLDOWN_SEC = 180;
+const GUARD_POLLS_KEY = "guard_polls";
 
 /** Antigravity's daemon schedule (swarm monitor / user cron) bypasses polling guard. */
 function daemonFlag(value: unknown): boolean {
@@ -105,36 +102,6 @@ export function isInspectTask(args: Dict): boolean {
   return candidates.some((value) => normalizeTool(value) === "inspect_task");
 }
 
-function pollStatePath(env: HookEnv, stateDir: string): string {
-  const override = env.BRAWN_POLL_GUARD_STATE;
-  if (override && override.trim()) {
-    return override;
-  }
-  return path.join(stateDir, "guard", "polls.json");
-}
-
-function loadPollLog(target: string, nowSec: number): Dict {
-  try {
-    const raw = JSON.parse(fs.readFileSync(target, "utf8"));
-    if (isDict(raw)) {
-      const pruned: Dict = {};
-      for (const [key, value] of Object.entries(raw)) {
-        if (
-          isDict(value) &&
-          typeof value.at === "number" &&
-          nowSec - value.at < 900
-        ) {
-          pruned[key] = value;
-        }
-      }
-      return pruned;
-    }
-  } catch {
-    // Missing or corrupt state is treated as empty; the guard stays fail-open.
-  }
-  return {};
-}
-
 /** Extract the single task id an `inspect_task` call is asking about. */
 function inspectTaskId(args: Dict): string | null {
   const raw = firstNonEmpty(
@@ -193,24 +160,38 @@ export function checkInspectTask(args: Dict, env: HookEnv): Dict | null {
     return null;
   }
   const nowSec = Math.floor(Date.now() / 1000);
-  const target = pollStatePath(env, stateDir);
-  const seen = loadPollLog(target, nowSec);
   const key = `details:${jobId}`;
-  const record = isDict(seen[key]) ? seen[key] : {};
-  const lastAt = typeof record.at === "number" ? Number(record.at) : 0;
-  if (lastAt > 0 && nowSec - lastAt < DETAIL_REPEAT_COOLDOWN_SEC) {
-    return deny(
-      `Blocked a repeated \`inspect_task\` for ${jobId} while it is still running. ` +
-        "Its status and tail do not change between model turns, and each call replays " +
-        "the whole conversation. End this turn and let the completion notifier wake you; " +
-        "use the Brawn side panel if you want live progress without spending tokens.",
-    );
-  }
-  seen[key] = { count: (typeof record.count === "number" ? Number(record.count) : 0) + 1, at: nowSec };
   try {
-    atomicWriteText(target, `${JSON.stringify(seen)}\n`);
+    const throttled = mutateKv(stateDir, GUARD_POLLS_KEY, (current) => {
+      const seen: Dict = {};
+      if (isDict(current)) {
+        for (const [k, value] of Object.entries(current)) {
+          if (isDict(value) && typeof value.at === "number" && nowSec - value.at < 900) {
+            seen[k] = value;
+          }
+        }
+      }
+      const record = isDict(seen[key]) ? seen[key] : {};
+      const lastAt = typeof record.at === "number" ? Number(record.at) : 0;
+      if (lastAt > 0 && nowSec - lastAt < DETAIL_REPEAT_COOLDOWN_SEC) {
+        return { value: seen, changed: false, result: true };
+      }
+      seen[key] = {
+        count: (typeof record.count === "number" ? Number(record.count) : 0) + 1,
+        at: nowSec,
+      };
+      return { value: seen, changed: true, result: false };
+    });
+    if (throttled) {
+      return deny(
+        `Blocked a repeated \`inspect_task\` for ${jobId} while it is still running. ` +
+          "Its status and tail do not change between model turns, and each call replays " +
+          "the whole conversation. End this turn and let the completion notifier wake you; " +
+          "use the Brawn side panel if you want live progress without spending tokens.",
+      );
+    }
   } catch {
-    // Best effort; the guard still fails open on the next attempt.
+    // Best effort; the guard fails open on DB errors.
   }
   return null;
 }

@@ -16,7 +16,7 @@ import * as git_ops from "./git_ops";
 import { ContextMonitor } from "../cockpit/context/monitor";
 import * as pending from "../wake/pending_completions";
 import { DatabaseSync } from "node:sqlite";
-import { stateDbPath } from "../shared/state_db";
+import { stateDbPath, upsertJobMeta } from "../shared/state_db";
 import { safeRealpath } from "../shared/utils";
 import {
   tmp,
@@ -961,22 +961,18 @@ test("resume_task preserves parent origin_conversation_id so auto-wakeup works",
       env: {},
       buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
     });
-    fs.writeFileSync(
-      path.join(stateDir, "jobs", "parent-1", "meta.json"),
-      JSON.stringify({
-        job_id: "parent-1",
-        executor: "codex",
-        role: "reviewer",
-        mode: "read_only",
-        status: "completed",
-        session_id: "sess-123",
-        effective_cwd: projectDir,
-        project_root: projectDir,
-        origin_conversation_id: "conv-origin-999",
-        created_at: 1_700_000_000,
-      }),
-      "utf8",
-    );
+    upsertJobMeta(stateDir, "parent-1", {
+      job_id: "parent-1",
+      executor: "codex",
+      role: "reviewer",
+      mode: "read_only",
+      status: "completed",
+      session_id: "sess-123",
+      effective_cwd: projectDir,
+      project_root: projectDir,
+      origin_conversation_id: "conv-origin-999",
+      created_at: 1_700_000_000,
+    });
     const resumed = await manager.resumeTask({ jobId: "parent-1", prompt: "Re-review" });
     try {
       const childMeta = manager.loadMeta(resumed.job_id);

@@ -114,8 +114,10 @@ the dashboard payload.
   it on startup (`ensureStateDir`) and `scripts/publish.mjs` stamps it during publish.
 - `scripts/publish.mjs` creates the canonical state directory and stamps `.package-id`; it never
   copies or mutates history from older state roots.
-- Explicit state directories stay fully isolated. Context & Usage reads only
-  `<state_dir>/jobs/*/meta.json`.
+- Explicit state directories stay fully isolated. All structured runtime state (jobs, brain
+  lifecycle, pending completions, per-conversation state, wake markers, onboarding, and retention
+  rollups) is stored in `<state_dir>/brawn.db` (`node:sqlite` WAL), while per-job logs live under
+  `<state_dir>/jobs/<id>/`.
 
 ## Environment Variables
 
@@ -132,7 +134,6 @@ the dashboard payload.
 | `BRAWN_NATIVE_CONFLICT_PROMPT` | Hook guard: skip the native `/swarm` / `run_workflow` / `invoke_subagent` conflict prompt when `0` / `false` / `off` / `no` | prompt enabled |
 | `BRAWN_DIRECT_EDIT_EMERGENCY` / `AGY_DIRECT_EDIT_EMERGENCY` | Emergency bypass of the edit rule for MCP bridge recovery | unset |
 | `BRAWN_POLL_GUARD_DISABLE` | Turn off the poll rules only | unset |
-| `BRAWN_POLL_GUARD_STATE` | Inspect/poll dedup state file | `$TMPDIR/brawn-agy-guard/polls.json` |
 | `BRAWN_NOTIFIER_DISABLE` | Disable the completion notifier | unset |
 | `BRAWN_SIDEBAR_TITLE_STATUS` | Override the sidebar status-prefix setting | setting value |
 | `BRAWN_SIDEBAR_TITLE_STYLE` | Override the sidebar prefix style (`emoji` or `symbols`) | setting value |
@@ -175,7 +176,7 @@ Opening a brand-new project with zero jobs returns an empty `jobs`/`batches` lis
 `active_project`, so the UI shows a serene empty state instead of another project's history. The
 dashboard payload also includes top-level `active_project`, `capabilities` (`dsh`, `claude`, `codex`,
 `agentapi`), `default_executor`, and `projects` (`project_root`, `project_name`, `running`, `total`,
-`updated_at`), and each job carries `project_root`/`project_name`. Older `meta.json` files without
+`updated_at`), and each job carries `project_root`/`project_name`. Older job records without
 `project_root` are backfilled from `worktree.repo_root`/`original_cwd`. The Daemon serves the single
 **Brawn** panel at `/` from the `dist/ui/side-panel.html` bundle. If that bundle is absent, it
 returns a build hint instead of a blank page.
@@ -208,7 +209,7 @@ is to wake it **as rarely as possible**, and only when there is something new to
    next phase.
 
 The origin conversation is discovered from the PreToolUse hook payload (`conversationId`), stored in
-`<state>/active_conversation.json`, and stamped into each job's `meta.json` as
+`<state>/brawn.db` (`kv_store` key `active_conversation`), and stamped into each job record as
 `origin_conversation_id`. Jobs are announced exactly once (`notified_at`), coalesced per conversation,
 and skipped while the conversation is still busy so a completion never interrupts an active answer or
 a user's message.
@@ -223,15 +224,15 @@ long a stale non-terminal sibling may hold a completed batch wake.
 
 "Busy" is Antigravity's own verdict, not a guess: the `Stop` hook payload carries `fullyIdle` (true
 only when all background tasks are done), and `hook-guard.mjs` stores it per conversation in
-`<state>/conversation_state/<conversationId>.json`. A positive verdict is honoured for 10 minutes, a
+`<state>/brawn.db` (`conversation_states`). A positive verdict is honoured for 10 minutes, a
 negative one for 2 minutes; with no Stop hook recorded the notifier falls back to transcript quiet
 time.
 
 `schedule` is Antigravity's own built-in timer, not part of this plugin. When the notifier is working
 it is unnecessary for task tracking; the guard still blocks it as a poller (task id / "check the tasks"
 wording) while tasks are running, but leaves genuine reminders and cron reports alone. Override the
-poll rules with `BRAWN_POLL_GUARD_DISABLE=1`; dedup state lives in
-`$TMPDIR/brawn-agy-guard/polls.json` (override with `BRAWN_POLL_GUARD_STATE`).
+poll rules with `BRAWN_POLL_GUARD_DISABLE=1`; dedup state lives in `<state>/brawn.db` (`kv_store` key
+`guard_polls`).
 
 `inspect_task` is throttled only in the wasteful case: a repeat for the *same* task while that task is
 still `running` is denied for 3 minutes. Reading details after completion — which is what the wake-up
@@ -317,16 +318,16 @@ Read-only `/swarm` `status`/`models` and the complementary `browser`, `research`
 subagents pass silently. `BRAWN_NATIVE_CONFLICT_PROMPT=0` (`false` / `off` / `no`) bypasses the prompt.
 
 Board tools persist deterministic focus per exact conversation: `read_board`, `swarm_wait`, and
-`post_board` allow the call and write `native_board: true` into
-`<state>/conversation_state/<conversationId>.json`, so later `PreInvocation` hooks in that conversation
-do not move `active_conversation.json` or `by_project` focus. The rule is a persistent flag, not a
+`post_board` allow the call and write `native_board: true` into `<state>/brawn.db`
+(`conversation_states`), so later `PreInvocation` hooks in that conversation do not move the
+`active_conversation` binding or `by_project` focus. The rule is a persistent flag, not a
 lease or TTL. `schedule` calls carrying `IsDaemon: true` are always allowed (swarm monitors and user
 daemon crons are not model polling). A workspace/project candidate must be an absolute path before it
 can be recorded as `project_root`, so native enum values such as `workspace: "share" | "branch" |
 "inherit"` can never become a path.
 
-The same hook records `conversationId` into `<state>/active_conversation.json`, which is how a
-dispatch learns where to deliver its completion wake-up. Only Brawn MCP calls (`ServerName`
+The same hook records `conversationId` into `<state>/brawn.db` (`kv_store` key
+`active_conversation`), which is how a dispatch learns where to deliver its completion wake-up. Only Brawn MCP calls (`ServerName`
 matching the bridge, or one of this plugin's tool names) may update that binding — otherwise a tool
 call in any other open conversation would silently re-route completions to the wrong chat.
 
@@ -353,9 +354,10 @@ slow, the hook silently keeps its local file state and never blocks or fails the
 ### Automatic cockpit panel
 
 `auto_open_panel` (default `true`) decides whether the cockpit surfaces itself. In **sidecar** mode
-(`daemon.json` carries `mode: "sidecar"`) a `PreToolUse` for `dispatch_task` sets
-`panel_pill_pending: true` in `conversation_state/<id>.json`; the very next `PreInvocation` for that
-exact conversation atomically flips `panel_pill_shown: true` and returns the protojson-shaped
+(`daemon.json` carries `mode: "sidecar"`) per-conversation pill state is tracked in `<state>/brawn.db`
+(`conversation_states`) alongside live UI presence (`kv_store` key `panel_presence`), and the next
+`PreInvocation` for an active conversation not open in a live panel atomically claims the pill and
+returns the protojson-shaped
 `{"injectSteps":[{"systemMessage":{"systemMessage":"","metadata":{"user_markdown":"[Brawn](sidecar://brawn/cockpit/)"}}}]}`.
 The empty message text costs zero model tokens and the pill is emitted at most once per conversation;
 both writes preserve `native_board` and `fully_idle`. In **standalone** mode the Daemon's first

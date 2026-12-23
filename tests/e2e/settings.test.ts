@@ -11,6 +11,7 @@ import { buildCockpitState } from "../../src/cockpit/bridge/state_builder";
 import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
 import { createDaemonServer } from "../../src/daemon/server";
 import { DEFAULT_UNIFIED_SETTINGS, configPath, readConfig, readUnifiedSettings, resetUnifiedSettings, resolveDefaultExecutor, updateUnifiedSettings } from "../../src/shared/settings";
+import { setKv, upsertJobMeta } from "../../src/shared/state_db";
 import { emptyState, normalizeCockpitState } from "../../ui/src/cockpit/cockpitContract";
 import { EN, ZH, getLanguage, readStoredLanguage, setLanguage, storeLanguage } from "../../ui/src/i18n";
 import { SettingsView } from "../../ui/src/components/settings/SettingsView";
@@ -136,22 +137,18 @@ function seedJob(stateDir: string, meta: Dict): void {
   const id = String(meta.job_id);
   const dir = path.join(stateDir, "jobs", id);
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, "meta.json"),
-    JSON.stringify({
-      executor: "dsh",
-      role: "implementer",
-      mode: "workspace_write",
-      origin_conversation_id: CONV,
-      created_at: NOW_SEC - 60,
-      finished_at: NOW_SEC - 30,
-      changed_files: [],
-      changed_files_count: 0,
-      batch_id: "batch-1",
-      ...meta,
-    }),
-    "utf8",
-  );
+  upsertJobMeta(stateDir, id, {
+    executor: "dsh",
+    role: "implementer",
+    mode: "workspace_write",
+    origin_conversation_id: CONV,
+    created_at: NOW_SEC - 60,
+    finished_at: NOW_SEC - 30,
+    changed_files: [],
+    changed_files_count: 0,
+    batch_id: "batch-1",
+    ...meta,
+  });
 }
 
 function writeConfig(stateDir: string, config: Dict): void {
@@ -486,18 +483,13 @@ test("strict_delegate defaults to true and respects BRAWN_STRICT_DELEGATE env ov
 test("poll_guard defaults to true and normalizes BRAWN_POLL_GUARD_DISABLE", () => {
   assert.ok(fs.existsSync(GUARD), `missing ${GUARD}; run npm run build`);
   const state = tmp();
-  const pollState = path.join(state, "polls.json");
-  const baseEnv = { BRAWN_STATE_DIR: state, BRAWN_POLL_GUARD_STATE: pollState };
+  const baseEnv = { BRAWN_STATE_DIR: state };
   const taskId = "claude-101010-abcdef";
-  fs.mkdirSync(path.join(state, "jobs", taskId), { recursive: true });
-  fs.writeFileSync(
-    path.join(state, "jobs", taskId, "meta.json"),
-    JSON.stringify({ job_id: taskId, status: "running" }),
-  );
+  upsertJobMeta(state, taskId, { job_id: taskId, status: "running" });
   const raw = JSON.stringify(inspectPayload([taskId]));
 
   // Default true → second inspect for the same running task is blocked.
-  fs.writeFileSync(pollState, "{}");
+  setKv(state, "guard_polls", {});
   assert.equal(runHook(raw, baseEnv).output.decision, "allow");
   assert.equal(runHook(raw, baseEnv).output.decision, "deny");
 
@@ -511,7 +503,7 @@ test("poll_guard defaults to true and normalizes BRAWN_POLL_GUARD_DISABLE", () =
 
   // Env disable (inverted): truthy disables the guard, falsy explicitly enables.
   for (const value of ["1", "true", "on", "yes"]) {
-    fs.writeFileSync(pollState, "{}");
+    setKv(state, "guard_polls", {});
     assert.equal(
       runHook(raw, { ...baseEnv, BRAWN_POLL_GUARD_DISABLE: value }).output.decision,
       "allow",
@@ -519,7 +511,7 @@ test("poll_guard defaults to true and normalizes BRAWN_POLL_GUARD_DISABLE", () =
     );
   }
   for (const value of ["0", "false", "off", "no"]) {
-    fs.writeFileSync(pollState, "{}");
+    setKv(state, "guard_polls", {});
     assert.equal(
       runHook(raw, { ...baseEnv, BRAWN_POLL_GUARD_DISABLE: value }).output.decision,
       "allow",

@@ -30,7 +30,8 @@ import { buildCockpitState } from "../cockpit/bridge/state_builder";
 import { lifecycleFor } from "../cockpit/bridge/jobs_view";
 import { ContextMonitor } from "../cockpit/context/monitor";
 import { sessionUsageFromSteps } from "../cockpit/context/helpers";
-import { dismissAttention } from "../wake/attention";
+import { dismissAttention, readAttentionDismissed } from "../wake/attention";
+import { writeConversationBinding } from "../wake/conversation_binding";
 import { JobManager } from "../jobs/manager";
 import { GenericHostAdapter } from "../adapters/generic_adapter";
 import { createDaemonServer } from "../daemon/server";
@@ -648,11 +649,10 @@ test("M1 dismiss_attention accepts an explicit polled conversation that differs 
       created_at: NOW_SEC - 20,
       finished_at: NOW_SEC - 10,
     });
-    fs.writeFileSync(
-      fixture.manager.conversationBindingPath,
-      JSON.stringify({ conversation_id: "hook-binding-conv", at: NOW_SEC }),
-      "utf8",
-    );
+    writeConversationBinding(fixture.state, {
+      conversationId: "hook-binding-conv",
+      at: NOW_SEC,
+    });
     const res = await fetch(`${bound.url}/api/actions/dismiss-attention`, {
       method: "POST",
       headers: {
@@ -677,9 +677,7 @@ test("M1 dismiss_attention accepts an explicit polled conversation that differs 
     const cockpit = (await cockpitRes.json()) as Dict;
     assert.equal(cockpit.attention_open_count, 0);
     assert.equal(cockpit.lifecycle, "idle");
-    const stored = JSON.parse(
-      fs.readFileSync(path.join(fixture.state, "attention_dismissed.json"), "utf8"),
-    );
+    const stored = readAttentionDismissed(fixture.state);
     const records = Object.values(stored.items) as Dict[];
     assert.equal(records[0]?.conversation_id, "polled-conv");
     assert.equal(records[0]?.node_id, "polled-dismiss");

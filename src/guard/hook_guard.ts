@@ -251,7 +251,7 @@ export function decide(payload: Dict, env: HookEnv = process.env): Dict | null {
     recordBrainLifecycle(payload, "idle", env);
     // `Stop` is a lifecycle event, not human prompt activity: writing the panel
     // tracker here let another session's turn-end hijack a manual `+` panel.
-    // Wake routing (`active_conversation.json`) and wake anchors stay untouched.
+    // Wake routing (conversation binding) and wake anchors stay untouched.
     return null;
   }
   if (isPreInvocationHook(payload)) {

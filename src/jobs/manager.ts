@@ -17,7 +17,7 @@ import {
   type EnvironmentCapabilities,
 } from "./capabilities";
 import { withLiveWindowsPath } from "../shared/executable";
-import { PLUGIN_ROOT, conversationBindingPath } from "../shared/constants";
+import { PLUGIN_ROOT } from "../shared/constants";
 import {
   EXECUTOR_NAMES,
   readUnifiedSettings,
@@ -106,8 +106,6 @@ export class JobManager implements JobManagerHost {
   readonly stateDir: string;
   readonly jobsDir: string;
   readonly worktreesDir: string;
-  readonly activeContextPath: string;
-  readonly conversationBindingPath: string;
   readonly pluginRoot: string;
   readonly appDataDir: string;
   readonly hostAdapter: HostAdapter;
@@ -154,8 +152,6 @@ export class JobManager implements JobManagerHost {
     this.stateDir = safeRealpath(expandUser(stateDir));
     this.jobsDir = path.join(this.stateDir, "jobs");
     this.worktreesDir = path.join(this.stateDir, "worktrees");
-    this.activeContextPath = path.join(this.stateDir, "active_context.json");
-    this.conversationBindingPath = conversationBindingPath(this.stateDir);
     this.pluginRoot = options.pluginRoot ?? options.plugin_root ?? PLUGIN_ROOT;
     this.env = options.env ?? (process.env as Record<string, string | undefined>);
     this.hostAdapter =
@@ -267,7 +263,7 @@ export class JobManager implements JobManagerHost {
 
   currentConversationId(): string | null {
     const windowScope = this.windowScope();
-    const binding = readConversationBinding(this.conversationBindingPath, {
+    const binding = readConversationBinding(this.stateDir, {
       scopeKey: windowScope.scopeKey,
       positiveOwner: (id) => {
         if (!windowScope.known || windowScope.lsPid === null) return false;

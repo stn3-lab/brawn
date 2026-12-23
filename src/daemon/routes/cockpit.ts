@@ -73,7 +73,7 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
     try {
       const brain = await deps.adapter.getBrainState(requested);
       // Only an authoritative Language Server RPC verdict may override
-      // fresher disk signals (`brain_state.json` / `transcript.jsonl`).
+      // fresher local signals (`brawn.db` / `transcript.jsonl`).
       options.rpcBrainActive =
         brain && brain.source === "ls_rpc" ? brain.brain_active : null;
     } catch {

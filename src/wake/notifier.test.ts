@@ -6,7 +6,8 @@ import * as path from "node:path";
 import { type JobSnapshot, logTail, readJobSnapshot } from "./snapshot";
 import { superviseRunningJob, terminateJobProcess } from "./reconcile";
 import { recordBrainIdle, recordBrainRunning } from "../cockpit/brain_state";
-import { getJobMeta, jobIdFromDir, upsertJobMeta } from "../shared/state_db";
+import { mergeConversationState } from "../shared/conversation_state";
+import { getJobMeta, jobIdFromDir, openStateDb, upsertJobMeta } from "../shared/state_db";
 import { buildNotification, conversationIdle } from "./notification_builder";
 import { runNotifierTick, verifyWakeDelivery } from "./tick";
 import * as pending from "./pending_completions";
@@ -350,12 +351,11 @@ test("a Stop hook verdict overrides transcript quiet-time guessing", async () =>
   // Freshly written transcript: a read-time heuristic would call this busy.
   fs.writeFileSync(transcript, "{}\n");
 
-  const statePath = path.join(stateDir, "conversation_state", `${conversation}.json`);
-  fs.mkdirSync(path.dirname(statePath), { recursive: true });
-  fs.writeFileSync(
-    statePath,
-    JSON.stringify({ conversation_id: conversation, fully_idle: true, at: Date.now() / 1000 }),
-  );
+  mergeConversationState(conversation, stateDir, {
+    conversation_id: conversation,
+    fully_idle: true,
+    at: Date.now() / 1000,
+  });
 
   let sends = 0;
   const result = await runNotifierTick({
@@ -383,12 +383,11 @@ test("a Stop hook saying still-busy suppresses the wake-up", async () => {
   fs.writeFileSync(transcript, "{}\n");
   fs.utimesSync(transcript, new Date(Date.now() - 3_600_000), new Date(Date.now() - 3_600_000));
 
-  const statePath = path.join(stateDir, "conversation_state", `${conversation}.json`);
-  fs.mkdirSync(path.dirname(statePath), { recursive: true });
-  fs.writeFileSync(
-    statePath,
-    JSON.stringify({ conversation_id: conversation, fully_idle: false, at: Date.now() / 1000 }),
-  );
+  mergeConversationState(conversation, stateDir, {
+    conversation_id: conversation,
+    fully_idle: false,
+    at: Date.now() / 1000,
+  });
 
   let sends = 0;
   const result = await runNotifierTick({
@@ -821,13 +820,11 @@ test("conversationIdle preserves transcript fallback for hook-idle and rejects f
 
   // 2) Future-dated hook or Stop timestamps (age < 0) are rejected and fall back to transcript.
   fs.utimesSync(transcript, nowSec - 1, nowSec - 1);
-  const stopPath = path.join(stateDir, "conversation_state", `${conversation}.json`);
-  fs.mkdirSync(path.dirname(stopPath), { recursive: true });
-  fs.writeFileSync(
-    stopPath,
-    JSON.stringify({ conversation_id: conversation, fully_idle: true, at: nowSec + 30 }),
-    "utf8",
-  );
+  mergeConversationState(conversation, stateDir, {
+    conversation_id: conversation,
+    fully_idle: true,
+    at: nowSec + 30,
+  });
   assert.equal(
     conversationIdle(conversation, transcript, nowSec, { stateDir, graceSec: 8 }),
     false,
@@ -835,7 +832,9 @@ test("conversationIdle preserves transcript fallback for hook-idle and rejects f
   );
 
   // Future-dated running hook must not falsely suppress an otherwise quiet transcript when Stop is absent.
-  fs.rmSync(stopPath);
+  openStateDb(stateDir)
+    ?.prepare("DELETE FROM conversation_states WHERE conversation_id = ?")
+    .run(conversation);
   fs.utimesSync(transcript, nowSec - 20, nowSec - 20);
   recordBrainRunning(stateDir, conversation, nowSec + 30);
   assert.equal(

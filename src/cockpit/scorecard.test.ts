@@ -10,6 +10,7 @@ import { lifecycleFor } from "./bridge/jobs_view";
 import { ContextMonitor } from "./context/monitor";
 import { sessionUsageFromSteps } from "./context/helpers";
 import { dismissAttention } from "../wake/attention";
+import { writeConversationBinding } from "../wake/conversation_binding";
 import { JobManager } from "../jobs/manager";
 import {
   DEFAULT_UNIFIED_SETTINGS,
@@ -175,11 +176,10 @@ test("session scorecard compares exact PLANNER_RESPONSE totals with subagents", 
       },
       plannerStep(2, NOW_MS - 60_000, 2_000, 1_600, 200),
     ]);
-    fs.writeFileSync(
-      fixture.manager.conversationBindingPath,
-      JSON.stringify({ conversation_id: conversation, at: NOW_SEC }),
-      "utf8",
-    );
+    writeConversationBinding(fixture.state, {
+      conversationId: conversation,
+      at: NOW_SEC,
+    });
     seedJob(fixture, {
       job_id: "sub-a",
       origin_conversation_id: conversation,

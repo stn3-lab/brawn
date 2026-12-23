@@ -7,158 +7,127 @@ import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { build as esbuild } from "esbuild";
 
-import { readAllBrainHookStates, readBrainHookState } from "../cockpit/brain_state";
+import { readAllBrainHookStates, readBrainHookState, recordBrainIdle, recordBrainRunning } from "../cockpit/brain_state";
 import { JobManager } from "../jobs/manager";
 import { GLOBAL_ROLLUP_KEY, readConversationRollup, readRetentionRollups } from "../jobs/retention";
-import { readPendingCompletions } from "../wake/pending_completions";
+import { addPendingCompletion, readPendingCompletions } from "../wake/pending_completions";
+import { beginWakeInflight, claimWakeInflight, consumeWakeInflight } from "./panel_session";
 import {
   closeStateDb,
+  getConversationStateRow,
   getJobMeta,
   getKv,
+  listConversationStateIds,
+  mutateKv,
   openStateDb,
+  setKv,
   stateDbPath,
   stateDbRevision,
+  updateConversationStateRow,
   upsertJobMeta,
+  withStateDbTransaction,
 } from "./state_db";
 
 function tmp(prefix = "brawn-state-db-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
-test("first open atomically auto-migrates legacy jobs, brain_state, pending_completions, and retention_rollups JSON", () => {
+test("brawn.db persists jobs, brain_states, pending_completions, conversation_states, and kv_store across restarts", () => {
   const stateDir = tmp();
   const convA = "11111111-2222-4333-8444-555555556666";
   const convB = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
   try {
-    // 1. Seed legacy jobs/*/meta.json (plus one corrupt dir that must be skipped safely)
-    const job1Dir = path.join(stateDir, "jobs", "dsh-legacy-1");
-    const job2Dir = path.join(stateDir, "jobs", "codex-legacy-2");
-    const badDir = path.join(stateDir, "jobs", "corrupt-job");
-    fs.mkdirSync(job1Dir, { recursive: true });
-    fs.mkdirSync(job2Dir, { recursive: true });
-    fs.mkdirSync(badDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(job1Dir, "meta.json"),
-      JSON.stringify({
-        job_id: "dsh-legacy-1",
-        executor: "dsh",
-        status: "completed",
-        origin_conversation_id: convA,
-        created_at: 1_700_000_001,
-        finished_at: 1_700_000_050,
-        effective_cwd: stateDir,
-        project_root: stateDir,
-      }),
-    );
-    fs.writeFileSync(
-      path.join(job2Dir, "meta.json"),
-      JSON.stringify({
-        job_id: "codex-legacy-2",
-        executor: "codex",
-        status: "running",
-        pid: process.pid,
-        origin_conversation_id: convB,
-        created_at: 1_700_000_100,
-        effective_cwd: stateDir,
-        project_root: stateDir,
-      }),
-    );
-    fs.writeFileSync(path.join(badDir, "meta.json"), "{not-json");
-
-    // 2. Seed legacy brain_state.json
-    fs.writeFileSync(
-      path.join(stateDir, "brain_state.json"),
-      JSON.stringify({
-        version: 1,
-        conversations: {
-          [convA]: { conversation_id: convA, status: "running", updated_at: 1_700_000_200 },
-          [convB]: { conversation_id: convB, status: "idle", updated_at: 1_700_000_150 },
+    upsertJobMeta(stateDir, "dsh-job-1", {
+      job_id: "dsh-job-1",
+      executor: "dsh",
+      status: "completed",
+      origin_conversation_id: convA,
+      created_at: 1_700_000_001,
+      finished_at: 1_700_000_050,
+      effective_cwd: stateDir,
+      project_root: stateDir,
+    });
+    upsertJobMeta(stateDir, "codex-job-2", {
+      job_id: "codex-job-2",
+      executor: "codex",
+      status: "running",
+      pid: process.pid,
+      origin_conversation_id: convB,
+      created_at: 1_700_000_100,
+      effective_cwd: stateDir,
+      project_root: stateDir,
+    });
+    recordBrainRunning(stateDir, convA, 1_700_000_200);
+    recordBrainIdle(stateDir, convB, 1_700_000_150);
+    addPendingCompletion(stateDir, {
+      id: "dsh-job-1",
+      job_id: "dsh-job-1",
+      conversation_id: convA,
+      batch_id: "b1",
+      task_title: "Persisted task",
+      status: "completed",
+      summary: "Persisted summary",
+      message: "[Brawn] Persisted task done",
+      created_at: 1_700_000_001,
+      wake_deferred_at: 1_700_000_060,
+      wake_deferred_reason: "user_moved_on",
+      confirmed_at: null,
+      confirmed_by: null,
+    });
+    setKv(stateDir, "retention_rollups", {
+      version: 1,
+      conversations: {
+        [convA]: {
+          job_count: 3,
+          completed_count: 2,
+          failed_count: 1,
+          canceled_count: 0,
+          input_tokens: 12_000,
+          cached_input_tokens: 8_000,
+          net_new_input_tokens: 4_000,
+          output_tokens: 1_500,
+          tool_calls: 9,
+          cost_usd: 0.04,
         },
-      }),
-    );
-
-    // 3. Seed legacy pending_completions.json
-    fs.writeFileSync(
-      path.join(stateDir, "pending_completions.json"),
-      JSON.stringify({
-        version: 1,
-        items: [
-          {
-            id: "dsh-legacy-1",
-            job_id: "dsh-legacy-1",
-            conversation_id: convA,
-            batch_id: "b1",
-            task_title: "Legacy task",
-            status: "completed",
-            summary: "Migrated summary",
-            message: "[Brawn] Legacy task done",
-            created_at: 1_700_000_001,
-            wake_deferred_at: 1_700_000_060,
-            wake_deferred_reason: "user_moved_on",
-            confirmed_at: null,
-            confirmed_by: null,
-          },
-        ],
-      }),
-    );
-
-    // 4. Seed legacy retention_rollups.json
-    fs.writeFileSync(
-      path.join(stateDir, "retention_rollups.json"),
-      JSON.stringify({
-        version: 1,
-        conversations: {
-          [convA]: {
-            job_count: 3,
-            completed_count: 2,
-            failed_count: 1,
-            canceled_count: 0,
-            input_tokens: 12_000,
-            cached_input_tokens: 8_000,
-            net_new_input_tokens: 4_000,
-            output_tokens: 1_500,
-            tool_calls: 9,
-            cost_usd: 0.04,
-          },
-          [GLOBAL_ROLLUP_KEY]: {
-            job_count: 1,
-            completed_count: 1,
-            failed_count: 0,
-            canceled_count: 0,
-            input_tokens: 1_000,
-            cached_input_tokens: 0,
-            net_new_input_tokens: 1_000,
-            output_tokens: 200,
-            tool_calls: 1,
-            cost_usd: 0.01,
-          },
+        [GLOBAL_ROLLUP_KEY]: {
+          job_count: 1,
+          completed_count: 1,
+          failed_count: 0,
+          canceled_count: 0,
+          input_tokens: 1_000,
+          cached_input_tokens: 0,
+          net_new_input_tokens: 1_000,
+          output_tokens: 200,
+          tool_calls: 1,
+          cost_usd: 0.01,
         },
-        pruned_job_ids: ["old-job-1", "old-job-2"],
-      }),
-    );
+      },
+      pruned_job_ids: ["old-job-1", "old-job-2"],
+    });
+    assert.equal(updateConversationStateRow(stateDir, convA, () => ({ fully_idle: true, at: 1_700_000_300 })), true);
+    setKv(stateDir, "custom_key", { flag: true });
 
-    // First open triggers one-time transactional migration into brawn.db.
+    // Close handles to verify full disk WAL durability on reopen.
+    closeStateDb(stateDir);
+
     const manager = new JobManager(stateDir);
     const metas = manager.loadAllMetas();
     assert.equal(metas.length, 2);
-    assert.equal(getJobMeta(stateDir, "dsh-legacy-1")?.executor, "dsh");
-    assert.equal(getJobMeta(stateDir, "codex-legacy-2")?.status, "running");
-    assert.equal(manager.activeJobIds.has("codex-legacy-2"), true);
-    assert.equal(manager.activeJobIds.has("dsh-legacy-1"), false);
+    assert.equal(getJobMeta(stateDir, "dsh-job-1")?.executor, "dsh");
+    assert.equal(getJobMeta(stateDir, "codex-job-2")?.status, "running");
+    assert.equal(manager.activeJobIds.has("codex-job-2"), true);
+    assert.equal(manager.activeJobIds.has("dsh-job-1"), false);
 
-    // Brain states migrated intact.
     const brains = readAllBrainHookStates(stateDir);
     assert.equal(brains.size, 2);
     assert.equal(readBrainHookState(stateDir, convA)?.status, "running");
     assert.equal(readBrainHookState(stateDir, convB)?.status, "idle");
 
-    // Pending completions migrated intact.
     const pendingItems = readPendingCompletions(stateDir);
     assert.equal(pendingItems.length, 1);
-    assert.equal(pendingItems[0]?.job_id, "dsh-legacy-1");
-    assert.equal(pendingItems[0]?.summary, "Migrated summary");
+    assert.equal(pendingItems[0]?.job_id, "dsh-job-1");
+    assert.equal(pendingItems[0]?.summary, "Persisted summary");
 
-    // Retention rollups migrated intact.
     const rollupA = readConversationRollup(stateDir, convA);
     assert.equal(rollupA?.job_count, 3);
     assert.equal(rollupA?.input_tokens, 12_000);
@@ -166,21 +135,17 @@ test("first open atomically auto-migrates legacy jobs, brain_state, pending_comp
     assert.deepEqual(rollups.pruned_job_ids, ["old-job-1", "old-job-2"]);
     assert.equal(rollups.conversations[GLOBAL_ROLLUP_KEY]?.job_count, 1);
 
-    // Migration marker recorded; subsequent legacy disk edits do NOT re-import.
-    assert.ok(getKv(stateDir, "migrated_json_v1"));
-    fs.writeFileSync(
-      path.join(stateDir, "jobs", "dsh-legacy-1", "meta.json"),
-      JSON.stringify({ job_id: "dsh-legacy-1", status: "failed" }),
-    );
+    assert.deepEqual(getConversationStateRow(stateDir, convA), { fully_idle: true, at: 1_700_000_300 });
+    assert.deepEqual(listConversationStateIds(stateDir), [convA]);
+    assert.deepEqual(getKv(stateDir, "custom_key"), { flag: true });
     manager.dispose();
-    assert.equal(getJobMeta(stateDir, "dsh-legacy-1")?.status, "completed");
   } finally {
     closeStateDb(stateDir);
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
 
-test("stateDbRevision detects both same-connection and cross-connection WAL writes immediately", () => {
+test("stateDbRevision detects same-connection, conversation_states, kv_store, and cross-connection WAL writes", () => {
   const stateDir = tmp();
   try {
     assert.equal(stateDbRevision(stateDir), "");
@@ -188,10 +153,25 @@ test("stateDbRevision detects both same-connection and cross-connection WAL writ
     const rev1 = stateDbRevision(stateDir);
     assert.ok(rev1.length > 0);
 
-    // Same-connection write bumps local revision.
+    // Same-connection job write bumps local revision.
     upsertJobMeta(stateDir, "j-local", { job_id: "j-local", status: "completed" });
     const rev2 = stateDbRevision(stateDir);
     assert.notEqual(rev2, rev1);
+
+    // Conversation state & KV writes bump local revision; no-op updates do not.
+    updateConversationStateRow(stateDir, "conv-rev", () => ({ fully_idle: true }));
+    const rev3 = stateDbRevision(stateDir);
+    assert.notEqual(rev3, rev2);
+
+    assert.equal(updateConversationStateRow(stateDir, "conv-rev", () => null), false);
+    assert.equal(stateDbRevision(stateDir), rev3);
+
+    setKv(stateDir, "rev_probe", { n: 1 });
+    const rev4 = stateDbRevision(stateDir);
+    assert.notEqual(rev4, rev3);
+
+    mutateKv(stateDir, "rev_probe", (cur) => ({ value: cur, changed: false, result: null }));
+    assert.equal(stateDbRevision(stateDir), rev4);
 
     // Separate connection write bumps PRAGMA data_version.
     const ext = new DatabaseSync(stateDbPath(stateDir));
@@ -202,8 +182,8 @@ test("stateDbRevision detects both same-connection and cross-connection WAL writ
     } finally {
       ext.close();
     }
-    const rev3 = stateDbRevision(stateDir);
-    assert.notEqual(rev3, rev2);
+    const rev5 = stateDbRevision(stateDir);
+    assert.notEqual(rev5, rev4);
     assert.equal(getJobMeta(stateDir, "j-ext")?.status, "completed");
   } finally {
     closeStateDb(stateDir);
@@ -211,63 +191,65 @@ test("stateDbRevision detects both same-connection and cross-connection WAL writ
   }
 });
 
-test("empty jobs/<id>/ dir does not trigger premature DB creation; later valid meta.json migrates cleanly", () => {
+test("pure reads and createIfMissing:false mutations never create brawn.db prematurely", () => {
   const stateDir = tmp();
   try {
-    const emptyJobDir = path.join(stateDir, "jobs", "dsh-empty-first");
-    fs.mkdirSync(emptyJobDir, { recursive: true });
-
-    // Pure read sees no legacy JSON files and must NOT create brawn.db yet.
-    assert.equal(getJobMeta(stateDir, "dsh-empty-first"), null);
-    assert.equal(fs.existsSync(stateDbPath(stateDir)), false);
-
-    // Once valid meta.json lands, the next read migrates it cleanly.
-    fs.writeFileSync(
-      path.join(emptyJobDir, "meta.json"),
-      JSON.stringify({ job_id: "dsh-empty-first", status: "completed", created_at: 1_700_000_001 }),
+    assert.equal(getJobMeta(stateDir, "missing-job"), null);
+    assert.equal(getKv(stateDir, "missing-key"), null);
+    assert.equal(getConversationStateRow(stateDir, "conv-x"), null);
+    assert.equal(
+      mutateKv(stateDir, "missing-key", () => ({ value: { a: 1 }, changed: false, result: "noop" }), { createIfMissing: false }),
+      "noop",
     );
-    assert.equal(getJobMeta(stateDir, "dsh-empty-first")?.status, "completed");
-    assert.equal(fs.existsSync(stateDbPath(stateDir)), true);
+    assert.equal(fs.existsSync(stateDbPath(stateDir)), false);
   } finally {
     closeStateDb(stateDir);
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
 
-test("malformed legacy meta.json is skipped without looping and auto-imports once replaced with valid JSON", () => {
+test("rolled-back transactions never advance stateDbRevision and failed wake lease writes never issue phantom tokens", () => {
   const stateDir = tmp();
   try {
-    const goodDir = path.join(stateDir, "jobs", "good-1");
-    const badDir = path.join(stateDir, "jobs", "transient-1");
-    fs.mkdirSync(goodDir, { recursive: true });
-    fs.mkdirSync(badDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(goodDir, "meta.json"),
-      JSON.stringify({ job_id: "good-1", status: "completed", created_at: 1_700_000_001 }),
-    );
-    const badPath = path.join(badDir, "meta.json");
-    fs.writeFileSync(badPath, "{half-written");
-
-    // First open imports valid job and tracks failed file signature without throwing.
-    assert.equal(getJobMeta(stateDir, "good-1")?.status, "completed");
-    assert.equal(getJobMeta(stateDir, "transient-1"), null);
+    setKv(stateDir, "seed", { v: 1 });
     const revBefore = stateDbRevision(stateDir);
 
-    // Repeated read while file is unchanged does NOT rewrite DB.
-    assert.equal(getJobMeta(stateDir, "transient-1"), null);
+    // A transaction that writes a row and then throws rolls back and does NOT bump revision.
+    assert.throws(() => {
+      withStateDbTransaction(stateDir, (db) => {
+        db.prepare("INSERT OR REPLACE INTO kv_store (key, value_json, updated_at) VALUES (?, ?, ?)")
+          .run("aborted_key", JSON.stringify({ v: 99 }), Date.now() / 1000);
+        throw new Error("simulated failure before commit");
+      });
+    }, /simulated failure/);
+    assert.equal(getKv(stateDir, "aborted_key"), null);
     assert.equal(stateDbRevision(stateDir), revBefore);
 
-    // Replace corrupt file with valid JSON (different size + mtime) -> auto-imported on next read.
-    fs.writeFileSync(
-      badPath,
-      JSON.stringify({ job_id: "transient-1", status: "completed", created_at: 1_700_000_050 }),
-    );
-    const future = Date.now() / 1000 + 5;
-    fs.utimesSync(badPath, future, future);
+    // A read-only transaction with zero mutations does NOT bump revision either.
+    withStateDbTransaction(stateDir, (db) => {
+      db.prepare("SELECT key FROM kv_store WHERE key = ?").get("seed");
+    });
+    assert.equal(stateDbRevision(stateDir), revBefore);
 
-    assert.equal(getJobMeta(stateDir, "transient-1")?.status, "completed");
-    const marker = getKv(stateDir, "migrated_json_v1") as Record<string, unknown>;
-    assert.equal("failed" in marker, false, "failed list must clear once recovered");
+    // Simulate a SQLite commit/write abort on kv_store via a trigger: claimWakeInflight &
+    // beginWakeInflight must NOT return a phantom token and stateDbRevision must not advance.
+    const db = openStateDb(stateDir)!;
+    db.exec(
+      "CREATE TEMP TRIGGER block_wake_inflight BEFORE INSERT ON kv_store " +
+        "WHEN NEW.key = 'wake_inflight' BEGIN SELECT RAISE(ABORT, 'write_aborted'); END;",
+    );
+    const failedClaim = claimWakeInflight(stateDir, "conv-fail", 1_700_000_000);
+    assert.deepEqual(failedClaim, { claimed: false, token: null, reason: "invalid" });
+    assert.equal(beginWakeInflight(stateDir, "conv-fail", 1_700_000_000), null);
+    assert.equal(stateDbRevision(stateDir), revBefore);
+    assert.equal(consumeWakeInflight(stateDir, "conv-fail", 1_700_000_000), false);
+
+    // Once the abort trigger is dropped, committing a lease succeeds and bumps revision.
+    db.exec("DROP TRIGGER block_wake_inflight;");
+    const okClaim = claimWakeInflight(stateDir, "conv-fail", 1_700_000_000);
+    assert.equal(okClaim.claimed, true);
+    assert.ok(okClaim.token);
+    assert.notEqual(stateDbRevision(stateDir), revBefore);
   } finally {
     closeStateDb(stateDir);
     fs.rmSync(stateDir, { recursive: true, force: true });
@@ -289,18 +271,10 @@ test("init failure closes SQLite handle cleanly so stateDir can be removed immed
   }
 });
 
-test("two processes opening a brand-new brawn.db concurrently migrate cleanly without SQLITE_BUSY", async () => {
+test("four processes opening and writing a brand-new brawn.db concurrently succeed without SQLITE_BUSY", async () => {
   const stateDir = tmp();
   const helperDir = tmp("brawn-race-worker-");
   try {
-    for (let i = 0; i < 6; i += 1) {
-      const dir = path.join(stateDir, "jobs", `race-job-${i}`);
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(
-        path.join(dir, "meta.json"),
-        JSON.stringify({ job_id: `race-job-${i}`, status: "completed", created_at: 1_700_000_000 + i }),
-      );
-    }
     const bundledStateDb = path.join(helperDir, "state_db.mjs");
     await esbuild({
       entryPoints: [path.resolve(import.meta.dirname, "state_db.ts")],
@@ -313,13 +287,25 @@ test("two processes opening a brand-new brawn.db concurrently migrate cleanly wi
       logLevel: "silent",
     });
 
-    // Spawn independent Node processes racing to initialize & migrate the exact same stateDir.
+    // Spawn independent Node processes racing to initialize and transact on the exact same stateDir.
     const workerScript = `
-      import { openStateDb, listJobIds, upsertJobMeta, closeAllStateDbs } from ${JSON.stringify(bundledStateDb)};
+      import {
+        openStateDb,
+        listJobIds,
+        upsertJobMeta,
+        updateConversationStateRow,
+        mutateKv,
+        closeAllStateDbs,
+      } from ${JSON.stringify(bundledStateDb)};
       const stateDir = process.argv[1];
       const tag = process.argv[2];
       openStateDb(stateDir, { create: true });
       upsertJobMeta(stateDir, "proc-" + tag, { job_id: "proc-" + tag, status: "completed", created_at: 1700000100 });
+      updateConversationStateRow(stateDir, "shared-conv", () => ({ ["w_" + tag]: true }));
+      mutateKv(stateDir, "shared_counter", (cur) => {
+        const list = Array.isArray(cur) ? cur : [];
+        return { value: [...list, tag], changed: true, result: null };
+      });
       const ids = listJobIds(stateDir);
       closeAllStateDbs();
       process.stdout.write(JSON.stringify({ ok: true, count: ids.length }));
@@ -344,13 +330,13 @@ test("two processes opening a brand-new brawn.db concurrently migrate cleanly wi
       assert.equal(JSON.parse(res.stdout).ok, true);
     }
 
-    // All 6 legacy jobs + all 4 worker writes are present cleanly, zero duplicates.
-    for (let i = 0; i < 6; i += 1) {
-      assert.equal(getJobMeta(stateDir, `race-job-${i}`)?.status, "completed");
-    }
     for (const tag of ["a", "b", "c", "d"]) {
       assert.equal(getJobMeta(stateDir, `proc-${tag}`)?.status, "completed");
     }
+    const conv = getConversationStateRow(stateDir, "shared-conv");
+    assert.deepEqual(conv, { w_a: true, w_b: true, w_c: true, w_d: true });
+    const tags = getKv(stateDir, "shared_counter") as string[];
+    assert.deepEqual([...tags].sort(), ["a", "b", "c", "d"]);
   } finally {
     closeStateDb(stateDir);
     fs.rmSync(stateDir, { recursive: true, force: true });

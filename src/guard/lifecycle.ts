@@ -138,7 +138,7 @@ export function recordConversation(
 /**
  * Record a genuine human prompt.
  *
- * A real user turn must refresh `active_conversation.json` for this exact
+ * A real user turn must refresh the conversation binding in `brawn.db` for this exact
  * scope. Without it, a session that only talks to MCP tools (no shell/file
  * hooks) keeps a binding that ages past the wake TTL and every new job is
  * stamped with a null origin.
@@ -600,7 +600,7 @@ export async function processPreInvocation(
   if (!isWakeInvocation(payload, env)) {
     // A real human turn is the freshest possible evidence of the window's
     // current conversation. Refreshing the wake binding here keeps MCP-only
-    // sessions from being hidden by a stale (>2h) `active_conversation.json`.
+    // sessions from being hidden by a stale (>2h) conversation binding.
     // A native board call in this exact conversation already owns focus, so it
     // is never overwritten by later prompts until another surface claims it.
     if (!isNativeBoardConversation(conversationId, stateDir)) {
@@ -629,7 +629,7 @@ export function isPreInvocationHook(payload: Dict): boolean {
   return false;
 }
 
-/** Record the hook lifecycle status in `<stateDir>/brain_state.json`. */
+/** Record the hook lifecycle status in `<stateDir>/brawn.db`. */
 export function recordBrainLifecycle(
   payload: Dict,
   status: "running" | "idle",
@@ -807,7 +807,7 @@ export function processPostToolUse(
  * Throttle-record brain `running` on `PreToolUse` and decide whether to push
  * a `tool_use` event to the Daemon.
  *
- * Skips disk writes when `brain_state.json` already reports `running` within
+ * Skips DB writes when `brawn.db` already reports `running` within
  * the last 2s. Requests a Daemon push whenever the brain transitions into
  * `running` or more than 5s have elapsed since the previous `running` stamp.
  */

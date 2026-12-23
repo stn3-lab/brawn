@@ -19,6 +19,9 @@ import {
   setSessionOrchestrationMode,
 } from "../../src/shared/session_orchestration";
 import { readBrainHookState, recordBrainIdle } from "../../src/cockpit/brain_state";
+import { readConversationState } from "../../src/shared/conversation_state";
+import { getKv, upsertJobMeta } from "../../src/shared/state_db";
+import { readConversationBindingDocument } from "../../src/wake/conversation_binding";
 
 /// <reference lib="dom" />
 const PLUGIN_DIR = PLUGIN_ROOT;
@@ -306,11 +309,6 @@ test("denies node script that reads a raw executor log", async () => {
 // still-running task.
 // ---------------------------------------------------------------------------
 
-function pollStatePath(): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-poll-guard-"));
-  return path.join(dir, "polls.json");
-}
-
 /**
  * A state dir with one running job.
  *
@@ -320,12 +318,10 @@ function pollStatePath(): string {
  */
 function stateWithRunningJob(): Record<string, string> {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-state-"));
-  const jobDir = path.join(stateDir, "jobs", "claude-010423-064c21");
-  fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    JSON.stringify({ job_id: "claude-010423-064c21", status: "running" }),
-  );
+  upsertJobMeta(stateDir, "claude-010423-064c21", {
+    job_id: "claude-010423-064c21",
+    status: "running",
+  });
   return { PLUGIN_DATA: stateDir };
 }
 
@@ -381,7 +377,6 @@ test("recognises dsh job ids in schedule and details guards", async () => {
   writeJobMeta(stateDir, dshJobId, "running");
   await assertAllowed(inspectCall(dshJobId), {
     PLUGIN_DATA: stateDir,
-    BRAWN_POLL_GUARD_STATE: pollStatePath(),
   });
 });
 
@@ -446,32 +441,24 @@ test("schedule polling is allowed when nothing is running", async () => {
 });
 
 function latestScopedEntry(stateDir: string): Record<string, any> | null {
-  try {
-    const raw = JSON.parse(
-      fs.readFileSync(path.join(stateDir, "active_conversation.json"), "utf8"),
-    );
-    if (raw?.by_scope && typeof raw.by_scope === "object") {
-      let best: Record<string, any> | null = null;
-      for (const value of Object.values(raw.by_scope)) {
-        if (!value || typeof value !== "object") continue;
-        const entry = value as Record<string, any>;
-        if (typeof entry.conversation_id !== "string") continue;
-        if (!best || Number(entry.at ?? 0) >= Number(best.at ?? 0)) {
-          best = entry;
-        }
+  const raw = readConversationBindingDocument(stateDir);
+  if (!raw) return null;
+  if (raw.by_scope && typeof raw.by_scope === "object") {
+    let best: Record<string, any> | null = null;
+    for (const value of Object.values(raw.by_scope)) {
+      if (!value || typeof value !== "object") continue;
+      const entry = value as Record<string, any>;
+      if (typeof entry.conversation_id !== "string") continue;
+      if (!best || Number(entry.at ?? 0) >= Number(best.at ?? 0)) {
+        best = entry;
       }
-      if (best) return best;
     }
-    if (raw?.latest && typeof raw.latest.conversation_id === "string") {
-      return raw.latest;
-    }
-    if (typeof raw?.conversation_id === "string") {
-      return raw;
-    }
-    return null;
-  } catch {
-    return null;
+    if (best) return best;
   }
+  if (raw.latest && typeof raw.latest.conversation_id === "string") {
+    return raw.latest;
+  }
+  return null;
 }
 
 function readBinding(stateDir: string): string | null {
@@ -516,26 +503,19 @@ test("only Brawn MCP calls claim the completion wake-up target", async () => {
 });
 
 function readStopState(stateDir: string, conversationId: string): Record<string, any> | null {
-  try {
-    return JSON.parse(
-      fs.readFileSync(path.join(stateDir, "conversation_state", `${conversationId}.json`), "utf8"),
-    );
-  } catch {
-    return null;
-  }
+  const state = readConversationState(conversationId, stateDir);
+  return Object.keys(state).length > 0 ? state : null;
 }
 
 
 
 function writeJobMeta(stateDir: string, jobId: string, status: string): void {
-  const dir = path.join(stateDir, "jobs", jobId);
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "meta.json"), JSON.stringify({ job_id: jobId, status }));
+  upsertJobMeta(stateDir, jobId, { job_id: jobId, status });
 }
 
 test("repeated inspect_task on a running task is throttled", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-detail-"));
-  const env = { PLUGIN_DATA: stateDir, BRAWN_POLL_GUARD_STATE: pollStatePath() };
+  const env = { PLUGIN_DATA: stateDir };
   const jobId = "codex-101010-aa11";
   writeJobMeta(stateDir, jobId, "running");
 
@@ -546,7 +526,7 @@ test("repeated inspect_task on a running task is throttled", async () => {
 
 test("inspect_task on a finished task is never throttled", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-detail-"));
-  const env = { PLUGIN_DATA: stateDir, BRAWN_POLL_GUARD_STATE: pollStatePath() };
+  const env = { PLUGIN_DATA: stateDir };
   const jobId = "codex-101010-bb22";
   writeJobMeta(stateDir, jobId, "completed");
 
@@ -561,7 +541,7 @@ test("inspect_task on a finished task is never throttled", async () => {
  */
 test("inspect_task throttle recognises a JSON-quoted ToolName", async () => {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-detail-"));
-  const env = { PLUGIN_DATA: stateDir, BRAWN_POLL_GUARD_STATE: pollStatePath() };
+  const env = { PLUGIN_DATA: stateDir };
   const jobId = "codex-101010-cc33";
   writeJobMeta(stateDir, jobId, "running");
   const quoted = lockPayload("call_mcp_tool", {
@@ -722,11 +702,9 @@ test("production PreInvocation records wake activity and a human turn clears it"
     );
     assert.equal(wake.status, 0, wake.stderr);
     assert.deepEqual(wake.output, {});
-    const afterWake = JSON.parse(
-      fs.readFileSync(path.join(stateDir, "wake_activity.json"), "utf8"),
-    );
+    const afterWake = (getKv(stateDir, "wake_activity") as { entries?: Array<Record<string, any>> } | null) ?? { entries: [] };
     assert.ok(
-      afterWake.entries.some(
+      (afterWake.entries ?? []).some(
         (entry: Record<string, any>) => entry.conversation_id === conversation,
       ),
       "the production entrypoint must record wake activity",
@@ -743,11 +721,9 @@ test("production PreInvocation records wake activity and a human turn clears it"
     );
     assert.equal(human.status, 0, human.stderr);
     assert.deepEqual(human.output, {});
-    const afterHuman = JSON.parse(
-      fs.readFileSync(path.join(stateDir, "wake_activity.json"), "utf8"),
-    );
+    const afterHuman = (getKv(stateDir, "wake_activity") as { entries?: Array<Record<string, any>> } | null) ?? { entries: [] };
     assert.ok(
-      !afterHuman.entries.some(
+      !(afterHuman.entries ?? []).some(
         (entry: Record<string, any>) => entry.conversation_id === conversation,
       ),
       "a human turn must clear the same conversation's wake marker",
@@ -1567,12 +1543,7 @@ test("lifecycle hooks fall back silently when the Daemon is offline", async () =
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(result.output, {});
     assert.ok(Date.now() - started < 1_500, "offline hook must respect the 400ms push ceiling");
-    const idle = JSON.parse(
-      fs.readFileSync(
-        path.join(stateDir, "conversation_state", `${conversationId}.json`),
-        "utf8",
-      ),
-    );
+    const idle = readConversationState(conversationId, stateDir);
     assert.equal(idle.fully_idle, true);
   } finally {
     hanging.closeAllConnections();
@@ -1638,7 +1609,6 @@ test("inspect_task repeat guard works for mcp__ and colon tool forms", async () 
     const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-colon-inspect-"));
     const env = {
       PLUGIN_DATA: stateDir,
-      BRAWN_POLL_GUARD_STATE: pollStatePath(),
     };
     try {
       writeJobMeta(stateDir, jobId, "running");

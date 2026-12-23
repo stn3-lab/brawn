@@ -1,17 +1,18 @@
-// Per-window `active_conversation.json` binding.
+// Per-window conversation binding stored in `<stateDir>/brawn.db` (`kv_store`).
 //
 // The PreToolUse hook overwrites the exact LS scope before every tool call, and
 // the MCP connection supplies the authoritative session id, so a scoped map is
 // sufficient. There is no PID/PPID ancestor guessing and no dispatch-origin
 // fallback chain.
 
-import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { conversationBindingPath } from "../shared/constants";
-import { atomicWriteText, isDict, withFileLock } from "../shared/utils";
+import { getKv, mutateKv } from "../shared/state_db";
+import { isDict } from "../shared/utils";
 import { getDefaultHostAdapter } from "../adapters";
 import type { HostAdapter, LsIdentity } from "../adapters/types";
+
+const ACTIVE_CONVERSATION_KEY = "active_conversation";
 
 export interface ConversationBinding {
   conversation_id: string;
@@ -121,19 +122,7 @@ export function resolveBindingScope(
   return { ...identity, projectRoot };
 }
 
-/** Read the raw binding document, tolerating old/corrupt files. */
-export function readConversationBindingDocument(
-  stateDirOrPath: string,
-): ConversationBindingDocument | null {
-  const target = stateDirOrPath.endsWith(".json")
-    ? stateDirOrPath
-    : conversationBindingPath(stateDirOrPath);
-  let raw: unknown;
-  try {
-    raw = JSON.parse(fs.readFileSync(target, "utf8"));
-  } catch {
-    return null;
-  }
+function parseBindingDocument(raw: unknown): ConversationBindingDocument | null {
   if (!isDict(raw)) return null;
   const byScope: Record<string, ConversationBinding> = {};
   if (isDict(raw.by_scope)) {
@@ -162,6 +151,18 @@ export function readConversationBindingDocument(
   };
 }
 
+/** Read the raw binding document, tolerating missing/corrupt records. */
+export function readConversationBindingDocument(
+  stateDir: string,
+): ConversationBindingDocument | null {
+  if (!stateDir) return null;
+  try {
+    return parseBindingDocument(getKv(stateDir, ACTIVE_CONVERSATION_KEY));
+  } catch {
+    return null;
+  }
+}
+
 export interface ReadConversationBindingOptions {
   scopeKey?: string | null;
   projectRoot?: string | null;
@@ -177,10 +178,10 @@ export interface ReadConversationBindingOptions {
  * upgrade compatibility, but only with a positive ownership proof.
  */
 export function readConversationBinding(
-  stateDirOrPath: string,
+  stateDir: string,
   options: ReadConversationBindingOptions = {},
 ): ConversationBinding | null {
-  const document = readConversationBindingDocument(stateDirOrPath);
+  const document = readConversationBindingDocument(stateDir);
   if (!document) return null;
   const scoped = document.by_scope ?? {};
   const scopeKey =
@@ -206,15 +207,12 @@ export interface WriteConversationBindingOptions {
 
 /** Atomically persist a scoped v2 binding (`version: 2`, `by_scope`, `by_project`). */
 export function writeConversationBinding(
-  stateDirOrPath: string,
+  stateDir: string,
   options: WriteConversationBindingOptions,
 ): ConversationBinding | null {
   const conversationId =
     typeof options.conversationId === "string" ? options.conversationId.trim() : "";
-  if (!conversationId) return null;
-  const target = stateDirOrPath.endsWith(".json")
-    ? stateDirOrPath
-    : conversationBindingPath(stateDirOrPath);
+  if (!conversationId || !stateDir) return null;
   const at =
     typeof options.at === "number" && Number.isFinite(options.at)
       ? options.at
@@ -235,9 +233,8 @@ export function writeConversationBinding(
     ls_port: Number.isInteger(options.lsPort) ? Number(options.lsPort) : null,
   };
   try {
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    return withFileLock(target, () => {
-      const previous = readConversationBindingDocument(target);
+    return mutateKv(stateDir, ACTIVE_CONVERSATION_KEY, (current) => {
+      const previous = parseBindingDocument(current);
       const byScope = { ...(previous?.by_scope ?? {}), [scopeKey]: entry };
       const byProject = { ...(previous?.by_project ?? {}) };
       if (projectRoot) byProject[projectRoot] = entry;
@@ -245,13 +242,11 @@ export function writeConversationBinding(
       for (const [key, value] of Object.entries(byScope)) {
         if (value.at > 0 && value.at < cutoff) delete byScope[key];
       }
-      const document = {
-        version: 2,
-        by_scope: byScope,
-        by_project: byProject,
+      return {
+        value: { version: 2, by_scope: byScope, by_project: byProject },
+        changed: true,
+        result: entry,
       };
-      atomicWriteText(target, `${JSON.stringify(document)}\n`);
-      return entry;
     });
   } catch {
     return null;

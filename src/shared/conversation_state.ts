@@ -1,24 +1,16 @@
-// Single writer for `conversation_state/<conversationId>.json`.
+// Single writer for per-conversation runtime state in `brawn.db`.
 //
 // `Stop`, native-board `PreToolUse`, and the sidecar pill all merge fields into
-// the same small record from separate short-lived hook processes. Every write
-// therefore goes through one process-safe locked merge; a plain temp-file
-// rename would race and silently drop `native_board`, `fully_idle`, or
-// `panel_pill_shown`.
+// the same record from separate short-lived hook processes via ACID SQLite WAL
+// transactions (`BEGIN IMMEDIATE`), preventing lost updates without lock files.
 
-import * as fs from "node:fs";
-
-import { conversationIdlePath } from "./constants";
 import { normalizeConversationId } from "./conversation_id";
-import { atomicWriteText, withFileLock } from "./utils";
+import {
+  getConversationStateRow,
+  updateConversationStateRow,
+} from "./state_db";
 
 export type ConversationStateDocument = Record<string, unknown>;
-
-/**
- * Hooks must never stall an Antigravity turn. A legitimate merge is
- * milliseconds; 150ms still absorbs a racing writer and then fails open.
- */
-export const CONVERSATION_STATE_LOCK_WAIT_MS = 150;
 
 /** Read one conversation's record without mutating it. */
 export function readConversationState(
@@ -26,21 +18,16 @@ export function readConversationState(
   stateDir: string,
 ): ConversationStateDocument {
   const id = normalizeConversationId(conversationId);
-  if (id === null) return {};
+  if (id === null || !stateDir) return {};
   try {
-    const parsed: unknown = JSON.parse(
-      fs.readFileSync(conversationIdlePath(id, stateDir), "utf8"),
-    );
-    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as ConversationStateDocument)
-      : {};
+    return getConversationStateRow(stateDir, id) ?? {};
   } catch {
     return {};
   }
 }
 
 /**
- * Apply one locked read-modify-write. `update` returns a patch to merge, or
+ * Apply one atomic read-modify-write. `update` returns a patch to merge, or
  * null to abort without writing (for example when another process already
  * claimed the pill).
  */
@@ -50,28 +37,17 @@ export function updateConversationState(
   update: (state: ConversationStateDocument) => ConversationStateDocument | null,
 ): boolean {
   const id = normalizeConversationId(conversationId);
-  if (id === null) return false;
-  const target = conversationIdlePath(id, stateDir);
+  if (id === null || !stateDir) return false;
   try {
-    return withFileLock(
-      target,
-      () => {
-        const document = readConversationState(id, stateDir);
-        const patch = update(document);
-        if (patch === null) return false;
-        atomicWriteText(target, `${JSON.stringify({ ...document, ...patch })}\n`);
-        return true;
-      },
-      { maxWaitMs: CONVERSATION_STATE_LOCK_WAIT_MS },
-    );
+    return updateConversationStateRow(stateDir, id, update);
   } catch {
     // Fail open: the caller keeps its in-memory decision and the next hook
-    // attempt can still write. Never block a host turn on a stale lock.
+    // attempt can still write. Never block a host turn on DB errors.
     return false;
   }
 }
 
-/** Unconditional locked merge, preserving every unrelated field. */
+/** Unconditional atomic merge, preserving every unrelated field. */
 export function mergeConversationState(
   conversationId: string,
   stateDir: string,

@@ -16,6 +16,7 @@ import { ContextBuilderMonitor } from "./context_builder";
 import { UsageMonitor } from "./usage_windows";
 import { DEFAULT_SETTINGS } from "./types";
 import { iso } from "./helpers";
+import { upsertJobMeta } from "../../shared/state_db";
 
 const NOW = new Date(2026, 4, 20, 12, 0, 0);
 
@@ -60,25 +61,21 @@ function makeState(dirs: {
 function seedJob(stateDir: string, id: string, projectRoot: string): void {
   const jobDir = path.join(stateDir, "jobs", id);
   fs.mkdirSync(jobDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(jobDir, "meta.json"),
-    JSON.stringify({
-      job_id: id,
-      executor: "claude",
-      model: "claude-sonnet",
-      project_root: projectRoot,
-      project_name: path.basename(projectRoot),
-      status: "done",
-      created_at: new Date(NOW.getTime() - 60_000).toISOString(),
-      telemetry: {
-        input_tokens: 1_200,
-        cached_input_tokens: 200,
-        output_tokens: 300,
-        total_tokens: 1_500,
-      },
-    }),
-    "utf8",
-  );
+  upsertJobMeta(stateDir, id, {
+    job_id: id,
+    executor: "claude",
+    model: "claude-sonnet",
+    project_root: projectRoot,
+    project_name: path.basename(projectRoot),
+    status: "done",
+    created_at: new Date(NOW.getTime() - 60_000).toISOString(),
+    telemetry: {
+      input_tokens: 1_200,
+      cached_input_tokens: 200,
+      output_tokens: 300,
+      total_tokens: 1_500,
+    },
+  });
 }
 
 function writeTranscript(
