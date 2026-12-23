@@ -19,3 +19,9 @@ The Brawn source repository is the Git checkout containing this plugin (`plugin.
 5. Review `diff_stat` and `inspect_task(task_id=..., include_diff=true)`, then apply cleanly with `merge_task(task_id=..., cleanup=true)`.
 6. Reserve `npm run publish:local` for final integration and local sync from the Brawn source repository root (it runs `typecheck`, `build:all`, and `test:unit`, then syncs to `~/.gemini/config/plugins/brawn`; pass `-- --skip-tests` to rebuild and sync without re-running tests).
 7. Remind the user if `dist/*`, `hooks.json`, or `mcp_config.json` changed: in Antigravity 2.0, toggle **Brawn** (`brawn`) off/on in the left sidebar **`Customizations`** (or restart Antigravity with Cmd+Q) so the Language Server reloads the MCP process.
+
+## Post-Change & Post-Publish User-Perception Gate
+
+1. **Automated Perception Check**: Run `npm run build:all` first so `dist/` bundles are fresh, then run `npm run verify:perception` to verify isolated Sidecar `/preload.js`, `/api/health`, `/api/state/cockpit` & `/api/benchmark` (< 250ms warm poll SLA), live `/api/events` WebSocket framing, cross-process `JobMetaIndex` freshness, and clean `SIGTERM` shutdown.
+2. **Narrow-Viewport UI Walkthrough (when UI/cockpit/route behavior may be affected)**: Start `npm run verify:perception -- --serve`, open the printed tokenized URL in the native `browser` subagent at a **380px narrow side-panel viewport**, verify 0 console errors, 0 failed API calls, zero horizontal overflow/clipping, and core interactions (Star Map orbs, Execution Graph toggle, session switcher, Settings, language switch), then stop `--serve`.
+3. **Post-Publish Live Smoke Check**: After `npm run publish:local` + host plugin reload, confirm live `daemon.json` refreshed to the new build and run a 1-shot live wake-latency smoke check (SLA < 5s from job completion to wake delivery).
