@@ -8,9 +8,13 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { randomBytes } from "node:crypto";
-import * as z from "zod/mini";
 
 import * as git_ops from "./git_ops";
+import {
+  dispatchOptionsSchema,
+  reasoningEffortSchema,
+  type ParsedDispatchOptions,
+} from "./dispatch_schema";
 import { pruneStalePendingCompletions } from "../wake/pending_completions";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
 import {
@@ -20,18 +24,11 @@ import {
   applyPrivateFileMode,
   safeRealpath,
 } from "../shared/utils";
-import type { OriginLs } from "../adapters/types";
+import { getHostCapabilities, type OriginLs } from "../adapters/types";
 import { resolveGitCommonDirAsync } from "./executors/dsh_impl/bin";
-import {
-  normalizeAllowedPaths,
-  normalizeMaxConsecutiveErrors,
-  normalizeMaxTurns,
-} from "../telemetry/limits";
+import { normalizeAllowedPaths } from "../telemetry/limits";
 import {
   ROLE_PREAMBLES,
-  VALID_EXECUTORS,
-  VALID_PHASES,
-  VALID_ROLES,
   type Dict,
   type DispatchTaskOptions,
   type JobManagerHost,
@@ -268,85 +265,12 @@ export function dispatchTaskWithArgs(
   return dispatchTask(host, opts);
 }
 
-const optTrimmed = z.pipe(z.transform((v) => (typeof v === "string" && v.trim() ? v.trim() : null)), z.nullable(z.string()));
-const optStr = z.pipe(z.transform((v) => (v === undefined || v === null ? null : String(v))), z.nullable(z.string()));
-const reasoningEffortSchema = z.catch(z.nullable(z.enum(["low", "medium", "high", "max"])), null);
-
-const DISPATCH_ALIASES: Record<string, string> = {
-  timeout_sec: "timeoutSec",
-  idle_timeout_sec: "idleTimeoutSec",
-  max_consecutive_errors: "maxConsecutiveErrors",
-  max_turns: "maxTurns",
-  allowed_paths: "allowedPaths",
-  origin_conversation_id: "originConversationId",
-  depends_on: "dependsOn",
-  resume_session_id: "resumeSessionId",
-  use_worktree: "useWorktree",
-  reasoning_effort: "reasoningEffort",
-  parent_job_id: "parentJobId",
-  task_title: "taskTitle",
-  batch_id: "batchId",
-  assignment_reason: "assignmentReason",
-  project_root: "projectRoot",
-  project_name: "projectName",
-};
-
-const dispatchOptionsSchema = z.pipe(
-  z.transform((raw) => {
-    const src = isDict(raw) ? raw : {};
-    const out: Dict = { ...src };
-    for (const [snake, camel] of Object.entries(DISPATCH_ALIASES)) {
-      if (out[camel] === undefined || out[camel] === null) out[camel] = src[snake];
-    }
-    return out;
-  }),
-  z.object({
-    executor: z.pipe(
-      z.transform((v) => (typeof v === "string" && v.trim() ? v.trim().toLowerCase() : undefined)),
-      z.optional(
-        z.enum(VALID_EXECUTORS, {
-          error: (iss) => `Invalid executor '${String(iss.input)}'. Expected one of ${JSON.stringify(VALID_EXECUTORS)}.`,
-        }),
-      ),
-    ),
-    profile: optTrimmed,
-    prompt: z.pipe(z.transform((v) => (typeof v === "string" ? v : String(v ?? ""))), z.string()),
-    role: z.pipe(
-      z.transform((v) => v ?? "implementer"),
-      z.enum(VALID_ROLES, {
-        error: (iss) => `Invalid role '${String(iss.input)}'. Expected one of ${JSON.stringify(VALID_ROLES)}.`,
-      }),
-    ),
-    phase: z.pipe(
-      z.transform((v) => v ?? null),
-      z.nullable(
-        z.enum(VALID_PHASES, {
-          error: (iss) => `Invalid phase '${String(iss.input)}'. Expected one of ${JSON.stringify(VALID_PHASES)}.`,
-        }),
-      ),
-    ),
-    timeoutSec: z.transform((v) => normalizeTimeout(v as number | null | undefined)),
-    idleTimeoutSec: z.transform((v) => normalizeIdleTimeout(v as number | null | undefined)),
-    maxConsecutiveErrors: z.transform((v) => normalizeMaxConsecutiveErrors(v as number | null | undefined)),
-    maxTurns: z.transform((v) => normalizeMaxTurns(v as number | null | undefined)),
-    allowedPaths: z.unknown(),
-    originConversationId: optStr,
-    dependsOn: z.pipe(z.transform((v) => (v == null ? [] : v)), z.pipe(z.array(z.unknown()), z.transform((a) => a.map(String)))),
-    resumeSessionId: optStr,
-    useWorktree: z.pipe(z.transform((v) => Boolean(v)), z.boolean()),
-    model: z.pipe(z.transform((v) => (v != null && String(v).trim() !== "" ? String(v) : null)), z.nullable(z.string())),
-    reasoningEffort: z.pipe(z.transform((v) => (typeof v === "string" ? v.trim().toLowerCase() : "")), z.string()),
-    parentJobId: optStr,
-    taskTitle: optStr,
-    batchId: optStr,
-    assignmentReason: optStr,
-    projectRoot: optStr,
-    projectName: optStr,
-    supersedes: z.pipe(z.transform((v) => (Array.isArray(v) ? v.map(String) : [])), z.array(z.string())),
-  }),
-);
-
-type ParsedDispatchOptions = z.infer<typeof dispatchOptionsSchema>;
+export class DispatchAbortedError extends Error {
+  constructor(message = "Task dispatch aborted by caller before worker spawn.") {
+    super(message);
+    this.name = "DispatchAbortedError";
+  }
+}
 
 interface PreparedDispatch extends Omit<ParsedDispatchOptions, "executor" | "allowedPaths" | "model" | "reasoningEffort"> {
   opts: DispatchTaskOptions;
@@ -805,6 +729,7 @@ function commitAndSpawnDispatch(
     acpAdapter,
   );
 
+  const supportsNativeWake = getHostCapabilities(host.hostAdapter).supportsNativeWake;
   const resp: Dict = {
     job_id: jobId,
     status: "running",
@@ -818,10 +743,12 @@ function commitAndSpawnDispatch(
     mode: resolvedMode,
     effective_cwd: effectiveCwd,
     log_dir: jobDir,
-    end_your_turn: true,
-    next_step:
-      "End this turn now. Brawn wakes this conversation automatically when " +
-      "the job reaches a terminal state; do not schedule, poll, or wait for progress.",
+    end_your_turn: supportsNativeWake,
+    ...(supportsNativeWake ? {} : { auto_wake_supported: false }),
+    next_step: supportsNativeWake
+      ? "End this turn now. Brawn wakes this conversation automatically when " +
+        "the job reaches a terminal state; do not schedule, poll, or wait for progress."
+      : "Automatic host wake is unavailable on this host. Check progress with inspect_task or list_tasks instead of waiting for an automatic wake.",
   };
   if (batchId) {
     resp.batch_id = batchId;
@@ -844,12 +771,31 @@ function commitAndSpawnDispatch(
   return resp;
 }
 
+async function rollbackAbortedWorktree(worktreeInfo: Dict | null): Promise<void> {
+  if (!worktreeInfo) return;
+  const repoRoot = typeof worktreeInfo.repo_root === "string" ? worktreeInfo.repo_root : "";
+  const wtRoot = typeof worktreeInfo.worktree_root === "string" ? worktreeInfo.worktree_root : "";
+  const branch = typeof worktreeInfo.branch === "string" ? worktreeInfo.branch : null;
+  if (!repoRoot || !wtRoot) return;
+  try {
+    await git_ops.removeWorktree(repoRoot, wtRoot, branch);
+  } catch {
+    // Best-effort cleanup of an abandoned worktree after caller abort.
+  }
+}
+
 /** Non-blocking dispatch using async worktree creation and workspace tree capture. */
 export async function dispatchTask(
   host: JobManagerHost,
   opts: DispatchTaskOptions,
 ): Promise<Dict> {
+  if (opts.signal?.aborted) {
+    throw new DispatchAbortedError();
+  }
   const prep = await prepareDispatch(host, opts);
+  if (opts.signal?.aborted) {
+    throw new DispatchAbortedError();
+  }
   const { jobId, baseCwd } = prep;
   let worktreeInfo: Dict | null = null;
   let effectiveCwd = baseCwd;
@@ -863,6 +809,10 @@ export async function dispatchTask(
       host.env,
     )) as Dict;
     effectiveCwd = String(worktreeInfo.effective_cwd);
+    if (opts.signal?.aborted) {
+      await rollbackAbortedWorktree(worktreeInfo);
+      throw new DispatchAbortedError();
+    }
   }
   const repoRoot = worktreeInfo
     ? String(worktreeInfo.worktree_root)
@@ -876,6 +826,10 @@ export async function dispatchTask(
           ? await resolveGitCommonDirAsync(effectiveCwd, host.env, repoRoot)
           : undefined
       : undefined;
+  if (opts.signal?.aborted) {
+    await rollbackAbortedWorktree(worktreeInfo);
+    throw new DispatchAbortedError();
+  }
   const built = buildDispatchCommandAndFiles(
     host,
     prep,
@@ -896,6 +850,10 @@ export async function dispatchTask(
     if (tree) {
       workspaceBaseline = { tree, captured_at: host.clock() };
     }
+  }
+  if (opts.signal?.aborted) {
+    await rollbackAbortedWorktree(worktreeInfo);
+    throw new DispatchAbortedError();
   }
 
   return commitAndSpawnDispatch(host, prep, built, worktreeInfo, effectiveCwd, workspaceBaseline);
@@ -1006,6 +964,7 @@ function prepareResume(
       (prev.origin_ls as OriginLs | null) ??
       null,
     workspaceBaseline: inheritedBaseline,
+    ...(opts.signal ? { signal: opts.signal } : {}),
   };
   return { jobId, dispatchOpts };
 }

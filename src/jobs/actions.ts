@@ -15,8 +15,10 @@ import {
   type AppJobActionOptions,
   type Dict,
   type JobManagerHost,
+  type MergeWorktreeOptions,
   type TaskDetailsOptions,
 } from "./types";
+import { verifyProcessIdentity } from "../shared/process_identity";
 import {
   isTaskResolved,
   isTerminalFailureStatus,
@@ -626,9 +628,48 @@ function recordCleanedWorktreeStatus(host: JobManagerHost, jobId: string, result
 export async function mergeWorktree(
   host: JobManagerHost,
   jobId: string,
-  cleanup = false,
+  cleanupOrOptions: boolean | MergeWorktreeOptions = false,
 ): Promise<Dict> {
+  const cleanup =
+    typeof cleanupOrOptions === "boolean"
+      ? cleanupOrOptions
+      : cleanupOrOptions.cleanup === true;
+  const allowOutsidePaths =
+    typeof cleanupOrOptions === "object" && cleanupOrOptions !== null
+      ? cleanupOrOptions.allowOutsidePaths === true
+      : false;
+  const meta = host.loadMeta(jobId);
   const { wtRoot, repoRoot, branch, baseCommit } = resolveWorktreeForMerge(host, jobId);
+  const allowedPaths = Array.isArray(meta.allowed_paths)
+    ? meta.allowed_paths.filter((p: unknown): p is string => typeof p === "string" && p.trim().length > 0)
+    : [];
+  if (allowedPaths.length > 0 && !allowOutsidePaths) {
+    // Always inspect live worktree changes right before merging (status="" skips stale frozen cache).
+    const diffInfo = await diffSummaryForMeta(meta, "");
+    if (diffInfo && diffInfo.is_git_repo) {
+      const scope = telemetry.buildDiffScope(
+        diffInfo.changed_files ?? [],
+        diffInfo.changed_files_total ?? 0,
+        diffInfo.diff_stat ?? "",
+        allowedPaths,
+      );
+      if (scope.outside_allowed_paths.length > 0) {
+        const sample = scope.outside_allowed_paths.slice(0, 5).join(", ");
+        const extra =
+          scope.outside_allowed_paths.length > 5
+            ? ` (+${scope.outside_allowed_paths.length - 5} more)`
+            : "";
+        return {
+          applied: false,
+          blocked_by_allowed_paths: true,
+          outside_allowed_paths: scope.outside_allowed_paths,
+          message:
+            `Merge blocked: ${scope.outside_allowed_paths.length} modified file(s) fall outside allowed_paths (${sample}${extra}). ` +
+            `Re-run merge_task with allow_outside_paths: true if these edits are intentional.`,
+        };
+      }
+    }
+  }
   const result = (await git_ops.applyWorktreeToRepo(wtRoot, repoRoot, baseCommit)) as Dict;
   if (result.applied && cleanup) {
     result.cleanup = (await git_ops.removeWorktree(repoRoot, wtRoot, branch)) as Dict;
@@ -699,7 +740,13 @@ export async function manageJob(
       // only flipped meta.json and left the executor spending quota unseen.
       const pid = Number(latest.pid);
       if (Number.isInteger(pid) && pid > 0) {
-        void terminatePidGroup(pid);
+        const identity = verifyProcessIdentity(
+          pid,
+          typeof latest.pid_started_at === "string" ? latest.pid_started_at : null,
+        );
+        if (identity !== "mismatch" && identity !== "dead") {
+          void terminatePidGroup(pid);
+        }
       }
     }
     if (justCanceled) {

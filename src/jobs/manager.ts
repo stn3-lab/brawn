@@ -50,6 +50,7 @@ import {
   type DoneEvent,
   type JobManagerHost,
   type JobManagerOptions,
+  type MergeWorktreeOptions,
   type ResumeTaskOptions,
   type TaskDetailsOptions,
 } from "./types";
@@ -499,7 +500,9 @@ export class JobManager implements JobManagerHost {
     return readTaskDetails(this, jobId, options);
   }
 
-  mergeWorktree(jobId: string, cleanup = false): Promise<Dict> { return applyWorktreeMerge(this, jobId, cleanup); }
+  mergeWorktree(jobId: string, cleanupOrOptions: boolean | MergeWorktreeOptions = false): Promise<Dict> {
+    return applyWorktreeMerge(this, jobId, cleanupOrOptions);
+  }
   manageJob(
     action: string,
     jobId?: string | null,

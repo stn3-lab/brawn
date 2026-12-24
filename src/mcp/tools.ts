@@ -9,9 +9,22 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
 import { getDefaultHostAdapter } from "../adapters";
+import {
+  DISPATCH_LIMITS,
+  VALID_EXECUTORS,
+  VALID_MODES,
+  VALID_PHASES,
+  VALID_REASONING_EFFORTS,
+  VALID_ROLES,
+} from "../jobs/types";
 import { normalizeConversationId } from "../shared/conversation_id";
 import { isRecord } from "../shared/utils";
-import { DaemonClient, DaemonHttpError, DaemonUnavailableError } from "./daemon_client";
+import {
+  DISPATCH_REQUEST_TIMEOUT_MS,
+  DaemonClient,
+  DaemonHttpError,
+  DaemonUnavailableError,
+} from "./daemon_client";
 
 export const TOOL_NAMES = [
   "dispatch_task",
@@ -31,9 +44,6 @@ const CONVERSATION_DESCRIPTION =
   "Conversation id. Antigravity's PreToolUse hook injects the authoritative value; " +
   "other hosts may omit it and the bridge uses its connection-scoped id.";
 const TASK_ID_DESCRIPTION = "Task id returned by dispatch_task.";
-const EXECUTORS = ["dsh", "claude", "codex", "agy"] as const;
-const ROLES = ["explorer", "implementer", "reviewer", "tester"] as const;
-const PHASES = ["explore", "plan", "execute", "review", "verify", "other"] as const;
 const dispatchShape = {
   prompt: z.string().describe("Task instruction for the executor."),
   cwd: z
@@ -43,60 +53,90 @@ const dispatchShape = {
     .describe("Absolute project working directory (required)."),
   conversation_id: z.string().optional().describe(CONVERSATION_DESCRIPTION),
   session_id: z.string().optional().describe("Host session id when conversation_id is omitted."),
-  executor: z.enum(EXECUTORS).optional().describe("Executor CLI. Omit to use the configured default executor."),
+  executor: z.enum(VALID_EXECUTORS).optional().describe("Executor CLI. Omit to use the configured default executor."),
   profile: z.string().optional().describe("Optional agent profile id (built-in or from <stateDir>/profiles/*.json)."),
-  role: z.enum(ROLES).default("implementer").describe("Task role."),
-  mode: z.enum(["read_only", "workspace_write"]).optional().describe("Filesystem permission mode."),
+  role: z.enum(VALID_ROLES).default("implementer").describe("Task role."),
+  mode: z.enum(VALID_MODES).optional().describe("Filesystem permission mode."),
   model: z.string().optional().describe("Executor model override."),
   reasoning_effort: z
-    .enum(["inherit", "low", "medium", "high"])
+    .enum(VALID_REASONING_EFFORTS)
     .optional()
     .describe("Optional reasoning effort override for dsh/codex/claude/agy (default: inherit user config)."),
   use_worktree: z.boolean().default(false).describe("Run in an isolated git worktree."),
-  allowed_paths: z.array(z.string()).optional().describe("Paths the executor may modify."),
+  allowed_paths: z
+    .array(z.string())
+    .optional()
+    .describe("Expected modification scope paths; out-of-scope edits are flagged in verification and blocked by merge_task unless allow_outside_paths is true."),
   task_title: z.string().optional().describe("Short human-readable title."),
   batch_id: z.string().optional().describe("Scheduling batch id."),
-  phase: z.enum(PHASES).optional().describe("Workflow phase for the cockpit topology."),
+  phase: z.enum(VALID_PHASES).optional().describe("Workflow phase for the cockpit topology."),
   depends_on: z.array(z.string()).optional().describe("Task ids that must finish first."),
   supersedes: z
     .array(z.string())
-    .max(20)
+    .max(DISPATCH_LIMITS.supersedesMax)
     .optional()
     .describe("Terminal failed task ids this dispatch replaces (max 20)."),
   assignment_reason: z.string().optional().describe("Why this executor/role was chosen."),
-  timeout_sec: z.number().int().min(30).max(86400).default(14400).describe("Hard wall-clock timeout in seconds (30..86400)."),
+  timeout_sec: z
+    .number()
+    .int()
+    .min(DISPATCH_LIMITS.timeoutMinSec)
+    .max(DISPATCH_LIMITS.timeoutMaxSec)
+    .default(DISPATCH_LIMITS.timeoutDefaultSec)
+    .describe("Hard wall-clock timeout in seconds (30..86400)."),
   idle_timeout_sec: z
     .number()
     .int()
     .min(0)
-    .max(7200)
-    .refine((value) => value === 0 || value >= 60, {
+    .max(DISPATCH_LIMITS.idleTimeoutMaxSec)
+    .refine((value) => value === 0 || value >= DISPATCH_LIMITS.idleTimeoutMinNonZeroSec, {
       message: "idle_timeout_sec must be 0 or at least 60 seconds",
     })
-    .default(1080)
+    .default(DISPATCH_LIMITS.idleTimeoutDefaultSec)
     .describe("Idle-output timeout in seconds (0 disables, otherwise 60..7200)."),
-  max_consecutive_errors: z.number().int().min(0).max(100).default(12).describe("Abort after this many consecutive errors (0..100)."),
-  max_turns: z.number().int().min(0).max(1000).default(0).describe("Maximum executor turns (0 disables the cap)."),
+  max_consecutive_errors: z
+    .number()
+    .int()
+    .min(0)
+    .max(DISPATCH_LIMITS.maxConsecutiveErrorsMax)
+    .default(DISPATCH_LIMITS.maxConsecutiveErrorsDefault)
+    .describe("Abort after this many consecutive errors (0..100)."),
+  max_turns: z.number().int().min(0).max(DISPATCH_LIMITS.maxTurnsMax).default(0).describe("Maximum executor turns (0 disables the cap)."),
 } as const;
 const resumeShape = {
   task_id: z.string().describe(TASK_ID_DESCRIPTION),
   prompt: z.string().describe("Follow-up instruction for the same session."),
   conversation_id: z.string().optional().describe(CONVERSATION_DESCRIPTION),
   session_id: z.string().optional().describe("Host session id when conversation_id is omitted."),
-  allowed_paths: z.array(z.string()).optional().describe("Paths the executor may modify."),
-  timeout_sec: z.number().int().min(30).max(86400).default(14400).describe("Hard timeout in seconds (30..86400)."),
+  allowed_paths: z
+    .array(z.string())
+    .optional()
+    .describe("Expected modification scope paths; out-of-scope edits are flagged in verification and blocked by merge_task unless allow_outside_paths is true."),
+  timeout_sec: z
+    .number()
+    .int()
+    .min(DISPATCH_LIMITS.timeoutMinSec)
+    .max(DISPATCH_LIMITS.timeoutMaxSec)
+    .default(DISPATCH_LIMITS.timeoutDefaultSec)
+    .describe("Hard timeout in seconds (30..86400)."),
   idle_timeout_sec: z
     .number()
     .int()
     .min(0)
-    .max(7200)
-    .refine((value) => value === 0 || value >= 60, {
+    .max(DISPATCH_LIMITS.idleTimeoutMaxSec)
+    .refine((value) => value === 0 || value >= DISPATCH_LIMITS.idleTimeoutMinNonZeroSec, {
       message: "idle_timeout_sec must be 0 or at least 60 seconds",
     })
-    .default(1080)
+    .default(DISPATCH_LIMITS.idleTimeoutDefaultSec)
     .describe("Idle-output timeout in seconds (0 disables, otherwise 60..7200)."),
-  max_consecutive_errors: z.number().int().min(0).max(100).default(12).describe("Abort after this many consecutive errors (0..100)."),
-  max_turns: z.number().int().min(0).max(1000).default(0).describe("Maximum executor turns (0 disables the cap)."),
+  max_consecutive_errors: z
+    .number()
+    .int()
+    .min(0)
+    .max(DISPATCH_LIMITS.maxConsecutiveErrorsMax)
+    .default(DISPATCH_LIMITS.maxConsecutiveErrorsDefault)
+    .describe("Abort after this many consecutive errors (0..100)."),
+  max_turns: z.number().int().min(0).max(DISPATCH_LIMITS.maxTurnsMax).default(0).describe("Maximum executor turns (0 disables the cap)."),
 } as const;
 const inspectShape = {
   task_id: z.string().describe(TASK_ID_DESCRIPTION),
@@ -119,6 +159,10 @@ const listShape = {
 const mergeShape = {
   task_id: z.string().describe(TASK_ID_DESCRIPTION),
   cleanup: z.boolean().default(false).describe("Remove the worktree and branch after merging."),
+  allow_outside_paths: z
+    .boolean()
+    .default(false)
+    .describe("Allow merging even when modified files fall outside the task's allowed_paths."),
 } as const;
 
 const cancelShape = {
@@ -143,7 +187,7 @@ function spec(name: ToolName, description: string, shape: z.ZodRawShape): ToolSp
 }
 
 export const TOOL_SPECS: ToolSpec[] = [
-  spec("dispatch_task", "Dispatch a coding task asynchronously to a local executor (dsh, claude, codex, or agy). Optionally supersede already-failed task ids so their red state clears. Returns immediately with a task id; the Daemon owns the job and the host is woken when it reaches a terminal state.", dispatchShape),
+  spec("dispatch_task", "Dispatch a coding task asynchronously to a local executor (dsh, claude, codex, or agy). Optionally supersede already-failed task ids so their red state clears. Returns immediately with a task id; the Daemon owns the job and wakes the host automatically when native wake is supported (otherwise check progress via inspect_task/list_tasks).", dispatchShape),
   spec("resume_task", "Continue an existing task with its recorded executor session so the follow-up keeps prior context.", resumeShape),
   spec("inspect_task", "Read bounded details for one task: status, exit code, telemetry, loop health, optional diff, and optional log tails.", inspectShape),
   spec("list_tasks", "List tasks for a conversation, project, batch, or status. Read-only.", listShape),
@@ -190,6 +234,7 @@ const TASK_LAUNCH_FIELDS = [
   "task_title",
   "batch_id",
   "end_your_turn",
+  "auto_wake_supported",
   "warning",
   "superseded",
   "parent_resolution",
@@ -212,6 +257,12 @@ function shapeTaskLaunchResponse(
     const value = pick(key);
     if (value !== undefined && value !== null) {
       shaped[key] = value;
+    }
+  }
+  if (shaped.auto_wake_supported === false) {
+    const nextStep = pick("next_step");
+    if (typeof nextStep === "string" && nextStep.trim()) {
+      shaped.next_step = nextStep;
     }
   }
   if (pick("executor_fallback") === true) {
@@ -323,6 +374,7 @@ export function registerTools(
             "/api/tasks",
             { ...args, conversation_id: conversationFor(args) },
             extra?.signal,
+            DISPATCH_REQUEST_TIMEOUT_MS,
           ),
         ),
         true,
@@ -339,6 +391,7 @@ export function registerTools(
             taskPath(args.task_id, "resume"),
             { ...args, conversation_id: conversationFor(args) },
             extra?.signal,
+            DISPATCH_REQUEST_TIMEOUT_MS,
           ),
         ),
         true,
@@ -385,7 +438,10 @@ export function registerTools(
       return textResult(
         await client.post(
           taskPath(args.task_id, "merge"),
-          { cleanup: args.cleanup === true },
+          {
+            cleanup: args.cleanup === true,
+            ...(args.allow_outside_paths === true ? { allow_outside_paths: true } : {}),
+          },
           extra?.signal,
         ),
       );

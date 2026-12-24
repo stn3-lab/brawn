@@ -41,7 +41,27 @@ export const VALID_EXECUTORS = ["dsh", "claude", "codex", "agy"] as const;
 export const VALID_ROLES = ["explorer", "implementer", "reviewer", "tester"] as const;
 export const VALID_MODES = ["read_only", "workspace_write"] as const;
 export const VALID_PHASES = ["explore", "plan", "execute", "review", "verify", "other"] as const;
+export const VALID_REASONING_EFFORTS = ["inherit", "low", "medium", "high", "max"] as const;
 export const VALID_DELEGATION_GRANULARITIES = ["coarse", "balanced", "fine"] as const;
+
+/** Shared dispatch/resume boundary constants used by MCP schemas, HTTP routes, and job dispatch. */
+export const DISPATCH_LIMITS = {
+  timeoutMinSec: 30,
+  timeoutMaxSec: 86_400,
+  timeoutDefaultSec: 14_400,
+  idleTimeoutMinNonZeroSec: 60,
+  idleTimeoutMaxSec: 7_200,
+  idleTimeoutDefaultSec: 1_080,
+  maxConsecutiveErrorsMax: 100,
+  maxConsecutiveErrorsDefault: 12,
+  maxTurnsMax: 1_000,
+  supersedesMax: 20,
+} as const;
+
+export interface MergeWorktreeOptions {
+  cleanup?: boolean;
+  allowOutsidePaths?: boolean;
+}
 
 export const EXECUTOR_SET = new Set<string>(VALID_EXECUTORS);
 export const MODE_SET = new Set<string>(VALID_MODES);
@@ -220,6 +240,8 @@ export interface DispatchTaskOptions {
    */
   workspaceBaseline?: WorkspaceBaseline | null;
   workspace_baseline?: WorkspaceBaseline | null;
+  /** Optional abort signal from the HTTP/MCP caller to cancel pre-spawn worktree prep. */
+  signal?: AbortSignal;
 }
 
 export interface WorkspaceBaseline {
@@ -248,6 +270,8 @@ export interface ResumeTaskOptions {
   allowed_paths?: string[] | null;
   originConversationId?: string | null;
   origin_conversation_id?: string | null;
+  /** Optional abort signal from the HTTP/MCP caller. */
+  signal?: AbortSignal;
 }
 
 export interface DashboardOptions {
@@ -383,7 +407,7 @@ export interface JobManagerHost {
   ): Dict;
   getTaskDetails(jobId: string, options?: TaskDetailsOptions): Promise<Dict>;
   appJobAction(options: AppJobActionOptions): Promise<Dict>;
-  mergeWorktree(jobId: string, cleanup?: boolean): Promise<Dict>;
+  mergeWorktree(jobId: string, cleanupOrOptions?: boolean | MergeWorktreeOptions): Promise<Dict>;
   manageJob(
     action: string,
     jobId?: string | null,

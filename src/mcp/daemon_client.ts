@@ -137,6 +137,8 @@ function queryString(params: Record<string, unknown>): string {
 }
 
 /** Typed loopback client with one transparent re-discovery after a restart. */
+export const DISPATCH_REQUEST_TIMEOUT_MS = 120_000;
+
 export class DaemonClient {
   private readonly dataDir: string;
   private readonly env: Record<string, string | undefined>;
@@ -266,6 +268,7 @@ export class DaemonClient {
     path: string,
     body?: Record<string, unknown>,
     externalSignal?: AbortSignal,
+    timeoutMs?: number,
   ): Promise<T> {
     let lastFailure: unknown = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -276,7 +279,10 @@ export class DaemonClient {
       if (this.isAborted(externalSignal)) {
         throw new DaemonUnavailableError("Brawn Daemon request aborted");
       }
-      const { signal, cleanup } = this.createLinkedAbort(this.requestTimeoutMs, [externalSignal]);
+      const { signal, cleanup } = this.createLinkedAbort(
+        timeoutMs ?? this.requestTimeoutMs,
+        [externalSignal],
+      );
       let response: Awaited<ReturnType<FetchLike>>;
       let text: string;
       try {
@@ -336,15 +342,17 @@ export class DaemonClient {
     path: string,
     query: Record<string, unknown> = {},
     signal?: AbortSignal,
+    timeoutMs?: number,
   ): Promise<Record<string, unknown>> {
-    return this.request("GET", `${path}${queryString(query)}`, undefined, signal);
+    return this.request("GET", `${path}${queryString(query)}`, undefined, signal, timeoutMs);
   }
 
   post(
     path: string,
     body: Record<string, unknown> = {},
     signal?: AbortSignal,
+    timeoutMs?: number,
   ): Promise<Record<string, unknown>> {
-    return this.request("POST", path, body, signal);
+    return this.request("POST", path, body, signal, timeoutMs);
   }
 }

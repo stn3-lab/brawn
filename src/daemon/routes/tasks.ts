@@ -3,7 +3,8 @@
 import * as path from "node:path";
 import * as z from "zod/mini";
 
-import { ALL_PROJECTS_ROOT } from "../../jobs/types";
+import { ALL_PROJECTS_ROOT, DISPATCH_LIMITS } from "../../jobs/types";
+import { DispatchAbortedError } from "../../jobs/dispatch";
 import { isTerminalFailureStatus } from "../../jobs/resolution";
 import { ACTIVE_TASK_STATUSES, statusText } from "../../jobs/status";
 import { connectedPanelClientCount } from "../../shared/panel_pill";
@@ -53,7 +54,9 @@ const zSupersedes = z.pipe(
   z.nullable(
     z.pipe(
       z.array(z.unknown(), { error: "supersedes must be an array of task ids" }).check(
-        z.maxLength(20, { error: "supersedes accepts at most 20 task ids" }),
+        z.maxLength(DISPATCH_LIMITS.supersedesMax, {
+          error: `supersedes accepts at most ${DISPATCH_LIMITS.supersedesMax} task ids`,
+        }),
       ),
       z.transform((arr) => arr.map(String)),
     ),
@@ -116,7 +119,30 @@ const dispatchBodySchema = z.pipe(
   ),
 );
 
-const cleanupFlagSchema = z.pipe(z.looseObject({}), z.transform((b) => b.cleanup === true || b.cleanup_worktree === true));
+const mergeBodySchema = z.pipe(
+  z.looseObject({}),
+  z.transform((b) => ({
+    cleanup: b.cleanup === true || b.cleanup_worktree === true,
+    allowOutsidePaths: b.allow_outside_paths === true || b.allowOutsidePaths === true,
+  })),
+);
+
+function attachClientDisconnectAbort(res: RouteContext["res"]): {
+  signal: AbortSignal;
+  detach: () => void;
+} {
+  const controller = new AbortController();
+  const onClose = (): void => {
+    if (!res.writableEnded) {
+      controller.abort(new Error("Client closed connection before dispatch completed"));
+    }
+  };
+  res.on("close", onClose);
+  return {
+    signal: controller.signal,
+    detach: () => res.off("close", onClose),
+  };
+}
 const cancelBodySchema = z.pipe(
   z.looseObject({ reason: zBoundedReason }),
   z.transform((b) => ({ reason: b.reason, cleanup: b.cleanup === true || b.cleanup_worktree === true })),
@@ -156,15 +182,22 @@ export async function handleTasks(
     const parsed = parseBody(resumeBodySchema, body);
     const requestedConversation = assertMutationScope(meta, body);
     const parentConversation = asString(meta.origin_conversation_id) || null;
+    const { signal, detach } = attachClientDisconnectAbort(res);
     let result: Dict;
     try {
       result = await manager.resumeTask({
         jobId: task.jobId,
         ...parsed,
         originConversationId: parentConversation ?? requestedConversation,
+        signal,
       });
     } catch (error) {
+      if (error instanceof DispatchAbortedError || signal.aborted) {
+        return;
+      }
       rethrowTaskDomainError(error);
+    } finally {
+      detach();
     }
     const parent = findTask(manager, task.jobId);
     if (parent !== null && result.parent_resolution) publishTask(deps, parent);
@@ -183,7 +216,7 @@ export async function handleTasks(
   }
 
   if (task.action === "merge") {
-    const result = await manager.mergeWorktree(task.jobId, parseBody(cleanupFlagSchema, body));
+    const result = await manager.mergeWorktree(task.jobId, parseBody(mergeBodySchema, body));
     publishTask(deps, result);
     sendJson(res, 200, { ok: true, ...result });
     return;
@@ -286,11 +319,17 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
 
   if (req.method === "POST") {
     const parsed = parseBody(dispatchBodySchema, await readJsonBody(req));
+    const { signal, detach } = attachClientDisconnectAbort(res);
     let result: Dict;
     try {
-      result = await manager.dispatchTask(parsed);
+      result = await manager.dispatchTask({ ...parsed, signal });
     } catch (error) {
+      if (error instanceof DispatchAbortedError || signal.aborted) {
+        return;
+      }
       rethrowTaskDomainError(error);
+    } finally {
+      detach();
     }
 
     const saved = findTask(manager, String(result.job_id ?? ""));
