@@ -277,6 +277,94 @@ test("read-only init failure closes SQLite handle cleanly so stateDir can be rem
   }
 });
 
+test("read-only corrupt open throws in getCachedEntry and never leaks a handle into DB_CACHE", () => {
+  const stateDir = tmp();
+  try {
+    fs.writeFileSync(stateDbPath(stateDir), "not-a-valid-sqlite-database-header");
+    // Both calls must throw (a leaked cached entry would make the second return silently).
+    assert.throws(() => openStateDb(stateDir, { readOnly: true }));
+    assert.throws(() => openStateDb(stateDir, { readOnly: true }));
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    assert.equal(fs.existsSync(stateDir), false);
+  } finally {
+    closeStateDb(stateDir);
+    if (fs.existsSync(stateDir)) fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("cached handles reopen when the DB file identity (dev/ino) changes after quarantine", () => {
+  const getEntryStateDir = tmp();
+  const checkpointStateDir = tmp();
+  const swapDb = (stateDir: string): string => {
+    const dbPath = stateDbPath(stateDir);
+    const backup = `${dbPath}.quarantined`;
+    fs.renameSync(dbPath, backup);
+    for (const suffix of ["-wal", "-shm"]) {
+      const src = `${dbPath}${suffix}`;
+      if (fs.existsSync(src)) fs.renameSync(src, `${backup}${suffix}`);
+    }
+    return dbPath;
+  };
+  try {
+    // getCachedEntry: identity change closes the stale handle and opens the replacement.
+    upsertJobMeta(getEntryStateDir, "before-swap", { job_id: "before-swap", status: "completed" });
+    const oldEntryStat = fs.statSync(stateDbPath(getEntryStateDir));
+    assert.ok(openStateDb(getEntryStateDir));
+    const replacementPath = swapDb(getEntryStateDir);
+    const replacement = new DatabaseSync(replacementPath);
+    replacement.exec(
+      "CREATE TABLE jobs (job_id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at REAL NOT NULL, meta_json TEXT NOT NULL);",
+    );
+    replacement
+      .prepare("INSERT INTO jobs (job_id, status, updated_at, meta_json) VALUES (?, ?, ?, ?)")
+      .run(
+        "after-swap",
+        "completed",
+        Date.now() / 1000,
+        JSON.stringify({ job_id: "after-swap", status: "completed" }),
+      );
+    replacement.close();
+    assert.notEqual(fs.statSync(replacementPath).ino, oldEntryStat.ino);
+    assert.equal(getJobMeta(getEntryStateDir, "after-swap")?.status, "completed");
+    assert.equal(getJobMeta(getEntryStateDir, "before-swap"), null);
+
+    // checkpointStateDb: a stale cached handle must be closed and reopened so the
+    // checkpoint lands on the replacement file (and flushes its WAL).
+    upsertJobMeta(checkpointStateDir, "seed", { job_id: "seed", status: "completed" });
+    const oldCheckpointStat = fs.statSync(stateDbPath(checkpointStateDir));
+    const checkpointReplacementPath = swapDb(checkpointStateDir);
+    const replacementConn = new DatabaseSync(checkpointReplacementPath);
+    try {
+      replacementConn.exec("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+      replacementConn.exec(
+        "CREATE TABLE kv_store (key TEXT PRIMARY KEY, value_json TEXT NOT NULL, updated_at REAL NOT NULL);",
+      );
+      const insert = replacementConn.prepare(
+        "INSERT OR REPLACE INTO kv_store (key, value_json, updated_at) VALUES (?, ?, ?)",
+      );
+      for (let i = 0; i < 40; i += 1) {
+        insert.run(`k${i}`, JSON.stringify({ i, pad: "x".repeat(64) }), Date.now() / 1000);
+      }
+      assert.notEqual(fs.statSync(checkpointReplacementPath).ino, oldCheckpointStat.ino);
+      const walBefore = fs.statSync(`${checkpointReplacementPath}-wal`).size;
+      assert.ok(walBefore > 0);
+      const cp = checkpointStateDb(checkpointStateDir, "TRUNCATE");
+      assert.ok(cp !== null);
+      assert.equal(cp.busy, 0);
+      // A stale handle would checkpoint the quarantined file and leave the
+      // replacement WAL untouched; truncation proves the handle was reopened.
+      assert.equal(fs.statSync(`${checkpointReplacementPath}-wal`).size, 0);
+    } finally {
+      replacementConn.close();
+    }
+  } finally {
+    closeStateDb(getEntryStateDir);
+    closeStateDb(checkpointStateDir);
+    fs.rmSync(getEntryStateDir, { recursive: true, force: true });
+    fs.rmSync(checkpointStateDir, { recursive: true, force: true });
+  }
+});
+
 test("corrupt brawn.db is quarantined on writable open, recreated cleanly, and reported in health + checkpoint", () => {
   const stateDir = tmp();
   const events: Array<{ op: string; message: string }> = [];

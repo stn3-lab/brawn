@@ -830,14 +830,6 @@ export async function dispatchTask(
     await rollbackAbortedWorktree(worktreeInfo);
     throw new DispatchAbortedError();
   }
-  const built = buildDispatchCommandAndFiles(
-    host,
-    prep,
-    worktreeInfo,
-    effectiveCwd,
-    isGit,
-    gitCommonDir,
-  );
 
   // Capture the pre-task workspace exactly once. A resume inherits the chain
   // root's baseline so the whole retry chain diffs against "before the first
@@ -855,6 +847,15 @@ export async function dispatchTask(
     await rollbackAbortedWorktree(worktreeInfo);
     throw new DispatchAbortedError();
   }
+
+  const built = buildDispatchCommandAndFiles(
+    host,
+    prep,
+    worktreeInfo,
+    effectiveCwd,
+    isGit,
+    gitCommonDir,
+  );
 
   return commitAndSpawnDispatch(host, prep, built, worktreeInfo, effectiveCwd, workspaceBaseline);
 }

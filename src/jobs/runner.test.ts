@@ -38,6 +38,21 @@ vi.mock("node:fs", async (importOriginal) => {
 import * as fs from "node:fs";
 import { JobManager } from "./manager";
 
+const identityProbes: Array<{ pid: number; bypass: boolean | undefined }> = [];
+vi.mock("../shared/process_identity", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../shared/process_identity")>();
+  return {
+    ...actual,
+    captureProcessStartToken: (
+      pid: number,
+      hooks?: { bypassCache?: boolean },
+    ): string | null => {
+      identityProbes.push({ pid, bypass: hooks?.bypassCache });
+      return actual.captureProcessStartToken(pid, { ...hooks, bypassCache: true });
+    },
+  };
+});
+
 async function waitForTerminal(
   manager: JobManager,
   jobId: string,
@@ -130,6 +145,43 @@ test("runner does not run a redundant monitor iteration on job start", async () 
       2,
       "one monitor iteration should stat stdout once and stderr once before waiting",
     );
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runner captures the spawn identity token with bypassCache to avoid PID-reuse inheritance", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-identity-"));
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    identityProbes.length = 0;
+    const manager = new JobManager(stateDir, {
+      env: { ...process.env },
+      buildCliCommand: () => [[process.execPath, "-e", "setTimeout(() => {}, 50)"], null],
+    });
+    const job = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "identity",
+      cwd: projectDir,
+      useWorktree: false,
+      maxConsecutiveErrors: 0,
+      maxTurns: 0,
+    });
+    const jobId = String(job.job_id);
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && !identityProbes.some((probe) => probe.pid > 0)) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    const spawnedProbe = identityProbes.find((probe) => probe.pid > 0);
+    assert.ok(spawnedProbe, "spawn must capture a start token");
+    assert.equal(spawnedProbe.bypass, true);
+    const meta = await waitForTerminal(manager, jobId);
+    // Restricted sandboxes may block `ps`; only assert persistence when a token exists.
+    if (meta.pid_started_at !== undefined && meta.pid_started_at !== null) {
+      assert.equal(typeof meta.pid_started_at, "string");
+    }
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

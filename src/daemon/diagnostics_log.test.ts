@@ -79,6 +79,63 @@ test("scrubDiagnosticLine redacts home paths, auth headers, API keys, hex tokens
   );
 });
 
+test("scrubDiagnosticLine redacts quoted cookie headers and JSON-embedded auth without breaking JSON", () => {
+  const options = { homeDir: "/Users/alice", platform: "darwin" as const };
+  const cookieJson = scrubDiagnosticLine(
+    '{"cookie":"session=abc123","set-cookie":"sid=xyz789"}',
+    options,
+  );
+  assert.equal(cookieJson, '{"cookie":"<redacted>","set-cookie":"<redacted>"}');
+  assert.doesNotMatch(cookieJson, /abc123|xyz789/);
+
+  const singleQuoted = scrubDiagnosticLine("{'set-cookie': 'sid=xyz789'}", options);
+  assert.equal(singleQuoted, "{'set-cookie': '<redacted>'}");
+
+  const quotedExtra = scrubDiagnosticLine(
+    '{"x-api-key":"secret-key-123","x-brawn-token":"tok-456"}',
+    options,
+  );
+  assert.equal(
+    quotedExtra,
+    '{"x-api-key":"<redacted>","x-brawn-token":"<redacted>"}',
+  );
+  assert.doesNotMatch(quotedExtra, /secret-key-123|tok-456/);
+
+  const plain = scrubDiagnosticLine("Cookie: a=b; Path=/; HttpOnly", options);
+  assert.match(plain, /Cookie: <redacted>; Path=\/; HttpOnly/);
+
+  // Embedded headers inside JSON strings stop before the closing quote.
+  assert.equal(
+    scrubDiagnosticLine('{"error":"Cookie: session=abc123"}', options),
+    '{"error":"Cookie: <redacted>"}',
+  );
+  assert.equal(
+    scrubDiagnosticLine('{"error":"X-Brawn-Token: secret123"}', options),
+    '{"error":"X-Brawn-Token: <redacted>"}',
+  );
+
+  const embedded = scrubDiagnosticLine(
+    '2026-12-24T00:00:00Z [job_abnormal_exit] {"stderr_tail":"Authorization: Digest username=\\"u\\", response=\\"xyz\\"","job_id":"j"}',
+    options,
+  );
+  assert.doesNotMatch(embedded, /username|response|xyz/);
+  assert.match(embedded, /"stderr_tail":"Authorization: Digest <redacted>","job_id":"j"/);
+  const parsed = JSON.parse(embedded.slice(embedded.indexOf("{")));
+  assert.equal(parsed.job_id, "j");
+  assert.equal(parsed.stderr_tail, "Authorization: Digest <redacted>");
+
+  // A Digest header outside a JSON property string is not captured by the
+  // JSON-embedded path; it falls through to the full line-level header scrubber.
+  assert.equal(
+    scrubDiagnosticLine('level="warn" Authorization: Digest username="u", response="xyz", nonce="n"', options),
+    'level="warn" Authorization: Digest <redacted>',
+  );
+  assert.equal(
+    scrubDiagnosticLine('{"msg":"failed"} Authorization: Digest username="u", response="xyz"', options),
+    '{"msg":"failed"} Authorization: Digest <redacted>',
+  );
+});
+
 test("openDiagnosticsLog rotates daemon.log to daemon.old.log at threshold and enforces private perms", () => {
   const dir = tmp();
   try {

@@ -1,15 +1,47 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { spawn } from "node:child_process";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   captureProcessStartToken,
+  clearProcessIdentityCache,
   parseLinuxProcStatStartTime,
   verifyProcessIdentity,
 } from "./process_identity";
 import { closeStateDb, getJobMeta, upsertJobMeta } from "./state_db";
 import { reconcileOrphanedJob, superviseRunningJob } from "../wake/reconcile";
+import { JobManager } from "../jobs/manager";
+
+interface SpawnRecord {
+  command: string;
+  args: string[];
+  options: Record<string, any>;
+}
+
+const spawnRecords: SpawnRecord[] = [];
+let spawnOverride:
+  | ((command: string, args: string[], options: Record<string, any>) => unknown)
+  | null = null;
+
+vi.mock("node:child_process", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return {
+    ...actual,
+    spawnSync: (command: string, args: string[], options: Record<string, any>) => {
+      spawnRecords.push({ command, args, options });
+      if (spawnOverride) return spawnOverride(command, args, options);
+      return actual.spawnSync(command, args, options);
+    },
+  };
+});
+
+const ORIGINAL_PLATFORM = process.platform;
+
+function setPlatform(platform: NodeJS.Platform): void {
+  Object.defineProperty(process, "platform", { value: platform, configurable: true });
+}
 
 const tempDirs: string[] = [];
 
@@ -20,6 +52,10 @@ function makeTempStateDir(): string {
 }
 
 afterEach(() => {
+  Object.defineProperty(process, "platform", { value: ORIGINAL_PLATFORM, configurable: true });
+  spawnOverride = null;
+  spawnRecords.length = 0;
+  clearProcessIdentityCache();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     closeStateDb(dir);
@@ -28,6 +64,203 @@ afterEach(() => {
 });
 
 describe("process_identity", () => {
+  it("pins LC_ALL/TZ for ps, caches tokens per platform TTL, and honors bypassCache/custom hooks", () => {
+    clearProcessIdentityCache();
+    setPlatform("darwin");
+    spawnOverride = () => ({
+      error: undefined,
+      status: 0,
+      stdout: "Thu Dec 24 16:30:00 2026\n",
+      stderr: "",
+    });
+    const first = captureProcessStartToken(424242);
+    expect(first).toBe("posix:Thu Dec 24 16:30:00 2026");
+    expect(spawnRecords).toHaveLength(1);
+    expect(spawnRecords[0]?.command).toBe("ps");
+    expect(spawnRecords[0]?.options.env).toMatchObject({ LC_ALL: "C", TZ: "UTC" });
+
+    // Cached within the darwin 1.5s TTL.
+    expect(captureProcessStartToken(424242)).toBe(first);
+    expect(spawnRecords).toHaveLength(1);
+
+    // Custom hooks never read or populate the default cache.
+    expect(
+      captureProcessStartToken(424242, {
+        platform: "darwin",
+        execToken: () => "hooked",
+      }),
+    ).toBe("posix:hooked");
+    expect(spawnRecords).toHaveLength(1);
+
+    // bypassCache forces a fresh probe even inside the TTL window.
+    spawnOverride = () => ({
+      error: undefined,
+      status: 0,
+      stdout: "Fri Dec 25 00:00:00 2026\n",
+      stderr: "",
+    });
+    expect(captureProcessStartToken(424242, { bypassCache: true })).toBe(
+      "posix:Fri Dec 25 00:00:00 2026",
+    );
+    expect(spawnRecords).toHaveLength(2);
+
+    // win32 uses a 10s TTL and powershell.
+    clearProcessIdentityCache();
+    spawnRecords.length = 0;
+    setPlatform("win32");
+    spawnOverride = () => ({
+      error: undefined,
+      status: 0,
+      stdout: "2026-12-24T08:30:00.0000000Z\n",
+      stderr: "",
+    });
+    expect(captureProcessStartToken(555)).toBe("win32:2026-12-24T08:30:00.0000000Z");
+    expect(captureProcessStartToken(555)).toBe("win32:2026-12-24T08:30:00.0000000Z");
+    expect(spawnRecords).toHaveLength(1);
+    expect(spawnRecords[0]?.command).toBe("powershell.exe");
+
+    // linux has a 0ms TTL: every call probes fresh.
+    clearProcessIdentityCache();
+    spawnRecords.length = 0;
+    setPlatform("linux");
+    spawnOverride = () => ({ error: undefined, status: 0, stdout: "linux-ps\n", stderr: "" });
+    captureProcessStartToken(999999);
+    captureProcessStartToken(999999);
+    expect(spawnRecords).toHaveLength(2);
+  });
+
+  it("bypasses stale cached identity before terminating in supervise and cancel paths", async () => {
+    clearProcessIdentityCache();
+    setPlatform("darwin");
+    spawnOverride = () => ({ error: undefined, status: 0, stdout: "stale-token\n", stderr: "" });
+    const expected = "posix:stale-token";
+    expect(captureProcessStartToken(process.pid)).toBe(expected);
+    spawnOverride = () => ({ error: undefined, status: 0, stdout: "new-token\n", stderr: "" });
+
+    const stateDir = makeTempStateDir();
+    const jobId = "codex-stale-cache";
+    const jobDir = path.join(stateDir, "jobs", jobId);
+    fs.mkdirSync(jobDir, { recursive: true });
+    const nowSec = 1_700_000_500;
+    upsertJobMeta(stateDir, jobId, {
+      job_id: jobId,
+      status: "running",
+      executor: "codex",
+      pid: process.pid,
+      pid_started_at: expected,
+      created_at: nowSec - 400,
+      timeout_sec: 60,
+    });
+    let terminated = false;
+    const supResult = superviseRunningJob(jobDir, nowSec, {
+      terminate: () => {
+        terminated = true;
+        return true;
+      },
+    });
+    expect(supResult).toBe("skipped");
+    expect(terminated).toBe(false);
+
+    const child = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], {
+      stdio: "ignore",
+    });
+    try {
+      await new Promise<void>((resolve) => child.once("spawn", () => resolve()));
+      clearProcessIdentityCache();
+      spawnOverride = () => ({ error: undefined, status: 0, stdout: "child-old\n", stderr: "" });
+      const childToken = "posix:child-old";
+      expect(captureProcessStartToken(child.pid!)).toBe(childToken);
+      spawnOverride = () => ({ error: undefined, status: 0, stdout: "child-new\n", stderr: "" });
+
+      const cancelJobId = "codex-cancel-stale-cache";
+      upsertJobMeta(stateDir, cancelJobId, {
+        job_id: cancelJobId,
+        status: "running",
+        executor: "codex",
+        pid: child.pid,
+        pid_started_at: childToken,
+        created_at: nowSec - 100,
+        finished_at: null,
+      });
+      const manager = new JobManager(stateDir);
+      try {
+        const canceled = await manager.manageJob("cancel", cancelJobId);
+        expect(canceled.status).toBe("canceled");
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        let alive = true;
+        try {
+          process.kill(child.pid!, 0);
+        } catch {
+          alive = false;
+        }
+        expect(alive).toBe(true);
+      } finally {
+        manager.dispose();
+      }
+    } finally {
+      try {
+        if (child.pid) process.kill(child.pid, "SIGKILL");
+      } catch {
+        // already exited
+      }
+    }
+  });
+
+  it("memoizes routine tick probes but forces a cache-bypassing pre-kill recheck", () => {
+    clearProcessIdentityCache();
+    setPlatform("darwin");
+    spawnOverride = () => ({ error: undefined, status: 0, stdout: "stale-token\n", stderr: "" });
+    expect(captureProcessStartToken(process.pid)).toBe("posix:stale-token");
+    // A new process reused this PID; the TTL cache still holds the old token.
+    spawnOverride = () => ({ error: undefined, status: 0, stdout: "new-token\n", stderr: "" });
+
+    const stateDir = makeTempStateDir();
+    const jobId = "codex-tick-cache-bypass";
+    const jobDir = path.join(stateDir, "jobs", jobId);
+    fs.mkdirSync(jobDir, { recursive: true });
+    const nowSec = 1_700_000_500;
+    upsertJobMeta(stateDir, jobId, {
+      job_id: jobId,
+      status: "running",
+      executor: "codex",
+      pid: process.pid,
+      pid_started_at: "posix:stale-token",
+      created_at: nowSec - 400,
+      timeout_sec: 100_000,
+    });
+
+    const routineCalls: Array<{ bypass: boolean | undefined }> = [];
+    const killCalls: Array<{ bypass: boolean | undefined }> = [];
+    const calls = (target: typeof routineCalls) => (_pid: number, _token: string | null | undefined, opts?: { bypassCache?: boolean }) => {
+      target.push({ bypass: opts?.bypassCache });
+      return "match" as const;
+    };
+    // Routine supervision checks stay on the cached path (no explicit bypass).
+    expect(
+      superviseRunningJob(jobDir, nowSec, {
+        verifyIdentity: calls(routineCalls),
+        terminate: () => true,
+      }),
+    ).toBe("ok");
+    expect(routineCalls).toEqual([{ bypass: undefined }]);
+
+    // The pre-kill recheck always asks the verifier to bypass both cache layers.
+    const timedOutMeta = getJobMeta(stateDir, jobId)!;
+    upsertJobMeta(stateDir, jobId, { ...timedOutMeta, timeout_sec: 60 });
+    let terminated = 0;
+    expect(
+      superviseRunningJob(jobDir, nowSec + 100, {
+        verifyIdentity: calls(killCalls),
+        terminate: () => {
+          terminated += 1;
+          return true;
+        },
+      }),
+    ).toBe("timed_out");
+    expect(terminated).toBe(1);
+    expect(killCalls).toEqual([{ bypass: undefined }, { bypass: true }]);
+  });
+
   it("parses Linux /proc/<pid>/stat starttime even with spaces and parentheses in comm", () => {
     // Fields 1..22: pid (comm) state ppid pgrp session tty_nr tpgid flags minflt cminflt majflt cmajflt utime stime cutime cstime priority nice num_threads itrealvalue starttime
     const stat = "12345 (node (worker 1)) S 1 12345 12345 0 -1 4194304 10 0 0 0 5 2 0 0 20 0 4 0 987654321 100 50";

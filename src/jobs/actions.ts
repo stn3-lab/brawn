@@ -646,30 +646,40 @@ export async function mergeWorktree(
     ? meta.allowed_paths.filter((p: unknown): p is string => typeof p === "string" && p.trim().length > 0)
     : [];
   if (allowedPaths.length > 0 && !allowOutsidePaths) {
-    // Always inspect live worktree changes right before merging (status="" skips stale frozen cache).
-    const diffInfo = await diffSummaryForMeta(meta, "");
-    if (diffInfo && diffInfo.is_git_repo) {
-      const scope = telemetry.buildDiffScope(
-        diffInfo.changed_files ?? [],
-        diffInfo.changed_files_total ?? 0,
-        diffInfo.diff_stat ?? "",
-        allowedPaths,
-      );
-      if (scope.outside_allowed_paths.length > 0) {
-        const sample = scope.outside_allowed_paths.slice(0, 5).join(", ");
-        const extra =
-          scope.outside_allowed_paths.length > 5
-            ? ` (+${scope.outside_allowed_paths.length - 5} more)`
-            : "";
-        return {
-          applied: false,
-          blocked_by_allowed_paths: true,
-          outside_allowed_paths: scope.outside_allowed_paths,
-          message:
-            `Merge blocked: ${scope.outside_allowed_paths.length} modified file(s) fall outside allowed_paths (${sample}${extra}). ` +
-            `Re-run merge_task with allow_outside_paths: true if these edits are intentional.`,
-        };
-      }
+    // Always inspect the full live worktree path list right before merging so
+    // truncated summaries, collapsed untracked dirs, and rename sources cannot
+    // hide an out-of-scope edit. Fail closed when Git cannot answer.
+    const changedPaths = await git_ops.listWorktreeChangedPaths(wtRoot, baseCommit);
+    if (changedPaths === null) {
+      return {
+        applied: false,
+        blocked_by_allowed_paths: true,
+        outside_allowed_paths: [],
+        message:
+          "Merge blocked: unable to inspect worktree changes against the base commit " +
+          "(worktree missing or git diff failed).",
+      };
+    }
+    const scope = telemetry.buildDiffScope(
+      changedPaths,
+      changedPaths.length,
+      "",
+      allowedPaths,
+    );
+    if (scope.outside_allowed_paths.length > 0) {
+      const sample = scope.outside_allowed_paths.slice(0, 5).join(", ");
+      const extra =
+        scope.outside_allowed_paths.length > 5
+          ? ` (+${scope.outside_allowed_paths.length - 5} more)`
+          : "";
+      return {
+        applied: false,
+        blocked_by_allowed_paths: true,
+        outside_allowed_paths: scope.outside_allowed_paths,
+        message:
+          `Merge blocked: ${scope.outside_allowed_paths.length} modified file(s) fall outside allowed_paths (${sample}${extra}). ` +
+          `Re-run merge_task with allow_outside_paths: true if these edits are intentional.`,
+      };
     }
   }
   const result = (await git_ops.applyWorktreeToRepo(wtRoot, repoRoot, baseCommit)) as Dict;
@@ -745,6 +755,7 @@ export async function manageJob(
         const identity = verifyProcessIdentity(
           pid,
           typeof latest.pid_started_at === "string" ? latest.pid_started_at : null,
+          { bypassCache: true },
         );
         if (identity !== "mismatch" && identity !== "dead") {
           void terminatePidGroup(pid);

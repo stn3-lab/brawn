@@ -381,7 +381,8 @@ export async function spawnWorker(
     } else {
       child = spawnResult.child;
       const pid = child.pid ?? -1;
-      const pidStartedAt = pid > 0 ? captureProcessStartToken(pid) : null;
+      // A just-spawned PID may reuse a token cached for a previous process.
+      const pidStartedAt = pid > 0 ? captureProcessStartToken(pid, { bypassCache: true }) : null;
 
       // Cancel-while-spawning race guard: cancel may have landed before the
       // process became visible.

@@ -17,10 +17,39 @@ export interface ProcessIdentityHooks {
   isAlive?: (pid: number) => boolean;
   readProcStat?: (pid: number) => string | null;
   execToken?: (command: string, args: string[], timeoutMs: number) => string | null;
+  bypassCache?: boolean;
 }
 
 const POSIX_PS_TIMEOUT_MS = 1_500;
 const WIN32_PS_TIMEOUT_MS = 2_500;
+const PROCESS_IDENTITY_CACHE_MAX = 256;
+
+interface ProcessIdentityCacheEntry {
+  token: string;
+  expiresAt: number;
+}
+
+const processIdentityCache = new Map<string, ProcessIdentityCacheEntry>();
+
+function processIdentityCacheTtlMs(platform: NodeJS.Platform): number {
+  if (platform === "linux") return 0;
+  if (platform === "win32") return 10_000;
+  return 1_500;
+}
+
+function hasCustomCaptureHooks(hooks: ProcessIdentityHooks): boolean {
+  return (
+    hooks.platform !== undefined ||
+    hooks.isAlive !== undefined ||
+    hooks.readProcStat !== undefined ||
+    hooks.execToken !== undefined
+  );
+}
+
+/** Clear the in-process process start-token cache. */
+export function clearProcessIdentityCache(): void {
+  processIdentityCache.clear();
+}
 
 function defaultReadProcStat(pid: number): string | null {
   try {
@@ -41,6 +70,9 @@ function defaultExecToken(
       stdio: ["ignore", "pipe", "ignore"],
       timeout: timeoutMs,
       windowsHide: true,
+      ...(command === "ps"
+        ? { env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }
+        : {}),
     });
     if (result.error || result.status !== 0) {
       return null;
@@ -77,18 +109,30 @@ export function captureProcessStartToken(
   }
   const platform = hooks.platform ?? process.platform;
   const execToken = hooks.execToken ?? defaultExecToken;
+  const useCache = hooks.bypassCache !== true && !hasCustomCaptureHooks(hooks);
+  const cacheKey = `${platform}:${pid}`;
+  const cacheTtlMs = useCache ? processIdentityCacheTtlMs(platform) : 0;
+  if (useCache && cacheTtlMs > 0) {
+    const cached = processIdentityCache.get(cacheKey);
+    if (cached) {
+      if (cached.expiresAt > Date.now()) return cached.token;
+      processIdentityCache.delete(cacheKey);
+    }
+  }
+
+  let token: string | null = null;
 
   if (platform === "linux") {
     const statText = (hooks.readProcStat ?? defaultReadProcStat)(pid);
     if (statText) {
       const startTicks = parseLinuxProcStatStartTime(statText);
-      if (startTicks) return `linux:${startTicks}`;
+      if (startTicks) token = `linux:${startTicks}`;
     }
-    const psOut = execToken("ps", ["-p", String(pid), "-o", "lstart="], POSIX_PS_TIMEOUT_MS);
-    return psOut ? `posix:${psOut}` : null;
-  }
-
-  if (platform === "win32") {
+    if (token === null) {
+      const psOut = execToken("ps", ["-p", String(pid), "-o", "lstart="], POSIX_PS_TIMEOUT_MS);
+      token = psOut ? `posix:${psOut}` : null;
+    }
+  } else if (platform === "win32") {
     const script =
       `$p = Get-Process -Id ${pid} -ErrorAction SilentlyContinue; ` +
       `if ($p) { try { $p.StartTime.ToUniversalTime().ToString('o') } catch {} }`;
@@ -97,11 +141,20 @@ export function captureProcessStartToken(
       ["-NoProfile", "-NonInteractive", "-Command", script],
       WIN32_PS_TIMEOUT_MS,
     );
-    return out ? `win32:${out}` : null;
+    token = out ? `win32:${out}` : null;
+  } else {
+    const psOut = execToken("ps", ["-p", String(pid), "-o", "lstart="], POSIX_PS_TIMEOUT_MS);
+    token = psOut ? `posix:${psOut}` : null;
   }
 
-  const psOut = execToken("ps", ["-p", String(pid), "-o", "lstart="], POSIX_PS_TIMEOUT_MS);
-  return psOut ? `posix:${psOut}` : null;
+  if (useCache && cacheTtlMs > 0 && token !== null) {
+    if (processIdentityCache.size >= PROCESS_IDENTITY_CACHE_MAX) {
+      const oldestKey = processIdentityCache.keys().next().value;
+      if (oldestKey !== undefined) processIdentityCache.delete(oldestKey);
+    }
+    processIdentityCache.set(cacheKey, { token, expiresAt: Date.now() + cacheTtlMs });
+  }
+  return token;
 }
 
 /**

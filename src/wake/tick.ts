@@ -12,6 +12,7 @@ import {
 } from "../adapters/types";
 import { addPendingCompletion } from "./pending_completions";
 import { SILENT_TERMINAL_STATUSES } from "../jobs/status";
+import { verifyProcessIdentity, type ProcessIdentityStatus } from "../shared/process_identity";
 import {
   alreadyAcknowledged,
   listJobDirs,
@@ -176,9 +177,29 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
   }
 
   const snapshots: Array<{ dir: string; job: JobSnapshot }> = [];
+  const tickIdentityCache = new Map<string, ProcessIdentityStatus>();
+  const verifyIdentityOnce = (
+    pid: number,
+    expectedToken: string | null | undefined,
+    opts?: { bypassCache?: boolean },
+  ): ProcessIdentityStatus => {
+    if (opts?.bypassCache === true) {
+      return options.verifyIdentity
+        ? options.verifyIdentity(pid, expectedToken, { bypassCache: true })
+        : verifyProcessIdentity(pid, expectedToken, { bypassCache: true });
+    }
+    const key = `${pid}\u0000${expectedToken ?? ""}`;
+    const cached = tickIdentityCache.get(key);
+    if (cached !== undefined) return cached;
+    const status = options.verifyIdentity
+      ? options.verifyIdentity(pid, expectedToken)
+      : verifyProcessIdentity(pid, expectedToken);
+    tickIdentityCache.set(key, status);
+    return status;
+  };
   for (const jobDir of listJobDirs(stateDir)) {
-    reconcileOrphanedJob(jobDir, nowSec);
-    superviseRunningJob(jobDir, nowSec);
+    reconcileOrphanedJob(jobDir, nowSec, { verifyIdentity: verifyIdentityOnce });
+    superviseRunningJob(jobDir, nowSec, { verifyIdentity: verifyIdentityOnce });
     const job = readJobSnapshot(jobDir);
     if (job) snapshots.push({ dir: jobDir, job });
   }
@@ -595,10 +616,12 @@ export function startNotifier(
   let rerunRequested = false;
   const intervalMs = options.intervalMs ?? 2000;
 
-  const tick = async (): Promise<void> => {
+  const tick = async (fromTrigger = false): Promise<void> => {
     if (stopped) return;
     if (running) {
-      rerunRequested = true;
+      if (fromTrigger) {
+        rerunRequested = true;
+      }
       return;
     }
     running = true;
@@ -630,7 +653,7 @@ export function startNotifier(
     },
     trigger: () => {
       if (stopped) return;
-      void tick();
+      void tick(true);
     },
   };
 }

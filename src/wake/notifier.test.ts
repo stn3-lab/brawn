@@ -7,9 +7,9 @@ import { type JobSnapshot, logTail, readJobSnapshot } from "./snapshot";
 import { superviseRunningJob, terminateJobProcess } from "./reconcile";
 import { recordBrainIdle, recordBrainRunning } from "../cockpit/brain_state";
 import { mergeConversationState } from "../shared/conversation_state";
-import { getJobMeta, jobIdFromDir, openStateDb, upsertJobMeta } from "../shared/state_db";
+import { closeStateDb, getJobMeta, jobIdFromDir, openStateDb, upsertJobMeta } from "../shared/state_db";
 import { buildNotification, conversationIdle } from "./notification_builder";
-import { runNotifierTick, verifyWakeDelivery } from "./tick";
+import { runNotifierTick, startNotifier, verifyWakeDelivery } from "./tick";
 import * as pending from "./pending_completions";
 import * as dsh from "../jobs/dsh";
 import * as wake from "../adapters/agy/wake_anchor";
@@ -1269,4 +1269,144 @@ test("sendWake passes windowsHide: true and unwrapped language_server.exe on win
   assert.equal(captured[0].options.shell, false);
   assert.equal(captured[0].options.windowsHide, true);
   assert.equal(captured[0].options.windowsVerbatimArguments, false);
+});
+
+test("notifier probes each running job's process identity at most once per tick", async () => {
+  const stateDir = tmpRoot();
+  try {
+    const jobDir = writeJob(stateDir, { jobId: "codex-identity-once", status: "running" });
+    const meta = readMeta(jobDir);
+    const nowSec = Math.floor(Date.now() / 1000);
+    upsertJobMeta(stateDir, "codex-identity-once", {
+      ...meta,
+      pid: process.pid,
+      pid_started_at: "posix:Thu Dec 24 16:30:00 2026",
+      created_at: nowSec - 400,
+      timeout_sec: 100_000,
+      idle_timeout_sec: 100_000,
+      finished_at: null,
+      heartbeat_at: null,
+      last_output_at: null,
+    });
+    fs.writeFileSync(path.join(jobDir, "stdout.log"), "working\n");
+
+    let probes = 0;
+    await runNotifierTick({
+      stateDir,
+      appDataDir: tmpRoot(),
+      verifyDelivery: false,
+      verifyIdentity: () => {
+        probes += 1;
+        return "match";
+      },
+    });
+    assert.equal(probes, 1, "reconcile + supervise must share one identity probe per tick");
+  } finally {
+    closeStateDb(stateDir);
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("periodic notifier ticks do not re-queue while a slow tick is still running", async () => {
+  const stateDir = tmpRoot();
+  const appDataDir = tmpRoot();
+  writeJob(stateDir, { jobId: "codex-slow-tick", status: "completed" });
+  let releaseResolve: () => void = () => {};
+  const held = new Promise<void>((resolve) => {
+    releaseResolve = resolve;
+  });
+  let resolveCalls = 0;
+  const handle = startNotifier({
+    stateDir,
+    appDataDir,
+    verifyDelivery: false,
+    intervalMs: 200,
+    resolveTarget: async () => {
+      resolveCalls += 1;
+      if (resolveCalls === 1) await held;
+      return null;
+    },
+    deliver: async () => ({ ok: true, detail: "" }),
+  });
+  try {
+    const start = Date.now();
+    while (resolveCalls === 0 && Date.now() - start < 1_000) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    assert.equal(resolveCalls, 1);
+    // Let at least one interval tick fire while the first tick is still blocked.
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    releaseResolve();
+    // A periodic tick must not schedule an immediate rerun; the next tick waits
+    // for the interval (~400ms from start), not setImmediate right after release.
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    assert.equal(resolveCalls, 1);
+  } finally {
+    handle.stop();
+    releaseResolve();
+    closeStateDb(stateDir);
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(appDataDir, { recursive: true, force: true });
+  }
+});
+
+test("notifier routine probes use the TTL cache while timeouts force a pre-kill bypass", async () => {
+  const stateDir = tmpRoot();
+  const appDataDir = tmpRoot();
+  try {
+    const nowSec = Math.floor(Date.now() / 1000);
+    const writeRunningJob = (jobId: string, timeoutSec: number) => {
+      const jobDir = writeJob(stateDir, { jobId, status: "running" });
+      upsertJobMeta(stateDir, jobId, {
+        ...readMeta(jobDir),
+        pid: process.pid,
+        pid_started_at: "posix:cached-token",
+        created_at: nowSec - 400,
+        timeout_sec: timeoutSec,
+        idle_timeout_sec: 100_000,
+        finished_at: null,
+        heartbeat_at: null,
+        last_output_at: null,
+      });
+      fs.writeFileSync(path.join(jobDir, "stdout.log"), "working\n");
+      return jobDir;
+    };
+
+    const routineJob = writeRunningJob("codex-cached-probe", 100_000);
+    const routineCalls: Array<{ bypass: boolean | undefined }> = [];
+    await runNotifierTick({
+      stateDir,
+      appDataDir,
+      verifyDelivery: false,
+      verifyIdentity: (_pid, _token, opts) => {
+        routineCalls.push({ bypass: opts?.bypassCache });
+        return "match";
+      },
+    });
+    assert.deepEqual(routineCalls, [{ bypass: undefined }]);
+    assert.equal(readMeta(routineJob).status, "running");
+
+    const timeoutJob = writeRunningJob("codex-timeout-probe", 60);
+    const killCalls: Array<{ bypass: boolean | undefined }> = [];
+    await runNotifierTick({
+      stateDir,
+      appDataDir,
+      verifyDelivery: false,
+      verifyIdentity: (_pid, _token, opts) => {
+        killCalls.push({ bypass: opts?.bypassCache });
+        // Routine checks pass; the bypassing kill gate sees a reused PID and
+        // skips termination so this test never signals a live vitest worker.
+        return opts?.bypassCache === true ? "mismatch" : "match";
+      },
+    });
+    assert.ok(
+      killCalls.some((call) => call.bypass === true),
+      "pre-kill identity verification must bypass caches",
+    );
+    assert.equal(readMeta(timeoutJob).status, "running");
+  } finally {
+    closeStateDb(stateDir);
+    fs.rmSync(stateDir, { recursive: true, force: true });
+    fs.rmSync(appDataDir, { recursive: true, force: true });
+  }
 });

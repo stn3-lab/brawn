@@ -127,14 +127,23 @@ const mergeBodySchema = z.pipe(
   })),
 );
 
-function attachClientDisconnectAbort(res: RouteContext["res"]): {
+export function attachClientDisconnectAbort(res: RouteContext["res"]): {
   signal: AbortSignal;
   detach: () => void;
 } {
   const controller = new AbortController();
+  const abort = (): void => {
+    if (!controller.signal.aborted) {
+      controller.abort(new Error("Client closed connection before dispatch completed"));
+    }
+  };
+  if (res.destroyed || res.closed || res.socket?.destroyed) {
+    abort();
+    return { signal: controller.signal, detach: () => {} };
+  }
   const onClose = (): void => {
     if (!res.writableEnded) {
-      controller.abort(new Error("Client closed connection before dispatch completed"));
+      abort();
     }
   };
   res.on("close", onClose);
@@ -321,10 +330,14 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
   }
 
   if (req.method === "POST") {
-    const parsed = parseBody(dispatchBodySchema, await readJsonBody(req));
     const { signal, detach } = attachClientDisconnectAbort(res);
+    let parsed: z.infer<typeof dispatchBodySchema> | null = null;
     let result: Dict;
     try {
+      if (signal.aborted) return;
+      const body = await readJsonBody(req);
+      if (signal.aborted) return;
+      parsed = parseBody(dispatchBodySchema, body);
       result = await manager.dispatchTask({ ...parsed, signal });
     } catch (error) {
       if (error instanceof DispatchAbortedError || signal.aborted) {
@@ -334,6 +347,7 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
     } finally {
       detach();
     }
+    if (parsed === null) return;
 
     const saved = findTask(manager, String(result.job_id ?? ""));
     publishTask(deps, saved ?? result);

@@ -190,6 +190,64 @@ test("sanitized diagnostics redact bearer tokens, JSON secrets and tainted versi
     sanitizeDiagnosticText('Authorization: Digest username="u", response="xyz", nonce="n"'),
     /dXNlcjpwYXNz|abc123|response|nonce|xyz/,
   );
+  assert.equal(
+    sanitizeDiagnosticText('{"cookie":"session=abc123","set-cookie":"sid=xyz789"}'),
+    '{"cookie":"<redacted>","set-cookie":"<redacted>"}',
+  );
+  assert.equal(
+    sanitizeDiagnosticText("{'set-cookie': 'sid=xyz789'}"),
+    "{'set-cookie': '<redacted>'}",
+  );
+  assert.equal(
+    sanitizeDiagnosticText('{"stderr_tail":"Authorization: Bearer sk-abc123","job_id":"j"}'),
+    '{"stderr_tail":"Authorization: Bearer <redacted>","job_id":"j"}',
+  );
+  const embeddedDigest = sanitizeDiagnosticText(
+    '{"stderr_tail":"Authorization: Digest username=\\"u\\", response=\\"xyz\\"","job_id":"j"}',
+  );
+  assert.equal(
+    embeddedDigest,
+    '{"stderr_tail":"Authorization: Digest <redacted>","job_id":"j"}',
+  );
+  assert.equal(JSON.parse(embeddedDigest).job_id, "j");
+  assert.equal(
+    sanitizeDiagnosticText('{"stderr_tail":"Authorization: Bearer <redacted>","job_id":"j"}'),
+    '{"stderr_tail":"Authorization: Bearer <redacted>","job_id":"j"}',
+  );
+  assert.equal(
+    sanitizeDiagnosticText('{"authorization":"Bearer abc123"}'),
+    '{"authorization":"<redacted>"}',
+  );
+  // JSON-embedded authorization only anchors on property string values; bare
+  // quote contexts fall through to the full Digest header scrubber.
+  assert.equal(
+    sanitizeDiagnosticText('level="warn" Authorization: Digest username="u", response="xyz", nonce="n"'),
+    'level="warn" Authorization: Digest <redacted>',
+  );
+  assert.doesNotMatch(
+    sanitizeDiagnosticText('level="warn" Authorization: Digest username="u", response="xyz", nonce="n"'),
+    /username|response|nonce|warn"?\s*,/,
+  );
+  assert.equal(
+    sanitizeDiagnosticText('{"msg":"failed"} Authorization: Digest username="u", response="xyz"'),
+    '{"msg":"failed"} Authorization: Digest <redacted>',
+  );
+  assert.doesNotMatch(
+    sanitizeDiagnosticText('{"msg":"failed"} Authorization: Digest username="u", response="xyz"'),
+    /username|response|xyz/,
+  );
+  assert.equal(
+    sanitizeDiagnosticText('{"error":"Cookie: session=abc123"}'),
+    '{"error":"Cookie: <redacted>"}',
+  );
+  assert.equal(
+    sanitizeDiagnosticText('{"error":"X-Brawn-Token: secret123"}'),
+    '{"error":"X-Brawn-Token: <redacted>"}',
+  );
+  assert.doesNotMatch(
+    sanitizeDiagnosticText('{"error":"Cookie: session=abc123","X-Brawn-Token: secret123"}'),
+    /abc123|secret123/,
+  );
 
   const root = tempDir();
   try {

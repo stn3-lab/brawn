@@ -604,7 +604,7 @@ export interface CockpitDoctorWire {
 }
 
 const SECRET_KEYS =
-  "(?:csrf[_-]?token|api[_-]?key|access[_-]?token|auth[_-]?token|token|secret|password|authorization)";
+  "(?:csrf[_-]?token|api[_-]?key|access[_-]?token|auth[_-]?token|set[_-]?cookie|cookie|token|secret|password|authorization)";
 const JSON_SECRET_DOUBLE_RE = new RegExp(
   `("(?:${SECRET_KEYS})"\\s*:\\s*)"(?:[^"\\\\]|\\\\.)*"`,
   "gi",
@@ -617,10 +617,12 @@ const JSON_AUTH_DOUBLE_RE =
   /("(?:proxy-)?authorization"\s*:\s*)"(?:[^"\\]|\\.)*"/gi;
 const JSON_AUTH_SINGLE_RE =
   /('(?:proxy-)?authorization'\s*:\s*)'(?:[^'\\]|\\.)*'/gi;
+const JSON_EMBEDDED_AUTH_RE =
+  /(:\s*")((?:[^"\\]|\\.)*?)((?:proxy-)?authorization\s*[:=]\s*)(?![ \t]*(?:[A-Za-z][A-Za-z0-9_-]*\s+<redacted>|<redacted>|"<redacted>"|'<redacted>'))((?:\\.|[^"\\])*)(")/gi;
 const AUTH_HEADER_RE =
-  /((?:proxy-)?authorization\s*[:=]\s*)([^\r\n]+)/gi;
+  /((?:proxy-)?authorization\s*[:=]\s*)(?![ \t]*(?:[A-Za-z][A-Za-z0-9_-]*\s+<redacted>|<redacted>|"<redacted>"|'<redacted>'))([^\r\n]+)/gi;
 const SECRET_ASSIGNMENT_RE = new RegExp(
-  `(["']?${SECRET_KEYS}["']?\\s*[:=]\\s*)(?![A-Za-z][A-Za-z0-9_-]*\\s+<redacted>|<redacted>|"<redacted>"|'<redacted>')(?:"[^"]*"|'[^']*'|[^\\s,;}]+)`,
+  `(["']?${SECRET_KEYS}["']?\\s*[:=]\\s*)(?![A-Za-z][A-Za-z0-9_-]*\\s+<redacted>|<redacted>|"<redacted>"|'<redacted>')(?:"([^"]*)"|'([^']*)'|([^\\s,;}"']+))`,
   "gi",
 );
 const BEARER_RE = /Bearer\s+[A-Za-z0-9._~+/-]+=*/gi;
@@ -670,6 +672,12 @@ export function sanitizeDiagnosticText(
     // credential material (Digest commas/quotes included), keeping the scheme.
     .replace(JSON_AUTH_DOUBLE_RE, '$1"<redacted>"')
     .replace(JSON_AUTH_SINGLE_RE, "$1'<redacted>'")
+    // Authorization headers embedded inside a JSON string value stop at the
+    // closing quote so JSONL / abnormal-exit payloads stay valid JSON.
+    .replace(JSON_EMBEDDED_AUTH_RE, (_match, anchor: string, head: string, prefix: string, rest: string, quote: string) => {
+      const scheme = /^([A-Za-z][A-Za-z0-9_-]*)\s+/.exec(rest.trimStart());
+      return `${anchor}${head}${prefix}${scheme ? `${scheme[1]} ` : ""}<redacted>${quote}`;
+    })
     .replace(AUTH_HEADER_RE, (_match, prefix: string, rest: string) => {
       const scheme = /^([A-Za-z][A-Za-z0-9_-]*)\s+/.exec(rest.trim());
       return `${prefix}${scheme ? `${scheme[1]} ` : ""}<redacted>`;
@@ -679,7 +687,11 @@ export function sanitizeDiagnosticText(
     .replace(JSON_SECRET_SINGLE_RE, "$1'<redacted>'")
     // Bare Authorization schemes (outside a full header), then generic keys.
     .replace(BEARER_RE, "Bearer <redacted>")
-    .replace(SECRET_ASSIGNMENT_RE, "$1<redacted>")
+    .replace(SECRET_ASSIGNMENT_RE, (_match, prefix: string, dq?: string, sq?: string) => {
+      if (dq !== undefined) return `${prefix}"<redacted>"`;
+      if (sq !== undefined) return `${prefix}'<redacted>'`;
+      return `${prefix}<redacted>`;
+    })
     .replace(SECRET_QUERY_RE, "$1<redacted>");
 }
 

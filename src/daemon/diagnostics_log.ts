@@ -30,7 +30,7 @@ const DEFAULT_TAIL_MAX_BYTES = 16 * 1024;
 const MAX_SINGLE_LINE_CHARS = 2_048;
 
 const EXTRA_AUTH_HEADER_RE =
-  /\b(x-brawn-token|x-antigravity-[a-z0-9_-]*token|x-api-key|x-auth-token|cookie|set-cookie)(\s*[:=]\s*)[^\r\n;,}]+/gi;
+  /(?<![A-Za-z0-9_-])(["']?)(x-brawn-token|x-antigravity-[a-z0-9_-]*token|x-api-key|x-auth-token|set[_-]?cookie|cookie)\1(\s*[:=]\s*)("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\r\n;,}"']+)/gi;
 const AUTH_SCHEME_TOKEN_RE = /\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{6,}/gi;
 const API_KEY_RE =
   /\b(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,}|AIza[0-9A-Za-z_-]{10,}|xox[baprs]-[0-9A-Za-z-]{8,})\b/g;
@@ -102,7 +102,13 @@ export function scrubDiagnosticLine(
     platform,
   );
   const scrubbed = base
-    .replace(EXTRA_AUTH_HEADER_RE, "$1$2<redacted>")
+    .replace(
+      EXTRA_AUTH_HEADER_RE,
+      (_match, keyQuote: string, key: string, sep: string, value: string) => {
+        const quote = value[0] === '"' || value[0] === "'" ? value[0] : "";
+        return `${keyQuote}${key}${keyQuote}${sep}${quote}<redacted>${quote}`;
+      },
+    )
     .replace(AUTH_SCHEME_TOKEN_RE, "$1 <redacted>")
     .replace(QUERY_SECRET_RE, "$1<redacted>")
     .replace(BARE_CSRF_RE, "$1<redacted>")

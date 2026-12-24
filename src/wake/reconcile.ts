@@ -24,6 +24,7 @@ export interface ReconcileOptions {
   verifyIdentity?: (
     pid: number,
     expectedToken: string | null | undefined,
+    opts?: { bypassCache?: boolean },
   ) => ProcessIdentityStatus;
   terminate?: (pid: number) => boolean;
 }
@@ -197,9 +198,13 @@ export function superviseRunningJob(
   }
 
   // Re-verify process identity right before signaling so a race between tick
-  // check and timeout kill cannot terminate an unrelated reused PID.
-  if (startToken && verifyIdentity(pid, startToken) === "mismatch") {
-    return "skipped";
+  // check and timeout kill cannot terminate an unrelated reused PID. Always
+  // bypass the tick memo and the short-TTL token cache for this kill gate.
+  if (startToken) {
+    const rechecked = verifyIdentity(pid, startToken, { bypassCache: true });
+    if (rechecked === "mismatch") {
+      return "skipped";
+    }
   }
   if (!terminate(pid)) {
     // Leave the job running so the next supervision tick can retry; never

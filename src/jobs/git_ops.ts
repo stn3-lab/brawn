@@ -1041,6 +1041,53 @@ export async function getTreeRangeDiffSummary(
 // Worktree apply & removal
 // ---------------------------------------------------------------------------
 
+function parseNameStatusZ(stdout: string): string[] {
+  const parts = stdout.split("\0");
+  const paths: string[] = [];
+  let index = 0;
+  while (index < parts.length) {
+    const status = parts[index] ?? "";
+    index += 1;
+    if (!status) continue;
+    if (status.startsWith("R") || status.startsWith("C")) {
+      const oldPath = parts[index] ?? "";
+      const newPath = parts[index + 1] ?? "";
+      index += 2;
+      if (oldPath) paths.push(oldPath);
+      if (newPath) paths.push(newPath);
+    } else {
+      const changedPath = parts[index] ?? "";
+      index += 1;
+      if (changedPath) paths.push(changedPath);
+    }
+  }
+  return paths;
+}
+
+/**
+ * List every workspace path changed relative to `baseCommit` (or HEAD),
+ * including both sides of renames/copies and all untracked files.
+ * Returns `null` when the worktree is missing or Git fails so callers can fail closed.
+ */
+export async function listWorktreeChangedPaths(
+  worktreeRoot: string,
+  baseCommit?: string | null,
+): Promise<string[] | null> {
+  if (!fs.existsSync(worktreeRoot)) return null;
+  const diffBase = await resolveWorktreeBaseRef(worktreeRoot, baseCommit);
+  const [diffRes, untrackedRes] = await Promise.all([
+    runGit(worktreeRoot, ["diff", "--name-status", "-z", diffBase]),
+    runGit(worktreeRoot, ["ls-files", "--others", "--exclude-standard", "-z"]),
+  ]);
+  if (diffRes.returncode !== 0 || untrackedRes.returncode !== 0) return null;
+  const changed = new Set<string>();
+  for (const changedPath of parseNameStatusZ(diffRes.stdout)) changed.add(changedPath);
+  for (const untrackedPath of untrackedRes.stdout.split("\0")) {
+    if (untrackedPath) changed.add(untrackedPath);
+  }
+  return [...changed].sort();
+}
+
 interface ApplyWorktreeResult {
   applied: boolean;
   error?: string;

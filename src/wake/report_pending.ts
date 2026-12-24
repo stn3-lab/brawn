@@ -28,6 +28,7 @@ import {
   claimWakeInflight,
 } from "../shared/panel_session";
 import { readSessionOrchestrationState } from "../shared/session_orchestration";
+import type { ProcessIdentityStatus } from "../shared/process_identity";
 import type { InterjectedWakeMode } from "../shared/settings";
 import { resolveStateDir, type JobSnapshot } from "./snapshot";
 import {
@@ -78,6 +79,11 @@ export interface NotifierOptions {
     options: { hostDataDir: string },
   ) => ConversationStepHead;
   isPidAlive?: (pid: number) => boolean;
+  verifyIdentity?: (
+    pid: number,
+    expectedToken: string | null | undefined,
+    opts?: { bypassCache?: boolean },
+  ) => ProcessIdentityStatus;
   lockOwnerResolver?: (lockFile: string) => number | number[] | null;
   now?: () => number;
   interjectedWakeMode?: InterjectedWakeMode;

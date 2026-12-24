@@ -1,14 +1,17 @@
 import { execFileSync } from "node:child_process";
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GenericHostAdapter } from "../adapters/generic_adapter";
+import { attachClientDisconnectAbort, handleTasksCollection } from "../daemon/routes/tasks";
 import { DISPATCH_REQUEST_TIMEOUT_MS, DaemonClient } from "../mcp/daemon_client";
 import { TOOL_DEFINITIONS } from "../mcp/tools";
 import { closeStateDb } from "../shared/state_db";
 import { DispatchAbortedError } from "./dispatch";
+import * as git_ops from "./git_ops";
 import { JobManager } from "./manager";
 import { VALID_REASONING_EFFORTS } from "./types";
 
@@ -194,5 +197,319 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
     // Explicit 500ms override succeeds cleanly.
     const res = await client.post("/api/tasks", {}, undefined, 500);
     expect(res.ok).toBe(true);
+  });
+
+  it("blocks >80-file outside edits, rename sources, and missing worktrees; allows new dirs", async () => {
+    const stateDir = makeTempDir("brawn-merge-guard-state-");
+    const repoDir = makeTempDir("brawn-merge-guard-repo-");
+    initGitRepo(repoDir);
+    fs.mkdirSync(path.join(repoDir, "allowed"), { recursive: true });
+    for (let i = 0; i < 90; i += 1) {
+      fs.writeFileSync(
+        path.join(repoDir, "allowed", `f${String(i).padStart(2, "0")}.txt`),
+        "base\n",
+      );
+    }
+    fs.writeFileSync(path.join(repoDir, "zzz_outside.txt"), "base\n");
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "seed"], { cwd: repoDir });
+
+    const manager = new JobManager(stateDir, {
+      probeCapabilities: async () => fakeCapabilities(),
+      buildCliCommand: () => [
+        [
+          process.execPath,
+          "-e",
+          `const fs = require("node:fs");
+           const path = require("node:path");
+           for (let i = 0; i < 90; i += 1) {
+             const name = "f" + String(i).padStart(2, "0") + ".txt";
+             fs.writeFileSync(path.join(process.cwd(), "allowed", name), "changed\\n");
+           }
+           fs.writeFileSync(path.join(process.cwd(), "zzz_outside.txt"), "changed\\n");`,
+        ],
+        null,
+      ],
+    });
+    try {
+      const dispatched = await manager.dispatchTask({
+        executor: "codex",
+        prompt: "touch many files",
+        cwd: repoDir,
+        useWorktree: true,
+        allowedPaths: ["allowed/"],
+      });
+      const jobId = String(dispatched.job_id);
+      await manager.doneEvents.get(jobId)?.promise;
+      const blocked = await manager.mergeWorktree(jobId, { cleanup: true });
+      expect(blocked.applied).toBe(false);
+      expect(blocked.blocked_by_allowed_paths).toBe(true);
+      expect(blocked.outside_allowed_paths).toEqual(["zzz_outside.txt"]);
+      expect(fs.readFileSync(path.join(repoDir, "zzz_outside.txt"), "utf8")).toBe("base\n");
+
+      // Pointing allowed_paths at the actual file lets a brand-new directory through.
+      const newDirManager = new JobManager(stateDir, {
+        probeCapabilities: async () => fakeCapabilities(),
+        buildCliCommand: () => [
+          [
+            process.execPath,
+            "-e",
+            `const fs = require("node:fs");
+             fs.mkdirSync("newdir", { recursive: true });
+             fs.writeFileSync("newdir/created.txt", "hello\\n");`,
+          ],
+          null,
+        ],
+      });
+      try {
+        const newDirJob = await newDirManager.dispatchTask({
+          executor: "codex",
+          prompt: "new dir",
+          cwd: repoDir,
+          useWorktree: true,
+          allowedPaths: ["newdir/created.txt"],
+        });
+        const newDirJobId = String(newDirJob.job_id);
+        await newDirManager.doneEvents.get(newDirJobId)?.promise;
+        const merged = await newDirManager.mergeWorktree(newDirJobId, { cleanup: true });
+        expect(merged.applied).toBe(true);
+        expect(fs.readFileSync(path.join(repoDir, "newdir", "created.txt"), "utf8")).toBe(
+          "hello\n",
+        );
+      } finally {
+        newDirManager.dispose();
+      }
+
+      // Renaming outside.txt into an allowed path must still be blocked by its source path.
+      const renameManager = new JobManager(stateDir, {
+        probeCapabilities: async () => fakeCapabilities(),
+        buildCliCommand: () => [
+          [
+            process.execPath,
+            "-e",
+            `const fs = require("node:fs");
+             const cp = require("node:child_process");
+             fs.mkdirSync("allowed", { recursive: true });
+             cp.execFileSync("git", ["mv", "outside.txt", "allowed/new.txt"]);`,
+          ],
+          null,
+        ],
+      });
+      try {
+        const renamed = await renameManager.dispatchTask({
+          executor: "codex",
+          prompt: "rename into allowed dir",
+          cwd: repoDir,
+          useWorktree: true,
+          allowedPaths: ["allowed/new.txt"],
+        });
+        const renameJobId = String(renamed.job_id);
+        await renameManager.doneEvents.get(renameJobId)?.promise;
+        const blockedRename = await renameManager.mergeWorktree(renameJobId, { cleanup: true });
+        expect(blockedRename.applied).toBe(false);
+        expect(blockedRename.blocked_by_allowed_paths).toBe(true);
+        expect(blockedRename.outside_allowed_paths).toContain("outside.txt");
+        expect(fs.readFileSync(path.join(repoDir, "outside.txt"), "utf8")).toBe("initial\n");
+      } finally {
+        renameManager.dispose();
+      }
+
+      // Missing worktree fails closed instead of skipping the guard.
+      const missingManager = new JobManager(stateDir, {
+        probeCapabilities: async () => fakeCapabilities(),
+        buildCliCommand: () => [
+          [
+            process.execPath,
+            "-e",
+            `require("node:fs").writeFileSync("outside.txt", "changed\\n");`,
+          ],
+          null,
+        ],
+      });
+      try {
+        const missingJob = await missingManager.dispatchTask({
+          executor: "codex",
+          prompt: "missing wt",
+          cwd: repoDir,
+          useWorktree: true,
+          allowedPaths: ["allowed.txt"],
+        });
+        const missingJobId = String(missingJob.job_id);
+        await missingManager.doneEvents.get(missingJobId)?.promise;
+        const meta = missingManager.loadMeta(missingJobId);
+        fs.rmSync(String(meta.worktree.worktree_root), { recursive: true, force: true });
+        const blockedMissing = await missingManager.mergeWorktree(missingJobId, { cleanup: false });
+        expect(blockedMissing.applied).toBe(false);
+        expect(blockedMissing.blocked_by_allowed_paths).toBe(true);
+      } finally {
+        missingManager.dispose();
+      }
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it("blocks out-of-scope deletions when the job effective cwd was removed", async () => {
+    const stateDir = makeTempDir("brawn-deleted-cwd-state-");
+    const repoDir = makeTempDir("brawn-deleted-cwd-repo-");
+    initGitRepo(repoDir);
+    fs.mkdirSync(path.join(repoDir, "sub"), { recursive: true });
+    fs.writeFileSync(path.join(repoDir, "sub", "keep.txt"), "keep\n");
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "add sub"], { cwd: repoDir });
+
+    const manager = new JobManager(stateDir, {
+      probeCapabilities: async () => fakeCapabilities(),
+      buildCliCommand: () => [
+        [
+          process.execPath,
+          "-e",
+          `require("node:fs").rmSync(process.cwd(), { recursive: true, force: true });`,
+        ],
+        null,
+      ],
+    });
+    try {
+      const dispatched = await manager.dispatchTask({
+        executor: "codex",
+        prompt: "remove effective cwd",
+        cwd: path.join(repoDir, "sub"),
+        useWorktree: true,
+        allowedPaths: ["allowed.txt"],
+      });
+      const jobId = String(dispatched.job_id);
+      await manager.doneEvents.get(jobId)?.promise;
+      const meta = manager.loadMeta(jobId);
+      expect(fs.existsSync(String(meta.effective_cwd))).toBe(false);
+      const blocked = await manager.mergeWorktree(jobId, { cleanup: true });
+      expect(blocked.applied).toBe(false);
+      expect(blocked.blocked_by_allowed_paths).toBe(true);
+      expect(blocked.outside_allowed_paths).toContain("sub/keep.txt");
+      expect(fs.readFileSync(path.join(repoDir, "sub", "keep.txt"), "utf8")).toBe("keep\n");
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it("listWorktreeChangedPaths returns null for missing worktrees and non-git directories", async () => {
+    const missing = path.join(makeTempDir("brawn-lwc-missing-"), "absent");
+    expect(await git_ops.listWorktreeChangedPaths(missing)).toBeNull();
+    const nonGit = makeTempDir("brawn-lwc-nongit-");
+    expect(await git_ops.listWorktreeChangedPaths(nonGit)).toBeNull();
+  });
+
+  it("aborts during workspace baseline capture without creating a job directory", async () => {
+    const stateDir = makeTempDir("brawn-abort-capture-state-");
+    const repoDir = makeTempDir("brawn-abort-capture-repo-");
+    initGitRepo(repoDir);
+    const manager = new JobManager(stateDir, {
+      probeCapabilities: async () => fakeCapabilities(),
+      buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
+    });
+    let entered = false;
+    let release: (tree: string | null) => void = () => {};
+    const gate = new Promise<string | null>((resolve) => {
+      release = resolve;
+    });
+    const spy = vi.spyOn(git_ops, "captureWorkspaceTree").mockImplementation(async () => {
+      entered = true;
+      return gate;
+    });
+    try {
+      const controller = new AbortController();
+      const pending = manager.dispatchTask({
+        executor: "codex",
+        prompt: "slow capture",
+        cwd: repoDir,
+        signal: controller.signal,
+      });
+      const started = Date.now();
+      while (!entered && Date.now() - started < 5_000) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      expect(entered).toBe(true);
+      controller.abort(new Error("client disconnected"));
+      release("0".repeat(40));
+      await expect(pending).rejects.toBeInstanceOf(DispatchAbortedError);
+      const jobsDir = manager.jobsDir;
+      expect(fs.existsSync(jobsDir) ? fs.readdirSync(jobsDir) : []).toEqual([]);
+      expect(manager.loadAllMetas()).toHaveLength(0);
+    } finally {
+      spy.mockRestore();
+      manager.dispose();
+    }
+  });
+
+  it("attaches client disconnect abort before reading POST /api/tasks bodies", async () => {
+    const makeRes = (overrides: Record<string, unknown> = {}) => {
+      const emitter = new EventEmitter();
+      return Object.assign(emitter, {
+        destroyed: false,
+        closed: false,
+        writableEnded: false,
+        socket: { destroyed: false },
+        ...overrides,
+      }) as any;
+    };
+
+    const destroyed = makeRes({ destroyed: true });
+    expect(attachClientDisconnectAbort(destroyed).signal.aborted).toBe(true);
+    const closed = makeRes({ closed: true });
+    expect(attachClientDisconnectAbort(closed).signal.aborted).toBe(true);
+    const socketClosed = makeRes({ socket: { destroyed: true } });
+    expect(attachClientDisconnectAbort(socketClosed).signal.aborted).toBe(true);
+    const live = makeRes();
+    const liveAbort = attachClientDisconnectAbort(live);
+    expect(liveAbort.signal.aborted).toBe(false);
+    live.emit("close");
+    expect(liveAbort.signal.aborted).toBe(true);
+    liveAbort.detach();
+    const ended = makeRes({ writableEnded: true });
+    const endedAbort = attachClientDisconnectAbort(ended);
+    ended.emit("close");
+    expect(endedAbort.signal.aborted).toBe(false);
+    endedAbort.detach();
+
+    let bodyReads = 0;
+    let dispatched = 0;
+    const deps: any = {
+      manager: {
+        stateDir: makeTempDir("brawn-tasks-route-state-"),
+        dispatchTask: async () => {
+          dispatched += 1;
+          return { job_id: "none" };
+        },
+      },
+      mode: "standalone",
+      eventBus: { hasConnectedClients: () => false },
+    };
+    const makeReq = (onRead?: () => void) =>
+      ({
+        method: "POST",
+        async *[Symbol.asyncIterator]() {
+          bodyReads += 1;
+          onRead?.();
+          yield Buffer.from(JSON.stringify({ prompt: "p", cwd: "/tmp" }));
+        },
+      }) as any;
+
+    await handleTasksCollection({
+      deps,
+      req: makeReq(),
+      res: makeRes({ closed: true }),
+      url: new URL("http://127.0.0.1/api/tasks"),
+    } as any);
+    expect(bodyReads).toBe(0);
+    expect(dispatched).toBe(0);
+
+    const abortingRes = makeRes();
+    await handleTasksCollection({
+      deps,
+      req: makeReq(() => abortingRes.emit("close")),
+      res: abortingRes,
+      url: new URL("http://127.0.0.1/api/tasks"),
+    } as any);
+    expect(bodyReads).toBe(1);
+    expect(dispatched).toBe(0);
   });
 });

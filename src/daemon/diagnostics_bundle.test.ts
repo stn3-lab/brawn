@@ -71,6 +71,56 @@ describe("Wave 2 diagnostics bundle and event-driven wake trigger", () => {
     expect(bundle).toContain("~/app");
   });
 
+  it("scrubs authorization headers inside JSON abnormal-exit logs without breaking JSON", () => {
+    const jsonLine =
+      '2026-12-24T08:00:00.000Z [job_abnormal_exit] ' +
+      '{"job_id":"codex-json","stderr_tail":"Authorization: Digest username=\\"u\\", response=\\"secretresp\\""}';
+    const bundle = formatDiagnosticsBundle({
+      doctor: null,
+      buildInfo: null,
+      abnormalExits: [],
+      tailLines: [jsonLine],
+      homeDir: "/Users/alice",
+      platform: "darwin",
+    });
+    expect(bundle).not.toContain("secretresp");
+    expect(bundle).not.toContain("username");
+    const start = bundle.indexOf('{"job_id":"codex-json"');
+    expect(start).toBeGreaterThanOrEqual(0);
+    const end = bundle.indexOf("\n", start);
+    const parsed = JSON.parse(bundle.slice(start, end === -1 ? undefined : end));
+    expect(parsed.job_id).toBe("codex-json");
+    expect(parsed.stderr_tail).toBe("Authorization: Digest <redacted>");
+  });
+
+  it("redacts JSON-embedded Cookie / X-Brawn-Token headers while preserving valid JSON", () => {
+    const bundle = formatDiagnosticsBundle({
+      doctor: null,
+      buildInfo: null,
+      abnormalExits: [],
+      tailLines: [
+        '2026-12-24T08:00:00.000Z [job_abnormal_exit] {"error":"Cookie: session=abc123"}',
+        '2026-12-24T08:00:01.000Z [job_abnormal_exit] {"error":"X-Brawn-Token: secret123"}',
+      ],
+      homeDir: "/Users/alice",
+      platform: "darwin",
+    });
+    expect(bundle).not.toContain("abc123");
+    expect(bundle).not.toContain("secret123");
+    const cookieLine = bundle
+      .split("\n")
+      .find((line) => line.includes('{"error":"Cookie:'));
+    const tokenLine = bundle
+      .split("\n")
+      .find((line) => line.includes('{"error":"X-Brawn-Token:'));
+    expect(JSON.parse(cookieLine!.slice(cookieLine!.indexOf("{"))).error).toBe(
+      "Cookie: <redacted>",
+    );
+    expect(JSON.parse(tokenLine!.slice(tokenLine!.indexOf("{"))).error).toBe(
+      "X-Brawn-Token: <redacted>",
+    );
+  });
+
   it("triggers immediate notifier wake tick without waiting for the polling interval", async () => {
     const stateDir = makeTempDir("brawn-wake-trigger-");
     let wakeProbes = 0;

@@ -42,6 +42,8 @@ export interface StateDbDiagnosticEvent {
 interface CachedDb {
   db: DatabaseSync;
   dbPath: string;
+  dev: number;
+  ino: number;
   localWriteSeq: number;
   lastCheckpointAt: string | null;
 }
@@ -143,6 +145,55 @@ function initWritableDb(db: DatabaseSync, dbPath: string, verifyIntegrity: boole
   });
 }
 
+/**
+ * Cheap read-only corruption probe used before a writable open. A failed
+ * writable open closes SQLite and can discard stale `-wal` files before we can
+ * quarantine them; probing read-only first keeps the corruption evidence intact.
+ */
+function probeCorruptReadOnly(dbPath: string): Error | null {
+  let probe: DatabaseSync | null = null;
+  try {
+    probe = new DatabaseSync(dbPath, { readOnly: true });
+    probe.exec("PRAGMA busy_timeout = 5000;");
+    probe.prepare("PRAGMA schema_version").get();
+    return null;
+  } catch (error) {
+    return isSqliteCorrupt(error)
+      ? error instanceof Error
+        ? error
+        : new Error(String(error))
+      : null;
+  } finally {
+    try { probe?.close(); } catch { /* ignore */ }
+  }
+}
+
+function recoverCorruptDb(
+  dir: string,
+  dbPath: string,
+  reason: string,
+): { db: DatabaseSync; record: StateDbRecoveryRecord } {
+  // Close any sibling read-only handle before quarantining files (required on Windows).
+  closeByKey(cacheKey(dir, true));
+  const backupName = quarantineCorruptDbFiles(dbPath);
+  const record: StateDbRecoveryRecord = {
+    quarantined_at: new Date().toISOString(),
+    reason: reason.slice(0, 240),
+    backup_name: backupName,
+  };
+  reportStateDbDiagnostic("state_db.quarantine", `${reason} -> ${backupName}`);
+  const db = new DatabaseSync(dbPath);
+  try {
+    initWritableDb(db, dbPath, false);
+    db.prepare("INSERT OR REPLACE INTO kv_store (key, value_json, updated_at) VALUES (?, ?, ?)")
+      .run(STATE_DB_RECOVERY_KEY, JSON.stringify(record), Date.now() / 1000);
+  } catch (reopenErr) {
+    try { db.close(); } catch { /* ignore */ }
+    throw reopenErr;
+  }
+  return { db, record };
+}
+
 function withBusyRetry<T>(fn: () => T, maxAttempts = 25): T {
   let delayMs = 8;
   for (let attempt = 1; ; attempt += 1) {
@@ -166,6 +217,20 @@ function closeByKey(key: string): void {
   if (!entry) return;
   DB_CACHE.delete(key);
   try { entry.db.close(); } catch { /* ignore */ }
+}
+
+function statFileIdentity(dbPath: string): { dev: number; ino: number } | null {
+  try {
+    const stat = fs.statSync(dbPath);
+    return { dev: stat.dev, ino: stat.ino };
+  } catch {
+    return null;
+  }
+}
+
+function entryMatchesFile(entry: CachedDb): boolean {
+  const current = statFileIdentity(entry.dbPath);
+  return current !== null && current.dev === entry.dev && current.ino === entry.ino;
 }
 
 /** Close any cached SQLite handle for `stateDir` (prevents Windows EBUSY on temp cleanup). */
@@ -199,7 +264,7 @@ function getCachedEntry(stateDir: string, options: { create?: boolean; readOnly?
   const key = cacheKey(dir, readOnly);
   const existing = DB_CACHE.get(key);
   if (existing) {
-    if (fs.existsSync(dbPath)) return existing;
+    if (entryMatchesFile(existing)) return existing;
     closeByKey(key);
   }
   const dbExists = fs.existsSync(dbPath);
@@ -212,45 +277,53 @@ function getCachedEntry(stateDir: string, options: { create?: boolean; readOnly?
     db = new DatabaseSync(dbPath, { readOnly: true });
     try {
       db.exec("PRAGMA busy_timeout = 5000;");
+      db.prepare("PRAGMA schema_version").get();
     } catch (err) {
       try { db.close(); } catch { /* ignore */ }
       throw err;
     }
   } else {
-    try {
-      db = new DatabaseSync(dbPath);
+    const preflightError = dbExists ? probeCorruptReadOnly(dbPath) : null;
+    if (preflightError) {
+      const recovered = recoverCorruptDb(dir, dbPath, preflightError.message);
+      db = recovered.db;
+      recoveredRecord = recovered.record;
+    } else {
       try {
-        initWritableDb(db, dbPath, dbExists);
+        db = new DatabaseSync(dbPath);
+        try {
+          initWritableDb(db, dbPath, dbExists);
+        } catch (err) {
+          try { db.close(); } catch { /* ignore */ }
+          throw err;
+        }
       } catch (err) {
-        try { db.close(); } catch { /* ignore */ }
-        throw err;
-      }
-    } catch (err) {
-      if (!dbExists || !isSqliteCorrupt(err)) {
-        throw err;
-      }
-      // Close any sibling read-only handle before quarantining files (required on Windows).
-      closeByKey(cacheKey(dir, true));
-      const reason = err instanceof Error ? err.message : String(err);
-      const backupName = quarantineCorruptDbFiles(dbPath);
-      recoveredRecord = {
-        quarantined_at: new Date().toISOString(),
-        reason: reason.slice(0, 240),
-        backup_name: backupName,
-      };
-      reportStateDbDiagnostic("state_db.quarantine", `${reason} -> ${backupName}`);
-      db = new DatabaseSync(dbPath);
-      try {
-        initWritableDb(db, dbPath, false);
-        db.prepare("INSERT OR REPLACE INTO kv_store (key, value_json, updated_at) VALUES (?, ?, ?)")
-          .run(STATE_DB_RECOVERY_KEY, JSON.stringify(recoveredRecord), Date.now() / 1000);
-      } catch (reopenErr) {
-        try { db.close(); } catch { /* ignore */ }
-        throw reopenErr;
+        if (!dbExists || !isSqliteCorrupt(err)) {
+          throw err;
+        }
+        const recovered = recoverCorruptDb(
+          dir,
+          dbPath,
+          err instanceof Error ? err.message : String(err),
+        );
+        db = recovered.db;
+        recoveredRecord = recovered.record;
       }
     }
   }
-  const entry: CachedDb = { db, dbPath, localWriteSeq: recoveredRecord ? 1 : 0, lastCheckpointAt: null };
+  const identity = statFileIdentity(dbPath);
+  if (identity === null) {
+    try { db.close(); } catch { /* ignore */ }
+    throw new Error(`State DB disappeared during open: ${dbPath}`);
+  }
+  const entry: CachedDb = {
+    db,
+    dbPath,
+    dev: identity.dev,
+    ino: identity.ino,
+    localWriteSeq: recoveredRecord ? 1 : 0,
+    lastCheckpointAt: null,
+  };
   DB_CACHE.set(key, entry);
   return entry;
 }
@@ -261,7 +334,12 @@ export function checkpointStateDb(
   mode: "PASSIVE" | "TRUNCATE" = "PASSIVE",
 ): StateDbCheckpointResult | null {
   const dir = canonicalDir(stateDir);
-  const entry = DB_CACHE.get(cacheKey(dir, false));
+  const key = cacheKey(dir, false);
+  let entry = DB_CACHE.get(key);
+  if (entry && !entryMatchesFile(entry)) {
+    closeByKey(key);
+    entry = getCachedEntry(stateDir, { create: false }) ?? undefined;
+  }
   if (!entry || !fs.existsSync(entry.dbPath)) {
     return null;
   }
