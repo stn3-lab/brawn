@@ -207,6 +207,9 @@ export function reconcileLiveness(host: JobManagerHost, meta: Dict): Dict {
   if (inferred) {
     latest.status = inferred.status;
     latest.exit_code = inferred.exitCode;
+    if (inferred.status === "interrupted" && identity === "mismatch") {
+      latest.timeout_reason = latest.timeout_reason ?? "worker_pid_reused";
+    }
   } else if (identity === "mismatch") {
     latest.timeout_reason = latest.timeout_reason ?? "worker_pid_reused";
   }
@@ -689,7 +692,11 @@ export async function spawnWorker(
       // An executor can exit 0 while its own stream reports a semantic failure
       // (failed/denied final). Trust the terminal event over the shell code.
       if (adapterFailed) {
-        meta.status = "failed";
+        const inferredInterrupted =
+          executor === "agy" &&
+          inferOutcomeFromLog(path.dirname(stdoutPath), executor, { persistSummary: false })
+            ?.status === "interrupted";
+        meta.status = inferredInterrupted ? "interrupted" : "failed";
         // Generic wording: the adapter reported a semantic failure with no
         // specific reason. `dsh` keeps its established wire value.
         meta.failure_reason = adapterFailureReason ?? `${executor}_semantic_failure`;
@@ -697,7 +704,12 @@ export async function spawnWorker(
         meta.status = "completed";
       }
     } else {
-      meta.status = "failed";
+      const inferredInterrupted =
+        !preflightFailureReason &&
+        executor === "agy" &&
+        inferOutcomeFromLog(path.dirname(stdoutPath), executor, { persistSummary: false })
+          ?.status === "interrupted";
+      meta.status = inferredInterrupted ? "interrupted" : "failed";
       if (preflightFailureReason) {
         meta.failure_reason = preflightFailureReason;
       } else if (adapterFailureReason) {

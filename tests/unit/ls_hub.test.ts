@@ -644,3 +644,119 @@ test("an advisory Windows lock defers multi-hub routing but allows one hub", asy
     cleanup(base);
   }
 });
+
+test("multi-hub host_ls fallback uses explicit env only and never overrides locks or live origin_ls", async () => {
+  const base = tmp();
+  const daemon = path.join(base, "daemon");
+  const conversation = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+  const prevAddr = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const prevPid = process.env.ANTIGRAVITY_LS_PID;
+  try {
+    writeHub(daemon, { pid: 111, httpPort: 6111, httpsPort: 6112 });
+    writeHub(daemon, { pid: 222, httpPort: 6222, httpsPort: 6223 });
+
+    // Ambient process.env must NOT leak when options.env is omitted or empty.
+    process.env.ANTIGRAVITY_LS_ADDRESS = "127.0.0.1:6222";
+    process.env.ANTIGRAVITY_LS_PID = "222";
+    const omittedEnv = await resolveTargetHubsForConversation(conversation, {
+      daemonDir: daemon,
+      agyDataDir: base,
+      isPidAlive: () => true,
+      lockOwnerResolver: () => null,
+    });
+    assert.equal(omittedEnv.hub, null);
+    assert.equal(omittedEnv.reason, "ambiguous");
+
+    const emptyEnv = await resolveTargetHubsForConversation(conversation, {
+      daemonDir: daemon,
+      agyDataDir: base,
+      env: {},
+      isPidAlive: () => true,
+      lockOwnerResolver: () => null,
+    });
+    assert.equal(emptyEnv.hub, null);
+    assert.equal(emptyEnv.reason, "ambiguous");
+
+    // Explicit host env resolves when no live lock exists and origin_ls is dead/absent.
+    const byAddress = await resolveTargetHubsForConversation(conversation, {
+      daemonDir: daemon,
+      agyDataDir: base,
+      originLs: origin(6999, 999),
+      env: { ANTIGRAVITY_LS_ADDRESS: "http://127.0.0.1:6222" },
+      isPidAlive: () => true,
+      lockOwnerResolver: () => null,
+    });
+    assert.equal(byAddress.reason, "host_ls");
+    assert.equal(byAddress.hub?.httpPort, 6222);
+
+    const byHttpsAddress = await resolveTargetHubsForConversation(conversation, {
+      daemonDir: daemon,
+      agyDataDir: base,
+      env: { ANTIGRAVITY_LS_ADDRESS: "https://127.0.0.1:6223" },
+      isPidAlive: () => true,
+      lockOwnerResolver: () => null,
+    });
+    assert.equal(byHttpsAddress.reason, "host_ls");
+    assert.equal(byHttpsAddress.hub?.httpPort, 6222);
+
+    const byPid = await resolveTargetHubsForConversation(conversation, {
+      daemonDir: daemon,
+      agyDataDir: base,
+      env: { ANTIGRAVITY_LS_PID: "111" },
+      isPidAlive: () => true,
+      lockOwnerResolver: () => null,
+    });
+    assert.equal(byPid.reason, "host_ls");
+    assert.equal(byPid.hub?.httpPort, 6111);
+
+    // Live origin_ls beats host_ls.
+    const originWins = await resolveTargetHubsForConversation(conversation, {
+      daemonDir: daemon,
+      agyDataDir: base,
+      originLs: origin(6111, 111),
+      env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:6222" },
+      isPidAlive: () => true,
+      lockOwnerResolver: () => null,
+    });
+    assert.equal(originWins.reason, "origin_ls");
+    assert.equal(originWins.hub?.httpPort, 6111);
+
+    // Live presence lock and indeterminate lock are NEVER overridden by host_ls.
+    presenceLock(base, conversation);
+    const liveLockWins = await resolveTargetHubsForConversation(conversation, {
+      daemonDir: daemon,
+      agyDataDir: base,
+      env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:6222" },
+      isPidAlive: () => true,
+      lockOwnerResolver: () => 111,
+    });
+    assert.equal(liveLockWins.reason, "presence_lock");
+    assert.equal(liveLockWins.hub?.httpPort, 6111);
+
+    const missingOwnerFailsClosed = await resolveTargetHubsForConversation(conversation, {
+      daemonDir: daemon,
+      agyDataDir: base,
+      env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:6222" },
+      isPidAlive: () => true,
+      lockOwnerResolver: () => 999999,
+    });
+    assert.equal(missingOwnerFailsClosed.hub, null);
+    assert.equal(missingOwnerFailsClosed.reason, "owner_hub_missing");
+
+    const indeterminateFailsClosed = await resolveTargetHubsForConversation(conversation, {
+      daemonDir: daemon,
+      agyDataDir: base,
+      env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:6222" },
+      isPidAlive: () => true,
+      lockOwnerPidsResolver: () => ({ ok: false, pids: [], error: "lsof failed" }),
+    });
+    assert.equal(indeterminateFailsClosed.hub, null);
+    assert.equal(indeterminateFailsClosed.reason, "owner_unknown");
+  } finally {
+    if (prevAddr === undefined) delete process.env.ANTIGRAVITY_LS_ADDRESS;
+    else process.env.ANTIGRAVITY_LS_ADDRESS = prevAddr;
+    if (prevPid === undefined) delete process.env.ANTIGRAVITY_LS_PID;
+    else process.env.ANTIGRAVITY_LS_PID = prevPid;
+    cleanup(base);
+  }
+});

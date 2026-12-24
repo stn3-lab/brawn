@@ -19,8 +19,12 @@ import {
   setSessionOrchestrationMode,
 } from "../../src/shared/session_orchestration";
 import { readBrainHookState, recordBrainIdle } from "../../src/cockpit/brain_state";
-import { readConversationState } from "../../src/shared/conversation_state";
+import {
+  mergeConversationState,
+  readConversationState,
+} from "../../src/shared/conversation_state";
 import { getKv, upsertJobMeta } from "../../src/shared/state_db";
+import { dismissAttention } from "../../src/wake/attention";
 import { readConversationBindingDocument } from "../../src/wake/conversation_binding";
 
 /// <reference lib="dom" />
@@ -1871,6 +1875,189 @@ test("PreInvocation active brief exposes depends_on? and assignment_reason? in d
     const brief = String(result.output?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "");
     assert.match(brief, /dispatch_task\(\{[^}]*\bdepends_on\?[^}]*\}\)/);
     assert.match(brief, /dispatch_task\(\{[^}]*\bassignment_reason\?[^}]*\}\)/);
+  } finally {
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("PreInvocation deduplicated unresolved-failure reminder: reminds once, skips duplicates and 失败闭环 wakes, re-reminds after clear", async () => {
+  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-preinvoke-unresolved-"));
+  const convId = "55555555-6666-4777-8888-999999999999";
+  const otherConv = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+  const env = { PLUGIN_DATA: stateDir };
+  const extractSystemMessage = (output: Record<string, any>): string =>
+    String(output?.injectSteps?.[0]?.systemMessage?.systemMessage ?? "");
+
+  try {
+    // Seed 4 unresolved abnormal failures + excluded tasks (other conv, canceled, resolved, child-resumed, attention_dismissed, sidebar_acked).
+    upsertJobMeta(stateDir, "dsh-100001-aa1111", {
+      job_id: "dsh-100001-aa1111",
+      origin_conversation_id: convId,
+      task_title: "Fix auth token refresh",
+      status: "failed",
+    });
+    upsertJobMeta(stateDir, "dsh-100002-bb2222", {
+      job_id: "dsh-100002-bb2222",
+      origin_conversation_id: convId,
+      task_title: "Build sidebar polish",
+      status: "timed_out",
+    });
+    upsertJobMeta(stateDir, "dsh-100003-cc3333", {
+      job_id: "dsh-100003-cc3333",
+      origin_conversation_id: convId,
+      task_title: "Run smoke suite",
+      status: "interrupted",
+    });
+    upsertJobMeta(stateDir, "dsh-100004-dd4444", {
+      job_id: "dsh-100004-dd4444",
+      origin_conversation_id: convId,
+      task_title: "Fourth overflow task",
+      status: "error",
+    });
+    // Excluded: canceled, resolved, legacy child-resumed, dismissed, sidebar-acked, other conversation.
+    upsertJobMeta(stateDir, "dsh-100005-cancel", {
+      job_id: "dsh-100005-cancel",
+      origin_conversation_id: convId,
+      task_title: "Canceled task",
+      status: "canceled",
+    });
+    upsertJobMeta(stateDir, "dsh-100006-reslvd", {
+      job_id: "dsh-100006-reslvd",
+      origin_conversation_id: convId,
+      task_title: "Resolved task",
+      status: "failed",
+      resolution: { kind: "dismissed", at: "2026-12-24T00:00:00.000Z" },
+    });
+    upsertJobMeta(stateDir, "dsh-100007-parent", {
+      job_id: "dsh-100007-parent",
+      origin_conversation_id: convId,
+      task_title: "Legacy parent",
+      status: "failed",
+    });
+    upsertJobMeta(stateDir, "dsh-100008-child", {
+      job_id: "dsh-100008-child",
+      origin_conversation_id: convId,
+      parent_job_id: "dsh-100007-parent",
+      status: "completed",
+    });
+    upsertJobMeta(stateDir, "dsh-100009-dismis", {
+      job_id: "dsh-100009-dismis",
+      origin_conversation_id: convId,
+      task_title: "Dismissed task",
+      status: "failed",
+    });
+    dismissAttention(stateDir, { jobId: "dsh-100009-dismis", conversationId: convId });
+    upsertJobMeta(stateDir, "dsh-100010-acked1", {
+      job_id: "dsh-100010-acked1",
+      origin_conversation_id: convId,
+      task_title: "Acked task",
+      status: "failed",
+    });
+    mergeConversationState(convId, stateDir, {
+      conversation_id: convId,
+      sidebar_acked_failed_ids: ["dsh-100010-acked1"],
+    });
+    upsertJobMeta(stateDir, "dsh-100011-otherc", {
+      job_id: "dsh-100011-otherc",
+      origin_conversation_id: otherConv,
+      task_title: "Other conversation failure",
+      status: "failed",
+    });
+
+    // 1. Standby (inactive) session stays silent and does not persist reminded IDs.
+    const standby = await runPayload(
+      { hookEventName: "PreInvocation", conversationId: convId, prompt: "hello" },
+      env,
+    );
+    assert.deepEqual(standby.output, {});
+    assert.equal(readConversationState(convId, stateDir).unresolved_failure_reminded_ids, undefined);
+
+    // Activate orchestration and consume the one-shot active brief cleanly first
+    // via a wake turn carrying `失败闭环：`.
+    setSessionOrchestrationMode(convId, stateDir, true);
+    const wakeWithClosure = await runPayload(
+      {
+        hookEventName: "PreInvocation",
+        conversationId: convId,
+        prompt:
+          "[Brawn] Fix auth token refresh 失败（dsh-100001-aa1111）\n失败闭环：请对异常或需修改任务明确闭环。",
+      },
+      env,
+    );
+    const wakeMsg = extractSystemMessage(wakeWithClosure.output);
+    assert.doesNotMatch(wakeMsg, /\[Brawn Unresolved Failures\]/);
+    assert.equal(
+      readConversationState(convId, stateDir).unresolved_failure_reminded_ids,
+      undefined,
+      "a 失败闭环 wake turn must not consume the reminder state",
+    );
+
+    // 2. First regular turn reminds once: lists 3 tasks + overflow (+1 more), excludes dismissed/acked/resolved/canceled.
+    const firstReminder = await runPayload(
+      { hookEventName: "PreInvocation", conversationId: convId, prompt: "continue" },
+      env,
+    );
+    const reminderText = extractSystemMessage(firstReminder.output);
+    assert.match(reminderText, /\[Brawn Unresolved Failures\] 4 unresolved abnormal tasks:/);
+    assert.match(reminderText, /Fix auth token refresh \(dsh-100001-aa1111, failed\)/);
+    assert.match(reminderText, /Build sidebar polish \(dsh-100002-bb2222, timed_out\)/);
+    assert.match(reminderText, /Run smoke suite \(dsh-100003-cc3333, interrupted\)/);
+    assert.match(reminderText, /\(\+1 more\)/);
+    assert.match(reminderText, /cancel_task/);
+    assert.match(reminderText, /resume_task/);
+    assert.match(reminderText, /supersedes/);
+    assert.doesNotMatch(reminderText, /Canceled task|Resolved task|Legacy parent|Dismissed task|Acked task|Other conversation/);
+    assert.equal(reminderText.split("\n").length, 2);
+    assert.deepEqual(readConversationState(convId, stateDir).unresolved_failure_reminded_ids, [
+      "dsh-100001-aa1111",
+      "dsh-100002-bb2222",
+      "dsh-100003-cc3333",
+      "dsh-100004-dd4444",
+    ]);
+
+    // 3. Subsequent turn with the exact same unresolved set skips duplicate reminder.
+    const duplicate = await runPayload(
+      { hookEventName: "PreInvocation", conversationId: convId, prompt: "next step" },
+      env,
+    );
+    assert.deepEqual(duplicate.output, {});
+
+    // 4. Resolve all 4 tasks -> unresolved drops to 0 -> clears persisted reminded IDs.
+    for (const id of [
+      "dsh-100001-aa1111",
+      "dsh-100002-bb2222",
+      "dsh-100003-cc3333",
+      "dsh-100004-dd4444",
+    ]) {
+      upsertJobMeta(stateDir, id, {
+        job_id: id,
+        origin_conversation_id: convId,
+        status: "canceled",
+      });
+    }
+    const cleared = await runPayload(
+      { hookEventName: "PreInvocation", conversationId: convId, prompt: "all clear" },
+      env,
+    );
+    assert.deepEqual(cleared.output, {});
+    assert.deepEqual(readConversationState(convId, stateDir).unresolved_failure_reminded_ids, []);
+
+    // 5. A new failure after clear reminds again once.
+    upsertJobMeta(stateDir, "dsh-100099-newerr", {
+      job_id: "dsh-100099-newerr",
+      origin_conversation_id: convId,
+      task_title: "Fresh regression check",
+      status: "loop_guard",
+    });
+    const newReminder = await runPayload(
+      { hookEventName: "PreInvocation", conversationId: convId, prompt: "check again" },
+      env,
+    );
+    const newText = extractSystemMessage(newReminder.output);
+    assert.match(newText, /\[Brawn Unresolved Failures\] 1 unresolved abnormal task: Fresh regression check \(dsh-100099-newerr, loop_guard\)\./);
+    assert.deepEqual(readConversationState(convId, stateDir).unresolved_failure_reminded_ids, [
+      "dsh-100099-newerr",
+    ]);
   } finally {
     fs.rmSync(stateDir, { recursive: true, force: true });
   }

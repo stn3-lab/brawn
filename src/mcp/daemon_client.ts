@@ -2,11 +2,13 @@
 
 import {
   ensureDaemonRunning,
+  readDaemonMetadata,
   type EnsureDaemonOptions,
   type LifecycleFetch,
 } from "../daemon/lifecycle";
 import type { DaemonMetadata } from "../daemon/types";
 import { resolveStateDir } from "../shared/constants";
+import { isPidAlive } from "../shared/utils";
 
 export type FetchLike = (
   input: string,
@@ -136,6 +138,22 @@ function queryString(params: Record<string, unknown>): string {
   return search.size > 0 ? `?${search.toString()}` : "";
 }
 
+function sleepAbortable(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, Math.max(1, ms));
+    timer.unref?.();
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /** Typed loopback client with one transparent re-discovery after a restart. */
 export const DISPATCH_REQUEST_TIMEOUT_MS = 120_000;
 
@@ -162,6 +180,10 @@ export class DaemonClient {
 
   get closed(): boolean {
     return this.shutdownController.signal.aborted;
+  }
+
+  get signal(): AbortSignal {
+    return this.shutdownController.signal;
   }
 
   /** Abort all in-flight daemon requests and reject subsequent calls. */
@@ -354,5 +376,59 @@ export class DaemonClient {
     timeoutMs?: number,
   ): Promise<Record<string, unknown>> {
     return this.request("POST", path, body, signal, timeoutMs);
+  }
+
+  /**
+   * Best-effort authenticated ping informing a running Daemon that MCP has attached.
+   * Never spawns a new Daemon under default discovery (avoids racing sidecar startup
+   * or leaving stray processes in tests) and aborts immediately when closed.
+   */
+  async notifyMcpReady(
+    body: Record<string, unknown> = {},
+    options: { timeoutMs?: number; retryDelayMs?: number; maxAttempts?: number } = {},
+  ): Promise<boolean> {
+    if (this.closed) return false;
+    const timeoutMs = Math.max(100, options.timeoutMs ?? 2_000);
+    if (!this.usesDefaultEnsureDaemon) {
+      try {
+        await this.post("/api/v1/host/mcp-ready", body, undefined, timeoutMs);
+        return true;
+      } catch {
+        return false;
+      }
+    }
+    const maxAttempts = Math.max(1, options.maxAttempts ?? 4);
+    const retryDelayMs = Math.max(50, options.retryDelayMs ?? 500);
+    for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+      if (this.closed) return false;
+      const meta = this.metadata ?? readDaemonMetadata(this.dataDir);
+      if (meta !== null && meta.port > 0 && isPidAlive(meta.pid)) {
+        const { signal, cleanup } = this.createLinkedAbort(timeoutMs, []);
+        try {
+          const response = await raceWithAbort(
+            this.fetchImpl(`http://127.0.0.1:${meta.port}/api/v1/host/mcp-ready`, {
+              method: "POST",
+              headers: {
+                Authorization: `Bearer ${meta.token}`,
+                "Content-Type": "application/json",
+              },
+              body: JSON.stringify(body),
+              signal,
+            }),
+            [signal],
+          );
+          await raceWithAbort(response.text(), [signal]).catch(() => "");
+          if (response.ok) return true;
+          if (response.status >= 400 && response.status < 500) return false;
+        } catch {
+          // Best-effort; retry below if attempts remain and client is still open.
+        } finally {
+          cleanup();
+        }
+      }
+      if (attempt + 1 >= maxAttempts || this.closed) break;
+      await sleepAbortable(retryDelayMs, this.shutdownController.signal);
+    }
+    return false;
   }
 }

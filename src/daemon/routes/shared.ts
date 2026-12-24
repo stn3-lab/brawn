@@ -40,6 +40,19 @@ export interface DaemonUpdaterHooks {
   releaseApiUrl?: string;
 }
 
+export interface McpReadyInfo {
+  pid?: number;
+  source?: string;
+  clientName?: string;
+  clientVersion?: string;
+}
+
+export interface McpReadyResult {
+  ready_at: number | null;
+  settle_sec: number;
+  startup_grace_sec: number;
+}
+
 export interface DaemonServerDeps {
   manager: JobManager;
   monitor: ContextMonitor;
@@ -56,6 +69,7 @@ export interface DaemonServerDeps {
   eventBus?: DaemonEventBus;
   cockpitStateBuilder?: CockpitStateBuilder;
   onShutdown?: () => void;
+  onMcpReady?: (info: McpReadyInfo) => McpReadyResult | void;
   startedAt?: number;
   proxyTimeoutMs?: number;
   openPanelOnce?: (conversationId: string) => void;

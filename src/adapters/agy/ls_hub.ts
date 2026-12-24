@@ -85,6 +85,8 @@ interface ResolveHubTargetOptions extends LsHubDiscoveryOptions, LsPresenceOptio
   projectRoot?: string | null;
   projectId?: string | null;
   workspace?: string | null;
+  /** Explicitly supplied host env for multi-hub `host_ls` fallback (never defaults to `process.env`). */
+  env?: Record<string, string | undefined>;
   now?: () => number;
   /** Injectable parent-PID lookup for ancestor-chain window matching. */
   parentPidResolver?: (pid: number) => number | null;
@@ -461,7 +463,7 @@ function matchLockOwnerHub(liveHubs: LsHubInfo[], lock: PresenceLockInspection):
 
 /**
  * Resolve the only hub allowed to receive a conversation's wake/RPC.
- * Priority: presence lock > recorded `origin_ls` > workspace/project > single live hub.
+ * Priority: presence lock > recorded `origin_ls` > workspace/project > single live hub > explicit host env (`host_ls`).
  */
 export async function resolveTargetHubsForConversation(
   conversationId: string,
@@ -503,6 +505,14 @@ export async function resolveTargetHubsForConversation(
     return finish(projectHubs[0], "workspace", projectHubs.length > 1 ? "multiple hubs for workspace; freshest version" : null);
   }
   if (liveHubs.length === 1) return finish(liveHubs[0], "single_live");
+  if (liveHubs.length > 1 && options.env) {
+    const envPid = positiveInt(options.env.ANTIGRAVITY_LS_PID);
+    const envPort = parseAddressPort(asString(options.env.ANTIGRAVITY_LS_ADDRESS));
+    const hostHub = findLiveHub({ pid: envPid, httpPort: envPort, httpsPort: envPort }, liveHubs);
+    if (hostHub) {
+      return finish(hostHub, "host_ls", "matched live hub from host env");
+    }
+  }
   return finish(null, liveHubs.length === 0 ? "no_live_hub" : "ambiguous", liveHubs.length === 0 ? null : "multiple live hubs without ownership evidence");
 }
 

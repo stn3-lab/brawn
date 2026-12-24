@@ -31,6 +31,11 @@ export function lastAssistantText(event: Dict): string | null {
   return null;
 }
 
+export type InferredOutcomeStatus = "completed" | "failed" | "interrupted";
+
+const AGY_INTERRUPTED_ERROR_RE =
+  /^(?:error:\s*)?(?:interrupted\b|context canceled\s*$|signal:\s*(?:terminated|killed|interrupt)\b)/i;
+
 /**
  * Terminal status from the executor's own stream, or null when the log ends
  * mid-turn (killed, crashed, or simply not flushed yet).
@@ -39,7 +44,7 @@ export function inferOutcomeFromLog(
   jobDir: string,
   executor: string | null,
   options: { persistSummary?: boolean } = {},
-): { status: "completed" | "failed"; exitCode: number } | null {
+): { status: InferredOutcomeStatus; exitCode: number } | null {
   const persistSummary = options.persistSummary !== false;
   const text = readLogTail(path.join(jobDir, "stdout.log"));
   if (!text.trim()) {
@@ -68,6 +73,15 @@ export function inferOutcomeFromLog(
           summary = event.result.response.trim();
         }
         const status = String(event.result.status ?? "").trim().toUpperCase();
+        const errorText = typeof event.result.error === "string" ? event.result.error.trim() : "";
+        if (
+          status === "INTERRUPTED" ||
+          status === "CANCELLED" ||
+          status === "CANCELED" ||
+          (errorText !== "" && AGY_INTERRUPTED_ERROR_RE.test(errorText))
+        ) {
+          return finish({ status: "interrupted", exitCode: 1 });
+        }
         const failed = Boolean(event.result.error) || (Boolean(status) && status !== "SUCCESS");
         return finish(failed ? { status: "failed", exitCode: 1 } : { status: "completed", exitCode: 0 });
       }
@@ -131,7 +145,7 @@ export function inferOutcomeFromLog(
   }
   return null;
 
-  function finish(outcome: { status: "completed" | "failed"; exitCode: number }) {
+  function finish(outcome: { status: InferredOutcomeStatus; exitCode: number }) {
     if (summary && persistSummary) {
       // finalize normally writes this; recovering it keeps the wake-up message
       // useful when the owning server died before it could.

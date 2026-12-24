@@ -709,3 +709,109 @@ test("daemon shutdown clears pooled warm worktrees", async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("cold-start wake gate unlocks via authenticated POST /api/v1/host/mcp-ready after settle delay", async () => {
+  const dir = tmp();
+  const delivered: Array<{ conversationId: string; message: string }> = [];
+  const hub = {
+    httpPort: 43125,
+    csrfToken: "test-csrf",
+    pid: 4244,
+    httpsPort: null,
+    lsVersion: "test",
+    hubFile: null,
+    projectId: null,
+    workspace: null,
+  };
+  const resolution: HubTargetResolution = {
+    hub,
+    hubs: [hub],
+    target: hub,
+    reason: "single_live",
+    ownerPid: null,
+    lockedByLiveHub: false,
+    liveHubCount: 1,
+    detail: null,
+  };
+  const started = await startDaemon({
+    dataDir: dir,
+    mode: "standalone",
+    port: 0,
+    token: "mcp-ready-token",
+    env: {
+      BRAWN_WAKE_STARTUP_GRACE_SEC: "15",
+      BRAWN_WAKE_MCP_SETTLE_SEC: "0.05",
+    },
+    adapter: new GenericHostAdapter(),
+    notifier: {
+      intervalMs: 60_000,
+      idleGraceSec: 0,
+      verifyDelivery: false,
+      resolveTarget: () => resolution,
+      deliver: async (conversationId, message) => {
+        delivered.push({ conversationId, message });
+        return { ok: true, detail: "test" };
+      },
+    },
+  });
+  assert.equal(started.status, "started");
+  if (started.status !== "started") return;
+  const daemon = started.daemon;
+  try {
+    const port = daemon.meta?.port ?? 0;
+    assert.ok(port > 0);
+    const now = Math.floor(Date.now() / 1000);
+    daemon.manager.saveMeta({
+      job_id: "cold-start-daemon-job",
+      executor: "codex",
+      role: "implementer",
+      status: "completed",
+      exit_code: 0,
+      task_title: "Wait for MCP ready",
+      effective_cwd: dir,
+      project_root: dir,
+      origin_conversation_id: "ffffffff-1111-4111-8111-ffffffffffff",
+      created_at: now - 10,
+      finished_at: now - 5,
+    });
+
+    // Wait briefly to verify wake stays gated before MCP ready.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(delivered.length, 0);
+    assert.equal(daemon.manager.loadMeta("cold-start-daemon-job").wake_delivery, undefined);
+
+    // Endpoint requires authentication.
+    const unauth = await fetch(`http://127.0.0.1:${port}/api/v1/host/mcp-ready`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ pid: process.pid, source: "mcp_initialized" }),
+    });
+    assert.equal(unauth.status, 401);
+
+    // Authenticated signal schedules settle timer and triggers notifier well before 15s grace.
+    const resp = await fetch(`http://127.0.0.1:${port}/api/v1/host/mcp-ready`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer mcp-ready-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ pid: process.pid, source: "mcp_initialized" }),
+    });
+    assert.equal(resp.status, 200);
+    const payload = (await resp.json()) as Record<string, unknown>;
+    assert.equal(payload.ok, true);
+    assert.equal(typeof payload.ready_at, "number");
+    assert.equal(payload.settle_sec, 0.05);
+    assert.equal(payload.startup_grace_sec, 15);
+
+    const deadline = Date.now() + 2_000;
+    while (delivered.length === 0 && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0]?.conversationId, "ffffffff-1111-4111-8111-ffffffffffff");
+  } finally {
+    await daemon.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -44,6 +44,7 @@ import {
   PRE_TOOL_USE_PUSH_THROTTLE_SEC,
   type PostToolUseResult,
   type PreToolUseBrainSyncResult,
+  type UnresolvedAbnormalTask,
   WAKE_FIRST_LINE_RE,
   WAKE_HEADER,
   decodeHookEvent,
@@ -54,6 +55,7 @@ import {
   isStopHook,
   isWakeInvocation,
   isWakePromptPayload,
+  listUnresolvedAbnormalTasks,
   preInvocationPanelPill,
   processPostToolUse,
   processPreInvocation,
@@ -98,6 +100,7 @@ export {
   isStopHook,
   isWakeInvocation,
   isWakePromptPayload,
+  listUnresolvedAbnormalTasks,
   normalizeTool,
   pathKey,
   plainString,
@@ -114,6 +117,7 @@ export {
   type HostHookEventName,
   type PostToolUseResult,
   type PreToolUseBrainSyncResult,
+  type UnresolvedAbnormalTask,
 };
 
 const NATIVE_RESEARCH_DENY_REASON =

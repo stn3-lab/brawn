@@ -13,7 +13,7 @@ import { afterAll, beforeAll, describe, test } from "vitest";
 import { writeDaemonMetadata } from "../daemon/lifecycle";
 import type { DaemonMetadata } from "../daemon/types";
 import { DaemonClient, DaemonUnavailableError, type FetchLike } from "./daemon_client";
-import { installShutdownHandlers } from "./server";
+import { attachMcpReadyNotifier, createBrawnServer, installShutdownHandlers } from "./server";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -506,5 +506,115 @@ describe("MCP stdio bridge subprocess shutdown", () => {
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
     }
+  });
+
+  test("signals authenticated POST /api/v1/host/mcp-ready to a running daemon on initialize", async () => {
+    const stateDir = fs.mkdtempSync(path.join(tempRoot, "mcp-ready-"));
+    let receivedAuth = "";
+    let resolveReady!: (body: Record<string, unknown>) => void;
+    const readyReceived = new Promise<Record<string, unknown>>((resolve) => {
+      resolveReady = resolve;
+    });
+
+    const daemonServer = http.createServer((req, res) => {
+      if (req.url === "/api/v1/host/mcp-ready" && req.method === "POST") {
+        receivedAuth = String(req.headers.authorization ?? "");
+        const chunks: Buffer[] = [];
+        req.on("data", (chunk: Buffer) => chunks.push(chunk));
+        req.on("end", () => {
+          let body: Record<string, unknown> = {};
+          try {
+            body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, unknown>;
+          } catch {
+            body = {};
+          }
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ ok: true }));
+          resolveReady(body);
+        });
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+
+    await new Promise<void>((resolve) => daemonServer.listen(0, "127.0.0.1", resolve));
+    const address = daemonServer.address();
+    assert.ok(address && typeof address === "object");
+    writeDaemonMetadata(stateDir, fakeMeta(address.port, "mcp-ready-subproc-token"));
+
+    const { child, send, nextMessage, waitForExit } = spawnBridge(stateDir);
+    try {
+      await initializeBridge(send, nextMessage);
+      const receivedBody = await Promise.race([
+        readyReceived,
+        new Promise<never>((_resolve, reject) => {
+          setTimeout(() => reject(new Error("timed out waiting for mcp-ready ping")), 2_000);
+        }),
+      ]);
+      assert.equal(receivedAuth, "Bearer mcp-ready-subproc-token");
+      assert.equal(receivedBody.source, "mcp_initialized");
+      assert.equal(typeof receivedBody.pid, "number");
+
+      child.stdin.end();
+      const result = await waitForExit(1_000);
+      assert.equal(result.code, 0);
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      await new Promise<void>((resolve) => daemonServer.close(() => resolve()));
+    }
+  });
+});
+
+describe("attachMcpReadyNotifier", () => {
+  test("fires on oninitialized, falls back after connect, and aborts cleanly on client.close()", async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const makeClient = () =>
+      new DaemonClient({
+        dataDir: "/tmp/brawn-mcp-ready-unit",
+        env: {},
+        ensureDaemon: async () => fakeMeta(41002, "unit-ready-token"),
+        fetchImpl: async (url, init) => {
+          calls.push({ url, body: init?.body ? JSON.parse(init.body) : {} });
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({ ok: true }),
+            json: async () => ({ ok: true }),
+          };
+        },
+      });
+
+    // 1) oninitialized triggers once and suppresses fallback.
+    const c1 = makeClient();
+    const s1 = createBrawnServer(c1);
+    const n1 = attachMcpReadyNotifier(s1, c1, { fallbackDelayMs: 30 });
+    n1.armFallback();
+    s1.server.oninitialized?.();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(calls.length, 1);
+    assert.match(calls[0].url, /\/api\/v1\/host\/mcp-ready$/);
+    assert.equal(calls[0].body.source, "mcp_initialized");
+    n1.dispose();
+
+    // 2) Fallback fires if oninitialized never arrives.
+    const c2 = makeClient();
+    const s2 = createBrawnServer(c2);
+    const n2 = attachMcpReadyNotifier(s2, c2, { fallbackDelayMs: 25 });
+    n2.armFallback();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].body.source, "mcp_connected");
+    n2.dispose();
+
+    // 3) Closing the client cancels pending fallback before it fires.
+    const c3 = makeClient();
+    const s3 = createBrawnServer(c3);
+    const n3 = attachMcpReadyNotifier(s3, c3, { fallbackDelayMs: 30 });
+    n3.armFallback();
+    c3.close("shutdown");
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(calls.length, 2);
+    n3.dispose();
   });
 });

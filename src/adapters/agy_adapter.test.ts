@@ -176,11 +176,12 @@ test("AgentAPI parses metadata and reports delivery failures without throwing", 
 
 test("sidebar title applies running, attention, and idle prefixes once per transition", async () => {
   const titles: string[] = [];
+  let currentTitle = "Base title";
   const fetchImpl: FetchLike = async (url, init) => {
     if (url.endsWith("GetConversation")) {
       return response({
         conversation: {
-          annotations: { title: "Base title", pinned: true },
+          annotations: { title: currentTitle, pinned: true },
           state: { summary: "ignored" },
         },
       });
@@ -188,7 +189,8 @@ test("sidebar title applies running, attention, and idle prefixes once per trans
     const body = JSON.parse(String(init?.body ?? "{}")) as {
       annotations?: { title?: string; pinned?: boolean };
     };
-    titles.push(String(body.annotations?.title ?? ""));
+    currentTitle = String(body.annotations?.title ?? "");
+    titles.push(currentTitle);
     assert.equal(body.annotations?.pinned, true);
     return response({});
   };
@@ -223,11 +225,12 @@ test("sidebar title applies running, attention, and idle prefixes once per trans
 
 test("sidebar title clears every applied prefix when status is disabled", async () => {
   const titles: string[] = [];
+  let currentTitle = "Base title";
   const fetchImpl: FetchLike = async (url, init) => {
     if (url.endsWith("GetConversation")) {
       return response({
         conversation: {
-          annotations: { title: "Base title", pinned: true },
+          annotations: { title: currentTitle, pinned: true },
           state: { summary: "ignored" },
         },
       });
@@ -235,7 +238,8 @@ test("sidebar title clears every applied prefix when status is disabled", async 
     const body = JSON.parse(String(init?.body ?? "{}")) as {
       annotations?: { title?: string };
     };
-    titles.push(String(body.annotations?.title ?? ""));
+    currentTitle = String(body.annotations?.title ?? "");
+    titles.push(currentTitle);
     return response({});
   };
   const adapter = new AgyHostAdapter({
@@ -627,14 +631,16 @@ test("agentapi flags use equals form and -- guard dash-prefixed positionals", as
 
 test("sidebar title precedence: running > unresolved failure > pending bell > clean", async () => {
   const titles: string[] = [];
+  let currentTitle = "Base title";
   const fetchImpl: FetchLike = async (url, init) => {
     if (url.endsWith("GetConversation")) {
-      return response({ conversation: { annotations: { title: "Base title" } } });
+      return response({ conversation: { annotations: { title: currentTitle } } });
     }
     const body = JSON.parse(String(init?.body ?? "{}")) as {
       annotations?: { title?: string };
     };
-    titles.push(String(body.annotations?.title ?? ""));
+    currentTitle = String(body.annotations?.title ?? "");
+    titles.push(currentTitle);
     return response({});
   };
   const adapter = new AgyHostAdapter({
@@ -1492,6 +1498,139 @@ test("setGuardHostAdapter(GenericHostAdapter) keeps hookConversationId and guard
     assert.equal(isSessionOrchestrationActive(freshCascadeId, stateDir, env), false);
   } finally {
     setGuardHostAdapter(null);
+    cleanup(stateDir);
+  }
+});
+
+test("sidebar title refresh preserves manual user renames and annotation edits across transitions and clearSidebarTitles", async () => {
+  const stateDir = tmp("brawn-sidebar-rename-");
+  let liveAnnotations: Record<string, unknown> = {
+    title: "Initial title",
+    pinned: false,
+    tags: ["alpha"],
+  };
+  let getCalls = 0;
+  const writes: Array<Record<string, unknown>> = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (url.endsWith("GetConversation")) {
+      getCalls += 1;
+      return response({ conversation: { annotations: { ...liveAnnotations } } });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      annotations?: Record<string, unknown>;
+    };
+    liveAnnotations = { ...(body.annotations ?? {}) };
+    writes.push({ ...liveAnnotations });
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9025",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    stateDir,
+    fetchImpl,
+    titleDebounceMs: 0,
+  });
+  try {
+    // 1. Stamp running prefix (⚡ ).
+    await adapter.updateSidebarTitle("c-rename", { runningCount: 1, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(liveAnnotations.title, "⚡ Initial title");
+    assert.equal(getCalls, 1);
+
+    // Steady-state no-op tick must NOT trigger an extra GetConversation call.
+    await adapter.updateSidebarTitle("c-rename", { runningCount: 2, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(getCalls, 1);
+    assert.equal(writes.length, 1);
+
+    // 2. User manually renames + pins + edits tags while keeping ⚡ ; transitioning ⚡ -> idle preserves all live edits.
+    liveAnnotations = { title: "⚡ Renamed during run", pinned: true, tags: ["alpha", "vip"] };
+    await adapter.updateSidebarTitle("c-rename", { runningCount: 0, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.deepEqual(liveAnnotations, {
+      title: "Renamed during run",
+      pinned: true,
+      tags: ["alpha", "vip"],
+    });
+    assert.equal(readConversationState("c-rename", stateDir).sidebar_last_prefix, "");
+
+    // 3. Re-enter running, then user manually renames AND strips ⚡ ; transitioning ⚡ -> idle skips UpdateConversation and syncs persisted prefix.
+    await adapter.updateSidebarTitle("c-rename", { runningCount: 1, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(liveAnnotations.title, "⚡ Renamed during run");
+    assert.equal(readConversationState("c-rename", stateDir).sidebar_last_prefix, "⚡ ");
+    const writesBeforeManualStrip = writes.length;
+
+    liveAnnotations = { title: "User stripped bolt", pinned: false, tags: ["manual"] };
+    await adapter.updateSidebarTitle("c-rename", { runningCount: 0, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(writes.length, writesBeforeManualStrip, "skip redundant UpdateConversation when livePrefix === prefix");
+    assert.equal(readConversationState("c-rename", stateDir).sidebar_last_prefix, "");
+
+    // 4. Transition ⚡ -> 🔴 after manual rename + tag edit preserves live title and annotations.
+    await adapter.updateSidebarTitle("c-rename", { runningCount: 1, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(liveAnnotations.title, "⚡ User stripped bolt");
+
+    liveAnnotations = { title: "⚡ Renamed before failure", pinned: true, tags: ["prod"] };
+    await adapter.updateSidebarTitle("c-rename", {
+      runningCount: 0,
+      failedCount: 1,
+      failedJobIds: ["job-fail-1"],
+      needsAttention: true,
+    });
+    await adapter.flushSidebarTitles();
+    assert.deepEqual(liveAnnotations, {
+      title: "🔴 Renamed before failure",
+      pinned: true,
+      tags: ["prod"],
+    });
+
+    // 5. User manually removes 🔴 and renames; transitioning 🔴 -> ⚡ persists manual red ack and never re-stamps 🔴 for job-fail-1.
+    liveAnnotations = { title: "Manually cleared red", pinned: true, tags: ["prod", "acked"] };
+    await adapter.updateSidebarTitle("c-rename", {
+      runningCount: 1,
+      failedCount: 1,
+      failedJobIds: ["job-fail-1"],
+      needsAttention: true,
+    });
+    await adapter.flushSidebarTitles();
+    assert.deepEqual(liveAnnotations, {
+      title: "⚡ Manually cleared red",
+      pinned: true,
+      tags: ["prod", "acked"],
+    });
+    assert.deepEqual(readConversationState("c-rename", stateDir).sidebar_acked_failed_ids, [
+      "job-fail-1",
+    ]);
+
+    // When running finishes with only acked job-fail-1 remaining, 🔴 is NOT re-stamped.
+    await adapter.updateSidebarTitle("c-rename", {
+      runningCount: 0,
+      failedCount: 1,
+      failedJobIds: ["job-fail-1"],
+      needsAttention: true,
+    });
+    await adapter.flushSidebarTitles();
+    assert.equal(liveAnnotations.title, "Manually cleared red");
+
+    // 6. clearSidebarTitles refreshes live rename + annotations before stripping prefix.
+    await adapter.updateSidebarTitle("c-rename", { runningCount: 1, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(liveAnnotations.title, "⚡ Manually cleared red");
+
+    liveAnnotations = { title: "⚡ Renamed before clear", pinned: false, tags: ["final"] };
+    await adapter.clearSidebarTitles(["c-rename"]);
+    assert.deepEqual(liveAnnotations, {
+      title: "Renamed before clear",
+      pinned: false,
+      tags: ["final"],
+    });
+    assert.equal(readConversationState("c-rename", stateDir).sidebar_last_prefix, "");
+  } finally {
+    await adapter.dispose();
     cleanup(stateDir);
   }
 });

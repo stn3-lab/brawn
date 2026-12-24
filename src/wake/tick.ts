@@ -10,7 +10,7 @@ import {
   type OriginLs,
   type WakeSendResult as SendResult,
 } from "../adapters/types";
-import { addPendingCompletion } from "./pending_completions";
+import { addPendingCompletion, readPendingCompletions } from "./pending_completions";
 import { SILENT_TERMINAL_STATUSES } from "../jobs/status";
 import { verifyProcessIdentity, type ProcessIdentityStatus } from "../shared/process_identity";
 import {
@@ -28,6 +28,8 @@ import {
   DEFAULT_IDLE_GRACE_SEC,
   DEFAULT_WAKE_COALESCE_SEC,
   DEFAULT_WAKE_IDLE_DEBOUNCE_SEC,
+  DEFAULT_WAKE_MCP_SETTLE_SEC,
+  DEFAULT_WAKE_STARTUP_GRACE_SEC,
   markNotified,
   markWakeDeferred,
   MAX_WAKE_ATTEMPTS,
@@ -62,7 +64,13 @@ import {
 } from "./report_pending";
 import { runAutoReturnTick, type AutoReturnTickResult } from "./auto_return";
 
-export { verifyWakeDelivery, reportPendingCompletions, runAutoReturnTick };
+export {
+  DEFAULT_WAKE_MCP_SETTLE_SEC,
+  DEFAULT_WAKE_STARTUP_GRACE_SEC,
+  verifyWakeDelivery,
+  reportPendingCompletions,
+  runAutoReturnTick,
+};
 export type { WakeTargetResolver, NotifierOptions, WakeVerificationResult, AutoReturnTickResult };
 
 export interface NotifierTickResult {
@@ -118,6 +126,14 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     options.batchSettleMaxSec ??
     parseNonNegEnv(env.BRAWN_BATCH_SETTLE_MAX_SEC) ??
     DEFAULT_BATCH_SETTLE_MAX_SEC;
+  const startupGraceSec =
+    options.startupGraceSec ??
+    parseNonNegEnv(env.BRAWN_WAKE_STARTUP_GRACE_SEC) ??
+    0;
+  const mcpSettleSec =
+    options.mcpSettleSec ??
+    parseNonNegEnv(env.BRAWN_WAKE_MCP_SETTLE_SEC) ??
+    DEFAULT_WAKE_MCP_SETTLE_SEC;
 
   const result: NotifierTickResult = { sent: [], skipped: [] };
   const adapter: HostAdapter | undefined = options.adapter;
@@ -126,18 +142,19 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     (hostAdapter.scrubWakeDetail ?? scrubGenericWakeDetail)(text, secrets);
   const adapterSupportsNativeWake =
     adapter !== undefined && getHostCapabilities(adapter).supportsNativeWake;
-  const usingAdapterWake = options.deliver === undefined && adapterSupportsNativeWake;
-  const nativeWakeUnsupported =
-    options.deliver === undefined &&
-    ((adapter !== undefined && !adapterSupportsNativeWake) ||
-      (adapter === undefined && !getHostCapabilities(hostAdapter).supportsNativeWake));
   const usesAgyWakePipeline =
     (adapter === undefined && hostAdapter.name === "agy") ||
     options.deliver !== undefined ||
     adapter?.name === "agy";
+  const usingAdapterWake =
+    options.deliver === undefined && !usesAgyWakePipeline && adapterSupportsNativeWake;
+  const nativeWakeUnsupported =
+    options.deliver === undefined &&
+    ((adapter !== undefined && !adapterSupportsNativeWake) ||
+      (adapter === undefined && !getHostCapabilities(hostAdapter).supportsNativeWake));
   const deliver =
     options.deliver ??
-    (adapterSupportsNativeWake
+    (usingAdapterWake
       ? async (conversationId: string, message: string): Promise<SendResult> => {
           const sent = await adapter.sendWakeMessage({ conversationId, message });
           return { ok: sent.ok, detail: sent.error ?? sent.via };
@@ -202,6 +219,52 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     superviseRunningJob(jobDir, nowSec, { verifyIdentity: verifyIdentityOnce });
     const job = readJobSnapshot(jobDir);
     if (job) snapshots.push({ dir: jobDir, job });
+  }
+
+  if (startupGraceSec > 0) {
+    const startedAtSec = options.daemonStartedAtSec ?? nowSec;
+    const graceExpiresAt = startedAtSec + startupGraceSec;
+    const mcpReadyAtSec = options.getMcpReadyAtSec?.() ?? null;
+    const mcpSettled = mcpReadyAtSec !== null && nowSec >= mcpReadyAtSec + mcpSettleSec;
+    const graceExpired = nowSec >= graceExpiresAt;
+    if (!mcpSettled && !graceExpired) {
+      const targetAt =
+        mcpReadyAtSec !== null
+          ? Math.min(mcpReadyAtSec + mcpSettleSec, graceExpiresAt)
+          : graceExpiresAt;
+      const remainingSec = Math.max(1, Math.ceil(targetAt - nowSec));
+      const gateReason =
+        mcpReadyAtSec !== null
+          ? `cold-start gate: waiting for MCP settle (${remainingSec}s)`
+          : `cold-start gate: waiting for MCP ready (${remainingSec}s)`;
+      for (const { job } of snapshots) {
+        if (
+          !TERMINAL_STATUSES.has(job.status) ||
+          job.notified_at !== null ||
+          !job.origin_conversation_id ||
+          SILENT_TERMINAL_STATUSES.has(job.status)
+        ) {
+          continue;
+        }
+        result.skipped.push({ job_id: job.job_id, reason: gateReason });
+      }
+      const pendingByConversation = new Map<string, string[]>();
+      for (const item of readPendingCompletions(stateDir)) {
+        if (item.confirmed_at !== null || !item.conversation_id) continue;
+        const ids = pendingByConversation.get(item.conversation_id) ?? [];
+        ids.push(item.id);
+        pendingByConversation.set(item.conversation_id, ids);
+      }
+      result.auto_return = {
+        reported: [],
+        skipped: [...pendingByConversation.entries()].map(([conversation_id, ids]) => ({
+          conversation_id,
+          ids,
+          reason: gateReason,
+        })),
+      };
+      return result;
+    }
   }
   const batchSiblings = indexBatchSiblings(snapshots);
   const activeConversations = new Set<string>();
@@ -459,6 +522,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
         jobs: entries.map((item) => item.job),
         adapter: hostAdapter,
         resolveTarget: options.resolveTarget,
+        env: options.env,
         isPidAlive: options.isPidAlive,
         lockOwnerResolver: options.lockOwnerResolver,
         nowSec,
@@ -615,6 +679,12 @@ export function startNotifier(
   let running = false;
   let rerunRequested = false;
   const intervalMs = options.intervalMs ?? 2000;
+  const startedAtSec =
+    options.daemonStartedAtSec ?? (options.now ? options.now() : Date.now() / 1000);
+  const tickOptions: NotifierOptions = {
+    ...options,
+    daemonStartedAtSec: startedAtSec,
+  };
 
   const tick = async (fromTrigger = false): Promise<void> => {
     if (stopped) return;
@@ -626,7 +696,7 @@ export function startNotifier(
     }
     running = true;
     try {
-      await runNotifierTick(options);
+      await runNotifierTick(tickOptions);
     } catch (error) {
       options.log?.(`[brawn] notifier error: ${error instanceof Error ? error.message : String(error)}`);
     } finally {

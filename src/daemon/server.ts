@@ -34,6 +34,8 @@ import {
   type CockpitStateBuilder,
   type DaemonServerDeps,
   type DaemonUpdaterHooks,
+  type McpReadyInfo,
+  type McpReadyResult,
 } from "./routes";
 import type { NativeLauncher } from "./native_open";
 import type { DiagnosticsLogger, LogsDirOpener } from "./diagnostics_log";
@@ -67,6 +69,7 @@ export interface CreateDaemonServerDeps {
   eventBus?: DaemonEventBus;
   cockpitStateBuilder?: CockpitStateBuilder;
   onShutdown?: () => void;
+  onMcpReady?: (info: McpReadyInfo) => McpReadyResult | void;
   startedAt?: number;
   proxyTimeoutMs?: number;
   /** Deterministic test seam; replaces the platform browser opener. */
@@ -426,6 +429,7 @@ export function createDaemonServer(
     updater: deps.updater,
     diagnosticsLog: deps.diagnosticsLog,
     openLogsDir: deps.openLogsDir,
+    onMcpReady: deps.onMcpReady,
     onShutdown: () => {
       void stop().finally(() => deps.onShutdown?.());
     },

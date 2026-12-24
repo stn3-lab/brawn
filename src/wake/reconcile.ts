@@ -92,7 +92,10 @@ export function reconcileOrphanedJob(
             ...current,
             status: inferred ? inferred.status : "interrupted",
             exit_code: inferred ? inferred.exitCode : current.exit_code,
-            timeout_reason: inferred ? null : current.timeout_reason ?? orphanReason,
+            timeout_reason:
+              inferred && inferred.status !== "interrupted"
+                ? null
+                : current.timeout_reason ?? orphanReason,
             finished_at: current.finished_at ?? nowSec,
           },
           result: true,

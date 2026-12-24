@@ -862,21 +862,29 @@ export class AgyHostAdapter implements HostAdapter {
     let prefix = desiredTitlePrefix(state);
     const failedJobIds = normalizeFailedJobIds(state.failedJobIds);
 
-    if (entry.baseTitle === null) {
+    if (
+      entry.baseTitle !== null &&
+      prefix === attentionPrefix &&
+      this.isAllFailedAcked(conversationId, entry, failedJobIds)
+    ) {
+      prefix = (state.pendingCount ?? 0) > 0 ? prefixes.bell : "";
+    }
+
+    const needsRefresh =
+      entry.baseTitle === null || isClear || prefix !== entry.lastAppliedPrefix;
+
+    let prevManagedPrefix = entry.lastAppliedPrefix;
+    let manualRedAcked = false;
+    if (needsRefresh) {
       const loaded = await this.loadConversationTitle(conversationId, entry, failedJobIds, {
         isClear,
       });
-      if (!loaded) {
+      if (!loaded.ok) {
         if (isClear) this.persistSidebarPrefix(conversationId, "");
         return;
       }
-    } else if (
-      !isClear &&
-      entry.lastAppliedPrefix === attentionPrefix &&
-      prefix !== attentionPrefix &&
-      failedJobIds.length > 0
-    ) {
-      await this.loadConversationTitle(conversationId, entry, failedJobIds, { isClear: false });
+      prevManagedPrefix = loaded.prevManagedPrefix;
+      manualRedAcked = loaded.manualRedAcked;
     }
 
     const baseTitle = entry.baseTitle ?? "";
@@ -888,7 +896,9 @@ export class AgyHostAdapter implements HostAdapter {
       prefix = (state.pendingCount ?? 0) > 0 ? prefixes.bell : "";
     }
     if (prefix === entry.lastAppliedPrefix) {
-      if (isClear) this.persistSidebarPrefix(conversationId, "");
+      if (isClear || (!manualRedAcked && prevManagedPrefix !== entry.lastAppliedPrefix)) {
+        this.persistSidebarPrefix(conversationId, prefix);
+      }
       return;
     }
     const target = `${prefix}${baseTitle}`;
@@ -909,7 +919,7 @@ export class AgyHostAdapter implements HostAdapter {
     entry: ConversationTitleEntry,
     failedJobIds: readonly string[],
     options: { isClear?: boolean } = {},
-  ): Promise<boolean> {
+  ): Promise<{ ok: boolean; prevManagedPrefix: string; manualRedAcked: boolean }> {
     let prevManagedPrefix = entry.lastAppliedPrefix;
     if (entry.baseTitle === null) {
       const persisted = this.readPersistedSidebarState(conversationId);
@@ -917,13 +927,17 @@ export class AgyHostAdapter implements HostAdapter {
       for (const id of persisted.ackedFailedIds) entry.ackedFailedIds.add(id);
     }
     const payload = await this.postConversation("GetConversation", { conversationId }, conversationId);
-    if (!isRecord(payload)) return false;
+    if (!isRecord(payload)) {
+      return { ok: false, prevManagedPrefix, manualRedAcked: false };
+    }
     const conversation = isRecord(payload.conversation) ? payload.conversation : payload;
     const annotations = isRecord(conversation.annotations) ? { ...conversation.annotations } : {};
     const state = isRecord(conversation.state) ? conversation.state : {};
     const managedTitle = asString(annotations.title) || asString(state.summary);
     const baseTitle = stripManagedPrefix(managedTitle);
-    if (!baseTitle) return false;
+    if (!baseTitle) {
+      return { ok: false, prevManagedPrefix, manualRedAcked: false };
+    }
     entry.annotations = annotations;
     entry.baseTitle = baseTitle;
     const livePrefix = extractManagedPrefix(managedTitle);
@@ -934,10 +948,10 @@ export class AgyHostAdapter implements HostAdapter {
     ) {
       this.persistManualRedAck(conversationId, entry, failedJobIds);
       entry.lastAppliedPrefix = "";
-      return true;
+      return { ok: true, prevManagedPrefix, manualRedAcked: true };
     }
     entry.lastAppliedPrefix = livePrefix;
-    return true;
+    return { ok: true, prevManagedPrefix, manualRedAcked: false };
   }
 
   private async postConversation(

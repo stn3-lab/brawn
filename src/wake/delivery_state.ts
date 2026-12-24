@@ -43,6 +43,8 @@ export const DEFAULT_STOP_BUSY_MAX_AGE_SEC = 120;
 export const DEFAULT_WAKE_COALESCE_SEC = 45;
 export const DEFAULT_WAKE_IDLE_DEBOUNCE_SEC = 5;
 export const DEFAULT_BATCH_SETTLE_MAX_SEC = 900;
+export const DEFAULT_WAKE_STARTUP_GRACE_SEC = 15;
+export const DEFAULT_WAKE_MCP_SETTLE_SEC = 3;
 
 /** Atomically read-modify-write a job's metadata in `brawn.db`, returning `null` on failure. */
 function updateJobMeta<T>(

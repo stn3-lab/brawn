@@ -8,10 +8,14 @@ import { EventEmitter } from "node:events";
 
 import { MAX_WAKE_ATTEMPTS } from "../../src/wake/delivery_state";
 import { buildNotification } from "../../src/wake/notification_builder";
+import { addPendingCompletion, listPendingCompletions } from "../../src/wake/pending_completions";
 import { runNotifierTick, verifyWakeDelivery } from "../../src/wake/tick";
+import { AgyHostAdapter } from "../../src/adapters/agy_adapter";
 import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
+import type { HostAdapter, LsHubInfo } from "../../src/adapters/types";
 import { sendWake } from "../../src/adapters/agy/agentapi";
 import { conversationTranscriptPath } from "../../src/adapters/agy/conversation_store";
+import { mergeConversationState } from "../../src/shared/conversation_state";
 import { consumeWakeInflight } from "../../src/shared/panel_session";
 import { getJobMeta, jobIdFromDir, upsertJobMeta } from "../../src/shared/state_db";
 
@@ -594,6 +598,268 @@ test("runNotifierTick skips AGY transcript reads under GenericHostAdapter or BRA
     assert.equal(res.sent.length, 0);
     assert.equal(res.skipped[0]?.reason, "host does not support native wake");
     assert.equal(readMeta(metaPath).notified_at, null);
+  } finally {
+    cleanup(stateDir, appDataDir);
+  }
+});
+
+test("AGY adapter wakes via sendWakeToHub with resolved hub and respects missing hub", async () => {
+  const stateDir = tmp();
+  const appDataDir = tmp();
+  const daemonDir = path.join(appDataDir, "daemon");
+  try {
+    fs.mkdirSync(daemonDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(daemonDir, "hub_6111.json"),
+      JSON.stringify({ pid: process.pid, httpPort: 6111, csrfToken: "csrf-1", lsVersion: "2.39.0" }),
+    );
+    fs.writeFileSync(
+      path.join(daemonDir, "hub_6222.json"),
+      JSON.stringify({ pid: process.pid + 1, httpPort: 6222, csrfToken: "csrf-2", lsVersion: "2.39.0" }),
+    );
+    const { metaPath } = writeJob(stateDir, { jobId: "agy-hub-routing-1", withOrigin: false });
+
+    const sendWakeMessageCalls: unknown[] = [];
+    const sendWakeToHubCalls: Array<{ conversationId: string; hub: LsHubInfo | null | undefined }> = [];
+    const adapter = new AgyHostAdapter({ stateDir, env: {} });
+    adapter.sendWakeMessage = async (opts) => {
+      sendWakeMessageCalls.push(opts);
+      return { ok: true, via: "agentapi" };
+    };
+    adapter.sendWakeToHub = async (conversationId, _message, opts) => {
+      sendWakeToHubCalls.push({ conversationId, hub: opts?.hub as LsHubInfo | null | undefined });
+      return { ok: true, detail: "" };
+    };
+
+    // 1) Ambiguous multi-hub without host env must NOT bypass resolution via sendWakeMessage.
+    const ambiguous = await runNotifierTick({
+      stateDir,
+      appDataDir,
+      daemonDir,
+      adapter,
+      env: {},
+      verifyDelivery: false,
+      isPidAlive: () => true,
+      lockOwnerResolver: () => null,
+      now: () => 10_000,
+    });
+    assert.equal(ambiguous.sent.length, 0);
+    assert.equal(sendWakeMessageCalls.length, 0);
+    assert.equal(sendWakeToHubCalls.length, 0);
+    assert.ok(ambiguous.skipped.some((item) => /queued pending: ambiguous/.test(item.reason)));
+
+    // 2) With host env pointing to hub 6222, resolves via host_ls and delivers via sendWakeToHub with hub 6222.
+    const routed = await runNotifierTick({
+      stateDir,
+      appDataDir,
+      daemonDir,
+      adapter,
+      env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:6222" },
+      verifyDelivery: false,
+      isPidAlive: () => true,
+      lockOwnerResolver: () => null,
+      now: () => 10_500,
+    });
+    assert.equal(routed.sent.length, 1);
+    assert.equal(sendWakeMessageCalls.length, 0);
+    assert.equal(sendWakeToHubCalls.length, 1);
+    assert.equal(sendWakeToHubCalls[0]?.hub?.httpPort, 6222);
+    assert.equal(readMeta(metaPath).wake_delivery?.resolution_reason, "host_ls");
+    assert.equal(readMeta(metaPath).wake_delivery?.target_hub?.http_port, 6222);
+  } finally {
+    cleanup(stateDir, appDataDir);
+  }
+});
+
+test("non-AGY native-wake adapter continues to deliver via sendWakeMessage", async () => {
+  const stateDir = tmp();
+  const appDataDir = tmp();
+  try {
+    writeJob(stateDir, { jobId: "custom-native-1", withOrigin: false });
+    const sentViaAdapter: string[] = [];
+    const customAdapter: HostAdapter = {
+      name: "custom-host",
+      capabilities: {
+        supportsSidecar: false,
+        supportsNativeWake: true,
+        supportsContextTelemetry: false,
+        supportsSidebarTitle: false,
+        supportsHookInjection: false,
+      },
+      isAvailable: () => true,
+      sendWakeMessage: async (opts) => {
+        sentViaAdapter.push(opts.conversationId);
+        return { ok: true, via: "custom" };
+      },
+      updateSidebarTitle: async () => {},
+      getBrainState: async () => null,
+      handleHookEvent: async () => {},
+      dispose: () => {},
+    };
+    const res = await runNotifierTick({
+      stateDir,
+      appDataDir,
+      adapter: customAdapter,
+    });
+    assert.equal(res.sent.length, 1);
+    assert.deepEqual(sentViaAdapter, [CONVERSATION]);
+  } finally {
+    cleanup(stateDir, appDataDir);
+  }
+});
+
+test("cold-start gate reconciles orphans immediately while deferring wakes until MCP settle or grace expiry", async () => {
+  const stateDir = tmp();
+  const appDataDir = tmp();
+  try {
+    const startedAt = 1_700_000_000;
+    const jobId = "cold-start-orphan";
+    const jobDir = path.join(stateDir, "jobs", jobId);
+    fs.mkdirSync(jobDir, { recursive: true });
+    upsertJobMeta(stateDir, jobId, {
+      job_id: jobId,
+      executor: "codex",
+      status: "running",
+      pid: 999999,
+      created_at: startedAt - 120,
+      origin_conversation_id: CONVERSATION,
+      notified_at: null,
+    });
+
+    let mcpReadyAt: number | null = null;
+    let deliveries = 0;
+    const tickAt = (nowSec: number) =>
+      runNotifierTick({
+        stateDir,
+        appDataDir,
+        resolveTarget: target,
+        verifyDelivery: false,
+        daemonStartedAtSec: startedAt,
+        startupGraceSec: 15,
+        mcpSettleSec: 3,
+        getMcpReadyAtSec: () => mcpReadyAt,
+        now: () => nowSec,
+        verifyIdentity: () => "dead",
+        deliver: async () => {
+          deliveries += 1;
+          return { ok: true, detail: "" };
+        },
+      });
+
+    // Tick 0: orphan is reconciled immediately, but wake is gated cleanly without incrementing attempts.
+    const gated = await tickAt(startedAt + 1);
+    assert.equal(readMeta(path.join(jobDir, "meta.json")).status, "interrupted");
+    assert.equal(readMeta(path.join(jobDir, "meta.json")).notified_at, null);
+    assert.equal(readMeta(path.join(jobDir, "meta.json")).wake_delivery, undefined);
+    assert.equal(deliveries, 0);
+    assert.equal(gated.sent.length, 0);
+    assert.ok(gated.skipped.some((item) => /cold-start gate: waiting for MCP ready/.test(item.reason)));
+
+    // MCP signals ready at t+2; still gated during 3s settle window (t+4 < t+5).
+    mcpReadyAt = startedAt + 2;
+    const settling = await tickAt(startedAt + 4);
+    assert.equal(deliveries, 0);
+    assert.equal(readMeta(path.join(jobDir, "meta.json")).wake_delivery, undefined);
+    assert.ok(settling.skipped.some((item) => /cold-start gate: waiting for MCP settle/.test(item.reason)));
+
+    // Once settle window elapses (t+5 >= t+2+3), wake delivers cleanly.
+    const unlocked = await tickAt(startedAt + 5);
+    assert.equal(deliveries, 1);
+    assert.equal(unlocked.sent.length, 1);
+    assert.ok(typeof readMeta(path.join(jobDir, "meta.json")).notified_at === "number");
+
+    // Verify bounded fallback grace unlocks even if MCP never signals ready.
+    const job2 = writeJob(stateDir, { jobId: "cold-start-fallback" });
+    mcpReadyAt = null;
+    const stillGated = await tickAt(startedAt + 14);
+    assert.equal(stillGated.sent.length, 0);
+    assert.equal(readMeta(job2.metaPath).wake_delivery, undefined);
+
+    const expired = await tickAt(startedAt + 15);
+    assert.equal(expired.sent.length, 1);
+    assert.equal(deliveries, 2);
+  } finally {
+    cleanup(stateDir, appDataDir);
+  }
+});
+
+test("cold-start gate holds pending completions from auto-return until readiness lifts", async () => {
+  const stateDir = tmp();
+  const appDataDir = tmp();
+  try {
+    const startedAt = 1_700_000_000;
+    const transcript = conversationTranscriptPath(CONVERSATION, appDataDir);
+    fs.mkdirSync(path.dirname(transcript), { recursive: true });
+    fs.writeFileSync(
+      transcript,
+      `${JSON.stringify({ step_index: 0, type: "USER_INPUT", created_at: startedAt - 120, content: "hi" })}\n`,
+      "utf8",
+    );
+    fs.utimesSync(transcript, startedAt - 60, startedAt - 60);
+    mergeConversationState(CONVERSATION, stateDir, {
+      conversation_id: CONVERSATION,
+      fully_idle: true,
+      at: startedAt - 50,
+    });
+    addPendingCompletion(stateDir, {
+      id: "pending-cold-start-1",
+      job_id: "pending-cold-start-1",
+      conversation_id: CONVERSATION,
+      batch_id: null,
+      task_title: "Deferred task",
+      status: "completed",
+      summary: "Done before reboot",
+      message: "[Brawn] Deferred task 完成",
+      created_at: startedAt - 100,
+      wake_deferred_at: startedAt - 90,
+      wake_deferred_reason: "user_moved_on",
+      confirmed_at: null,
+      confirmed_by: null,
+      hold_manual: false,
+      last_user_turn_count: 1,
+      last_user_ts: startedAt - 120,
+    });
+
+    let mcpReadyAt: number | null = null;
+    let deliveries = 0;
+    const tickAt = (nowSec: number) =>
+      runNotifierTick({
+        stateDir,
+        appDataDir,
+        resolveTarget: target,
+        verifyDelivery: false,
+        interjectedWakeMode: "auto_after_grace",
+        interjectedWakeGraceSec: 0,
+        brainRpcResult: false,
+        daemonStartedAtSec: startedAt,
+        startupGraceSec: 15,
+        mcpSettleSec: 3,
+        getMcpReadyAtSec: () => mcpReadyAt,
+        now: () => nowSec,
+        deliver: async () => {
+          deliveries += 1;
+          return { ok: true, detail: "" };
+        },
+      });
+
+    // While cold-start gated, auto-return must NOT deliver pending completions and must populate auto_return summary.
+    const gated = await tickAt(startedAt + 1);
+    assert.equal(deliveries, 0);
+    assert.ok(gated.auto_return, "gated tick must still include a well-formed auto_return summary");
+    assert.deepEqual(gated.auto_return.reported, []);
+    assert.equal(gated.auto_return.skipped.length, 1);
+    assert.equal(gated.auto_return.skipped[0]?.conversation_id, CONVERSATION);
+    assert.deepEqual(gated.auto_return.skipped[0]?.ids, ["pending-cold-start-1"]);
+    assert.match(gated.auto_return.skipped[0]?.reason ?? "", /cold-start gate/);
+    assert.equal(listPendingCompletions(stateDir, CONVERSATION).length, 1);
+
+    // Once MCP signals ready and settles, auto-return delivers and confirms the pending completion.
+    mcpReadyAt = startedAt + 2;
+    const unlocked = await tickAt(startedAt + 5);
+    assert.equal(deliveries, 1);
+    assert.equal(unlocked.auto_return?.reported.length, 1);
+    assert.deepEqual(unlocked.auto_return?.reported[0]?.ids, ["pending-cold-start-1"]);
+    assert.equal(listPendingCompletions(stateDir, CONVERSATION).length, 0);
   } finally {
     cleanup(stateDir, appDataDir);
   }

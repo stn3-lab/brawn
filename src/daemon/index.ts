@@ -55,6 +55,8 @@ import { createDaemonServer, type DaemonServer } from "./server";
 import { conversationTitleStates, syncConversationTitles } from "./sidebar_titles";
 import type { DaemonMetadata, DaemonMode } from "./types";
 import {
+  DEFAULT_WAKE_MCP_SETTLE_SEC,
+  DEFAULT_WAKE_STARTUP_GRACE_SEC,
   startNotifier,
   type NotifierHandle,
   type NotifierOptions,
@@ -107,6 +109,12 @@ export type StartDaemonResult =
   | { status: "started"; daemon: RunningDaemon }
   | { status: "already-running"; meta: DaemonMetadata }
   | { status: "handoff-deferred"; daemon: RunningDaemon };
+
+function parseNonNegSec(raw: string | undefined): number | null {
+  if (typeof raw !== "string" || raw.trim() === "") return null;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
+}
 
 function resolveMode(
   env: Record<string, string | undefined>,
@@ -431,6 +439,62 @@ export async function startDaemon(
   manager.setCockpitStateBuilder((cockpitOptions) =>
     buildCockpitState(manager, monitor, cockpitOptions),
   );
+  const daemonStartedAtMs = options.startedAt ?? Date.now();
+  const daemonStartedAtSec = daemonStartedAtMs / 1000;
+  const inTest =
+    isTestEnvironment(env) ||
+    (env.NODE_ENV !== "production" && isTestEnvironment(process.env));
+  const startupGraceSec =
+    options.notifier?.startupGraceSec ??
+    parseNonNegSec(env.BRAWN_WAKE_STARTUP_GRACE_SEC) ??
+    (inTest ? 0 : DEFAULT_WAKE_STARTUP_GRACE_SEC);
+  const mcpSettleSec =
+    options.notifier?.mcpSettleSec ??
+    parseNonNegSec(env.BRAWN_WAKE_MCP_SETTLE_SEC) ??
+    DEFAULT_WAKE_MCP_SETTLE_SEC;
+
+  let stopBridge: (() => void) | null = null;
+  let stopUpdater: (() => void) | null = null;
+  let stopCheckpoint: (() => void) | null = null;
+  let notifier: NotifierHandle | null = null;
+  let mcpReadyAtSec: number | null = null;
+  let mcpSettleTimer: ReturnType<typeof setTimeout> | null = null;
+  let closed = false;
+  let meta: DaemonMetadata | null = null;
+
+  const onMcpReady = (info: {
+    pid?: number;
+    source?: string;
+    clientName?: string;
+    clientVersion?: string;
+  }) => {
+    const nowSec = options.notifier?.now ? options.notifier.now() : Date.now() / 1000;
+    const isFirst = mcpReadyAtSec === null;
+    if (isFirst) {
+      mcpReadyAtSec = nowSec;
+    }
+    diagnosticsLog.log(
+      "wake",
+      `mcp_ready source=${info.source ?? "mcp"} pid=${info.pid ?? "?"} first=${isFirst} settle_sec=${mcpSettleSec}`,
+    );
+    if (isFirst && !closed) {
+      if (mcpSettleSec <= 0) {
+        notifier?.trigger();
+      } else if (mcpSettleTimer === null) {
+        mcpSettleTimer = setTimeout(() => {
+          mcpSettleTimer = null;
+          if (!closed) notifier?.trigger();
+        }, Math.ceil(mcpSettleSec * 1000) + 10);
+        mcpSettleTimer.unref?.();
+      }
+    }
+    return {
+      ready_at: mcpReadyAtSec,
+      settle_sec: mcpSettleSec,
+      startup_grace_sec: startupGraceSec,
+    };
+  };
+
   const server = createDaemonServer({
     manager,
     monitor,
@@ -444,24 +508,23 @@ export async function startDaemon(
     uiDir: options.uiDir,
     preloadPath: options.preloadPath,
     handoff: deferred ? existingMeta : null,
-    startedAt: options.startedAt,
+    startedAt: daemonStartedAtMs,
     openBrowser: options.openBrowser,
     openLogsDir: options.openLogsDir,
     diagnosticsLog,
     updater: options.updater,
+    onMcpReady,
   });
 
   manager.startRetentionSweeper();
-  let stopBridge: (() => void) | null = null;
-  let stopUpdater: (() => void) | null = null;
-  let stopCheckpoint: (() => void) | null = null;
-  let notifier: NotifierHandle | null = null;
-  let closed = false;
-  let meta: DaemonMetadata | null = null;
 
   const close = async (): Promise<void> => {
     if (closed) return;
     closed = true;
+    if (mcpSettleTimer !== null) {
+      clearTimeout(mcpSettleTimer);
+      mcpSettleTimer = null;
+    }
     stopUpdater?.();
     stopUpdater = null;
     stopCheckpoint?.();
@@ -523,6 +586,10 @@ export async function startDaemon(
         presenceDir: path.join(notifierDataDir, "presence"),
         env,
         pluginRoot: manager.pluginRoot,
+        daemonStartedAtSec,
+        startupGraceSec,
+        mcpSettleSec,
+        getMcpReadyAtSec: () => mcpReadyAtSec,
         ...options.notifier,
         log: (line) => {
           diagnosticsLog.log("wake", line);

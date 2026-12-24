@@ -16,7 +16,10 @@ import {
 } from "../cockpit/brain_state";
 import { readDaemonMetadata } from "../daemon/lifecycle";
 import { probeEnvironmentCapabilities } from "../jobs/capabilities";
+import { isTaskResolved, resumedParentIdsOf } from "../jobs/resolution";
+import { ABNORMAL_FAILURE_STATUSES, statusText } from "../jobs/status";
 import { resolveStateDir } from "../shared/constants";
+import { normalizeConversationId } from "../shared/conversation_id";
 import {
   mergeConversationState,
   readConversationState,
@@ -49,6 +52,13 @@ import {
   readUnifiedSettings,
   resolveAutoOpenPanel,
 } from "../shared/settings";
+import { listJobRows } from "../shared/state_db";
+import { asString } from "../shared/utils";
+import {
+  findAttentionDismissal,
+  readAttentionDismissed,
+  type AttentionDismissedStore,
+} from "../wake/attention";
 import { recordScopedConversationBinding } from "../wake/conversation_binding";
 import {
   type Dict,
@@ -361,11 +371,204 @@ async function applyPreInvocationSlashDirective(
   );
 }
 
+const FAILURE_CLOSURE_WAKE_MARKER = "失败闭环：";
+const MAX_REMINDER_FAILURE_ITEMS = 3;
+const MAX_REMINDER_TITLE_CHARS = 60;
+
+export interface UnresolvedAbnormalTask {
+  jobId: string;
+  title: string;
+  status: string;
+}
+
+function normalizeSortedIds(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const unique = new Set<string>();
+  for (const item of raw) {
+    const id = asString(item);
+    if (id) unique.add(id);
+  }
+  return [...unique].sort();
+}
+
+function sameStringArray(left: readonly string[], right: readonly string[]): boolean {
+  return left.length === right.length && left.every((value, index) => value === right[index]);
+}
+
+function textCarriesFailureClosureWake(
+  rawText: string,
+  unwrapPrompt: (raw: string) => string,
+): boolean {
+  const unwrapped = unwrapPrompt(rawText).trimStart();
+  if (!unwrapped || !unwrapped.includes(FAILURE_CLOSURE_WAKE_MARKER)) return false;
+  const firstLine = unwrapped.split(/\r?\n/, 1)[0]?.trim() ?? "";
+  return WAKE_FIRST_LINE_RE.test(firstLine);
+}
+
+function isFailureClosureWakeTurn(
+  event: NeutralHookEvent,
+  unwrapPrompt: (raw: string) => string,
+  latestUserInput?: { content: string; stepIndex: number | null } | null,
+): boolean {
+  for (const text of event.promptTexts) {
+    if (textCarriesFailureClosureWake(text, unwrapPrompt)) return true;
+  }
+  if (event.promptTexts.length === 0 && latestUserInput) {
+    return textCarriesFailureClosureWake(latestUserInput.content, unwrapPrompt);
+  }
+  return false;
+}
+
+function formatReminderTitle(meta: Dict, jobId: string): string {
+  const raw = asString(meta.task_title) || asString(meta.title);
+  if (!raw) return "";
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  if (!collapsed || collapsed === jobId) return "";
+  return collapsed.length > MAX_REMINDER_TITLE_CHARS
+    ? `${collapsed.slice(0, MAX_REMINDER_TITLE_CHARS - 1)}…`
+    : collapsed;
+}
+
+/**
+ * List unresolved abnormal tasks for `conversationId` using the same canonical
+ * rules as sidebar red-lights (`ABNORMAL_FAILURE_STATUSES`, `!isTaskResolved`,
+ * excluding `attention_dismissed` and `sidebar_acked_failed_ids`).
+ */
+export function listUnresolvedAbnormalTasks(
+  conversationId: string,
+  stateDir: string,
+): UnresolvedAbnormalTask[] {
+  const normalizedConvId = normalizeConversationId(conversationId);
+  if (normalizedConvId === null || !stateDir) return [];
+  let rows: ReturnType<typeof listJobRows>;
+  try {
+    rows = listJobRows(stateDir);
+  } catch {
+    return [];
+  }
+  if (rows.length === 0) return [];
+
+  const allMetas: Dict[] = rows.map((row) =>
+    asString(row.meta.job_id)
+      ? row.meta
+      : { ...row.meta, job_id: row.job_id, status: row.meta.status ?? row.status },
+  );
+  const resumedParents = resumedParentIdsOf(allMetas);
+
+  let dismissedStore: AttentionDismissedStore | null = null;
+  try {
+    dismissedStore = readAttentionDismissed(stateDir);
+  } catch {
+    dismissedStore = null;
+  }
+
+  const convState = readConversationState(normalizedConvId, stateDir);
+  const ackedFailedIds = new Set<string>(
+    normalizeSortedIds(convState.sidebar_acked_failed_ids),
+  );
+
+  const byJobId = new Map<string, UnresolvedAbnormalTask>();
+  for (const meta of allMetas) {
+    const metaConvId = normalizeConversationId(
+      meta.origin_conversation_id ?? meta.conversation_id,
+    );
+    if (metaConvId !== normalizedConvId) continue;
+    const status = statusText(meta.status);
+    if (!ABNORMAL_FAILURE_STATUSES.has(status)) continue;
+    if (isTaskResolved(meta, allMetas, resumedParents)) continue;
+    const jobId = asString(meta.job_id);
+    if (!jobId) continue;
+    if (
+      dismissedStore &&
+      findAttentionDismissal(
+        stateDir,
+        { conversationId: normalizedConvId, jobIds: [jobId] },
+        dismissedStore,
+      ) !== null
+    ) {
+      continue;
+    }
+    if (ackedFailedIds.has(jobId)) continue;
+    byJobId.set(jobId, {
+      jobId,
+      title: formatReminderTitle(meta, jobId),
+      status,
+    });
+  }
+
+  return [...byJobId.values()].sort((a, b) =>
+    a.jobId < b.jobId ? -1 : a.jobId > b.jobId ? 1 : 0,
+  );
+}
+
+function formatUnresolvedFailureReminder(tasks: readonly UnresolvedAbnormalTask[]): string {
+  const listed = tasks.slice(0, MAX_REMINDER_FAILURE_ITEMS).map((item) =>
+    item.title
+      ? `${item.title} (${item.jobId}, ${item.status})`
+      : `${item.jobId} (${item.status})`,
+  );
+  const overflow = tasks.length - listed.length;
+  const overflowSuffix = overflow > 0 ? ` (+${overflow} more)` : "";
+  const noun = tasks.length === 1 ? "task" : "tasks";
+  return [
+    `[Brawn Unresolved Failures] ${tasks.length} unresolved abnormal ${noun}: ${listed.join("; ")}${overflowSuffix}.`,
+    "Verify actual state before acting: call `cancel_task` if already completed/obsolete, or `resume_task` / `dispatch_task(..., supersedes: [...])` if still needed.",
+  ].join("\n");
+}
+
+function claimUnresolvedFailureReminder(
+  conversationId: string,
+  stateDir: string,
+  env: HookEnv,
+  event: NeutralHookEvent,
+  unwrapPrompt: (raw: string) => string,
+  latestUserInput?: { content: string; stepIndex: number | null } | null,
+): string | null {
+  if (!isSessionOrchestrationActive(conversationId, stateDir, env)) return null;
+  const normalizedConvId = normalizeConversationId(conversationId);
+  if (normalizedConvId === null) return null;
+
+  const unresolved = listUnresolvedAbnormalTasks(normalizedConvId, stateDir);
+  if (unresolved.length === 0) {
+    const current = readConversationState(normalizedConvId, stateDir);
+    if (normalizeSortedIds(current.unresolved_failure_reminded_ids).length > 0) {
+      updateConversationState(normalizedConvId, stateDir, (state) => {
+        if (normalizeSortedIds(state.unresolved_failure_reminded_ids).length === 0) {
+          return null;
+        }
+        return {
+          conversation_id: normalizedConvId,
+          unresolved_failure_reminded_ids: [],
+        };
+      });
+    }
+    return null;
+  }
+
+  if (isFailureClosureWakeTurn(event, unwrapPrompt, latestUserInput)) {
+    return null;
+  }
+
+  const currentIds = unresolved.map((item) => item.jobId);
+  let shouldRemind = false;
+  updateConversationState(normalizedConvId, stateDir, (state) => {
+    const prevIds = normalizeSortedIds(state.unresolved_failure_reminded_ids);
+    if (sameStringArray(prevIds, currentIds)) return null;
+    shouldRemind = true;
+    return {
+      conversation_id: normalizedConvId,
+      unresolved_failure_reminded_ids: currentIds,
+    };
+  });
+
+  return shouldRemind ? formatUnresolvedFailureReminder(unresolved) : null;
+}
+
 /**
  * Build the host-encoded pre-invocation injection for this turn: optional
  * one-shot session orchestration brief, zero-token sidecar cockpit pill (when
- * this conversation has active work and its panel is not open), and bare
- * `/brawn` / 0-agent onboarding guidance.
+ * this conversation has active work and its panel is not open), bare `/brawn`
+ * / 0-agent onboarding guidance, and a deduplicated unresolved-failure reminder.
  */
 export async function preInvocationPanelPill(
   payload: Dict,
@@ -476,6 +679,29 @@ export async function preInvocationPanelPill(
       }
     }
     steps = tryAttachSidecarPill(steps);
+  }
+
+  const failureReminder = claimUnresolvedFailureReminder(
+    conversationId,
+    stateDir,
+    env,
+    event,
+    protocol.unwrapUserPrompt,
+    latestUserInput,
+  );
+  if (failureReminder !== null) {
+    const msgIndex = steps.findIndex(
+      (step) => step.systemMessage.length > 0 && step.userMarkdown === undefined,
+    );
+    if (msgIndex >= 0) {
+      steps = steps.map((step, index) =>
+        index === msgIndex
+          ? { ...step, systemMessage: `${step.systemMessage}\n\n${failureReminder}` }
+          : step,
+      );
+    } else {
+      steps = [{ systemMessage: failureReminder }, ...steps];
+    }
   }
 
   return steps.length > 0 ? protocol.encodeDecision({ kind: "inject", steps }) : null;

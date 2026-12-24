@@ -182,22 +182,93 @@ export function createBrawnServer(
   return server;
 }
 
+export interface McpReadyNotifier {
+  /** Schedule the post-connect fallback ping in case `notifications/initialized` never arrives. */
+  armFallback(): void;
+  /** Cancel any pending fallback timer and detach shutdown listeners. */
+  dispose(): void;
+}
+
+const DEFAULT_MCP_READY_FALLBACK_MS = 1_500;
+
+/**
+ * Signal the running Daemon once MCP has initialized (with a bounded post-connect
+ * fallback) so cold-start wake delivery can unlock cleanly without delaying startup
+ * or shutdown.
+ */
+export function attachMcpReadyNotifier(
+  server: McpServer,
+  client: DaemonClient,
+  options: { fallbackDelayMs?: number } = {},
+): McpReadyNotifier {
+  let signaled = false;
+  let disposed = false;
+  let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  const fallbackDelayMs = Math.max(0, options.fallbackDelayMs ?? DEFAULT_MCP_READY_FALLBACK_MS);
+
+  const clearFallback = (): void => {
+    if (fallbackTimer !== null) {
+      clearTimeout(fallbackTimer);
+      fallbackTimer = null;
+    }
+  };
+
+  const dispose = (): void => {
+    if (disposed) return;
+    disposed = true;
+    clearFallback();
+    client.signal.removeEventListener("abort", dispose);
+  };
+
+  client.signal.addEventListener("abort", dispose, { once: true });
+
+  const signalReady = (source: "mcp_initialized" | "mcp_connected"): void => {
+    if (signaled || disposed || client.closed) return;
+    signaled = true;
+    clearFallback();
+    void client.notifyMcpReady({ pid: process.pid, source }).catch(() => undefined);
+  };
+
+  const previousOnInitialized = server.server.oninitialized;
+  server.server.oninitialized = () => {
+    previousOnInitialized?.();
+    signalReady("mcp_initialized");
+  };
+
+  return {
+    armFallback: () => {
+      if (signaled || disposed || client.closed || fallbackTimer !== null) return;
+      fallbackTimer = setTimeout(() => {
+        fallbackTimer = null;
+        signalReady("mcp_connected");
+      }, fallbackDelayMs);
+      fallbackTimer.unref?.();
+    },
+    dispose,
+  };
+}
+
 /** Start the stdio bridge used by MCP hosts. */
 export async function main(options: MainOptions = {}): Promise<ShutdownHandle> {
   const client = new DaemonClient({ dataDir: resolveStateDir() });
   const server = createBrawnServer(client);
+  const readyNotifier = attachMcpReadyNotifier(server, client);
   const transport = new StdioServerTransport();
   const handle = installShutdownHandlers(server, client, options.shutdown);
   try {
     await server.connect(transport);
   } catch (error) {
+    readyNotifier.dispose();
     handle.dispose();
     client.close(error);
     throw error;
   }
   const stdin = options.shutdown?.stdin ?? process.stdin;
   if (stdin.readableEnded || stdin.destroyed) {
+    readyNotifier.dispose();
     void handle.shutdown("stdin-eof");
+  } else {
+    readyNotifier.armFallback();
   }
   return handle;
 }

@@ -109,6 +109,7 @@ export type HubResolutionReason =
   | "origin_ls"
   | "workspace"
   | "single_live"
+  | "host_ls"
   | "ambiguous"
   | "no_live_hub"
   | "owner_hub_missing"
@@ -178,6 +179,7 @@ export interface ResolveWakeTargetOptions {
   projectRoot?: string | null;
   projectId?: string | null;
   workspace?: string | null;
+  env?: Record<string, string | undefined>;
   isPidAlive?: (pid: number) => boolean;
   lockOwnerResolver?: (lockFile: string) => number | number[] | null;
   now?: () => number;

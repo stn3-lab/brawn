@@ -44,7 +44,11 @@ export const WAKE_GROUP_CONCURRENCY = 4;
 
 export type WakeTargetResolver = (
   conversationId: string,
-  context: { originLs: OriginLs[]; jobs: JobSnapshot[] },
+  context: {
+    originLs: OriginLs[];
+    jobs: JobSnapshot[];
+    env?: Record<string, string | undefined>;
+  },
 ) =>
   | HubTargetResolution
   | LsHubInput
@@ -63,6 +67,14 @@ export interface NotifierOptions {
   idleDebounceMs?: number;
   batchSettleMaxSec?: number;
   wakeCoalesceSec?: number;
+  /** Daemon cold-start epoch (seconds) used for the startup wake readiness gate. */
+  daemonStartedAtSec?: number;
+  /** Bounded fallback grace window (seconds) before waking without MCP ready signal; defaults to 0 in direct ticks. */
+  startupGraceSec?: number;
+  /** Settle delay (seconds) after MCP signals readiness before allowing wakes. */
+  mcpSettleSec?: number;
+  /** Returns epoch seconds when MCP signaled readiness, or null if not yet ready. */
+  getMcpReadyAtSec?: () => number | null;
   maxMessageChars?: number;
   deliver?: (
     conversationId: string,
@@ -230,6 +242,7 @@ export async function resolveWakeTargetHub(options: {
   jobs?: JobSnapshot[];
   adapter?: HostAdapter;
   resolveTarget?: WakeTargetResolver;
+  env?: Record<string, string | undefined>;
   isPidAlive?: (pid: number) => boolean;
   lockOwnerResolver?: (lockFile: string) => number | number[] | null;
   nowSec: number;
@@ -245,6 +258,7 @@ export async function resolveWakeTargetHub(options: {
                 ? [options.originLs]
                 : [],
             jobs: options.jobs ?? [],
+            ...(options.env !== undefined ? { env: options.env } : {}),
           }),
         )
       : hostAdapter.resolveWakeTarget
@@ -252,6 +266,7 @@ export async function resolveWakeTargetHub(options: {
             daemonDir: options.daemonDir,
             presenceDir: options.presenceDir,
             originLs: options.originLs,
+            ...(options.env !== undefined ? { env: options.env } : {}),
             isPidAlive: options.isPidAlive,
             lockOwnerResolver: options.lockOwnerResolver,
             now: () => options.nowSec,
@@ -525,6 +540,7 @@ export async function reportPendingCompletions(options: {
     originLs,
     adapter: hostAdapter,
     resolveTarget: options.resolveTarget,
+    env: options.env,
     isPidAlive: options.isPidAlive,
     lockOwnerResolver: options.lockOwnerResolver,
     nowSec,

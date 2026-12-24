@@ -51,6 +51,7 @@ import {
   zConversationId,
   zFlag,
   zNumberOr,
+  zOptionalInt,
   zStringList,
   zTrimmed,
   type RouteContext,
@@ -113,6 +114,18 @@ const hookEventSchema = aliasSchema(
   }),
 );
 const shutdownSchema = z.object({ force: zFlag });
+const mcpReadySchema = aliasSchema(
+  {
+    client_name: ["client_name", "clientName"],
+    client_version: ["client_version", "clientVersion"],
+  },
+  z.object({
+    pid: z.optional(zOptionalInt),
+    source: z.optional(zTrimmed),
+    client_name: z.optional(zTrimmed),
+    client_version: z.optional(zTrimmed),
+  }),
+);
 
 export async function handleActions(ctx: RouteContext, action: string): Promise<void> {
   const { deps, req, res } = ctx;
@@ -383,6 +396,22 @@ export async function handleHookEvent(ctx: RouteContext): Promise<void> {
     : [];
   publish(deps, "pending", pending, parsed.conversationId ?? null, parsed.projectRoot ?? null);
   sendJson(res, 200, { ok: true, brain, pending });
+}
+
+export async function handleMcpReady(ctx: RouteContext): Promise<void> {
+  const { deps, req, res } = ctx;
+  requireMethod(ctx, "POST");
+  const parsed = parseBody(mcpReadySchema, await readJsonBody(req));
+  const state = deps.onMcpReady?.({
+    ...(parsed.pid != null ? { pid: parsed.pid } : {}),
+    ...(parsed.source ? { source: parsed.source } : {}),
+    ...(parsed.client_name ? { clientName: parsed.client_name } : {}),
+    ...(parsed.client_version ? { clientVersion: parsed.client_version } : {}),
+  });
+  sendJson(res, 200, {
+    ok: true,
+    ...(state ?? { ready_at: nowSeconds(deps), settle_sec: 0, startup_grace_sec: 0 }),
+  });
 }
 
 export async function handleShutdown(ctx: RouteContext): Promise<void> {

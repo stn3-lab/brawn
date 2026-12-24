@@ -14,7 +14,7 @@ import {
   presentedSidecarToken,
   sessionCookie,
 } from "../auth";
-import { handleActions, handleHookEvent, handleShutdown } from "./actions";
+import { handleActions, handleHookEvent, handleMcpReady, handleShutdown } from "./actions";
 import { handleBenchmark, handleCockpitState, handleDiagnostics } from "./cockpit";
 import { proxyToHandoff } from "./handoff";
 import { handleSettings } from "./settings";
@@ -168,6 +168,8 @@ const ROUTES: readonly RouteEntry[] = [
     handler: (ctx, p) => handleActions(ctx, p.action),
   },
   { methods: ["POST"], pattern: "/api/host/hook-event", handler: (ctx) => handleHookEvent(ctx) },
+  { methods: ["POST"], pattern: "/api/v1/host/mcp-ready", handler: (ctx) => handleMcpReady(ctx) },
+  { methods: ["POST"], pattern: "/api/host/mcp-ready", handler: (ctx) => handleMcpReady(ctx) },
 ];
 
 /** Route one Daemon HTTP request through the declarative route table. */

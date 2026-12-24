@@ -15,6 +15,8 @@ export {
   type DaemonServerDeps,
   type DaemonUpdaterHooks,
   type Dict,
+  type McpReadyInfo,
+  type McpReadyResult,
 } from "./shared";
 
 export { handleDaemonRequest } from "./router";
