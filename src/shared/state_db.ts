@@ -240,6 +240,29 @@ export function closeStateDb(stateDir: string): void {
   closeByKey(cacheKey(dir, true));
 }
 
+/** Close cached SQLite handles whose database file lives at or under `rootPath`. */
+export function closeStateDbsUnder(rootPath: string): void {
+  const root = canonicalDir(rootPath);
+  const normalize = (value: string): string =>
+    process.platform === "win32" ? value.toLowerCase() : value;
+  const normalizedRoot = normalize(root);
+  const rootPrefix = normalizedRoot.endsWith(path.sep)
+    ? normalizedRoot
+    : `${normalizedRoot}${path.sep}`;
+  for (const [key, entry] of [...DB_CACHE.entries()]) {
+    const dbPath = normalize(entry.dbPath);
+    if (dbPath === normalizedRoot || dbPath.startsWith(rootPrefix)) {
+      closeByKey(key);
+    }
+  }
+}
+
+/** Whether this process holds a writable or read-only cached handle for `stateDir`. */
+export function hasOpenStateDb(stateDir: string): boolean {
+  const dir = canonicalDir(stateDir);
+  return DB_CACHE.has(cacheKey(dir, false)) || DB_CACHE.has(cacheKey(dir, true));
+}
+
 /** Close every cached SQLite handle in this process. */
 export function closeAllStateDbs(): void {
   for (const key of [...DB_CACHE.keys()]) closeByKey(key);

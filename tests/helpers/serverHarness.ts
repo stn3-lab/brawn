@@ -8,6 +8,7 @@ import * as path from "node:path";
 import { execFile, spawnSync } from "node:child_process";
 
 import { JobManager } from "../../src/jobs/manager";
+import { closeStateDbsUnder } from "../../src/shared/state_db";
 
 export type Dict = Record<string, any>;
 
@@ -118,6 +119,7 @@ export function initRepo(root: string, name = "repo"): string {
 
 export function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
+    closeStateDbsUnder(dir);
     try {
       fs.rmSync(dir, { recursive: true, force: true });
     } catch {

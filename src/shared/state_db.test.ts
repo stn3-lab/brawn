@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { build as esbuild } from "esbuild";
 
@@ -19,6 +20,7 @@ import {
   getJobMeta,
   getKv,
   getStateDbHealth,
+  hasOpenStateDb,
   listConversationStateIds,
   mutateKv,
   openStateDb,
@@ -284,6 +286,7 @@ test("read-only corrupt open throws in getCachedEntry and never leaks a handle i
     // Both calls must throw (a leaked cached entry would make the second return silently).
     assert.throws(() => openStateDb(stateDir, { readOnly: true }));
     assert.throws(() => openStateDb(stateDir, { readOnly: true }));
+    assert.equal(hasOpenStateDb(stateDir), false);
     fs.rmSync(stateDir, { recursive: true, force: true });
     assert.equal(fs.existsSync(stateDir), false);
   } finally {
@@ -292,7 +295,9 @@ test("read-only corrupt open throws in getCachedEntry and never leaks a handle i
   }
 });
 
-test("cached handles reopen when the DB file identity (dev/ino) changes after quarantine", () => {
+// Windows NTFS forbids renaming an open DB file in-process; the remaining
+// corruption/quarantine coverage still runs on Windows.
+test.skipIf(process.platform === "win32")("cached handles reopen when the DB file identity (dev/ino) changes after quarantine", () => {
   const getEntryStateDir = tmp();
   const checkpointStateDir = tmp();
   const swapDb = (stateDir: string): string => {
@@ -425,7 +430,7 @@ test("four processes opening and writing a brand-new brawn.db concurrently succe
         updateConversationStateRow,
         mutateKv,
         closeAllStateDbs,
-      } from ${JSON.stringify(bundledStateDb)};
+      } from ${JSON.stringify(pathToFileURL(bundledStateDb).href)};
       const stateDir = process.argv[1];
       const tag = process.argv[2];
       openStateDb(stateDir, { create: true });

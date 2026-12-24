@@ -39,6 +39,7 @@ function initGitRepo(repoDir: string): void {
   execFileSync("git", ["init", "-q"], { cwd: repoDir });
   execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
   execFileSync("git", ["config", "user.name", "Test User"], { cwd: repoDir });
+  execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: repoDir });
   fs.writeFileSync(path.join(repoDir, "allowed.txt"), "initial\n");
   fs.writeFileSync(path.join(repoDir, "outside.txt"), "initial\n");
   execFileSync("git", ["add", "."], { cwd: repoDir });
@@ -364,7 +365,7 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
         [
           process.execPath,
           "-e",
-          `require("node:fs").rmSync(process.cwd(), { recursive: true, force: true });`,
+          `process.chdir(".."); require("node:fs").rmSync("sub", { recursive: true, force: true });`,
         ],
         null,
       ],
