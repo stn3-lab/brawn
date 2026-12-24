@@ -37,6 +37,7 @@ vi.mock("node:fs", async (importOriginal) => {
 
 import * as fs from "node:fs";
 import { JobManager } from "./manager";
+import { closeStateDbsUnder } from "../shared/state_db";
 
 const identityProbes: Array<{ pid: number; bypass: boolean | undefined }> = [];
 vi.mock("../shared/process_identity", async (importOriginal) => {
@@ -114,6 +115,7 @@ test("runner finalize reads stdout once for codex result, model, and telemetry",
       }),
     );
   } finally {
+    closeStateDbsUnder(root);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -146,6 +148,7 @@ test("runner does not run a redundant monitor iteration on job start", async () 
       "one monitor iteration should stat stdout once and stderr once before waiting",
     );
   } finally {
+    closeStateDbsUnder(root);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -183,6 +186,7 @@ test("runner captures the spawn identity token with bypassCache to avoid PID-reu
       assert.equal(typeof meta.pid_started_at, "string");
     }
   } finally {
+    closeStateDbsUnder(root);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -239,6 +243,7 @@ test("runner fallback timer honors sub-2s wall timeout", async () => {
     assert.equal(meta.timeout_reason, "wall_clock");
     assert.ok(elapsedMs < 1_500, `sub-2s wall timeout took ${elapsedMs}ms`);
   } finally {
+    closeStateDbsUnder(root);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -274,6 +279,7 @@ test("runner fallback timer honors sub-2s loop check intervals", async () => {
     assert.equal(meta.timeout_reason, "loop_guard");
     assert.ok(elapsedMs < 1_500, `sub-2s loop check took ${elapsedMs}ms`);
   } finally {
+    closeStateDbsUnder(root);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
@@ -362,6 +368,7 @@ test("runner uses single-pass stdoutSnapshot for dsh and logs sanitized abnormal
     assert.equal(safeMeta.status, "failed");
     assert.equal(safeMeta.exit_code, 3);
   } finally {
+    closeStateDbsUnder(root);
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

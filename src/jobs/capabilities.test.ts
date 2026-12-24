@@ -26,7 +26,7 @@ import { ContextMonitor } from "../cockpit/context/monitor";
 import { sessionUsageFromSteps } from "../cockpit/context/helpers";
 import { dismissAttention } from "../wake/attention";
 import { DEFAULT_UNIFIED_SETTINGS, readConfig, readUnifiedSettings, setDefaultExecutor, updateUnifiedSettings } from "../shared/settings";
-import { atomicWriteJson, withFileLock } from "../shared/utils";
+import { atomicWriteJson, resolveSpawnCommand, withFileLock } from "../shared/utils";
 import { cleanup } from "../../tests/helpers/serverHarness";
 
 type Dict = Record<string, any>;
@@ -92,11 +92,7 @@ function makeNodeCli(filePath: string, script: string): string {
   fs.writeFileSync(jsPath, script, "utf8");
   if (IS_WIN) {
     const cmdPath = /\.(?:cmd|bat)$/i.test(filePath) ? filePath : `${filePath}.cmd`;
-    fs.writeFileSync(
-      cmdPath,
-      `@echo off\r\n"${process.execPath}" "${jsPath}" %*\r\nexit /b %ERRORLEVEL%\r\n`,
-      "utf8",
-    );
+    writeNodeCmdShim(cmdPath, jsPath);
     return cmdPath;
   }
   const quote = (value: string): string => `'${value.replace(/'/g, "'\\''")}'`;
@@ -108,6 +104,36 @@ function makeNodeCli(filePath: string, script: string): string {
   fs.chmodSync(filePath, 0o755);
   return filePath;
 }
+
+function writeNodeCmdShim(cmdPath: string, jsPath: string): void {
+  fs.writeFileSync(
+    cmdPath,
+    [
+      "@ECHO off",
+      "SETLOCAL",
+      `SET "_prog=${process.execPath}"`,
+      `"%_prog%" "%~dp0\\${path.basename(jsPath)}" %*`,
+      "",
+    ].join("\r\n"),
+    "utf8",
+  );
+}
+
+test("Windows Node CLI shim unwraps multiline arguments", () => {
+  const dir = tmp();
+  try {
+    const jsPath = path.join(dir, "claude.cjs");
+    const cmdPath = path.join(dir, "claude.cmd");
+    fs.writeFileSync(jsPath, "console.log('claude')\n", "utf8");
+    writeNodeCmdShim(cmdPath, jsPath);
+    const resolved = resolveSpawnCommand(cmdPath, ["line1\nline2"], "win32");
+    assert.equal(resolved.command, process.execPath);
+    assert.deepEqual(resolved.args, [jsPath, "line1\nline2"]);
+    assert.equal(resolved.shell, false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("findExecutable resolves executables on PATH", () => {
   const dir = tmp();
