@@ -872,3 +872,140 @@
 .gi-onboarding-btn {
   font-size: var(--gi-text-xs);
 }
+
+/* ---------------- Compact Red-Light Action Banner ---------------- */
+
+.gi-star-attention-host {
+  position: relative;
+  width: 100%;
+  margin-top: 7px;
+}
+
+.gi-star-attention-host[hidden] {
+  display: none;
+}
+
+.gi-star-attention {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px 9px;
+  border: 1px solid color-mix(in srgb, #e05555 46%, var(--gi-p3-border-soft));
+  border-left: 3px solid #e05555;
+  border-radius: 10px;
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, #e05555 11%, var(--gi-p3-surface)),
+      var(--gi-p3-surface)
+    );
+  color: var(--gi-p3-text);
+  overflow: hidden;
+}
+
+.gi-attention-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.gi-attention-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: #e05555;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #e05555 24%, transparent);
+}
+
+.gi-attention-badge {
+  flex: none;
+  color: color-mix(in srgb, #e47a7a 92%, var(--gi-p3-text));
+  font-size: var(--gi-text-xs);
+  font-weight: 650;
+  white-space: nowrap;
+}
+
+.gi-attention-tasks {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--gi-p3-text);
+  font-size: var(--gi-text-xs);
+  font-weight: 560;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gi-attention-overflow {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, #e05555 16%, transparent);
+  color: color-mix(in srgb, #e47a7a 92%, var(--gi-p3-text));
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.gi-attention-reason {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--gi-p3-muted);
+  font-size: var(--gi-text-xs);
+  line-height: 1.38;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gi-attention-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.gi-attention-primary {
+  border-color: color-mix(in srgb, #e05555 56%, var(--gi-p3-border));
+  background: color-mix(in srgb, #e05555 18%, var(--gi-p3-surface));
+  color: var(--gi-p3-text);
+  font-weight: 580;
+}
+
+.gi-attention-primary:hover:not(:disabled),
+.gi-attention-primary:focus-visible {
+  border-color: color-mix(in srgb, #e05555 82%, var(--gi-p3-border));
+  background: color-mix(in srgb, #e05555 26%, var(--gi-p3-surface));
+}
+
+.gi-attention-locate {
+  border-color: var(--gi-p3-border);
+  background: color-mix(in srgb, var(--gi-p3-text) 5%, transparent);
+  color: var(--gi-p3-text);
+}
+
+.gi-attention-dismiss {
+  margin-left: auto;
+  color: var(--gi-p3-muted);
+}
+
+.gi-pop-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid var(--gi-p3-border-soft);
+}
+
+.gi-pop-locate-btn {
+  border-color: color-mix(in srgb, #e05555 44%, var(--gi-p3-border));
+  background: color-mix(in srgb, #e05555 12%, var(--gi-p3-surface));
+  color: var(--gi-p3-text);
+}

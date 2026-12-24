@@ -61,6 +61,11 @@ export interface CockpitViewProps {
   onSettingsOpenChange?: (open: boolean) => void;
   /** Increment to reset conversation-scoped transient state (Star Map & Graph). */
   resetNonce?: number;
+  /** Whether the host message bridge is available for sending Brain prompts. */
+  hostCanMessage?: boolean;
+  /** Optional external request to jump to & highlight a node in Execution Graph. */
+  focusNodeId?: string | null;
+  focusNonce?: number;
   pollMs?: number;
   manualPolling?: boolean;
   notify?: (message: string) => void;
@@ -81,6 +86,9 @@ export function CockpitView({
   settingsOpen: settingsOpenProp,
   onSettingsOpenChange,
   resetNonce = 0,
+  hostCanMessage = true,
+  focusNodeId = null,
+  focusNonce = 0,
   pollMs = 45_000,
   manualPolling = false,
   notify,
@@ -102,6 +110,7 @@ export function CockpitView({
   const displayedConvIdRef = useRef("");
   const sessionResetSeqRef = useRef(0);
   const revealNonceRef = useRef(0);
+  const lastExternalFocusNonceRef = useRef(0);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
     undefined,
   );
@@ -215,6 +224,14 @@ export function CockpitView({
     },
     [resetToken],
   );
+
+  // Sync optional external focus request into Execution Graph.
+  useLayoutEffect(() => {
+    if (!focusNodeId || !focusNonce) return;
+    if (lastExternalFocusNonceRef.current === focusNonce) return;
+    lastExternalFocusNonceRef.current = focusNonce;
+    openGraph(focusNodeId);
+  }, [focusNodeId, focusNonce, openGraph]);
 
   const applyPendingAction = useCallback(
     async (action: "report" | "dismiss" | "hold", ids: readonly string[]) => {
@@ -436,6 +453,7 @@ export function CockpitView({
             adapter={adapter}
             compact={mode === "embedded"}
             resetNonce={graphResetKey}
+            hostCanMessage={hostCanMessage}
             onNotify={showToast}
             onOpenFull={openGraph}
             onReportPending={(ids) => applyPendingAction("report", ids)}

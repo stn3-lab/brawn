@@ -512,7 +512,7 @@ function formatUnresolvedFailureReminder(tasks: readonly UnresolvedAbnormalTask[
   const noun = tasks.length === 1 ? "task" : "tasks";
   return [
     `[Brawn Unresolved Failures] ${tasks.length} unresolved abnormal ${noun}: ${listed.join("; ")}${overflowSuffix}.`,
-    "Verify actual state before acting: call `cancel_task` if already completed/obsolete, or `resume_task` / `dispatch_task(..., supersedes: [...])` if still needed.",
+    "Main brain owns execution-level failures: verify state and autonomously call `resume_task`, `dispatch_task(..., supersedes: [...])`, or `cancel_task` (if already completed/obsolete) so red lights clear without pushing sub-task decisions onto the user. Leave unresolved only when a genuine product/human decision is required, and explicitly explain in chat what is blocked and what decision is needed.",
   ].join("\n");
 }
 

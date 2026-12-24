@@ -35,6 +35,7 @@ import {
   graphSvgHeightWithMerges,
   graphTrackWidth,
   laneX,
+  resolveGraphTarget,
   toggleAccordion,
   type GraphLaneAssignment,
   type GraphRowMetrics,
@@ -72,6 +73,21 @@ export interface GitGraphViewProps {
   resetKey?: number;
   /** Request to open, highlight, and scroll a task row into view. */
   revealRequest?: GitGraphRevealRequest | null;
+  /** Explicit node or job id + nonce to focus, highlight, and scroll into view. */
+  focusNodeId?: string | null;
+  focusNonce?: number;
+}
+
+function prefersReducedMotion(): boolean {
+  try {
+    return (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)")?.matches === true
+    );
+  } catch {
+    return false;
+  }
 }
 
 export function GitGraphView({
@@ -80,6 +96,8 @@ export function GitGraphView({
   onNotify,
   resetKey = 0,
   revealRequest = null,
+  focusNodeId = null,
+  focusNonce = 0,
 }: GitGraphViewProps): VNode {
   const rootRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
@@ -89,6 +107,8 @@ export function GitGraphView({
   );
   const prevResetKeyRef = useRef(resetKey);
   const lastRevealNonceRef = useRef<number | null>(null);
+  const lastFocusNonceRef = useRef<number | null>(null);
+  const prevErrorKeyRef = useRef("");
 
   const [openIds, setOpenIds] = useState<Set<string>>(() => new Set());
   const [filesOpenIds, setFilesOpenIds] = useState<Set<string>>(
@@ -100,6 +120,7 @@ export function GitGraphView({
   const [busyActions, setBusyActions] = useState<Set<string>>(() => new Set());
   const [armedCancelJobId, setArmedCancelJobId] = useState<string | null>(null);
   const [revealedNodeId, setRevealedNodeId] = useState<string | null>(null);
+  const [errorCycleIndex, setErrorCycleIndex] = useState(-1);
   const [lang, setLang] = useState(() => getLanguage());
 
   const stateRef = useRef(state);
@@ -111,6 +132,28 @@ export function GitGraphView({
   );
   const assignmentRef = useRef(assignment);
   assignmentRef.current = assignment;
+
+  const errorNodeIds = useMemo(() => {
+    if (assignment) {
+      return assignment.nodes
+        .filter((entry) => entry.id !== "brain" && entry.alert)
+        .map((entry) => entry.id);
+    }
+    return (state?.nodes ?? [])
+      .filter((node) => node.id !== "brain" && node.attention?.active === true)
+      .map((node) => node.id);
+  }, [assignment, state]);
+  const errorNodeIdsRef = useRef(errorNodeIds);
+  errorNodeIdsRef.current = errorNodeIds;
+  const errorKey = errorNodeIds.join("\u0000");
+
+  // Reset cycle pointer when the set of active error nodes changes.
+  if (prevErrorKeyRef.current !== errorKey) {
+    prevErrorKeyRef.current = errorKey;
+    if (errorCycleIndex !== -1) {
+      setErrorCycleIndex(-1);
+    }
+  }
 
   // Reset transient row/attempt/cancel state when displayed session changes.
   useLayoutEffect(() => {
@@ -126,6 +169,7 @@ export function GitGraphView({
     setBusyActions(new Set());
     setArmedCancelJobId(null);
     setRevealedNodeId(null);
+    setErrorCycleIndex(-1);
   }, [resetKey]);
 
   // Subscribe to live language switches and clean up timers/rAF on unmount.
@@ -302,42 +346,82 @@ export function GitGraphView({
   const revealTask = useCallback(
     (id: string) => {
       if (!mountedRef.current) return;
+      const resolved = resolveGraphTarget(stateRef.current?.nodes ?? [], id);
+      const rowId = resolved?.rowId ?? id;
+      const attemptIndex = resolved?.attemptIndex ?? null;
+
       setOpenIds((prev) => {
-        if (prev.has(id)) return prev;
+        if (prev.has(rowId)) return prev;
         const next = new Set(prev);
-        next.add(id);
+        next.add(rowId);
         return next;
       });
-      setRevealedNodeId(id);
+      if (attemptIndex !== null && attemptIndex >= 0) {
+        setSelectedAttempts((prev) => {
+          if (prev.get(rowId) === attemptIndex) return prev;
+          const next = new Map(prev);
+          next.set(rowId, attemptIndex);
+          return next;
+        });
+      }
+      const errIdx = errorNodeIdsRef.current.indexOf(rowId);
+      if (errIdx >= 0) {
+        setErrorCycleIndex(errIdx);
+      }
+
+      setRevealedNodeId(rowId);
       if (revealTimerRef.current !== undefined) {
         clearTimeout(revealTimerRef.current);
       }
+      revealTimerRef.current = setTimeout(() => {
+        revealTimerRef.current = undefined;
+        if (mountedRef.current) {
+          setRevealedNodeId((current) => (current === rowId ? null : current));
+        }
+      }, 1600);
+
       const rowsHost = rootRef.current?.querySelector<HTMLElement>(
         "[data-graph-rows]",
       );
       const row = rowsHost?.querySelector<HTMLElement>(
-        `[data-graph-row="${CSS.escape(id)}"]`,
+        `[data-graph-row="${CSS.escape(rowId)}"]`,
       );
-      if (!row) return;
-      revealTimerRef.current = setTimeout(() => {
-        revealTimerRef.current = undefined;
-        if (mountedRef.current) {
-          setRevealedNodeId((current) => (current === id ? null : current));
-        }
-      }, 1600);
       scheduleDraw();
-      row.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      if (!row) return;
+      const scrollBehavior: ScrollBehavior = prefersReducedMotion()
+        ? "auto"
+        : "smooth";
+      if (typeof row.scrollIntoView === "function") {
+        row.scrollIntoView({ behavior: scrollBehavior, block: "center" });
+      }
     },
     [scheduleDraw],
   );
 
-  // Trigger reveal when parent requests a specific task row (e.g. Star Map click).
+  // Trigger reveal when parent requests a specific task row (e.g. Star Map / banner click).
   useLayoutEffect(() => {
     if (!revealRequest) return;
     if (lastRevealNonceRef.current === revealRequest.nonce) return;
     lastRevealNonceRef.current = revealRequest.nonce;
     revealTask(revealRequest.nodeId);
   }, [revealRequest, revealTask]);
+
+  // Support explicit `focusNodeId` + `focusNonce` prop signal as well.
+  useLayoutEffect(() => {
+    if (!focusNodeId || !focusNonce) return;
+    if (lastFocusNonceRef.current === focusNonce) return;
+    lastFocusNonceRef.current = focusNonce;
+    revealTask(focusNodeId);
+  }, [focusNodeId, focusNonce, revealTask]);
+
+  const handleJumpToError = useCallback(() => {
+    const errors = errorNodeIdsRef.current;
+    if (errors.length === 0) return;
+    const nextIndex = (errorCycleIndex + 1) % errors.length;
+    setErrorCycleIndex(nextIndex);
+    const targetId = errors[nextIndex];
+    if (targetId) revealTask(targetId);
+  }, [errorCycleIndex, revealTask]);
 
   const handleToggleRow = useCallback((id: string) => {
     setOpenIds((prev) => toggleAccordion(prev, id));
@@ -510,6 +594,9 @@ export function GitGraphView({
         armedCancelJobId={armedCancelJobId}
         busyActions={busyActions}
         revealedNodeId={revealedNodeId}
+        errorCount={errorNodeIds.length}
+        errorCycleIndex={errorCycleIndex}
+        onJumpToError={handleJumpToError}
         onToggleRow={handleToggleRow}
         onToggleFiles={handleToggleFiles}
         onSelectAttempt={handleSelectAttempt}

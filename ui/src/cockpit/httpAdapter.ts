@@ -14,6 +14,7 @@ import type {
   CockpitMarketplaceMigrationResult,
   CockpitNativeOpenMode,
   CockpitNativeOpenResult,
+  CockpitNode,
   CockpitSelfUpgradeResult,
   CockpitSettingsSaveResult,
   CockpitState,
@@ -335,19 +336,20 @@ export class HttpCockpitAdapter implements CockpitAdapter {
   }
 
   async dismissAttention(jobId: string): Promise<void> {
-    // Dismissing a failed task resolves it on the Daemon so its red badge,
-    // counters, and sidebar prefix clear everywhere, not just in this view.
-    const payload = await this.host.client.taskAction("resolve", jobId, {
+    // Route through `/api/actions/dismiss-attention` so both terminal failures
+    // (failed/interrupted/timed_out) and completed `changes_requested` review
+    // alerts record a dismissal, update the job, and resync sidebar titles.
+    const conversationId = this.conversationIdForJob(jobId);
+    const body: Json = {
+      job_id: jobId,
       node_id: this.foldedNodeId(jobId),
       reason: "dismissed in cockpit",
-      dismiss: true,
-      // A panel action targets a known job id; never attach another session's
-      // conversation/project scope to a cross-scope mutation.
-      ...this.scopedArgs(),
-      conversation_id: undefined,
-      origin_conversation_id: undefined,
-      project_root: undefined,
-    });
+      ...(conversationId ? { conversation_id: conversationId } : {}),
+    };
+    const payload = await this.host.client.taskActionList(
+      "dismiss-attention",
+      body,
+    );
     if (payload.ok === false) throw new Error(describeError(payload));
     this.host.notify(t("toast.attentionResolved"), "success");
     await this.host.refresh();
@@ -535,14 +537,32 @@ export class HttpCockpitAdapter implements CockpitAdapter {
     return { ok: true, deepLink, cliCommand };
   }
 
-  private foldedNodeId(jobId: string): string {
-    const node = this.host.cockpitState?.()?.nodes.find(
+  private findNodeByJob(jobId: string): CockpitNode | undefined {
+    return this.host.cockpitState?.()?.nodes.find(
       (candidate) =>
         candidate.id === jobId ||
         candidate.jobId === jobId ||
+        candidate.attention?.sourceJobId === jobId ||
         candidate.attempts.some((attempt) => attempt.jobId === jobId),
     );
-    return node?.id || jobId;
+  }
+
+  private foldedNodeId(jobId: string): string {
+    return this.findNodeByJob(jobId)?.id || jobId;
+  }
+
+  private conversationIdForJob(jobId: string): string | undefined {
+    const state = this.host.cockpitState?.();
+    if (!state || state.session.unbound === true || state.session.scoped === false) {
+      return undefined;
+    }
+    if (!this.findNodeByJob(jobId)) return undefined;
+    const conversationId = (
+      state.session.conversationId ||
+      state.context.conversationId ||
+      ""
+    ).trim();
+    return conversationId || undefined;
   }
 
   async openFile(path: string, cwd?: string | null): Promise<void> {

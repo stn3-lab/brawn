@@ -442,6 +442,7 @@ test("orphaned running job is reconciled as interrupted", async () => {
     assert.notEqual(job.finished_at, null);
     const persisted = manager.loadMeta(jobId);
     assert.equal(persisted.status, "interrupted");
+    assert.equal(persisted.failure_reason, "Interrupted by host restart or process exit");
     assert.notEqual(persisted.finished_at, null);
     const listed = (await manager.manageJob("list")).jobs[0];
     assert.equal(listed.status, "interrupted");

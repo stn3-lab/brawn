@@ -771,3 +771,234 @@ test("CockpitView toast timer survives prop changes and SessionSwitcher resets p
     dom.restore();
   }
 });
+
+test("Locate Error opens Execution Graph, centers focused node respecting prefers-reduced-motion, cycles multiple errors, and resolves folded retry chains", async () => {
+  const dom = installHappyDomGlobals({
+    width: 440,
+    height: 720,
+    layoutBox: { width: 440, height: 46 },
+    noopRaf: true,
+  });
+  setLanguage("en");
+  try {
+    // 1. Simulate prefers-reduced-motion: reduce and verify scrollIntoView uses behavior: "auto", block: "center".
+    const origMatchMedia = dom.window.matchMedia;
+    (dom.window as unknown as { matchMedia: (q: string) => { matches: boolean } }).matchMedia = (
+      query: string,
+    ) => ({
+      matches: query.includes("prefers-reduced-motion"),
+    });
+
+    const scrollCalls: Array<{ rowId: string; options: ScrollIntoViewOptions | boolean | undefined }> = [];
+    const origScrollIntoView = dom.window.HTMLElement.prototype.scrollIntoView;
+    dom.window.HTMLElement.prototype.scrollIntoView = function (
+      this: HTMLElement,
+      options?: ScrollIntoViewOptions | boolean,
+    ) {
+      const rowId = this.getAttribute("data-graph-row") ?? "";
+      scrollCalls.push({ rowId, options });
+    };
+
+    try {
+      const foldedErrNode = makeNode("chain-root", {
+        jobId: "chain-try-2",
+        title: "Retry chain failure",
+        status: "failed",
+        tone: "fail",
+        orbState: "failed",
+        startedAt: 1_700_000_200,
+        endedAt: 1_700_000_250,
+        attemptCount: 2,
+        attempts: [
+          {
+            jobId: "chain-root",
+            attemptIndex: 0,
+            status: "failed",
+            tone: "fail",
+            pill: "failed",
+            orbState: "failed",
+            vendor: "dsh",
+            provider: "deepseek",
+            model: "deepseek-reasoner",
+            elapsedSec: 20,
+            startedAt: 1_700_000_200,
+            finishedAt: 1_700_000_220,
+            activity: "Try 1",
+            review: null,
+            files: [],
+            logTail: [],
+            tokens: 500,
+            cacheHit: null,
+            diffStat: "",
+            summary: "Try 1 failed",
+            failure_code: "failed",
+            failure_duration_sec: 20,
+            failure_touched_files: false,
+            failure_detail: "first error",
+          },
+          {
+            jobId: "chain-try-2",
+            attemptIndex: 1,
+            status: "interrupted",
+            tone: "fail",
+            pill: "failed",
+            orbState: "failed",
+            vendor: "dsh",
+            provider: "deepseek",
+            model: "deepseek-reasoner",
+            elapsedSec: 30,
+            startedAt: 1_700_000_220,
+            finishedAt: 1_700_000_250,
+            activity: "Try 2",
+            review: null,
+            files: [],
+            logTail: [],
+            tokens: 700,
+            cacheHit: null,
+            diffStat: "",
+            summary: "Try 2 interrupted",
+            failure_code: null,
+            failure_duration_sec: 30,
+            failure_touched_files: false,
+            failure_detail: "worker_exited",
+          },
+        ],
+        attention: {
+          active: true,
+          code: "failed",
+          sourceJobId: "chain-try-2",
+          resolved: false,
+          resolvedBy: "",
+          resolvedByJobId: "",
+          resolvedAt: null,
+        },
+      });
+      const olderErrNode = makeNode("err-older", {
+        jobId: "err-older",
+        title: "Older failing task",
+        status: "failed",
+        tone: "fail",
+        orbState: "failed",
+        startedAt: 1_700_000_100,
+        endedAt: 1_700_000_120,
+        failure_code: "timed_out",
+        failure_duration_sec: 20,
+        attention: {
+          active: true,
+          code: "failed",
+          sourceJobId: "err-older",
+          resolved: false,
+          resolvedBy: "",
+          resolvedByJobId: "",
+          resolvedAt: null,
+        },
+      });
+
+      const state = {
+        ...emptyState(),
+        session: { ...emptyState().session, conversationId: "conv-locate" },
+        nodes: [makeBrainNode(), foldedErrNode, olderErrNode],
+        edges: [
+          { from: "brain", to: "chain-root", tone: "fail" as const },
+          { from: "brain", to: "err-older", tone: "fail" as const },
+        ],
+      };
+
+      const root = dom.document.createElement("div");
+      dom.document.body.append(root);
+      const adapter = {
+        fetchState: async () => state,
+      } as unknown as CockpitAdapter;
+
+      render(
+        h(CockpitView, {
+          mode: "embedded",
+          manualPolling: true,
+          adapter,
+          state,
+        }),
+        root,
+      );
+
+      // Collapse Execution Graph first so Locate Error proves it switches/expands back to graph view.
+      root.querySelector<HTMLElement>("[data-graph-accordion-toggle]")!.click();
+      await flush(2);
+      assert.equal(root.querySelector<HTMLElement>(".gi-cockpit")?.dataset.view, "star");
+      assert.equal(root.querySelector<HTMLElement>("[data-page-graph]")?.hidden, true);
+
+      // Click Locate Error in the Red-Light Action Banner.
+      root.querySelector<HTMLElement>('[data-attention-act="locate"]')!.click();
+      await flush(3);
+
+      assert.equal(root.querySelector<HTMLElement>(".gi-cockpit")?.dataset.view, "graph");
+      assert.equal(root.querySelector<HTMLElement>("[data-page-graph]")?.hidden, false);
+      const chainRow = root.querySelector<HTMLElement>('[data-graph-row="chain-root"]')!;
+      assert.equal(chainRow.classList.contains("is-open"), true);
+      assert.equal(chainRow.classList.contains("is-revealed"), true);
+      assert.equal(
+        chainRow.querySelector<HTMLElement>("[data-graph-accordion]")?.hidden,
+        false,
+      );
+      // Reduced-motion scroll respects behavior: "auto" and block: "center".
+      assert.deepEqual(scrollCalls.at(-1), {
+        rowId: "chain-root",
+        options: { behavior: "auto", block: "center" },
+      });
+
+      // Jump-to-error toolbar button cycles across multiple errored nodes (chain-root -> err-older -> chain-root).
+      const jumpBtn = root.querySelector<HTMLButtonElement>("[data-graph-jump-error]")!;
+      assert.ok(jumpBtn);
+      assert.match(jumpBtn.textContent ?? "", /1\/2/);
+
+      jumpBtn.click();
+      await flush(2);
+      assert.equal(
+        root.querySelector<HTMLElement>('[data-graph-row="err-older"]')?.classList.contains("is-revealed"),
+        true,
+      );
+      assert.match(jumpBtn.textContent ?? "", /2\/2/);
+
+      jumpBtn.click();
+      await flush(2);
+      assert.equal(
+        root.querySelector<HTMLElement>('[data-graph-row="chain-root"]')?.classList.contains("is-revealed"),
+        true,
+      );
+      assert.match(jumpBtn.textContent ?? "", /1\/2/);
+
+      render(null, root);
+
+      // 2. Explicit focusNodeId targeting a folded child job_id inside a retry chain focuses the enclosing row and selects that attempt.
+      const graphHost = dom.document.createElement("div");
+      dom.document.body.append(graphHost);
+      render(
+        h(GitGraphView, {
+          state,
+          adapter,
+          focusNodeId: "chain-try-2",
+          focusNonce: 1,
+        }),
+        graphHost,
+      );
+      await flush(2);
+      const focusedRow = graphHost.querySelector<HTMLElement>('[data-graph-row="chain-root"]')!;
+      assert.equal(focusedRow.classList.contains("is-open"), true);
+      assert.equal(focusedRow.classList.contains("is-revealed"), true);
+      assert.equal(
+        focusedRow.querySelector<HTMLElement>('[data-graph-attempt="1"]')?.classList.contains("is-active"),
+        true,
+        "folded retry job_id must select the matching attempt inside the chain",
+      );
+      assert.match(
+        focusedRow.querySelector(".gi-failure-head strong")?.textContent ?? "",
+        /interrupted|exited/i,
+      );
+      render(null, graphHost);
+    } finally {
+      dom.window.HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+      (dom.window as unknown as { matchMedia: typeof origMatchMedia }).matchMedia = origMatchMedia;
+    }
+  } finally {
+    dom.restore();
+  }
+});

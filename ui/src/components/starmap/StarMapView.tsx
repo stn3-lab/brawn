@@ -17,6 +17,7 @@ import type {
   CockpitState,
 } from "../../cockpit/cockpitContract";
 import { copyText } from "../../cockpit/httpClient";
+import { activeAttentionNodes } from "../../cockpit/failureDiagnostics";
 import {
   buildTetherPaths,
   compactTokenText,
@@ -49,6 +50,7 @@ import { t } from "../../i18n";
 import { brainOrbPalette, modelDisplayName } from "../../orbFamily";
 import type { OrbState, OrbVendor } from "../../orbs";
 import { useLanguage } from "../useLanguage";
+import { AttentionBanner } from "./AttentionBanner";
 import { ContextPopover, NodePopover } from "./NodePopover";
 import {
   OnboardingCard,
@@ -82,6 +84,8 @@ export interface StarMapViewProps {
   onOpenSettings?: () => void;
   /** Activate session orchestration from Standby when the Brain Orb is clicked. */
   onActivateOrchestration?: () => void;
+  /** Whether the host bridge can deliver messages directly to the active conversation. */
+  hostCanMessage?: boolean;
 }
 
 function measureCanvasWidth(
@@ -185,6 +189,7 @@ export function StarMapView({
   onHoldPending,
   onOpenSettings,
   onActivateOrchestration,
+  hostCanMessage = true,
 }: StarMapViewProps): VNode {
   const lang = useLanguage();
 
@@ -227,6 +232,11 @@ export function StarMapView({
     busy: ReadonlySet<string>;
     token: string;
   }>({ busy: EMPTY_BUSY_SET, token: "0:0" });
+  const [attentionBusyState, setAttentionBusyState] = useState<{
+    askBrain: boolean;
+    dismiss: boolean;
+    token: string;
+  }>({ askBrain: false, dismiss: false, token: "0:0" });
   const [onboardingDismissedLocal, setOnboardingDismissedLocal] =
     useState(false);
   const [onboardingRecheckBusy, setOnboardingRecheckBusy] = useState(false);
@@ -288,6 +298,13 @@ export function StarMapView({
     pendingBusyState.token === settledToken
       ? pendingBusyState.busy
       : EMPTY_BUSY_SET;
+  const attentionBusy =
+    attentionBusyState.token === settledToken
+      ? {
+          askBrain: attentionBusyState.askBrain,
+          dismiss: attentionBusyState.dismiss,
+        }
+      : { askBrain: false, dismiss: false };
 
   const pendingIds = pendingJobIds(effectivePendingCompletions);
 
@@ -306,6 +323,7 @@ export function StarMapView({
   const bridgeIds = new Set(partition.bridges.map((entry) => entry.id));
   const active = allNodes.filter((node) => activeIds.has(node.id));
   const alerts = allNodes.filter((node) => alertIds.has(node.id));
+  const attentionNodes = activeAttentionNodes(allNodes);
   const bridged = allNodes.filter((node) => bridgeIds.has(node.id));
   const trayIds = new Set(partition.settled.map((entry) => entry.id));
   const allSettled = sortSettledNodes(
@@ -506,6 +524,11 @@ export function StarMapView({
     setJustSettledIds(new Set());
     setPendingOpenState({ open: false, token: settledToken });
     setPendingBusyState({ busy: EMPTY_BUSY_SET, token: settledToken });
+    setAttentionBusyState({
+      askBrain: false,
+      dismiss: false,
+      token: settledToken,
+    });
   }, [settledToken, closePopover]);
 
   // Collapse pending dropdown automatically when <= 1 items remain.
@@ -796,6 +819,96 @@ export function StarMapView({
     event.preventDefault();
     closePopover();
     onOpenFull?.(id);
+  };
+
+  const handleAskBrainAttention = async (
+    _nodes: readonly CockpitNode[],
+    prompt: string,
+  ): Promise<void> => {
+    if (attentionBusy.askBrain || attentionBusy.dismiss) return;
+    const actionToken = settledToken;
+    setAttentionBusyState((prev) => ({
+      askBrain: true,
+      dismiss: prev.token === actionToken ? prev.dismiss : false,
+      token: actionToken,
+    }));
+    try {
+      if (
+        !hostCanMessage ||
+        typeof adapter?.prefillOrSendPrompt !== "function"
+      ) {
+        const copied = await copyText(prompt);
+        onNotify?.(
+          copied
+            ? t("attention.banner.unavailableCopied")
+            : t("attention.banner.unavailable"),
+        );
+        return;
+      }
+      await adapter.prefillOrSendPrompt(prompt);
+    } catch {
+      const copied = await copyText(prompt);
+      onNotify?.(
+        copied
+          ? t("attention.banner.sendFailed")
+          : t("attention.banner.unavailable"),
+      );
+    } finally {
+      if (mountedRef.current && latestRef.current.settledToken === actionToken) {
+        setAttentionBusyState((prev) => ({
+          askBrain: false,
+          dismiss: prev.token === actionToken ? prev.dismiss : false,
+          token: actionToken,
+        }));
+      }
+    }
+  };
+
+  const handleDismissAttentionBanner = async (
+    nodes: readonly CockpitNode[],
+  ): Promise<void> => {
+    if (attentionBusy.dismiss || attentionBusy.askBrain) return;
+    if (typeof adapter?.dismissAttention !== "function") {
+      onNotify?.(t("attention.banner.dismissFailed"));
+      return;
+    }
+    const targets = [
+      ...new Set(
+        nodes
+          .map((node) => node.attention?.sourceJobId || node.jobId || node.id)
+          .filter(Boolean),
+      ),
+    ];
+    if (targets.length === 0) return;
+    const actionToken = settledToken;
+    setAttentionBusyState((prev) => ({
+      askBrain: prev.token === actionToken ? prev.askBrain : false,
+      dismiss: true,
+      token: actionToken,
+    }));
+    try {
+      let failed = false;
+      for (const jobId of targets) {
+        try {
+          await adapter.dismissAttention(jobId);
+        } catch {
+          failed = true;
+        }
+      }
+      onNotify?.(
+        failed
+          ? t("attention.banner.dismissFailed")
+          : t("attention.banner.dismissed"),
+      );
+    } finally {
+      if (mountedRef.current && latestRef.current.settledToken === actionToken) {
+        setAttentionBusyState((prev) => ({
+          askBrain: prev.token === actionToken ? prev.askBrain : false,
+          dismiss: false,
+          token: actionToken,
+        }));
+      }
+    }
   };
 
   const handleOnboardingAction = async (
@@ -1403,6 +1516,30 @@ export function StarMapView({
         </div>
 
         <div
+          class="gi-star-attention-host"
+          data-star-attention=""
+          hidden={attentionNodes.length === 0}
+        >
+          {attentionNodes.length > 0 ? (
+            <AttentionBanner
+              nodes={attentionNodes}
+              askBrainBusy={attentionBusy.askBrain}
+              dismissBusy={attentionBusy.dismiss}
+              hostCanMessage={hostCanMessage}
+              canDismiss={typeof adapter?.dismissAttention === "function"}
+              onAskBrain={(nodes, prompt) =>
+                void handleAskBrainAttention(nodes, prompt)
+              }
+              onLocateError={(nodeId) => {
+                closePopover();
+                onOpenFull?.(nodeId);
+              }}
+              onDismiss={(nodes) => void handleDismissAttentionBanner(nodes)}
+            />
+          ) : null}
+        </div>
+
+        <div
           class="gi-star-onboarding-host"
           data-star-onboarding=""
           hidden={!showOnboarding}
@@ -1460,6 +1597,10 @@ export function StarMapView({
               base={hoveredNode}
               node={hoveredAttempt.node}
               pending={hoveredPending}
+              onLocateError={(nodeId) => {
+                closePopover();
+                onOpenFull?.(nodeId);
+              }}
             />
           ) : null}
         </div>

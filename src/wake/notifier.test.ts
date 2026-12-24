@@ -527,7 +527,10 @@ test("recovers a job orphaned by a server restart", async () => {
     appDataDir,
     deliver: async () => ({ ok: true, detail: "" }),
   });
-  assert.equal(readMeta(jobDir).status, "interrupted");
+  const recovered = readMeta(jobDir);
+  assert.equal(recovered.status, "interrupted");
+  assert.equal(recovered.timeout_reason, "worker_exited");
+  assert.equal(recovered.failure_reason, "Interrupted by host restart or process exit");
   assert.equal(result.sent.length, 1, "an interrupted orphan must still wake the conversation");
 });
 
@@ -1072,6 +1075,9 @@ test("buildNotification includes concise failure-closure reminder for failed and
     { ...baseJob, status: "failed", exit_code: 1, summary: "Tests failed" },
   ]);
   assert.match(failedMsg, /exit 1/);
+  assert.match(failedMsg, /失败闭环：/);
+  assert.match(failedMsg, /主脑自主决策/);
+  assert.match(failedMsg, /产品\/人工决策/);
   assert.match(failedMsg, /resume_task/);
   assert.match(failedMsg, /supersedes/);
   assert.match(failedMsg, /cancel_task/);
@@ -1099,6 +1105,24 @@ test("buildNotification includes concise failure-closure reminder for failed and
   const snap = readJobSnapshot(jobDir);
   assert.equal(snap?.review_status, "changes_requested");
   assert.match(buildNotification([snap!]), /cancel_task/);
+
+  const longFailedMsg = buildNotification(
+    [
+      {
+        ...baseJob,
+        task_title: `Very long task title ${"A".repeat(120)}`,
+        status: "failed",
+        exit_code: 1,
+        summary: `Detailed failure log ${"B".repeat(900)}`,
+      },
+    ],
+    { maxChars: 400 },
+  );
+  assert.ok(longFailedMsg.length <= 400, `expected <= 400 chars, got ${longFailedMsg.length}`);
+  assert.match(longFailedMsg, /^\[Brawn\]\s+\S/);
+  assert.match(longFailedMsg, /失败闭环：/);
+  assert.match(longFailedMsg, /产品\/人工决策/);
+  assert.match(longFailedMsg, /cancel_task/);
 });
 
 test("resolveAgentapiInvocation unwraps Windows agentapi.bat to language_server.exe without cmd.exe", () => {

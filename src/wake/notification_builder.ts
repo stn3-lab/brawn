@@ -98,12 +98,22 @@ export function buildNotification(
       "说明：你在任务运行期间聊过别的话题；请先简洁汇报上面的结果，再自然接续当前对话，不要忽略用户刚说的事。",
     );
   }
-  if (jobs.some(needsFailureClosure)) {
-    lines.push(
-      '失败闭环：请对异常或需修改任务明确闭环（优先 resume_task 继续；若改用新 dispatch_task 替代，请传 supersedes: ["<旧job_id>"]，或调用 cancel_task 归档放弃的任务），避免红灯告警残留。',
-    );
+  const failureClosureLine = jobs.some(needsFailureClosure)
+    ? '失败闭环：执行级异常由主脑自主决策并闭环（resume_task 继续、dispatch_task(..., supersedes: ["<旧job_id>"]) 替代，或 cancel_task 归档已完成/废弃任务），勿将底层子任务处理推给用户；仅当需要真实产品/人工决策时才保留红灯，并在对话中明确说明阻塞点与需用户确认的决策。'
+    : null;
+  const body = lines.join("\n");
+  if (!failureClosureLine) {
+    return clip(body, maxChars);
   }
-  return clip(lines.join("\n"), maxChars);
+  const combined = `${body}\n${failureClosureLine}`;
+  if (combined.length <= maxChars) {
+    return combined;
+  }
+  const bodyBudget = maxChars - failureClosureLine.length - 1;
+  if (bodyBudget <= 0) {
+    return clip(failureClosureLine, maxChars);
+  }
+  return `${clip(body, bodyBudget)}\n${failureClosureLine}`;
 }
 
 /** Group jobs by `(origin_conversation_id, batch_id)` for batch-settlement checks. */

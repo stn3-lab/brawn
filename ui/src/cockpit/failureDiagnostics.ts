@@ -8,11 +8,12 @@
  */
 
 import { escapeHtml } from "../format";
-import { t } from "../i18n";
+import { getLanguage, t } from "../i18n";
 import type {
   CockpitAttention,
   CockpitFailureCode,
   CockpitFailureDiagnostics,
+  CockpitNode,
 } from "./cockpitContract";
 
 export function failureDurationText(seconds: number | null | undefined): string {
@@ -102,4 +103,161 @@ export function failureBannerMarkup(
     <div class="gi-failure-hint">${escapeHtml(hint)}</div>
     ${detail}
   </div>`;
+}
+
+function attentionRecency(node: CockpitNode): number {
+  return (
+    node.endedAt ??
+    node.finishedAt ??
+    node.startedAt ??
+    node.createdAt ??
+    0
+  );
+}
+
+/**
+ * Active unresolved attention nodes in the current session, newest first.
+ * Excludes the synthetic `"brain"` trunk node.
+ */
+export function activeAttentionNodes(
+  nodes: readonly CockpitNode[],
+): CockpitNode[] {
+  return nodes
+    .filter((node) => node.id !== "brain" && node.attention?.active === true)
+    .sort((left, right) => {
+      const delta = attentionRecency(right) - attentionRecency(left);
+      if (delta !== 0) return delta;
+      return left.id.localeCompare(right.id);
+    });
+}
+
+const INTERRUPTED_RE =
+  /\b(interrupted|worker_exited|worker\s+exited|process_exited|aborted|killed|orphaned|sigterm|sigkill|disconnected)\b/i;
+const IDLE_TIMEOUT_RE = /\b(idle_timeout|idle\s+timeout|stalled)\b/i;
+const TIMED_OUT_RE = /\b(timed_out|timed\s+out|timeout)\b/i;
+const LOOP_GUARD_RE = /\b(loop_guard|loop\s+guard|tripped)\b/i;
+const CANCELLED_RE = /\b(cancelled|canceled)\b/i;
+const GENERIC_ERROR_TOKEN_RE = /^(failed|error|unknown|null|undefined|none)$/i;
+
+function compactOneLine(raw: string, maxChars = 110): string {
+  const collapsed = raw.replace(/\s+/g, " ").trim();
+  if (!collapsed) return "";
+  const chars = Array.from(collapsed);
+  if (chars.length <= maxChars) return collapsed;
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join("").trimEnd()}…`;
+}
+
+/**
+ * Guaranteed non-blank 1-line human-readable failure/interruption reason for
+ * an active attention node. Reuses `failureReasonText` first, then falls back
+ * cleanly for `interrupted` / `worker_exited` / review-rejected / missing error.
+ */
+export function attentionReasonText(node: CockpitNode): string {
+  const latestAttempt =
+    node.attempts.length > 0 ? node.attempts[node.attempts.length - 1] : null;
+  const effective: CockpitFailureDiagnostics = {
+    failure_code: node.failure_code ?? latestAttempt?.failure_code ?? null,
+    failure_duration_sec:
+      node.failure_duration_sec ?? latestAttempt?.failure_duration_sec ?? null,
+    failure_touched_files:
+      node.failure_touched_files || latestAttempt?.failure_touched_files || false,
+    failure_detail:
+      node.failure_detail ?? latestAttempt?.failure_detail ?? null,
+  };
+
+  const structured = failureReasonText(effective);
+  if (structured) return structured;
+
+  const reviewStatus = node.review?.status ?? latestAttempt?.review?.status;
+  if (
+    node.attention?.code === "changes_requested" ||
+    reviewStatus === "rejected"
+  ) {
+    return t("attention.reason.changesRequested");
+  }
+
+  const statusText = (node.status || latestAttempt?.status || "").trim();
+  const detailText = (effective.failure_detail || "").trim();
+  const activityText = (node.activity || latestAttempt?.activity || "").trim();
+  const signalText = `${statusText} ${node.attention?.code ?? ""} ${detailText} ${activityText}`;
+
+  if (INTERRUPTED_RE.test(signalText)) {
+    return t("attention.reason.interrupted");
+  }
+  if (IDLE_TIMEOUT_RE.test(signalText)) {
+    return t("failure.idleTimeout");
+  }
+  if (TIMED_OUT_RE.test(signalText)) {
+    return t("failure.timedOut");
+  }
+  if (LOOP_GUARD_RE.test(signalText)) {
+    return t("failure.loopGuard");
+  }
+  if (CANCELLED_RE.test(signalText)) {
+    return t("failure.cancelled");
+  }
+
+  const oneLineDetail = compactOneLine(detailText);
+  if (oneLineDetail && !GENERIC_ERROR_TOKEN_RE.test(oneLineDetail)) {
+    return oneLineDetail;
+  }
+
+  if (
+    node.attention?.code === "failed" ||
+    /fail|error/i.test(statusText)
+  ) {
+    return t("attention.reason.failed");
+  }
+
+  return t("attention.reason.fallback");
+}
+
+export interface AttentionTaskListSummary {
+  visibleTitles: string[];
+  overflowCount: number;
+  summaryText: string;
+}
+
+/** Format up to `maxVisible` (default 2) task titles plus overflow count. */
+export function formatAttentionTaskList(
+  nodes: readonly CockpitNode[],
+  maxVisible = 2,
+): AttentionTaskListSummary {
+  const limit = Math.max(1, maxVisible);
+  const titles = nodes.map(
+    (node) => node.title.trim() || t("cockpit.taskDefault"),
+  );
+  const visibleTitles = titles.slice(0, limit);
+  const overflowCount = Math.max(0, titles.length - visibleTitles.length);
+  const sep = getLanguage() === "zh" ? "、" : ", ";
+  const joined = visibleTitles.join(sep);
+  const summaryText =
+    overflowCount > 0
+      ? `${joined} ${t("attention.banner.overflow", { n: overflowCount })}`
+      : joined;
+  return { visibleTitles, overflowCount, summaryText };
+}
+
+/**
+ * Build a concise, structured prompt asking the main brain to inspect and
+ * resolve (auto-resume/supersede/archive) execution-level red-light tasks or
+ * explicitly ask the user when a product decision is needed.
+ */
+export function buildBrainAttentionPrompt(
+  nodes: readonly CockpitNode[],
+): string {
+  const listed = nodes.slice(0, 4);
+  const overflow = Math.max(0, nodes.length - listed.length);
+  const lines: string[] = [t("attention.prompt.header")];
+  for (const node of listed) {
+    const title = node.title.trim() || t("cockpit.taskDefault");
+    const jobId = node.attention?.sourceJobId || node.jobId || node.id;
+    const reason = attentionReasonText(node);
+    lines.push(`- ${title} (${jobId}): ${reason}`);
+  }
+  if (overflow > 0) {
+    lines.push(t("attention.prompt.more", { n: overflow }));
+  }
+  lines.push(t("attention.prompt.footer"));
+  return lines.join("\n");
 }

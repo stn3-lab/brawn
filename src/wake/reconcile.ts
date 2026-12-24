@@ -16,7 +16,11 @@ import {
   updateJobMetaAtomic,
 } from "../shared/state_db";
 import { terminateProcessGroupSync, type ProcessGroupTerminationHooks } from "../shared/utils";
-import { inferOutcomeFromLog, logQuietSec } from "../telemetry/outcome";
+import {
+  inferOutcomeDetailsFromLog,
+  logQuietSec,
+  resolveTerminationFailureReason,
+} from "../telemetry/outcome";
 
 type Dict = Record<string, any>;
 
@@ -79,7 +83,8 @@ export function reconcileOrphanedJob(
   if (quietSec !== null && quietSec < ORPHAN_LOG_SETTLE_SEC) {
     return false;
   }
-  const inferred = inferOutcomeFromLog(jobDir, typeof meta.executor === "string" ? meta.executor : null);
+  const executor = typeof meta.executor === "string" ? meta.executor : null;
+  const inferred = inferOutcomeDetailsFromLog(jobDir, executor);
   const orphanReason = identity === "mismatch" ? "worker_pid_reused" : "worker_exited";
   try {
     return (
@@ -87,15 +92,30 @@ export function reconcileOrphanedJob(
         if (!ACTIVE_TASK_STATUSES.has(String(current.status || "").toLowerCase())) {
           return { result: false };
         }
+        const nextStatus = inferred ? inferred.status : "interrupted";
+        const nextTimeoutReason =
+          inferred && inferred.status !== "interrupted"
+            ? null
+            : current.timeout_reason ?? orphanReason;
+        const failureReason = resolveTerminationFailureReason({
+          status: nextStatus,
+          existingReason: current.failure_reason,
+          inferredReason: inferred?.failureReason ?? null,
+          timeoutReason:
+            inferred === null
+              ? orphanReason
+              : typeof nextTimeoutReason === "string" && nextTimeoutReason
+                ? nextTimeoutReason
+                : null,
+          executor,
+        });
         return {
           next: {
             ...current,
-            status: inferred ? inferred.status : "interrupted",
+            status: nextStatus,
             exit_code: inferred ? inferred.exitCode : current.exit_code,
-            timeout_reason:
-              inferred && inferred.status !== "interrupted"
-                ? null
-                : current.timeout_reason ?? orphanReason,
+            timeout_reason: nextTimeoutReason,
+            ...(failureReason ? { failure_reason: failureReason } : {}),
             finished_at: current.finished_at ?? nowSec,
           },
           result: true,

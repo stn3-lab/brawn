@@ -3,14 +3,18 @@ import assert from "node:assert/strict";
 
 import { h } from "preact";
 
-import { createHappyDom, mountPreact as mountComponent } from "../../../tests/helpers/happyDom";
+import { createHappyDom, flush, installHappyDomGlobals, mountPreact as mountComponent } from "../../../tests/helpers/happyDom";
 import {
   emptyState,
+  type CockpitAdapter,
   type CockpitContext,
   type CockpitNode,
   type CockpitPendingCompletion,
   type CockpitUpdate,
 } from "../cockpit/cockpitContract";
+import { attentionReasonText, buildBrainAttentionPrompt } from "../cockpit/failureDiagnostics";
+import { HttpCockpitAdapter } from "../cockpit/httpAdapter";
+import type { HttpDaemonClient } from "../cockpit/httpClient";
 import { EN, ZH, setLanguage } from "../i18n";
 import {
   SidePanelErrorBanner,
@@ -19,7 +23,9 @@ import {
   SidePanelUpdateBanners,
   SidePanelUpdatePanel,
 } from "./SidePanelOverlays";
+import { AttentionBanner } from "./starmap/AttentionBanner";
 import { ContextPopover, NodePopover } from "./starmap/NodePopover";
+import { StarMapView } from "./starmap/StarMapView";
 import {
   OnboardingCard,
   type OnboardingAction,
@@ -514,10 +520,315 @@ test("ContextPopover and NodePopover mount live with failure diagnostics and saf
     assert.ok(host.querySelector(".gi-pop-attempt-count"));
     assert.match(host.querySelector(".gi-failure-detail")?.textContent ?? "", /Detail <b>boom<\/b>/);
 
+    // Errored NodePopover with missing failure_code still renders fallback reason + Locate Error button.
+    const located: string[] = [];
+    const interruptedNode = makeNode({
+      id: "worker-int",
+      status: "interrupted",
+      failure_code: null,
+      failure_detail: "worker_exited",
+      attention: {
+        active: true,
+        code: "failed",
+        sourceJobId: "worker-int",
+        resolved: false,
+        resolvedBy: "",
+        resolvedByJobId: "",
+        resolvedAt: null,
+      },
+    });
+    mountComponent(
+      h(NodePopover, {
+        base: interruptedNode,
+        node: interruptedNode,
+        pending: false,
+        onLocateError: (id) => located.push(id),
+      }),
+      host,
+    );
+    assert.match(
+      host.querySelector(".gi-failure-head strong")?.textContent ?? "",
+      /interrupted|exited/i,
+    );
+    host.querySelector<HTMLButtonElement>('[data-popover-locate="worker-int"]')!.click();
+    assert.deepEqual(located, ["worker-int"]);
+
     unmountNode();
     assert.equal(host.childNodes.length, 0);
   } finally {
     await cleanup();
+  }
+});
+
+test("AttentionBanner & StarMapView render red-light reasons with fallbacks, dispatch Ask Brain prompt with busy state, and dismiss inline", async () => {
+  const dom = installHappyDomGlobals({
+    width: 440,
+    height: 720,
+    layoutBox: { width: 440, height: 180 },
+    noopRaf: true,
+  });
+  setLanguage("en");
+  try {
+    // 1. Human-readable fallback reasons are never blank for interrupted / worker_exited / missing error.
+    const interruptedNode = makeNode({
+      id: "err-1",
+      jobId: "job-err-1",
+      title: "Migrate auth middleware",
+      status: "interrupted",
+      failure_code: null,
+      failure_detail: "worker_exited",
+      endedAt: 1_700_000_300,
+      attention: {
+        active: true,
+        code: "failed",
+        sourceJobId: "job-err-1",
+        resolved: false,
+        resolvedBy: "",
+        resolvedByJobId: "",
+        resolvedAt: null,
+      },
+    });
+    const missingErrNode = makeNode({
+      id: "err-2",
+      jobId: "job-err-2",
+      title: "Update billing webhook",
+      status: "",
+      activity: "",
+      failure_code: null,
+      failure_detail: null,
+      endedAt: 1_700_000_200,
+      attention: {
+        active: true,
+        code: "",
+        sourceJobId: "job-err-2",
+        resolved: false,
+        resolvedBy: "",
+        resolvedByJobId: "",
+        resolvedAt: null,
+      },
+    });
+    const thirdErrNode = makeNode({
+      id: "err-3",
+      jobId: "job-err-3",
+      title: "Cleanup old fixtures",
+      status: "failed",
+      failure_code: "timed_out",
+      failure_duration_sec: 90,
+      failure_touched_files: false,
+      endedAt: 1_700_000_100,
+      attention: {
+        active: true,
+        code: "failed",
+        sourceJobId: "job-err-3",
+        resolved: false,
+        resolvedBy: "",
+        resolvedByJobId: "",
+        resolvedAt: null,
+      },
+    });
+
+    assert.match(attentionReasonText(interruptedNode), /interrupted|exited/i);
+    assert.ok(attentionReasonText(missingErrNode).trim().length > 0);
+    assert.match(attentionReasonText(thirdErrNode), /Timed out/i);
+
+    const prompt = buildBrainAttentionPrompt([interruptedNode, missingErrNode]);
+    assert.match(prompt, /Migrate auth middleware/);
+    assert.match(prompt, /job-err-1/);
+    assert.match(prompt, /auto-resume, supersede, or archive/i);
+
+    // 2. Direct AttentionBanner check: shows up to 2 task titles + overflow +1.
+    const bannerHost = dom.document.createElement("div");
+    dom.document.body.append(bannerHost);
+    const unmountBanner = mountComponent(
+      h(AttentionBanner, {
+        nodes: [interruptedNode, missingErrNode, thirdErrNode],
+      }),
+      bannerHost,
+    );
+    assert.equal(
+      bannerHost.querySelector("[data-attention-tasks]")?.textContent,
+      "Migrate auth middleware · Update billing webhook",
+    );
+    assert.equal(
+      bannerHost.querySelector("[data-attention-overflow]")?.textContent,
+      "+1",
+    );
+    assert.match(
+      bannerHost.querySelector("[data-attention-reason]")?.textContent ?? "",
+      /interrupted|exited/i,
+    );
+    unmountBanner();
+
+    // 3. Full StarMapView integration: Ask Brain busy state + prompt dispatch + Locate + inline Dismiss + unavailable messaging fallback.
+    const root = dom.document.createElement("div");
+    dom.document.body.append(root);
+    const sentPrompts: string[] = [];
+    const dismissedJobs: string[] = [];
+    const locatedIds: Array<string | undefined> = [];
+    const notices: string[] = [];
+    let resolvePrompt: (() => void) | null = null;
+
+    const adapter = {
+      fetchState: async () => emptyState(),
+      prefillOrSendPrompt: (text: string) => {
+        sentPrompts.push(text);
+        return new Promise<void>((resolve) => {
+          resolvePrompt = resolve;
+        });
+      },
+      dismissAttention: async (jobId: string) => {
+        dismissedJobs.push(jobId);
+      },
+    } as unknown as CockpitAdapter;
+
+    const state = {
+      ...emptyState(),
+      nodes: [interruptedNode, missingErrNode],
+    };
+
+    const unmountStar = mountComponent(
+      h(StarMapView, {
+        state,
+        adapter,
+        hostCanMessage: true,
+        onOpenFull: (id) => locatedIds.push(id),
+        onNotify: (msg) => notices.push(msg),
+      }),
+      root,
+    );
+
+    const askBtn = root.querySelector<HTMLButtonElement>('[data-attention-act="ask-brain"]')!;
+    assert.ok(askBtn);
+    assert.equal(askBtn.disabled, false);
+
+    // Click Ask Brain -> disables & shows busy feedback while promise is pending.
+    askBtn.click();
+    await flush(2);
+    assert.equal(sentPrompts.length, 1);
+    assert.match(sentPrompts[0]!, /Migrate auth middleware/);
+    assert.equal(askBtn.disabled, true);
+    assert.equal(askBtn.getAttribute("aria-busy"), "true");
+    assert.match(askBtn.textContent ?? "", /Sending/);
+
+    resolvePrompt!();
+    await flush(3);
+    assert.equal(askBtn.disabled, false);
+
+    // Click Locate Error -> delegates primary errored node id to onOpenFull.
+    root.querySelector<HTMLButtonElement>('[data-attention-act="locate"]')!.click();
+    assert.deepEqual(locatedIds, ["err-1"]);
+
+    // Click Dismiss -> calls adapter.dismissAttention for all active attention jobs and notifies.
+    root.querySelector<HTMLButtonElement>('[data-attention-act="dismiss"]')!.click();
+    await flush(3);
+    assert.deepEqual(dismissedJobs, ["job-err-1", "job-err-2"]);
+    assert.match(notices.at(-1) ?? "", /cleared|archived/i);
+
+    // When hostCanMessage is false, clicking Ask Brain handles gracefully without calling prefillOrSendPrompt.
+    mountComponent(
+      h(StarMapView, {
+        state,
+        adapter,
+        hostCanMessage: false,
+        onNotify: (msg) => notices.push(msg),
+      }),
+      root,
+    );
+    root.querySelector<HTMLButtonElement>('[data-attention-act="ask-brain"]')!.click();
+    await flush(3);
+    assert.equal(sentPrompts.length, 1, "must not call prefillOrSendPrompt when host messaging is unavailable");
+    assert.match(notices.at(-1) ?? "", /unavailable/i);
+
+    // 4. Inline Dismiss wired through real HttpCockpitAdapter clears both terminal failure and completed changes_requested alerts.
+    const apiActions: Array<{ action: string; body: Record<string, unknown> }> = [];
+    let refreshedCount = 0;
+    const completedReviewAlert = makeNode({
+      id: "review-node-1",
+      jobId: "job-review-1",
+      title: "Cross-review payment guard",
+      status: "completed",
+      tone: "warn",
+      orbState: "completed",
+      review: {
+        status: "rejected",
+        summary: "Missing idempotency check",
+        implementer: "dsh",
+        reviewer: "codex",
+        crossReviewed: true,
+      },
+      endedAt: 1_700_000_250,
+      attention: {
+        active: true,
+        code: "changes_requested",
+        sourceJobId: "job-review-1",
+        resolved: false,
+        resolvedBy: "",
+        resolvedByJobId: "",
+        resolvedAt: null,
+      },
+    });
+    const realState = {
+      ...emptyState(),
+      session: {
+        ...emptyState().session,
+        conversationId: "conv-real-dismiss",
+        scoped: true,
+        unbound: false,
+      },
+      nodes: [interruptedNode, completedReviewAlert],
+    };
+    const realAdapter = new HttpCockpitAdapter({
+      client: {
+        taskActionList: async (action: string, body: Record<string, unknown>) => {
+          apiActions.push({ action, body });
+          return { ok: true };
+        },
+      } as unknown as HttpDaemonClient,
+      cockpitState: () => realState,
+      refresh: async () => {
+        refreshedCount += 1;
+      },
+      notify: (msg) => notices.push(msg),
+      openFullPanel: () => undefined,
+    });
+
+    mountComponent(
+      h(StarMapView, {
+        state: realState,
+        adapter: realAdapter,
+        hostCanMessage: true,
+        onNotify: (msg) => notices.push(msg),
+      }),
+      root,
+    );
+    root.querySelector<HTMLButtonElement>('[data-attention-act="dismiss"]')!.click();
+    await flush(4);
+
+    assert.equal(refreshedCount, 2);
+    assert.deepEqual(apiActions, [
+      {
+        action: "dismiss-attention",
+        body: {
+          job_id: "job-err-1",
+          node_id: "err-1",
+          reason: "dismissed in cockpit",
+          conversation_id: "conv-real-dismiss",
+        },
+      },
+      {
+        action: "dismiss-attention",
+        body: {
+          job_id: "job-review-1",
+          node_id: "review-node-1",
+          reason: "dismissed in cockpit",
+          conversation_id: "conv-real-dismiss",
+        },
+      },
+    ]);
+
+    unmountStar();
+  } finally {
+    dom.restore();
   }
 });
 

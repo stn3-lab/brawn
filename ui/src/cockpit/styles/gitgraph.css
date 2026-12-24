@@ -9,6 +9,51 @@
   color: var(--gi-p3-text);
 }
 
+.gi-graph-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-bottom: 1px solid color-mix(in srgb, #e05555 24%, var(--gi-p3-border-soft));
+  background: color-mix(in srgb, #e05555 7%, transparent);
+  font-size: var(--gi-text-xs);
+}
+
+.gi-graph-toolbar-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: color-mix(in srgb, #e47a7a 90%, var(--gi-p3-text));
+  font-weight: 560;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gi-graph-toolbar-dot {
+  width: 7px;
+  height: 7px;
+  flex: none;
+  border-radius: 50%;
+  background: #e05555;
+  box-shadow: 0 0 0 2px color-mix(in srgb, #e05555 24%, transparent);
+}
+
+.gi-graph-jump-error {
+  flex: none;
+  border-color: color-mix(in srgb, #e05555 42%, var(--gi-p3-border));
+  background: color-mix(in srgb, #e05555 12%, var(--gi-p3-surface));
+  color: var(--gi-p3-text);
+}
+
+.gi-graph-jump-error:hover:not(:disabled),
+.gi-graph-jump-error:focus-visible {
+  border-color: color-mix(in srgb, #e05555 72%, var(--gi-p3-border));
+  background: color-mix(in srgb, #e05555 20%, var(--gi-p3-surface));
+}
+
 .gi-graph-body {
   --graph-track-width: 48px;
   position: relative;
@@ -655,15 +700,55 @@
   animation: gi-graph-reveal 1.6s var(--gi-ease);
 }
 
+.gi-graph-row.is-alert.is-revealed {
+  animation: gi-graph-reveal-alert 1.6s var(--gi-ease);
+}
 
 @keyframes gi-graph-reveal {
   0% {
     background: color-mix(in srgb, var(--gi-p3-accent) 20%, transparent);
-    box-shadow: inset 3px 0 0 var(--gi-p3-accent);
+    box-shadow:
+      inset 3px 0 0 var(--gi-p3-accent),
+      inset 0 0 0 1.5px color-mix(in srgb, var(--gi-p3-accent) 68%, transparent);
   }
   100% {
     background: transparent;
-    box-shadow: inset 3px 0 0 transparent;
+    box-shadow:
+      inset 3px 0 0 transparent,
+      inset 0 0 0 1.5px transparent;
+  }
+}
+
+@keyframes gi-graph-reveal-alert {
+  0% {
+    background: color-mix(in srgb, #e05555 20%, transparent);
+    box-shadow:
+      inset 3px 0 0 #e05555,
+      inset 0 0 0 1.5px color-mix(in srgb, #e05555 72%, transparent);
+  }
+  100% {
+    background: transparent;
+    box-shadow:
+      inset 3px 0 0 transparent,
+      inset 0 0 0 1.5px transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gi-graph-row.is-revealed {
+    animation: none;
+    background: color-mix(in srgb, var(--gi-p3-accent) 12%, transparent);
+    box-shadow:
+      inset 3px 0 0 var(--gi-p3-accent),
+      inset 0 0 0 1.5px color-mix(in srgb, var(--gi-p3-accent) 55%, transparent);
+  }
+
+  .gi-graph-row.is-alert.is-revealed {
+    animation: none;
+    background: color-mix(in srgb, #e05555 14%, transparent);
+    box-shadow:
+      inset 3px 0 0 #e05555,
+      inset 0 0 0 1.5px color-mix(in srgb, #e05555 62%, transparent);
   }
 }
 

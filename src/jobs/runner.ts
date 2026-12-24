@@ -8,7 +8,11 @@ import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
 
 import * as git_ops from "./git_ops";
-import { inferOutcomeFromLog, logQuietSec } from "../telemetry/outcome";
+import {
+  inferOutcomeDetailsFromLog,
+  logQuietSec,
+  resolveTerminationFailureReason,
+} from "../telemetry/outcome";
 import {
   MODEL_SCAN_BYTES,
   extractAgyTranscriptModel,
@@ -198,11 +202,13 @@ export function reconcileLiveness(host: JobManagerHost, meta: Dict): Dict {
   if (quietSec !== null && quietSec < ORPHAN_LOG_SETTLE_SEC) {
     return latest;
   }
-  const inferred = inferOutcomeFromLog(
+  const executor = typeof latest.executor === "string" ? latest.executor : null;
+  const inferred = inferOutcomeDetailsFromLog(
     path.join(host.jobsDir, jobId),
-    typeof latest.executor === "string" ? latest.executor : null,
+    executor,
     { persistSummary: !host.readOnly },
   );
+  const orphanReason = identity === "mismatch" ? "worker_pid_reused" : "worker_exited";
   latest.status = "interrupted";
   if (inferred) {
     latest.status = inferred.status;
@@ -212,6 +218,21 @@ export function reconcileLiveness(host: JobManagerHost, meta: Dict): Dict {
     }
   } else if (identity === "mismatch") {
     latest.timeout_reason = latest.timeout_reason ?? "worker_pid_reused";
+  }
+  const failureReason = resolveTerminationFailureReason({
+    status: String(latest.status),
+    existingReason: latest.failure_reason,
+    inferredReason: inferred?.failureReason ?? null,
+    timeoutReason:
+      typeof latest.timeout_reason === "string" && latest.timeout_reason
+        ? latest.timeout_reason
+        : inferred === null
+          ? orphanReason
+          : null,
+    executor,
+  });
+  if (failureReason) {
+    latest.failure_reason = failureReason;
   }
   if (!latest.finished_at) {
     latest.finished_at = host.clock();
@@ -692,28 +713,51 @@ export async function spawnWorker(
       // An executor can exit 0 while its own stream reports a semantic failure
       // (failed/denied final). Trust the terminal event over the shell code.
       if (adapterFailed) {
-        const inferredInterrupted =
-          executor === "agy" &&
-          inferOutcomeFromLog(path.dirname(stdoutPath), executor, { persistSummary: false })
-            ?.status === "interrupted";
+        const inferred =
+          executor === "agy"
+            ? inferOutcomeDetailsFromLog(path.dirname(stdoutPath), executor, { persistSummary: false })
+            : null;
+        const inferredInterrupted = inferred?.status === "interrupted";
         meta.status = inferredInterrupted ? "interrupted" : "failed";
         // Generic wording: the adapter reported a semantic failure with no
         // specific reason. `dsh` keeps its established wire value.
-        meta.failure_reason = adapterFailureReason ?? `${executor}_semantic_failure`;
+        const nextFailureReason =
+          adapterFailureReason ??
+          (inferredInterrupted
+            ? resolveTerminationFailureReason({
+                status: "interrupted",
+                existingReason: meta.failure_reason,
+                inferredReason: inferred?.failureReason ?? null,
+                executor,
+              })
+            : `${executor}_semantic_failure`);
+        if (nextFailureReason) {
+          meta.failure_reason = nextFailureReason;
+        }
       } else {
         meta.status = "completed";
       }
     } else {
-      const inferredInterrupted =
-        !preflightFailureReason &&
-        executor === "agy" &&
-        inferOutcomeFromLog(path.dirname(stdoutPath), executor, { persistSummary: false })
-          ?.status === "interrupted";
+      const inferred =
+        !preflightFailureReason && executor === "agy"
+          ? inferOutcomeDetailsFromLog(path.dirname(stdoutPath), executor, { persistSummary: false })
+          : null;
+      const inferredInterrupted = inferred?.status === "interrupted";
       meta.status = inferredInterrupted ? "interrupted" : "failed";
       if (preflightFailureReason) {
         meta.failure_reason = preflightFailureReason;
       } else if (adapterFailureReason) {
         meta.failure_reason = adapterFailureReason;
+      } else if (inferredInterrupted) {
+        const reason = resolveTerminationFailureReason({
+          status: "interrupted",
+          existingReason: meta.failure_reason,
+          inferredReason: inferred?.failureReason ?? null,
+          executor,
+        });
+        if (reason) {
+          meta.failure_reason = reason;
+        }
       }
     }
   }

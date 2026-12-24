@@ -7,7 +7,10 @@
 import type { VNode } from "preact";
 import type { CockpitContext, CockpitNode } from "../../cockpit/cockpitContract";
 import { brainScorecardLabel } from "../../cockpit/contract/topology";
-import { failureReasonText } from "../../cockpit/failureDiagnostics";
+import {
+  attentionReasonText,
+  failureReasonText,
+} from "../../cockpit/failureDiagnostics";
 import {
   compactTokenText,
   formatElapsed,
@@ -28,6 +31,8 @@ export interface NodePopoverProps {
   base: CockpitNode;
   node: CockpitNode;
   pending: boolean;
+  /** Jump directly to this errored node inside Execution Graph. */
+  onLocateError?: (nodeId: string) => void;
 }
 
 function PopoverHead({ title }: { title: string }): VNode {
@@ -40,13 +45,17 @@ function PopoverHead({ title }: { title: string }): VNode {
 
 function FailureBanner({ node }: { node: CockpitNode }): VNode | null {
   const code = node.failure_code;
-  if (!code) return null;
-  const reason = failureReasonText(node);
+  const reason = code
+    ? failureReasonText(node)
+    : node.attention?.active
+      ? attentionReasonText(node)
+      : "";
   if (!reason) return null;
+  const bannerCode = code || node.attention?.code || "attention";
   return (
     <div
-      class={`gi-failure-banner is-${code}`}
-      data-failure-code={code}
+      class={`gi-failure-banner is-${bannerCode}`}
+      data-failure-code={bannerCode}
       role="status"
     >
       <div class="gi-failure-head">
@@ -134,9 +143,13 @@ export function NodePopover({
   base,
   node,
   pending,
+  onLocateError,
 }: NodePopoverProps): VNode {
   const status = statusLabel(node);
   const executor = node.subtitle || modelDisplayName(node.provider);
+  const isAttentionActive = Boolean(
+    base.attention?.active || node.attention?.active,
+  );
 
   return (
     <>
@@ -164,6 +177,22 @@ export function NodePopover({
       <div class="gi-pop-summary">
         {node.summary || node.activity || t("popover.noSummary")}
       </div>
+      {isAttentionActive && onLocateError ? (
+        <div class="gi-pop-actions">
+          <button
+            class="gi-btn gi-pop-locate-btn"
+            type="button"
+            data-popover-locate={base.id}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onLocateError(base.id);
+            }}
+          >
+            {t("attention.banner.locate")}
+          </button>
+        </div>
+      ) : null}
     </>
   );
 }

@@ -2006,6 +2006,8 @@ test("PreInvocation deduplicated unresolved-failure reminder: reminds once, skip
     assert.match(reminderText, /cancel_task/);
     assert.match(reminderText, /resume_task/);
     assert.match(reminderText, /supersedes/);
+    assert.match(reminderText, /Main brain owns execution-level failures/);
+    assert.match(reminderText, /genuine product\/human decision/);
     assert.doesNotMatch(reminderText, /Canceled task|Resolved task|Legacy parent|Dismissed task|Acked task|Other conversation/);
     assert.equal(reminderText.split("\n").length, 2);
     assert.deepEqual(readConversationState(convId, stateDir).unresolved_failure_reminded_ids, [

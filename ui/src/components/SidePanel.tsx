@@ -739,6 +739,7 @@ export function SidePanel({ view, resetNonce = 0 }: SidePanelProps): VNode {
               projectRoot={panelRoot}
               settingsOpen={settingsOpen}
               resetNonce={resetNonce}
+              hostCanMessage={view.hostCanMessage}
               onSettingsOpenChange={setSettingsOpen}
               notify={(message) => showToast(message)}
               onSelectConversation={(conversationId, root) =>

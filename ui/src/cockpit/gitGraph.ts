@@ -1139,3 +1139,50 @@ export function buildEdgePaths(
   parts.push(...forkDots);
   return parts;
 }
+
+export interface ResolvedGraphTarget {
+  rowId: string;
+  attemptIndex: number | null;
+}
+
+/**
+ * Resolve any node id or folded attempt `job_id` to its rendered Execution
+ * Graph row so jump-to-error never silently misses a folded retry chain.
+ */
+export function resolveGraphTarget(
+  nodes: readonly CockpitNode[],
+  targetId: string,
+): ResolvedGraphTarget | null {
+  const needle = targetId.trim();
+  if (!needle) return null;
+
+  const direct = nodes.find((node) => node.id === needle);
+  if (direct) {
+    const sourceJob = direct.attention?.sourceJobId;
+    const attemptIdx =
+      sourceJob && direct.attempts.length > 1
+        ? direct.attempts.findIndex((attempt) => attempt.jobId === sourceJob)
+        : -1;
+    return {
+      rowId: direct.id,
+      attemptIndex: attemptIdx >= 0 ? attemptIdx : null,
+    };
+  }
+
+  for (const node of nodes) {
+    const attemptIdx = node.attempts.findIndex(
+      (attempt) => attempt.jobId === needle,
+    );
+    if (attemptIdx >= 0) {
+      return {
+        rowId: node.id,
+        attemptIndex: node.attempts.length > 1 ? attemptIdx : null,
+      };
+    }
+    if (node.jobId === needle || node.attention?.sourceJobId === needle) {
+      return { rowId: node.id, attemptIndex: null };
+    }
+  }
+
+  return null;
+}

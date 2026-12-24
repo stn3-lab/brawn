@@ -11,7 +11,10 @@
 import type { VNode } from "preact";
 import { getLanguage, t } from "../i18n";
 import { modelDisplayName } from "../orbFamily";
-import { failureReasonText } from "../cockpit/failureDiagnostics";
+import {
+  attentionReasonText,
+  failureReasonText,
+} from "../cockpit/failureDiagnostics";
 import { statusLabel } from "../cockpit/statusLabel";
 import type {
   CockpitBrainState,
@@ -318,13 +321,17 @@ function ResolutionNote({
 
 function FailureBanner({ node }: { node: CockpitNode }): VNode | null {
   const code = node.failure_code;
-  if (!code) return null;
-  const reason = failureReasonText(node);
+  const reason = code
+    ? failureReasonText(node)
+    : node.attention?.active
+      ? attentionReasonText(node)
+      : "";
   if (!reason) return null;
+  const bannerCode = code || node.attention?.code || "attention";
   return (
     <div
-      class={`gi-failure-banner is-${code}`}
-      data-failure-code={code}
+      class={`gi-failure-banner is-${bannerCode}`}
+      data-failure-code={bannerCode}
       role="status"
     >
       <div class="gi-failure-head">
@@ -717,6 +724,11 @@ export interface GitGraphPanelProps extends GitGraphActionHandlers {
   armedCancelJobId: string | null;
   busyActions: ReadonlySet<string>;
   revealedNodeId?: string | null;
+  /** Number of active errored/attention nodes in the graph. */
+  errorCount?: number;
+  /** Current 0-based cycle index for the "Jump to error" toolbar button (-1 before first click). */
+  errorCycleIndex?: number;
+  onJumpToError?: () => void;
 }
 
 export function GitGraphPanel({
@@ -733,6 +745,9 @@ export function GitGraphPanel({
   armedCancelJobId,
   busyActions,
   revealedNodeId = null,
+  errorCount = 0,
+  errorCycleIndex = -1,
+  onJumpToError,
   onToggleRow,
   onToggleFiles,
   onSelectAttempt,
@@ -765,6 +780,40 @@ export function GitGraphPanel({
 
   return (
     <>
+      {!isEmpty && errorCount > 0 ? (
+        <div
+          class="gi-graph-toolbar"
+          data-graph-toolbar=""
+          role="region"
+          aria-label={t("attention.banner.aria")}
+        >
+          <span class="gi-graph-toolbar-status">
+            <span class="gi-graph-toolbar-dot" aria-hidden="true" />
+            <span>
+              {errorCount === 1
+                ? t("graph.errorSummaryOne")
+                : t("graph.errorSummaryMany", { n: errorCount })}
+            </span>
+          </span>
+          <button
+            class="gi-btn gi-graph-jump-error"
+            type="button"
+            data-graph-jump-error=""
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              onJumpToError?.();
+            }}
+          >
+            {errorCount > 1 && errorCycleIndex >= 0
+              ? t("graph.jumpToErrorCycle", {
+                  current: (errorCycleIndex % errorCount) + 1,
+                  total: errorCount,
+                })
+              : t("graph.jumpToError")}
+          </button>
+        </div>
+      ) : null}
       <div class="gi-graph-body" data-graph-body="" hidden={isEmpty}>
         <svg class="gi-graph-svg" data-graph-svg="" aria-hidden="true" />
         <div
