@@ -505,8 +505,12 @@ export class JobManager implements JobManagerHost {
     return readTaskDetails(this, jobId, options);
   }
 
-  mergeWorktree(jobId: string, cleanupOrOptions: boolean | MergeWorktreeOptions = false): Promise<Dict> {
-    return applyWorktreeMerge(this, jobId, cleanupOrOptions);
+  mergeWorktree(
+    jobId: string,
+    cleanupOrOptions: boolean | MergeWorktreeOptions = false,
+    options?: MergeWorktreeOptions,
+  ): Promise<Dict> {
+    return applyWorktreeMerge(this, jobId, cleanupOrOptions, options);
   }
   manageJob(
     action: string,

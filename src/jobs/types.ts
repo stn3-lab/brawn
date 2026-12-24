@@ -408,7 +408,11 @@ export interface JobManagerHost {
   ): Dict;
   getTaskDetails(jobId: string, options?: TaskDetailsOptions): Promise<Dict>;
   appJobAction(options: AppJobActionOptions): Promise<Dict>;
-  mergeWorktree(jobId: string, cleanupOrOptions?: boolean | MergeWorktreeOptions): Promise<Dict>;
+  mergeWorktree(
+    jobId: string,
+    cleanupOrOptions?: boolean | MergeWorktreeOptions,
+    options?: MergeWorktreeOptions,
+  ): Promise<Dict>;
   manageJob(
     action: string,
     jobId?: string | null,

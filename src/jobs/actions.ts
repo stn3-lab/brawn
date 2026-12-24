@@ -629,15 +629,17 @@ export async function mergeWorktree(
   host: JobManagerHost,
   jobId: string,
   cleanupOrOptions: boolean | MergeWorktreeOptions = false,
+  extraOptions?: MergeWorktreeOptions,
 ): Promise<Dict> {
   const cleanup =
     typeof cleanupOrOptions === "boolean"
       ? cleanupOrOptions
       : cleanupOrOptions.cleanup === true;
   const allowOutsidePaths =
-    typeof cleanupOrOptions === "object" && cleanupOrOptions !== null
-      ? cleanupOrOptions.allowOutsidePaths === true
-      : false;
+    extraOptions?.allowOutsidePaths === true ||
+    (typeof cleanupOrOptions === "object" &&
+      cleanupOrOptions !== null &&
+      cleanupOrOptions.allowOutsidePaths === true);
   const meta = host.loadMeta(jobId);
   const { wtRoot, repoRoot, branch, baseCommit } = resolveWorktreeForMerge(host, jobId);
   const allowedPaths = Array.isArray(meta.allowed_paths)

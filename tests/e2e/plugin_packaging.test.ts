@@ -5,6 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 
+import { AgyHostAdapter } from "../../src/adapters/agy_adapter";
 import { ContextMonitor } from "../../src/cockpit/context/monitor";
 import { JobManager } from "../../src/jobs/manager";
 import { ensureStateDir } from "../../src/jobs/helpers";
@@ -390,6 +391,7 @@ test("dispatch advertises no wait command", async () => {
     fs.mkdirSync(projectDir, { recursive: true });
     const manager = new JobManager(path.join(dir, "state"), {
       pluginRoot,
+      hostAdapter: new AgyHostAdapter({ stateDir: path.join(dir, "state") }),
       buildCliCommand: () => [[process.execPath, "-e", ""], null],
     });
     assert.equal(manager.stateDir, fs.realpathSync.native(path.join(dir, "state")));

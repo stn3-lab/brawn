@@ -87,9 +87,10 @@ test("isOnboardingNeeded returns false when historical jobs exist or onboarding 
 });
 
 test("failed onboarding writes return actual unpersisted state instead of fabricating timestamps", () => {
-  const stateDir = tmp("brawn-onboarding-corrupt-");
+  const stateDir = tmp("brawn-onboarding-unwritable-");
   try {
-    fs.writeFileSync(stateDbPath(stateDir), "corrupt-not-sqlite");
+    // A directory at brawn.db cannot be opened or quarantined as a SQLite file.
+    fs.mkdirSync(stateDbPath(stateDir), { recursive: true });
     assert.deepEqual(markOnboardingCompleted(stateDir, 1_700_000_123), {
       completed_at: null,
       prompt_introduced_at: null,

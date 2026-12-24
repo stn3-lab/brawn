@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
-import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
+import { AgyHostAdapter } from "../../src/adapters/agy_adapter";
 import type { ContextMonitor } from "../../src/cockpit/context/monitor";
 import { daemonVersion, writeDaemonMetadata } from "../../src/daemon/lifecycle";
 import { createDaemonServer } from "../../src/daemon/server";
@@ -69,8 +69,10 @@ test("full-stack MCP stdio -> Daemon -> JobManager -> FakeCLI worktree dispatch,
   assert.ok(fs.existsSync(serverPath), "build dist/server.mjs before running npm test");
 
   const token = "e2e-smoke-token";
+  const adapter = new AgyHostAdapter({ stateDir });
   const manager = new JobManager(stateDir, {
     env: { ...process.env, BRAWN_NO_WAKE: "1" },
+    hostAdapter: adapter,
     probeCapabilities: () => ({
       dsh: true,
       claude: true,
@@ -107,7 +109,7 @@ test("full-stack MCP stdio -> Daemon -> JobManager -> FakeCLI worktree dispatch,
   const daemon = createDaemonServer({
     manager,
     monitor: {} as unknown as ContextMonitor,
-    adapter: new GenericHostAdapter(),
+    adapter,
     mode: "standalone",
     token,
     dataDir: stateDir,
@@ -121,7 +123,7 @@ test("full-stack MCP stdio -> Daemon -> JobManager -> FakeCLI worktree dispatch,
     mode: "standalone",
     version: daemonVersion(),
     started_at: new Date().toISOString(),
-    host_adapter: "generic",
+    host_adapter: "agy",
   });
 
   const transport = new StdioClientTransport({

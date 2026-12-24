@@ -216,7 +216,10 @@ export async function handleTasks(
   }
 
   if (task.action === "merge") {
-    const result = await manager.mergeWorktree(task.jobId, parseBody(mergeBodySchema, body));
+    const { cleanup, allowOutsidePaths } = parseBody(mergeBodySchema, body);
+    const result = allowOutsidePaths
+      ? await manager.mergeWorktree(task.jobId, cleanup, { allowOutsidePaths: true })
+      : await manager.mergeWorktree(task.jobId, cleanup);
     publishTask(deps, result);
     sendJson(res, 200, { ok: true, ...result });
     return;

@@ -8,6 +8,7 @@ import {
   spawn,
   spawnSync,
 } from "node:child_process";
+import { AgyHostAdapter } from "../adapters/agy_adapter";
 import { JobManager } from "./manager";
 import { normalizeIdleTimeout, normalizeTimeout } from "./helpers";
 import { ROLE_PREAMBLES } from "./types";
@@ -553,7 +554,10 @@ test("timeout defaults clamps and zero idle disable", async () => {
   const stateDir = tmp();
   const projectDir = tmp();
   try {
-    const manager = new JobManager(stateDir, { buildCliCommand: () => sleepCommand(0) });
+    const manager = new JobManager(stateDir, {
+      hostAdapter: new AgyHostAdapter({ stateDir }),
+      buildCliCommand: () => sleepCommand(0),
+    });
     const defaultJob = await manager.dispatchTask({ executor: "codex", prompt: "default", cwd: projectDir });
     const disabledJob = await manager.dispatchTask({
       executor: "codex",
