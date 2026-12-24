@@ -15,6 +15,7 @@ import {
   type DiagnosticJobFailure,
   type DiagnosticWakeAudit,
 } from "../diagnostics_log";
+import { maybeLazyReconcileConversationTitle } from "../sidebar_titles";
 import {
   asString,
   conversationIdFrom,
@@ -37,6 +38,9 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
   const project = asString(url.searchParams.get("project_root"));
   const unbound =
     !requested && (url.searchParams.get("unbound") === "true" || !project);
+  if (!unbound && requested) {
+    maybeLazyReconcileConversationTitle(deps.manager, deps.adapter, requested);
+  }
   const conversationScope: PanelConversationScope = unbound
     ? { mode: "unbound" }
     : requested

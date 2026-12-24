@@ -169,6 +169,41 @@ export interface SyncSidebarTitlesOptions {
   flush?: boolean;
 }
 
+const lazyReconciled = new WeakMap<HostAdapter, Set<string>>();
+
+/**
+ * Reconcile a stale Brawn-owned badge once, but only when persisted state
+ * proves Brawn applied it. User-typed emoji are never assumed to be ours.
+ */
+export function maybeLazyReconcileConversationTitle(
+  manager: JobManager,
+  adapter: HostAdapter,
+  rawConversationId: string,
+): void {
+  const conversationId = asString(rawConversationId);
+  const stateDir = manager.stateDir;
+  if (!conversationId || !stateDir) return;
+  let checked = lazyReconciled.get(adapter);
+  if (!checked) {
+    checked = new Set<string>();
+    lazyReconciled.set(adapter, checked);
+  }
+  if (checked.has(conversationId)) return;
+  let prefix = "";
+  try {
+    const raw = readConversationState(conversationId, stateDir).sidebar_last_prefix;
+    prefix = typeof raw === "string" ? raw : "";
+  } catch {
+    prefix = "";
+  }
+  if (!prefix) return;
+  checked.add(conversationId);
+  void syncConversationTitles(manager, adapter, {
+    conversationIds: [conversationId],
+    gapMs: 0,
+  }).catch(() => undefined);
+}
+
 /**
  * Push the current badge state for one or more conversations.
  *

@@ -13,8 +13,10 @@ import {
   readConversationState,
   updateConversationState,
 } from "../shared/conversation_state";
+import { listConversationStateIds } from "../shared/state_db";
 import {
   extractManagedPrefix,
+  matchManagedPrefix,
   sidebarPrefixes,
   stripManagedPrefix,
 } from "./sidebar_prefix";
@@ -672,11 +674,20 @@ export class AgyHostAdapter implements HostAdapter {
   }
 
   listDecoratedConversations(): string[] {
-    const ids: string[] = [];
+    const ids = new Set<string>();
     for (const [id, entry] of this.titles) {
-      if (entry.lastAppliedPrefix !== "" || entry.pending !== null) ids.push(id);
+      if (entry.lastAppliedPrefix !== "" || entry.pending !== null) ids.add(id);
     }
-    return ids;
+    if (this.stateDir) {
+      try {
+        for (const id of listConversationStateIds(this.stateDir)) {
+          if (this.readPersistedSidebarState(id).lastPrefix !== "") ids.add(id);
+        }
+      } catch {
+        // State discovery is best-effort; in-memory decorations still count.
+      }
+    }
+    return [...ids];
   }
 
   async getBrainState(conversationId: string): Promise<BrainStateSnapshot | null> {
@@ -934,6 +945,40 @@ export class AgyHostAdapter implements HostAdapter {
     const annotations = isRecord(conversation.annotations) ? { ...conversation.annotations } : {};
     const state = isRecord(conversation.state) ? conversation.state : {};
     const managedTitle = asString(annotations.title) || asString(state.summary);
+    if (this.stateDir) {
+      const matched =
+        prevManagedPrefix === ""
+          ? ""
+          : matchManagedPrefix(managedTitle, prevManagedPrefix);
+      const baseTitle =
+        prevManagedPrefix === ""
+          ? managedTitle
+          : matched
+            ? managedTitle.slice(matched.length)
+            : managedTitle;
+      if (!baseTitle) {
+        return { ok: false, prevManagedPrefix, manualRedAcked: false };
+      }
+      entry.annotations = annotations;
+      entry.baseTitle = baseTitle;
+      if (prevManagedPrefix === "") {
+        entry.lastAppliedPrefix = "";
+        return { ok: true, prevManagedPrefix, manualRedAcked: false };
+      }
+      if (matched) {
+        entry.lastAppliedPrefix = prevManagedPrefix;
+        return { ok: true, prevManagedPrefix, manualRedAcked: false };
+      }
+      entry.lastAppliedPrefix = "";
+      if (
+        options.isClear !== true &&
+        prevManagedPrefix === sidebarPrefixes().attention
+      ) {
+        this.persistManualRedAck(conversationId, entry, failedJobIds);
+        return { ok: true, prevManagedPrefix, manualRedAcked: true };
+      }
+      return { ok: true, prevManagedPrefix, manualRedAcked: false };
+    }
     const baseTitle = stripManagedPrefix(managedTitle);
     if (!baseTitle) {
       return { ok: false, prevManagedPrefix, manualRedAcked: false };

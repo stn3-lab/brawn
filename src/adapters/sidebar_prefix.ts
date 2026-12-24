@@ -30,6 +30,18 @@ export function extractManagedPrefix(title: string): string {
   return match ? match[0] : "";
 }
 
+export function matchManagedPrefix(title: string, expectedPrefix: string): string {
+  const text = String(title ?? "");
+  const expected = String(expectedPrefix ?? "");
+  if (!text || !expected) return "";
+  const core = expected.replace(/[\uFE0E\uFE0F]/g, "").replace(/\s+$/u, "");
+  if (!core) return "";
+  const escaped = core.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const ws = /\s$/u.test(expected) ? "\\s+" : "\\s*";
+  const match = new RegExp(`^${escaped}[\\uFE0E\\uFE0F]?${ws}`, "u").exec(text);
+  return match ? match[0] : "";
+}
+
 export function stripManagedPrefix(title: string): string {
   return String(title ?? "").replace(MANAGED_PREFIX_RE, "");
 }

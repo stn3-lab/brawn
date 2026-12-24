@@ -31,7 +31,10 @@ import {
   resolveHostKind,
 } from "./index";
 import type { HostAdapter } from "./types";
-import { readConversationState } from "../shared/conversation_state";
+import {
+  mergeConversationState,
+  readConversationState,
+} from "../shared/conversation_state";
 import { JobManager } from "../jobs/manager";
 import { ContextMonitor } from "../cockpit/context/monitor";
 import { buildCockpitState } from "../cockpit/bridge/state_builder";
@@ -951,6 +954,83 @@ test("manual removal of 🔴 persists across Daemon restarts and only a brand-ne
   } finally {
     await adapter1.dispose();
     if (adapter2) await adapter2.dispose();
+    cleanup(stateDir);
+  }
+});
+
+test("stateful sidebar ownership preserves user emoji and only strips Brawn's recorded prefix", async () => {
+  const stateDir = tmp("brawn-sidebar-ownership-");
+  let currentTitle = "🔴 紧急修复";
+  const updates: string[] = [];
+  const fetchImpl: FetchLike = async (url, init) => {
+    if (url.endsWith("GetConversation")) {
+      return response({ conversation: { annotations: { title: currentTitle } } });
+    }
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      annotations?: { title?: string };
+    };
+    currentTitle = String(body.annotations?.title ?? "");
+    updates.push(currentTitle);
+    return response({});
+  };
+  const adapter = new AgyHostAdapter({
+    env: {
+      ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:9022",
+      ANTIGRAVITY_CSRF_TOKEN: "csrf",
+    },
+    stateDir,
+    fetchImpl,
+    titleDebounceMs: 0,
+  });
+  try {
+    await adapter.updateSidebarTitle("c-ownership", { runningCount: 0, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(currentTitle, "🔴 紧急修复");
+    assert.deepEqual(updates, []);
+
+    await adapter.updateSidebarTitle("c-ownership", { runningCount: 1, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(currentTitle, "⚡ 🔴 紧急修复");
+
+    await adapter.updateSidebarTitle("c-ownership", { runningCount: 0, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(currentTitle, "🔴 紧急修复");
+
+    await adapter.updateSidebarTitle("c-ownership", { runningCount: 1, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    currentTitle = "🔴 紧急修复";
+    await adapter.updateSidebarTitle("c-ownership", { runningCount: 0, failedCount: 0 });
+    await adapter.flushSidebarTitles();
+    assert.equal(currentTitle, "🔴 紧急修复");
+    assert.deepEqual(updates, [
+      "⚡ 🔴 紧急修复",
+      "🔴 紧急修复",
+      "⚡ 🔴 紧急修复",
+    ]);
+  } finally {
+    await adapter.dispose();
+    cleanup(stateDir);
+  }
+});
+
+test("fresh stateful adapter discovers persisted Brawn-owned decorations", () => {
+  const stateDir = tmp("brawn-sidebar-discovery-");
+  try {
+    mergeConversationState("c-stale", stateDir, {
+      conversation_id: "c-stale",
+      sidebar_last_prefix: "🔴 ",
+    });
+    mergeConversationState("c-clean", stateDir, {
+      conversation_id: "c-clean",
+      sidebar_last_prefix: "",
+    });
+    const adapter = new AgyHostAdapter({ env: {}, stateDir });
+    try {
+      assert.deepEqual(adapter.listDecoratedConversations(), ["c-stale"]);
+    } finally {
+      adapter.dispose();
+    }
+  } finally {
     cleanup(stateDir);
   }
 });

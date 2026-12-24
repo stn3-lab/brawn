@@ -11,6 +11,7 @@ import { mergeConversationState } from "../shared/conversation_state";
 import { dismissAttention } from "../wake/attention";
 import {
   conversationTitleStates,
+  maybeLazyReconcileConversationTitle,
   syncConversationTitles,
 } from "./sidebar_titles";
 
@@ -103,6 +104,31 @@ test("full reconciliation sweeps history and adapter-known decorated conversatio
     );
   } finally {
     fs.rmSync(manager.stateDir, { recursive: true, force: true });
+  }
+});
+
+test("lazy title reconciliation runs once only for persisted Brawn-owned prefixes", async () => {
+  const manager = managerWith(METAS);
+  const { adapter, updates } = adapterWith();
+  const emptyManager = managerWith(METAS);
+  const empty = adapterWith();
+  try {
+    mergeConversationState("conv-lazy", manager.stateDir, {
+      conversation_id: "conv-lazy",
+      sidebar_last_prefix: "🔴 ",
+    });
+    maybeLazyReconcileConversationTitle(manager, adapter, "conv-lazy");
+    maybeLazyReconcileConversationTitle(manager, adapter, "conv-lazy");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(updates, ["conv-lazy"]);
+
+    maybeLazyReconcileConversationTitle(emptyManager, empty.adapter, "conv-empty");
+    maybeLazyReconcileConversationTitle(emptyManager, empty.adapter, "conv-empty");
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(empty.updates, []);
+  } finally {
+    fs.rmSync(manager.stateDir, { recursive: true, force: true });
+    fs.rmSync(emptyManager.stateDir, { recursive: true, force: true });
   }
 });
 
