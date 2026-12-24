@@ -4,7 +4,11 @@
 import { randomBytes } from "node:crypto";
 
 import type { WakeAnchor } from "../adapters/types";
-import { jobIdFromDir, updateJobMetaAtomic } from "../shared/state_db";
+import {
+  jobIdFromDir,
+  reportStateDbDiagnostic,
+  updateJobMetaAtomic,
+} from "../shared/state_db";
 import { isDict } from "../shared/utils";
 
 type Dict = Record<string, any>;
@@ -48,7 +52,8 @@ function updateJobMeta<T>(
   try {
     const { stateDir, jobId } = jobIdFromDir(jobDir);
     return updateJobMetaAtomic(stateDir, jobId, mutate);
-  } catch {
+  } catch (error) {
+    reportStateDbDiagnostic("wake.delivery_state", error);
     return null;
   }
 }

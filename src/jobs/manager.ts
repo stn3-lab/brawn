@@ -146,6 +146,7 @@ export class JobManager implements JobManagerHost {
   }
   diagnosticsLog: { log(category: string, message: string): void } | null;
   cockpitStateBuilder: ((options: Dict) => Dict) | null = null;
+  onJobFinalized: ((jobId: string, meta: Dict) => void) | null = null;
   private lastRetentionSweepAt = 0;
   private retentionSweepTimer: NodeJS.Timeout | null = null;
 
@@ -401,6 +402,10 @@ export class JobManager implements JobManagerHost {
   }
   setDiagnosticsLog(logger: { log(category: string, message: string): void } | null): void {
     this.diagnosticsLog = logger;
+  }
+
+  setOnJobFinalized(listener: ((jobId: string, meta: Dict) => void) | null): void {
+    this.onJobFinalized = listener;
   }
   buildCockpitState(options: Dict): Dict {
     if (this.cockpitStateBuilder === null) throw new Error("Cockpit state builder is not configured.");

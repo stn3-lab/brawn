@@ -9,7 +9,12 @@ import {
   verifyProcessIdentity,
   type ProcessIdentityStatus,
 } from "../shared/process_identity";
-import { getJobMeta, jobIdFromDir, updateJobMetaAtomic } from "../shared/state_db";
+import {
+  getJobMeta,
+  jobIdFromDir,
+  reportStateDbDiagnostic,
+  updateJobMetaAtomic,
+} from "../shared/state_db";
 import { terminateProcessGroupSync, type ProcessGroupTerminationHooks } from "../shared/utils";
 import { inferOutcomeFromLog, logQuietSec } from "../telemetry/outcome";
 
@@ -47,7 +52,8 @@ export function reconcileOrphanedJob(
   let meta: Dict | null;
   try {
     meta = getJobMeta(stateDir, jobId);
-  } catch {
+  } catch (error) {
+    reportStateDbDiagnostic("wake.reconcile.read", error);
     return false;
   }
   if (!meta || !ACTIVE_TASK_STATUSES.has(String(meta.status || "").toLowerCase())) {
@@ -92,7 +98,8 @@ export function reconcileOrphanedJob(
         };
       }) === true
     );
-  } catch {
+  } catch (error) {
+    reportStateDbDiagnostic("wake.reconcile.write", error);
     return false;
   }
 }
@@ -132,7 +139,8 @@ export function superviseRunningJob(
   let meta: Dict | null;
   try {
     meta = getJobMeta(stateDir, jobId);
-  } catch {
+  } catch (error) {
+    reportStateDbDiagnostic("wake.supervise.read", error);
     return "skipped";
   }
   if (!meta || !ACTIVE_TASK_STATUSES.has(String(meta.status || "").toLowerCase())) {
@@ -209,7 +217,8 @@ export function superviseRunningJob(
       result: true,
     }));
     if (updated !== true) return "skipped";
-  } catch {
+  } catch (error) {
+    reportStateDbDiagnostic("wake.supervise.timeout_write", error);
     return "skipped";
   }
   return "timed_out";

@@ -4,6 +4,11 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    ignore:
+      # Keep @types/node aligned with engines.node (>=22.13.0) so Node 24/26-only APIs cannot sneak past tsc.
+      - dependency-name: "@types/node"
+        update-types:
+          - "version-update:semver-major"
     groups:
       minor-and-patch:
         update-types:

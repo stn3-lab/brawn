@@ -466,6 +466,7 @@ export async function startDaemon(
     stopUpdater = null;
     stopCheckpoint?.();
     stopCheckpoint = null;
+    manager.setOnJobFinalized(null);
     notifier?.stop();
     notifier = null;
     stopBridge?.();
@@ -532,6 +533,7 @@ export async function startDaemon(
           }
         },
       });
+      manager.setOnJobFinalized(() => notifier?.trigger());
     }
     const shouldRunBackgroundUpdater =
       !deferred && (!isTestEnvironment(env) || Boolean(options.updater?.fetchImpl));

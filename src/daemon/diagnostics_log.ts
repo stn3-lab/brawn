@@ -377,12 +377,36 @@ export function openDiagnosticsLog(
   };
 }
 
-/** Combine environment doctor report, abnormal-exit notes, and scrubbed daemon log tail. */
+export interface DiagnosticJobFailure {
+  job_id: string;
+  executor: string;
+  status: string;
+  exit_code: number | null;
+  reason: string | null;
+  finished_at: string | null;
+  stderr_tail?: string | null;
+  stdout_tail?: string | null;
+}
+
+export interface DiagnosticWakeAudit {
+  job_id: string;
+  status: string;
+  verified: boolean;
+  verification: string;
+  attempts: number;
+  resolution_reason: string | null;
+  last_error: string | null;
+  exhausted: boolean;
+}
+
+/** Combine environment doctor report, abnormal-exit notes, failed jobs, wake audits, and scrubbed daemon log tail. */
 export function formatDiagnosticsBundle(input: {
   doctor: CockpitDoctorWire | null | undefined;
   buildInfo: CockpitBuildInfoWire | null | undefined;
   abnormalExits: readonly DaemonRunMarker[];
   tailLines: readonly string[];
+  recentFailures?: readonly DiagnosticJobFailure[];
+  recentWakeAudits?: readonly DiagnosticWakeAudit[];
   homeDir?: string | null;
   platform?: NodeJS.Platform;
 }): string {
@@ -404,6 +428,49 @@ export function formatDiagnosticsBundle(input: {
       ),
     ];
     sections.push(exitLines.join("\n"));
+  }
+
+  const failures = input.recentFailures ?? [];
+  if (failures.length > 0) {
+    const failureLines: string[] = ["### Recent Failed / Interrupted Tasks", ""];
+    for (const item of failures) {
+      const code = item.exit_code !== null ? ` · exit=${item.exit_code}` : "";
+      const reason = item.reason ? ` · reason=${scrubDiagnosticLine(item.reason, scrubOptions).slice(0, 180)}` : "";
+      const finished = item.finished_at ? ` · at=${item.finished_at}` : "";
+      failureLines.push(`- **${item.job_id}** (${item.executor}) · ${item.status}${code}${reason}${finished}`);
+      const stderrTail = item.stderr_tail ? scrubDiagnosticText(item.stderr_tail, scrubOptions).trim() : "";
+      if (stderrTail) {
+        failureLines.push(`  - stderr: \`${stderrTail.replace(/\s+/g, " ").slice(0, 320)}\``);
+      }
+      const stdoutTail = item.stdout_tail ? scrubDiagnosticText(item.stdout_tail, scrubOptions).trim() : "";
+      if (stdoutTail) {
+        failureLines.push(`  - stdout: \`${stdoutTail.replace(/\s+/g, " ").slice(0, 320)}\``);
+      }
+    }
+    sections.push(failureLines.join("\n"));
+  }
+
+  const wakes = input.recentWakeAudits ?? [];
+  if (wakes.length > 0) {
+    const wakeLines: string[] = ["### Recent Wake Delivery Audits", ""];
+    for (const item of wakes) {
+      const parts = [
+        `verified=${item.verified}`,
+        `verification=${scrubDiagnosticLine(item.verification || "unknown", scrubOptions)}`,
+        `attempts=${item.attempts}`,
+      ];
+      if (item.resolution_reason) {
+        parts.push(`route=${scrubDiagnosticLine(item.resolution_reason, scrubOptions)}`);
+      }
+      if (item.exhausted) {
+        parts.push("exhausted=true");
+      }
+      if (item.last_error) {
+        parts.push(`error=${scrubDiagnosticLine(item.last_error, scrubOptions).slice(0, 180)}`);
+      }
+      wakeLines.push(`- **${item.job_id}** (${item.status}) · ${parts.join(" · ")}`);
+    }
+    sections.push(wakeLines.join("\n"));
   }
 
   const scrubbedTail = input.tailLines

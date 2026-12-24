@@ -786,6 +786,11 @@ export async function spawnWorker(
   host.procs.delete(jobId);
   host.finalizing.delete(jobId);
   completeDone(host, jobId);
+  try {
+    host.onJobFinalized?.(jobId, meta);
+  } catch {
+    // Finalization listeners (such as immediate wake triggers) must never throw into runner.
+  }
 }
 
 const ABNORMAL_TERMINAL_STATUSES = new Set(["failed", "timed_out", "idle_timeout", "loop_guard"]);

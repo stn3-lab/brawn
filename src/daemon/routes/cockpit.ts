@@ -3,13 +3,17 @@
 import { buildCockpitState } from "../../cockpit/bridge/state_builder";
 import { getDoctorSnapshotAsync } from "../../cockpit/doctor";
 import { probeEnvironmentCapabilities } from "../../jobs/capabilities";
+import { isTerminalFailureStatus } from "../../jobs/resolution";
 import { ALL_PROJECTS_ROOT } from "../../jobs/types";
 import { getBackendBuildInfo } from "../../shared/build_info";
 import type { PanelConversationScope } from "../../shared/panel_session";
+import { isDict, readBoundedTail } from "../../shared/utils";
 import {
   formatDiagnosticsBundle,
   logsDirPath,
   readDiagnosticsLogTail,
+  type DiagnosticJobFailure,
+  type DiagnosticWakeAudit,
 } from "../diagnostics_log";
 import {
   asString,
@@ -145,6 +149,68 @@ export function handleBenchmark(ctx: RouteContext): void {
   sendJson(res, 200, { ok: true, ...report });
 }
 
+function collectDiagnosticJobSnapshots(metas: readonly Dict[]): {
+  recentFailures: DiagnosticJobFailure[];
+  recentWakeAudits: DiagnosticWakeAudit[];
+} {
+  const byRecency = [...metas].sort(
+    (a, b) =>
+      numberFrom(b.finished_at ?? b.created_at, 0) -
+      numberFrom(a.finished_at ?? a.created_at, 0),
+  );
+  const recentFailures: DiagnosticJobFailure[] = [];
+  const recentWakeAudits: DiagnosticWakeAudit[] = [];
+
+  for (const meta of byRecency) {
+    const jobId = asString(meta.job_id);
+    if (!jobId) continue;
+    const status = asString(meta.status).toLowerCase();
+
+    if (recentFailures.length < 5 && isTerminalFailureStatus(status)) {
+      const stderrPath = asString(meta.stderr_path);
+      const stdoutPath = asString(meta.stdout_path);
+      const finishedSec = Number(meta.finished_at ?? 0);
+      const reason =
+        asString(meta.failure_reason) ||
+        asString(meta.loop_warning_reason) ||
+        asString(meta.timeout_reason) ||
+        null;
+      recentFailures.push({
+        job_id: jobId,
+        executor: asString(meta.executor) || "unknown",
+        status,
+        exit_code: Number.isInteger(meta.exit_code) ? Number(meta.exit_code) : null,
+        reason,
+        finished_at:
+          Number.isFinite(finishedSec) && finishedSec > 0
+            ? new Date(finishedSec * 1000).toISOString()
+            : null,
+        stderr_tail: stderrPath ? readBoundedTail(stderrPath, 1024).trim() || null : null,
+        stdout_tail: stdoutPath ? readBoundedTail(stdoutPath, 1024).trim() || null : null,
+      });
+    }
+
+    if (recentWakeAudits.length < 5 && isDict(meta.wake_delivery)) {
+      const wd = meta.wake_delivery;
+      recentWakeAudits.push({
+        job_id: jobId,
+        status: status || "unknown",
+        verified: wd.verified === true,
+        verification: asString(wd.verification) || "unknown",
+        attempts: Math.max(0, Math.trunc(numberFrom(wd.attempts, 0))),
+        resolution_reason: asString(wd.resolution_reason) || null,
+        last_error: asString(wd.last_error) || null,
+        exhausted: wd.exhausted === true,
+      });
+    }
+
+    if (recentFailures.length >= 5 && recentWakeAudits.length >= 5) {
+      break;
+    }
+  }
+  return { recentFailures, recentWakeAudits };
+}
+
 export async function handleDiagnostics(ctx: RouteContext): Promise<void> {
   const { deps, res } = ctx;
   requireMethod(ctx, "GET");
@@ -170,11 +236,22 @@ export async function handleDiagnostics(ctx: RouteContext): Promise<void> {
   const tailLines = deps.diagnosticsLog
     ? deps.diagnosticsLog.readTail()
     : readDiagnosticsLogTail(stateDir);
+  let recentFailures: DiagnosticJobFailure[] = [];
+  let recentWakeAudits: DiagnosticWakeAudit[] = [];
+  try {
+    const snapshots = collectDiagnosticJobSnapshots(manager.loadAllMetas());
+    recentFailures = snapshots.recentFailures;
+    recentWakeAudits = snapshots.recentWakeAudits;
+  } catch {
+    // Best-effort snapshot collection; diagnostics endpoint must still return doctor + logs.
+  }
   const text = formatDiagnosticsBundle({
     doctor,
     buildInfo,
     abnormalExits,
     tailLines,
+    recentFailures,
+    recentWakeAudits,
   });
   sendJson(res, 200, {
     ok: true,

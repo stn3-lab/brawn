@@ -367,6 +367,7 @@ export interface JobManagerHost {
   readonly activeJobIds: Set<string>;
   diagnosticsLog: { log(category: string, message: string): void } | null;
   cockpitStateBuilder: ((options: Dict) => Dict) | null;
+  onJobFinalized: ((jobId: string, meta: Dict) => void) | null;
 
   now(): number;
   capabilities(): Promise<EnvironmentCapabilities>;

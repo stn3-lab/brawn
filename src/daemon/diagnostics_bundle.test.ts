@@ -1,0 +1,131 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+
+import { GenericHostAdapter } from "../adapters/generic_adapter";
+import { JobManager } from "../jobs/manager";
+import { closeStateDb } from "../shared/state_db";
+import { startNotifier } from "../wake/tick";
+import { formatDiagnosticsBundle } from "./diagnostics_log";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    closeStateDb(dir);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe("Wave 2 diagnostics bundle and event-driven wake trigger", () => {
+  it("formats recent failed tasks and wake audits while scrubbing secrets and home paths", () => {
+    const bundle = formatDiagnosticsBundle({
+      doctor: null,
+      buildInfo: null,
+      abnormalExits: [],
+      tailLines: ["2026-12-24T00:00:00Z [wake] ok"],
+      homeDir: "/Users/alice",
+      platform: "darwin",
+      recentFailures: [
+        {
+          job_id: "codex-fail-1",
+          executor: "codex",
+          status: "failed",
+          exit_code: 1,
+          reason: "Authorization: Bearer sk-secret-token-123 at /Users/alice/repo",
+          finished_at: "2026-12-24T08:00:00.000Z",
+          stderr_tail: "fatal: csrf_token=supersecret999 in /Users/alice/app",
+          stdout_tail: "step 1 ok",
+        },
+      ],
+      recentWakeAudits: [
+        {
+          job_id: "codex-fail-1",
+          status: "failed",
+          verified: false,
+          verification: "timeout",
+          attempts: 3,
+          resolution_reason: "ls_rpc",
+          last_error: "rpc error token=leakme123",
+          exhausted: true,
+        },
+      ],
+    });
+
+    expect(bundle).toContain("### Recent Failed / Interrupted Tasks");
+    expect(bundle).toContain("codex-fail-1");
+    expect(bundle).toContain("### Recent Wake Delivery Audits");
+    expect(bundle).toContain("exhausted=true");
+    expect(bundle).not.toContain("sk-secret-token-123");
+    expect(bundle).not.toContain("supersecret999");
+    expect(bundle).not.toContain("leakme123");
+    expect(bundle).not.toContain("/Users/alice");
+    expect(bundle).toContain("~/app");
+  });
+
+  it("triggers immediate notifier wake tick without waiting for the polling interval", async () => {
+    const stateDir = makeTempDir("brawn-wake-trigger-");
+    let wakeProbes = 0;
+    const adapter = new GenericHostAdapter();
+    const handle = startNotifier({
+      adapter,
+      stateDir,
+      intervalMs: 60_000,
+      now: () => {
+        wakeProbes += 1;
+        return Date.now() / 1000;
+      },
+    });
+    try {
+      // Wait for initial startup tick to settle.
+      await new Promise((r) => setTimeout(r, 30));
+      const before = wakeProbes;
+      handle.trigger();
+      await new Promise((r) => setTimeout(r, 40));
+      expect(wakeProbes).toBeGreaterThan(before);
+    } finally {
+      handle.stop();
+    }
+  });
+
+  it("invokes onJobFinalized immediately when a runner completes", async () => {
+    const stateDir = makeTempDir("brawn-finalize-cb-state-");
+    const repoDir = makeTempDir("brawn-finalize-cb-repo-");
+    const finalized: string[] = [];
+    const manager = new JobManager(stateDir, {
+      hostAdapter: new GenericHostAdapter(),
+      probeCapabilities: async () => ({
+        codex: true,
+        claude: false,
+        dsh: false,
+        agy: false,
+        agentapi: false,
+        default_executor: "codex",
+        executors: [{ name: "codex", available: true, path: "/usr/bin/codex", version: "1.0", is_default: true }],
+      }),
+      buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
+    });
+    manager.setOnJobFinalized((jobId) => finalized.push(jobId));
+    try {
+      const dispatched = await manager.dispatchTask({
+        executor: "codex",
+        prompt: "quick task",
+        cwd: repoDir,
+        mode: "read_only",
+      });
+      const jobId = String(dispatched.job_id);
+      await manager.doneEvents.get(jobId)?.promise;
+      expect(finalized).toEqual([jobId]);
+    } finally {
+      manager.dispose();
+    }
+  });
+});

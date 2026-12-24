@@ -582,6 +582,8 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
 
 export interface NotifierHandle {
   stop: () => void;
+  /** Request an immediate coalesced wake pass (e.g. when a local worker finalizes). */
+  trigger: () => void;
 }
 
 /** Long-lived watcher started by the MCP server; cheap enough to leave running. */
@@ -590,10 +592,15 @@ export function startNotifier(
 ): NotifierHandle {
   let stopped = false;
   let running = false;
+  let rerunRequested = false;
   const intervalMs = options.intervalMs ?? 2000;
 
   const tick = async (): Promise<void> => {
-    if (stopped || running) return;
+    if (stopped) return;
+    if (running) {
+      rerunRequested = true;
+      return;
+    }
     running = true;
     try {
       await runNotifierTick(options);
@@ -601,6 +608,12 @@ export function startNotifier(
       options.log?.(`[brawn] notifier error: ${error instanceof Error ? error.message : String(error)}`);
     } finally {
       running = false;
+      if (!stopped && rerunRequested) {
+        rerunRequested = false;
+        setImmediate(() => {
+          void tick();
+        });
+      }
     }
   };
 
@@ -612,7 +625,12 @@ export function startNotifier(
   return {
     stop: () => {
       stopped = true;
+      rerunRequested = false;
       clearInterval(timer);
+    },
+    trigger: () => {
+      if (stopped) return;
+      void tick();
     },
   };
 }
