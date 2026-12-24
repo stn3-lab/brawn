@@ -19,7 +19,7 @@ import {
 } from "../jobs/capabilities";
 import { inspectStorage, type DiskUsageSummary } from "../jobs/retention";
 import { resolveStateDir } from "../shared/constants";
-import { countJobs } from "../shared/state_db";
+import { countJobs, getStateDbHealth } from "../shared/state_db";
 import {
   normalizeExecutor,
   resolveDefaultExecutorSafe,
@@ -330,6 +330,7 @@ async function buildDoctorSnapshotAsync(
     const storage = options.getStorage
       ? storageFromProbe(await options.getStorage())
       : await buildStorage({ jobsDir, worktreesDir, nowSec: nowMs / 1000 });
+    const sqliteHealth = getStateDbHealth(stateDir);
     return {
       platform,
       arch,
@@ -339,6 +340,18 @@ async function buildDoctorSnapshotAsync(
         ? sanitizeDiagnosticText(gitVersion, homeDir, platform)
         : null,
       sqlite_mode: sqliteMode,
+      sqlite_health: {
+        status: sqliteHealth.status,
+        wal_bytes: sqliteHealth.wal_bytes,
+        last_recovery: sqliteHealth.last_recovery
+          ? {
+              quarantined_at: sqliteHealth.last_recovery.quarantined_at,
+              reason: sanitizeDiagnosticText(sqliteHealth.last_recovery.reason, homeDir, platform).slice(0, 200),
+              backup_name: sanitizeDiagnosticText(sqliteHealth.last_recovery.backup_name, homeDir, platform).slice(0, 120),
+            }
+          : null,
+        last_checkpoint_at: sqliteHealth.last_checkpoint_at,
+      },
       data_dir_writable: writable,
       wake_status: wake.status,
       wake_detail: sanitizeDiagnosticText(wake.detail, homeDir, platform).slice(0, 300),

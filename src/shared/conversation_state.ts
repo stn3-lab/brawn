@@ -7,6 +7,7 @@
 import { normalizeConversationId } from "./conversation_id";
 import {
   getConversationStateRow,
+  reportStateDbDiagnostic,
   updateConversationStateRow,
 } from "./state_db";
 
@@ -21,7 +22,8 @@ export function readConversationState(
   if (id === null || !stateDir) return {};
   try {
     return getConversationStateRow(stateDir, id) ?? {};
-  } catch {
+  } catch (error) {
+    reportStateDbDiagnostic("conversation_state.read", error);
     return {};
   }
 }
@@ -40,9 +42,10 @@ export function updateConversationState(
   if (id === null || !stateDir) return false;
   try {
     return updateConversationStateRow(stateDir, id, update);
-  } catch {
+  } catch (error) {
     // Fail open: the caller keeps its in-memory decision and the next hook
     // attempt can still write. Never block a host turn on DB errors.
+    reportStateDbDiagnostic("conversation_state.update", error);
     return false;
   }
 }

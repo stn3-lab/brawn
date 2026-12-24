@@ -19,8 +19,11 @@ import {
 import { seedSnapshotCache } from "../telemetry/parsers/tracker";
 import * as telemetry from "../telemetry/telemetry";
 import {
+  captureProcessStartToken,
+  verifyProcessIdentity,
+} from "../shared/process_identity";
+import {
   PRIVATE_FILE_MODE,
-  isPidAlive,
   readBoundedTail,
   resolveSpawnCommand,
   terminateProcessGroup as terminatePidGroup,
@@ -167,7 +170,11 @@ export function reconcileLiveness(host: JobManagerHost, meta: Dict): Dict {
   if (!Number.isInteger(pid) || pid <= 0) {
     return meta;
   }
-  if (isPidAlive(pid)) {
+  const identity = verifyProcessIdentity(
+    pid,
+    typeof meta.pid_started_at === "string" ? meta.pid_started_at : null,
+  );
+  if (identity === "match" || identity === "unknown") {
     return meta;
   }
 
@@ -200,6 +207,8 @@ export function reconcileLiveness(host: JobManagerHost, meta: Dict): Dict {
   if (inferred) {
     latest.status = inferred.status;
     latest.exit_code = inferred.exitCode;
+  } else if (identity === "mismatch") {
+    latest.timeout_reason = latest.timeout_reason ?? "worker_pid_reused";
   }
   if (!latest.finished_at) {
     latest.finished_at = host.clock();
@@ -372,6 +381,7 @@ export async function spawnWorker(
     } else {
       child = spawnResult.child;
       const pid = child.pid ?? -1;
+      const pidStartedAt = pid > 0 ? captureProcessStartToken(pid) : null;
 
       // Cancel-while-spawning race guard: cancel may have landed before the
       // process became visible.
@@ -379,6 +389,9 @@ export async function spawnWorker(
       try {
         const latest = host.loadMeta(jobId);
         latest.pid = pid;
+        if (pidStartedAt) {
+          latest.pid_started_at = pidStartedAt;
+        }
         host.saveMeta(latest);
         shouldCancel = latest.status === "canceled";
       } catch {

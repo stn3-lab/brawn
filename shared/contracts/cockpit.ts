@@ -575,6 +575,17 @@ export interface CockpitDoctorStorageWire {
 }
 
 /** Compact environment snapshot rendered by the Settings health card. */
+export interface CockpitDoctorSqliteHealthWire {
+  status: "ok" | "recovered" | "unopened" | "corrupt";
+  wal_bytes: number;
+  last_recovery?: {
+    quarantined_at: string;
+    reason: string;
+    backup_name: string;
+  } | null;
+  last_checkpoint_at?: string | null;
+}
+
 export interface CockpitDoctorWire {
   platform: string;
   arch: string;
@@ -582,6 +593,7 @@ export interface CockpitDoctorWire {
   git_available: boolean;
   git_version: string | null;
   sqlite_mode: CockpitDoctorSqliteMode;
+  sqlite_health?: CockpitDoctorSqliteHealthWire;
   data_dir_writable: boolean;
   wake_status: CockpitDoctorWakeStatus;
   wake_detail: string;
@@ -719,7 +731,16 @@ export function formatSanitizedDiagnostics(
         ? clean(doctor.git_version || "available")
         : "unavailable"
     }`,
-    `- **SQLite:** ${clean(doctor.sqlite_mode)}`,
+    `- **SQLite:** ${clean(doctor.sqlite_mode)}${
+      doctor.sqlite_health
+        ? ` (${clean(doctor.sqlite_health.status)}, WAL ${diagnosticBytes(doctor.sqlite_health.wal_bytes)})`
+        : ""
+    }`,
+    ...(doctor.sqlite_health?.last_recovery
+      ? [
+          `- **SQLite recovery warning:** quarantined \`${clean(doctor.sqlite_health.last_recovery.backup_name)}\` at ${clean(doctor.sqlite_health.last_recovery.quarantined_at)} (${clean(doctor.sqlite_health.last_recovery.reason)})`,
+        ]
+      : []),
     `- **Data directory:** ${doctor.data_dir_writable ? "writable" : "not writable"}`,
     `- **Wake channel:** ${clean(doctor.wake_status)} — ${clean(doctor.wake_detail || "no detail")}`,
     `- **Default executor:** ${clean(doctor.default_executor || "none")}`,

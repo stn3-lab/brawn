@@ -21,7 +21,12 @@ import {
   resolveStateDir,
   SERVER_VERSION,
 } from "../shared/constants";
-import { stateDbRevision } from "../shared/state_db";
+import {
+  checkpointStateDb,
+  closeStateDb,
+  setStateDbDiagnosticReporter,
+  stateDbRevision,
+} from "../shared/state_db";
 import { normalizeBooleanSetting } from "../shared/settings";
 import {
   CRITICAL_CHECK_INTERVAL_SEC,
@@ -410,6 +415,9 @@ export async function startDaemon(
     mode,
     ...options.diagnosticsLog,
   });
+  setStateDbDiagnosticReporter((event) => {
+    diagnosticsLog.log("sqlite", `${event.op}: ${event.message}`);
+  });
   manager.setDiagnosticsLog(diagnosticsLog);
   const monitor =
     options.monitor ??
@@ -446,6 +454,7 @@ export async function startDaemon(
   manager.startRetentionSweeper();
   let stopBridge: (() => void) | null = null;
   let stopUpdater: (() => void) | null = null;
+  let stopCheckpoint: (() => void) | null = null;
   let notifier: NotifierHandle | null = null;
   let closed = false;
   let meta: DaemonMetadata | null = null;
@@ -455,6 +464,8 @@ export async function startDaemon(
     closed = true;
     stopUpdater?.();
     stopUpdater = null;
+    stopCheckpoint?.();
+    stopCheckpoint = null;
     notifier?.stop();
     notifier = null;
     stopBridge?.();
@@ -472,6 +483,9 @@ export async function startDaemon(
       // Warm worktree pool cleanup is best-effort; shutdown must never hang or fail.
     }
     await Promise.resolve(adapter.dispose()).catch(() => undefined);
+    checkpointStateDb(manager.stateDir, "TRUNCATE");
+    closeStateDb(manager.stateDir);
+    setStateDbDiagnosticReporter(null);
     if (!deferred) {
       removeDaemonMetadata(dataDir, process.pid);
       releaseDaemonLock(dataDir, process.pid);
@@ -486,6 +500,13 @@ export async function startDaemon(
       `start pid=${process.pid} mode=${mode} port=${bound.port} version=${SERVER_VERSION} adapter=${adapter.name}`,
     );
     stopBridge = startEventBridge(manager, adapter, server, options.eventBridge?.intervalMs);
+    if (!deferred) {
+      const checkpointTimer = setInterval(() => {
+        if (!closed) checkpointStateDb(manager.stateDir, "PASSIVE");
+      }, 5 * 60 * 1_000);
+      checkpointTimer.unref?.();
+      stopCheckpoint = () => clearInterval(checkpointTimer);
+    }
     const notifierDisabled =
       normalizeBooleanSetting(env.BRAWN_NOTIFIER_DISABLE) === true;
     if (!deferred && !notifierDisabled) {

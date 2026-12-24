@@ -5,11 +5,29 @@ import * as path from "node:path";
 
 import { ORPHAN_LOG_SETTLE_SEC } from "../jobs/types";
 import { ACTIVE_TASK_STATUSES } from "../jobs/status";
+import {
+  verifyProcessIdentity,
+  type ProcessIdentityStatus,
+} from "../shared/process_identity";
 import { getJobMeta, jobIdFromDir, updateJobMetaAtomic } from "../shared/state_db";
-import { isPidAlive, terminateProcessGroupSync, type ProcessGroupTerminationHooks } from "../shared/utils";
+import { terminateProcessGroupSync, type ProcessGroupTerminationHooks } from "../shared/utils";
 import { inferOutcomeFromLog, logQuietSec } from "../telemetry/outcome";
 
 type Dict = Record<string, any>;
+
+export interface ReconcileOptions {
+  verifyIdentity?: (
+    pid: number,
+    expectedToken: string | null | undefined,
+  ) => ProcessIdentityStatus;
+  terminate?: (pid: number) => boolean;
+}
+
+function expectedStartToken(meta: Dict): string | null {
+  return typeof meta.pid_started_at === "string" && meta.pid_started_at.trim()
+    ? meta.pid_started_at.trim()
+    : null;
+}
 
 /**
  * Close out jobs whose executor died while the server was not watching.
@@ -17,10 +35,14 @@ type Dict = Record<string, any>;
  * The worker is detached, so it usually outlives an Antigravity restart. But if
  * it was killed at the same time (or the server died mid-finalize), job state
  * would stay `running` forever and the conversation would never be woken.
- * Treating a dead pid as interrupted recovers that case; a job that actually
- * finished already has a terminal status and is untouched.
+ * Treating a dead or reused pid as interrupted recovers that case; a job that
+ * actually finished already has a terminal status and is untouched.
  */
-export function reconcileOrphanedJob(jobDir: string, nowSec: number): boolean {
+export function reconcileOrphanedJob(
+  jobDir: string,
+  nowSec: number,
+  options: ReconcileOptions = {},
+): boolean {
   const { stateDir, jobId } = jobIdFromDir(jobDir);
   let meta: Dict | null;
   try {
@@ -37,20 +59,21 @@ export function reconcileOrphanedJob(jobDir: string, nowSec: number): boolean {
   if (!(startedAt > 0) || nowSec - startedAt < 30) {
     return false;
   }
-  if (isPidAlive(Number.isInteger(meta.pid) ? Number(meta.pid) : -1)) {
+  const verifyIdentity = options.verifyIdentity ?? verifyProcessIdentity;
+  const pid = Number.isInteger(meta.pid) ? Number(meta.pid) : -1;
+  const identity = verifyIdentity(pid, expectedStartToken(meta));
+  if (identity === "match" || identity === "unknown") {
     return false;
   }
-  // The worker is gone but the server that owned it may have been restarted
-  // before `finalize` could write the real outcome. Ask the worker's own log
-  // first: reporting a successful job as "interrupted" makes the orchestrator
-  // redo finished work, which is both misleading and expensive.
-  // Give the last JSONL line a moment to land before deciding; a log that is
-  // still being flushed would otherwise look like a mid-turn kill.
+  // The worker is gone (or the PID now belongs to an unrelated process), but
+  // the server that owned it may have been restarted before `finalize` wrote
+  // the real outcome. Ask the worker's own log first.
   const quietSec = logQuietSec(jobDir, nowSec);
   if (quietSec !== null && quietSec < ORPHAN_LOG_SETTLE_SEC) {
     return false;
   }
   const inferred = inferOutcomeFromLog(jobDir, typeof meta.executor === "string" ? meta.executor : null);
+  const orphanReason = identity === "mismatch" ? "worker_pid_reused" : "worker_exited";
   try {
     return (
       updateJobMetaAtomic(stateDir, jobId, (current) => {
@@ -62,7 +85,7 @@ export function reconcileOrphanedJob(jobDir: string, nowSec: number): boolean {
             ...current,
             status: inferred ? inferred.status : "interrupted",
             exit_code: inferred ? inferred.exitCode : current.exit_code,
-            timeout_reason: inferred ? null : current.timeout_reason ?? "worker_exited",
+            timeout_reason: inferred ? null : current.timeout_reason ?? orphanReason,
             finished_at: current.finished_at ?? nowSec,
           },
           result: true,
@@ -100,7 +123,11 @@ export function terminateJobProcess(
  * server. Without this, a restarted app would show a stale heartbeat forever
  * and a hung executor would never be reaped.
  */
-export function superviseRunningJob(jobDir: string, nowSec: number): "ok" | "timed_out" | "skipped" {
+export function superviseRunningJob(
+  jobDir: string,
+  nowSec: number,
+  options: ReconcileOptions = {},
+): "ok" | "timed_out" | "skipped" {
   const { stateDir, jobId } = jobIdFromDir(jobDir);
   let meta: Dict | null;
   try {
@@ -111,8 +138,12 @@ export function superviseRunningJob(jobDir: string, nowSec: number): "ok" | "tim
   if (!meta || !ACTIVE_TASK_STATUSES.has(String(meta.status || "").toLowerCase())) {
     return "skipped";
   }
+  const verifyIdentity = options.verifyIdentity ?? verifyProcessIdentity;
+  const terminate = options.terminate ?? terminateJobProcess;
   const pid = Number(meta.pid);
-  if (!isPidAlive(Number.isInteger(pid) ? pid : -1)) {
+  const startToken = expectedStartToken(meta);
+  const identity = verifyIdentity(Number.isInteger(pid) ? pid : -1, startToken);
+  if (identity === "dead" || identity === "mismatch") {
     return "skipped";
   }
   const createdAt = Number(meta.created_at ?? 0);
@@ -157,7 +188,12 @@ export function superviseRunningJob(jobDir: string, nowSec: number): "ok" | "tim
     return "ok";
   }
 
-  if (!terminateJobProcess(pid)) {
+  // Re-verify process identity right before signaling so a race between tick
+  // check and timeout kill cannot terminate an unrelated reused PID.
+  if (startToken && verifyIdentity(pid, startToken) === "mismatch") {
+    return "skipped";
+  }
+  if (!terminate(pid)) {
     // Leave the job running so the next supervision tick can retry; never
     // record a timeout for a worker that was not actually stopped.
     return "skipped";

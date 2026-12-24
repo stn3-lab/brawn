@@ -72,17 +72,34 @@ test("an aborted update never writes and unsafe ids are rejected", () => {
   }
 });
 
-test("corrupt brawn.db fails open without throwing on read or update", () => {
+test("corrupt brawn.db self-heals on write and unopenable path fails open without throwing", () => {
   const dir = tmp();
   try {
     fs.writeFileSync(path.join(dir, "brawn.db"), "corrupt-not-sqlite");
     assert.deepEqual(readConversationState(CONVERSATION, dir), {});
+    // Writable open quarantines the corrupt file and restores persistence.
     assert.equal(
       mergeConversationState(CONVERSATION, dir, { native_board: true }),
-      false,
+      true,
     );
+    assert.deepEqual(readConversationState(CONVERSATION, dir), { native_board: true });
+    assert.ok(fs.readdirSync(dir).some((name) => name.startsWith("brawn.db.corrupt.")));
   } finally {
     closeStateDb(dir);
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // Non-recoverable path failure (directory at brawn.db) still fails open without throwing.
+  const badDir = tmp();
+  try {
+    fs.mkdirSync(path.join(badDir, "brawn.db"));
+    assert.deepEqual(readConversationState(CONVERSATION, badDir), {});
+    assert.equal(
+      mergeConversationState(CONVERSATION, badDir, { native_board: true }),
+      false,
+    );
+  } finally {
+    closeStateDb(badDir);
+    fs.rmSync(badDir, { recursive: true, force: true });
   }
 });

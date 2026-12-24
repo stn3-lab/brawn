@@ -12,18 +12,64 @@ import {
   applyPrivateDirMode,
   applyPrivateFileMode,
   isDict,
+  renameWithRetry,
   safeRealpath,
 } from "./utils";
 
 type Dict = Record<string, any>;
 export interface JobMetaRow { job_id: string; status: string; updated_at: number; meta: Dict }
 export interface BrainStateRow { conversation_id: string; status: string; updated_at: number; payload_json: string }
-interface CachedDb { db: DatabaseSync; dbPath: string; localWriteSeq: number }
+export interface StateDbRecoveryRecord {
+  quarantined_at: string;
+  reason: string;
+  backup_name: string;
+}
+export interface StateDbHealth {
+  status: "ok" | "recovered" | "unopened" | "corrupt";
+  wal_bytes: number;
+  last_recovery: StateDbRecoveryRecord | null;
+  last_checkpoint_at: string | null;
+}
+export interface StateDbCheckpointResult {
+  busy: number;
+  log: number;
+  checkpointed: number;
+}
+export interface StateDbDiagnosticEvent {
+  op: string;
+  message: string;
+}
+interface CachedDb {
+  db: DatabaseSync;
+  dbPath: string;
+  localWriteSeq: number;
+  lastCheckpointAt: string | null;
+}
 
 export const STATE_DB_FILENAME = "brawn.db";
+const STATE_DB_RECOVERY_KEY = "__state_db_recovery__";
 const DB_CACHE = new Map<string, CachedDb>();
 const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
 let exitHookRegistered = false;
+let diagnosticReporter: ((event: StateDbDiagnosticEvent) => void) | null = null;
+
+/** Register a lightweight diagnostic sink for recoverable SQLite/storage errors. */
+export function setStateDbDiagnosticReporter(
+  reporter: ((event: StateDbDiagnosticEvent) => void) | null,
+): void {
+  diagnosticReporter = reporter;
+}
+
+/** Report a recoverable storage error without blocking callers. */
+export function reportStateDbDiagnostic(op: string, error: unknown): void {
+  if (!diagnosticReporter) return;
+  const message = error instanceof Error ? error.message : String(error ?? "unknown error");
+  try {
+    diagnosticReporter({ op, message: message.slice(0, 300) });
+  } catch {
+    // Diagnostic sinks must never disrupt storage callers.
+  }
+}
 
 const SCHEMA_SQL =
   "CREATE TABLE IF NOT EXISTS jobs (job_id TEXT PRIMARY KEY, status TEXT NOT NULL, updated_at REAL NOT NULL, meta_json TEXT NOT NULL);" +
@@ -44,6 +90,57 @@ function isSqliteBusy(error: unknown): boolean {
   const err = error as { errcode?: unknown; message?: unknown };
   const code = Number(err.errcode);
   return code === 5 || code === 6 || /SQLITE_BUSY|SQLITE_LOCKED|database is locked|database is busy/i.test(String(err.message ?? ""));
+}
+
+function isSqliteCorrupt(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { errcode?: unknown; message?: unknown };
+  const code = Number(err.errcode);
+  return (
+    code === 11 ||
+    code === 26 ||
+    /SQLITE_CORRUPT|SQLITE_NOTADB|database disk image is malformed|file is not a database|file is encrypted/i.test(
+      String(err.message ?? ""),
+    )
+  );
+}
+
+function quickCheckResult(db: DatabaseSync): string | null {
+  const row = db.prepare("PRAGMA quick_check(1)").get() as Record<string, unknown> | undefined;
+  if (!row) return null;
+  const firstVal = Object.values(row)[0];
+  return typeof firstVal === "string" ? firstVal.trim() : null;
+}
+
+function quarantineCorruptDbFiles(dbPath: string): string {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const baseName = `${path.basename(dbPath)}.corrupt.${stamp}`;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const src = `${dbPath}${suffix}`;
+    if (!fs.existsSync(src)) continue;
+    const dest = path.join(path.dirname(dbPath), `${path.basename(dbPath)}${suffix}.corrupt.${stamp}`);
+    try {
+      renameWithRetry(src, dest, { retries: 4, delayMs: 25 });
+    } catch {
+      try { fs.rmSync(src, { force: true }); } catch { /* ignore */ }
+    }
+  }
+  return baseName;
+}
+
+function initWritableDb(db: DatabaseSync, dbPath: string, verifyIntegrity: boolean): void {
+  applyPrivateFileMode(dbPath);
+  withBusyRetry(() => {
+    db.exec("PRAGMA busy_timeout = 5000;");
+    if (verifyIntegrity) {
+      const check = quickCheckResult(db);
+      if (check && check.toLowerCase() !== "ok") {
+        throw Object.assign(new Error(`SQLite quick_check failed: ${check}`), { errcode: 11 });
+      }
+    }
+    db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
+    db.exec(SCHEMA_SQL);
+  });
 }
 
 function withBusyRetry<T>(fn: () => T, maxAttempts = 25): T {
@@ -109,24 +206,125 @@ function getCachedEntry(stateDir: string, options: { create?: boolean; readOnly?
   if (!dbExists && (readOnly || !options.create)) return null;
   if (!readOnly) { fs.mkdirSync(dir, { recursive: true, mode: PRIVATE_DIR_MODE }); applyPrivateDirMode(dir); }
   if (!exitHookRegistered) { exitHookRegistered = true; process.once("exit", closeAllStateDbs); }
-  const db = readOnly ? new DatabaseSync(dbPath, { readOnly: true }) : new DatabaseSync(dbPath);
-  try {
-    if (readOnly) {
+  let db: DatabaseSync;
+  let recoveredRecord: StateDbRecoveryRecord | null = null;
+  if (readOnly) {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    try {
       db.exec("PRAGMA busy_timeout = 5000;");
-    } else {
-      applyPrivateFileMode(dbPath);
-      withBusyRetry(() => {
-        db.exec("PRAGMA busy_timeout = 5000; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
-        db.exec(SCHEMA_SQL);
-      });
+    } catch (err) {
+      try { db.close(); } catch { /* ignore */ }
+      throw err;
     }
-  } catch (err) {
-    try { db.close(); } catch { /* ignore */ }
-    throw err;
+  } else {
+    try {
+      db = new DatabaseSync(dbPath);
+      try {
+        initWritableDb(db, dbPath, dbExists);
+      } catch (err) {
+        try { db.close(); } catch { /* ignore */ }
+        throw err;
+      }
+    } catch (err) {
+      if (!dbExists || !isSqliteCorrupt(err)) {
+        throw err;
+      }
+      // Close any sibling read-only handle before quarantining files (required on Windows).
+      closeByKey(cacheKey(dir, true));
+      const reason = err instanceof Error ? err.message : String(err);
+      const backupName = quarantineCorruptDbFiles(dbPath);
+      recoveredRecord = {
+        quarantined_at: new Date().toISOString(),
+        reason: reason.slice(0, 240),
+        backup_name: backupName,
+      };
+      reportStateDbDiagnostic("state_db.quarantine", `${reason} -> ${backupName}`);
+      db = new DatabaseSync(dbPath);
+      try {
+        initWritableDb(db, dbPath, false);
+        db.prepare("INSERT OR REPLACE INTO kv_store (key, value_json, updated_at) VALUES (?, ?, ?)")
+          .run(STATE_DB_RECOVERY_KEY, JSON.stringify(recoveredRecord), Date.now() / 1000);
+      } catch (reopenErr) {
+        try { db.close(); } catch { /* ignore */ }
+        throw reopenErr;
+      }
+    }
   }
-  const entry: CachedDb = { db, dbPath, localWriteSeq: 0 };
+  const entry: CachedDb = { db, dbPath, localWriteSeq: recoveredRecord ? 1 : 0, lastCheckpointAt: null };
   DB_CACHE.set(key, entry);
   return entry;
+}
+
+/** Run a WAL checkpoint on an open writable state DB without creating one. */
+export function checkpointStateDb(
+  stateDir: string,
+  mode: "PASSIVE" | "TRUNCATE" = "PASSIVE",
+): StateDbCheckpointResult | null {
+  const dir = canonicalDir(stateDir);
+  const entry = DB_CACHE.get(cacheKey(dir, false));
+  if (!entry || !fs.existsSync(entry.dbPath)) {
+    return null;
+  }
+  try {
+    const row = entry.db.prepare(`PRAGMA wal_checkpoint(${mode})`).get() as
+      | { busy?: number; log?: number; checkpointed?: number }
+      | undefined;
+    entry.lastCheckpointAt = new Date().toISOString();
+    return {
+      busy: Number(row?.busy ?? 0),
+      log: Number(row?.log ?? 0),
+      checkpointed: Number(row?.checkpointed ?? 0),
+    };
+  } catch (error) {
+    reportStateDbDiagnostic(`state_db.checkpoint.${mode.toLowerCase()}`, error);
+    return null;
+  }
+}
+
+/** Inspect WAL size and corruption-quarantine status for diagnostics & doctor. */
+export function getStateDbHealth(stateDir: string): StateDbHealth {
+  const dir = canonicalDir(stateDir);
+  const dbPath = path.join(dir, STATE_DB_FILENAME);
+  let walBytes = 0;
+  try {
+    walBytes = fs.statSync(`${dbPath}-wal`).size;
+  } catch {
+    walBytes = 0;
+  }
+  const cached = DB_CACHE.get(cacheKey(dir, false));
+  if (!fs.existsSync(dbPath)) {
+    return {
+      status: "unopened",
+      wal_bytes: walBytes,
+      last_recovery: null,
+      last_checkpoint_at: cached?.lastCheckpointAt ?? null,
+    };
+  }
+  let recovery: StateDbRecoveryRecord | null = null;
+  let corrupt = false;
+  try {
+    const raw = getKv(stateDir, STATE_DB_RECOVERY_KEY, { readOnly: !cached });
+    if (
+      isDict(raw) &&
+      typeof raw.quarantined_at === "string" &&
+      typeof raw.backup_name === "string"
+    ) {
+      recovery = {
+        quarantined_at: raw.quarantined_at,
+        reason: typeof raw.reason === "string" ? raw.reason : "corrupt database",
+        backup_name: raw.backup_name,
+      };
+    }
+  } catch (error) {
+    corrupt = isSqliteCorrupt(error);
+    reportStateDbDiagnostic("state_db.health", error);
+  }
+  return {
+    status: corrupt ? "corrupt" : recovery ? "recovered" : "ok",
+    wal_bytes: walBytes,
+    last_recovery: recovery,
+    last_checkpoint_at: cached?.lastCheckpointAt ?? null,
+  };
 }
 
 export const openStateDb = (stateDir: string, options?: { create?: boolean; readOnly?: boolean }): DatabaseSync | null =>

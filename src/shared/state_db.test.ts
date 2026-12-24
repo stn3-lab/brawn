@@ -13,14 +13,17 @@ import { GLOBAL_ROLLUP_KEY, readConversationRollup, readRetentionRollups } from 
 import { addPendingCompletion, readPendingCompletions } from "../wake/pending_completions";
 import { beginWakeInflight, claimWakeInflight, consumeWakeInflight } from "./panel_session";
 import {
+  checkpointStateDb,
   closeStateDb,
   getConversationStateRow,
   getJobMeta,
   getKv,
+  getStateDbHealth,
   listConversationStateIds,
   mutateKv,
   openStateDb,
   setKv,
+  setStateDbDiagnosticReporter,
   stateDbPath,
   stateDbRevision,
   updateConversationStateRow,
@@ -256,18 +259,56 @@ test("rolled-back transactions never advance stateDbRevision and failed wake lea
   }
 });
 
-test("init failure closes SQLite handle cleanly so stateDir can be removed immediately", () => {
+test("read-only init failure closes SQLite handle cleanly so stateDir can be removed immediately", () => {
   const stateDir = tmp();
   try {
-    // Seed invalid non-SQLite bytes at brawn.db so PRAGMA/schema init throws.
+    // Seed invalid non-SQLite bytes at brawn.db so read-only open/query throws.
     fs.writeFileSync(stateDbPath(stateDir), "not-a-valid-sqlite-database-header");
-    assert.throws(() => openStateDb(stateDir, { create: true }));
-    // Directory removal must succeed immediately without requiring closeStateDb.
+    assert.throws(() => {
+      const db = openStateDb(stateDir, { readOnly: true });
+      db?.prepare("SELECT 1 FROM kv_store LIMIT 1").get();
+    });
+    closeStateDb(stateDir);
     fs.rmSync(stateDir, { recursive: true, force: true });
     assert.equal(fs.existsSync(stateDir), false);
   } finally {
     closeStateDb(stateDir);
     if (fs.existsSync(stateDir)) fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("corrupt brawn.db is quarantined on writable open, recreated cleanly, and reported in health + checkpoint", () => {
+  const stateDir = tmp();
+  const events: Array<{ op: string; message: string }> = [];
+  setStateDbDiagnosticReporter((event) => events.push(event));
+  try {
+    fs.writeFileSync(stateDbPath(stateDir), "not-a-valid-sqlite-database-header");
+    fs.writeFileSync(`${stateDbPath(stateDir)}-wal`, "stale-wal-bytes");
+
+    // Read-only health check before writable open surfaces corruption.
+    assert.equal(getStateDbHealth(stateDir).status, "corrupt");
+
+    // Writable open quarantines the corrupt files and rebuilds a healthy DB.
+    upsertJobMeta(stateDir, "recovered-job", { job_id: "recovered-job", status: "completed" });
+    assert.equal(getJobMeta(stateDir, "recovered-job")?.status, "completed");
+
+    const files = fs.readdirSync(stateDir);
+    assert.ok(files.some((name) => name.startsWith("brawn.db.corrupt.")));
+    assert.ok(files.some((name) => name.startsWith("brawn.db-wal.corrupt.")));
+
+    const health = getStateDbHealth(stateDir);
+    assert.equal(health.status, "recovered");
+    assert.ok(health.last_recovery?.backup_name.startsWith("brawn.db.corrupt."));
+    assert.ok(events.some((e) => e.op === "state_db.quarantine"));
+
+    const cp = checkpointStateDb(stateDir, "TRUNCATE");
+    assert.ok(cp !== null);
+    assert.equal(cp.busy, 0);
+    assert.ok(getStateDbHealth(stateDir).last_checkpoint_at);
+  } finally {
+    setStateDbDiagnosticReporter(null);
+    closeStateDb(stateDir);
+    fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
 
