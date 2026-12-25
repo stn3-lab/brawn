@@ -127,6 +127,40 @@ const mergeBodySchema = z.pipe(
   })),
 );
 
+const mergeBatchBodySchema = z.pipe(
+  z.pipe(
+    z.looseObject({}),
+    z.transform((raw): any => {
+      const body = isRecord(raw) ? raw : {};
+      const ids = Array.isArray(body.task_ids)
+        ? body.task_ids
+        : Array.isArray(body.taskIds)
+          ? body.taskIds
+          : null;
+      return {
+        taskIds: ids,
+        cleanup: body.cleanup === true || body.cleanup_worktree === true,
+        allowOutsidePaths: body.allow_outside_paths === true || body.allowOutsidePaths === true,
+      };
+    }),
+  ),
+  z.object({
+    taskIds: z
+      .array(
+        z
+          .string({ error: "task_ids must be an array of non-empty task ids" })
+          .check(z.minLength(1, { error: "task_ids must be an array of non-empty task ids" })),
+        { error: "task_ids must be a non-empty array of task ids" },
+      )
+      .check(
+        z.minLength(1, { error: "task_ids must contain at least one task id" }),
+        z.maxLength(50, { error: "task_ids accepts at most 50 task ids" }),
+      ),
+    cleanup: zFlag,
+    allowOutsidePaths: zFlag,
+  }),
+);
+
 export function attachClientDisconnectAbort(res: RouteContext["res"]): {
   signal: AbortSignal;
   detach: () => void;
@@ -298,6 +332,58 @@ export async function handleTasks(
   }
 
   throw new HttpError(404, "not found");
+}
+
+export async function handleMergeBatch(ctx: RouteContext): Promise<void> {
+  const { deps, req, res } = ctx;
+  const { manager } = deps;
+  if (req.method !== "POST") throw new HttpError(405, "method not allowed");
+  const body = await readJsonBody(req);
+  const { taskIds, cleanup, allowOutsidePaths } = parseBody(mergeBatchBodySchema, body);
+
+  let result: { ok: boolean; merged: Dict[]; failed: Dict[] };
+  if (typeof manager.mergeWorktrees === "function") {
+    result = await manager.mergeWorktrees(taskIds, { cleanup, allowOutsidePaths });
+  } else {
+    const merged: Dict[] = [];
+    const failed: Dict[] = [];
+    const seen = new Set<string>();
+    for (const rawId of taskIds) {
+      const id = rawId.trim();
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      try {
+        const one = allowOutsidePaths
+          ? await manager.mergeWorktree(id, cleanup, { allowOutsidePaths: true })
+          : await manager.mergeWorktree(id, cleanup);
+        if (one.applied !== false) {
+          merged.push({ task_id: id, job_id: id, ...one });
+        } else {
+          failed.push({
+            task_id: id,
+            job_id: id,
+            error: asString(one.error) || asString(one.message) || "Worktree merge did not apply.",
+            ...one,
+          });
+        }
+      } catch (error) {
+        failed.push({
+          task_id: id,
+          job_id: id,
+          applied: false,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    result = { ok: failed.length === 0, merged, failed };
+  }
+
+  for (const item of result.merged) {
+    const id = asString(item.job_id) || asString(item.task_id);
+    const updated = id ? findTask(manager, id) : null;
+    publishTask(deps, updated ?? item);
+  }
+  sendJson(res, 200, result);
 }
 
 export async function handleTasksCollection(ctx: RouteContext): Promise<void> {

@@ -157,7 +157,13 @@ const listShape = {
   limit: z.number().int().min(1).max(200).default(50).describe("Maximum tasks to return (1..200)."),
 } as const;
 const mergeShape = {
-  task_id: z.string().describe(TASK_ID_DESCRIPTION),
+  task_id: z.string().optional().describe(TASK_ID_DESCRIPTION),
+  task_ids: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(50)
+    .optional()
+    .describe("Multiple finished worktree task ids to merge sequentially in one call."),
   cleanup: z.boolean().default(false).describe("Remove the worktree and branch after merging."),
   allow_outside_paths: z
     .boolean()
@@ -191,7 +197,7 @@ export const TOOL_SPECS: ToolSpec[] = [
   spec("resume_task", "Continue an existing task with its recorded executor session so the follow-up keeps prior context.", resumeShape),
   spec("inspect_task", "Read bounded details for one task: status, exit code, telemetry, loop health, optional diff, and optional log tails.", inspectShape),
   spec("list_tasks", "List tasks for a conversation, project, batch, or status. Read-only.", listShape),
-  spec("merge_task", "Apply a finished worktree task's changes back onto its target repository without rewriting git history.", mergeShape),
+  spec("merge_task", "Apply one (`task_id`) or multiple disjoint (`task_ids`) finished worktree tasks' changes back onto their target repository sequentially without rewriting git history.", mergeShape),
   spec("cancel_task", "Cancel a running task, or dismiss an already-failed task with an optional reason; optionally remove its worktree.", cancelShape),
 ];
 
@@ -435,13 +441,31 @@ export function registerTools(
   }, { readOnlyHint: true });
   register("merge_task", TOOL_SPECS[4], async (args, extra) => {
     try {
+      const hasSingle = typeof args.task_id === "string" && args.task_id.trim().length > 0;
+      const hasBatch = Array.isArray(args.task_ids) && args.task_ids.length > 0;
+      if (hasSingle && hasBatch) {
+        return errorResult(new Error("Provide either task_id or task_ids, not both."));
+      }
+      if (!hasSingle && !hasBatch) {
+        return errorResult(new Error("Either task_id or task_ids is required."));
+      }
+      const optionsPayload = {
+        cleanup: args.cleanup === true,
+        ...(args.allow_outside_paths === true ? { allow_outside_paths: true } : {}),
+      };
+      if (hasBatch) {
+        return textResult(
+          await client.post(
+            "/api/tasks/merge-batch",
+            { task_ids: args.task_ids, ...optionsPayload },
+            extra?.signal,
+          ),
+        );
+      }
       return textResult(
         await client.post(
           taskPath(args.task_id, "merge"),
-          {
-            cleanup: args.cleanup === true,
-            ...(args.allow_outside_paths === true ? { allow_outside_paths: true } : {}),
-          },
+          optionsPayload,
           extra?.signal,
         ),
       );

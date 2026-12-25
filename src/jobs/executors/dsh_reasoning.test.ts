@@ -52,11 +52,15 @@ test("a selected effort writes the dsh 0.2.2 agent-default-model field", () => {
   assert.doesNotMatch(modelOnly ?? "", /reasoningEffort/);
 });
 
-test("dsh spawn args omit --patch when effort is inherit and add it otherwise", () => {
+test("dsh spawn args omit --patch when no profile provider/model can anchor an effort", () => {
   const dir = tmp("brawn-dsh-exec-");
   try {
     const lastMsgPath = path.join(dir, "last_message.md");
-    const env = { BRAWN_DSH_BIN: process.execPath };
+    const env = {
+      HOME: dir,
+      BRAWN_DSH_BIN: process.execPath,
+      BRAWN_DSH_PROFILE: "headless",
+    };
 
     const [inheritCmd] = dshAdapter.buildCommand({
       prompt: "do it",
@@ -69,6 +73,20 @@ test("dsh spawn args omit --patch when effort is inherit and add it otherwise", 
     assert.equal(inheritCmd.includes("--patch"), false);
     assert.equal(fs.existsSync(path.join(dir, "dsh-model-patch.yml")), false);
 
+    const profileDir = path.join(dir, ".dsh", "profiles", "headless");
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(profileDir, "cordis.patch.yml"),
+      [
+        "- id: agent-default-model",
+        "  config:",
+        "    provider: deepseek-official",
+        "    model: deepseek-chat",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+
     const [lowCmd, stdin] = dshAdapter.buildCommand({
       prompt: "do it",
       effectiveCwd: dir,
@@ -79,11 +97,16 @@ test("dsh spawn args omit --patch when effort is inherit and add it otherwise", 
     });
     const patchIndex = lowCmd.indexOf("--patch");
     assert.ok(patchIndex > 0);
-    const patchPath = lowCmd[patchIndex + 1];
-    assert.equal(patchPath, path.join(dir, "dsh-model-patch.yml"));
     assert.equal(
-      fs.readFileSync(patchPath, "utf8"),
-      "- id: agent-default-model\n  config:\n    reasoningEffort: \"low\"\n",
+      fs.readFileSync(lowCmd[patchIndex + 1], "utf8"),
+      [
+        "- id: agent-default-model",
+        "  config:",
+        '    provider: "deepseek-official"',
+        '    model: "deepseek-chat"',
+        '    reasoningEffort: "low"',
+        "",
+      ].join("\n"),
     );
     assert.equal(stdin, "do it");
   } finally {
@@ -94,6 +117,13 @@ test("dsh spawn args omit --patch when effort is inherit and add it otherwise", 
 test("the default CLI builder forwards the resolved effort to dsh", () => {
   const dir = tmp("brawn-dsh-registry-");
   try {
+    const profileDir = path.join(dir, ".dsh", "profiles", "headless");
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(profileDir, "cordis.patch.yml"),
+      "- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: deepseek-chat\n",
+      "utf8",
+    );
     const [cmd] = buildCliCommand(
       "dsh",
       "do it",
@@ -104,7 +134,7 @@ test("the default CLI builder forwards the resolved effort to dsh", () => {
       null,
       false,
       null,
-      { BRAWN_DSH_BIN: process.execPath },
+      { HOME: dir, BRAWN_DSH_BIN: process.execPath },
       { role: "explorer", reasoningEffort: "high" },
     );
     const patchIndex = cmd.indexOf("--patch");
@@ -112,6 +142,63 @@ test("the default CLI builder forwards the resolved effort to dsh", () => {
     assert.match(
       fs.readFileSync(cmd[patchIndex + 1], "utf8"),
       /reasoningEffort: "high"/,
+    );
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("reviewer medium effort maps to low when the selected dsh model only supports low/high/max", () => {
+  const dir = tmp("brawn-dsh-reviewer-effort-");
+  try {
+    const profileDir = path.join(dir, ".dsh", "profiles", "headless");
+    fs.mkdirSync(profileDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(profileDir, "cordis.patch.yml"),
+      [
+        "- id: agent-default-model",
+        "  config:",
+        "    provider: magpie",
+        '    model: "auto/deepseek-v4.1-flash"',
+        "- id: llm-pi-ai",
+        "  config:",
+        "    providers:",
+        "      magpie:",
+        "        models:",
+        '          - id: auto/deepseek-v4.1-flash',
+        "            reasoningEfforts:",
+        "              low: low",
+        "              high: high",
+        "              max: max",
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    const [cmd] = buildCliCommand(
+      "dsh",
+      "review",
+      dir,
+      "read_only",
+      path.join(dir, "last_message.md"),
+      null,
+      null,
+      false,
+      null,
+      { HOME: dir, BRAWN_DSH_BIN: process.execPath },
+      { role: "reviewer", reasoningEffort: "medium" },
+    );
+    const patchIndex = cmd.indexOf("--patch");
+    assert.ok(patchIndex > 0);
+    assert.equal(
+      fs.readFileSync(cmd[patchIndex + 1], "utf8"),
+      [
+        "- id: agent-default-model",
+        "  config:",
+        '    provider: "magpie"',
+        '    model: "auto/deepseek-v4.1-flash"',
+        '    reasoningEffort: "low"',
+        "",
+      ].join("\n"),
     );
   } finally {
     cleanup(dir);

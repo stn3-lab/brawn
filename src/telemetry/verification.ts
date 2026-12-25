@@ -1,6 +1,7 @@
 // Diff-scope measurement, verification facts, and cross-engine review linkage.
 
 import { ACTIVE_TASK_STATUSES, CORE_FAILED_STATUSES, normalizedStatusText } from "../jobs/status";
+import { VERIFY_COMMAND_RE, type ExecutedCommandRecord } from "./parsers/commands";
 import { isDict, readBounded } from "./parsers/helpers";
 
 type Dict = Record<string, any>;
@@ -62,12 +63,84 @@ function diffScopePaths(changedFiles: string[]): string[] {
   return paths;
 }
 
-function matchesPrefix(path: string, prefix: string): boolean {
-  const cleaned = prefix.trim().replace(/^\/+|\/+$/g, "");
-  if (!cleaned || cleaned === ".") {
+const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__)\//i;
+const TEST_FILE_RE =
+  /(?:^|\/)(?:[^/]+\.(?:test|spec)\.[^/]+|test_[^/]+\.py|[^/]+_test\.(?:go|py))$/i;
+
+/** True when a repo-relative path refers to a test file or test directory. */
+export function isTestFilePath(filePath: string): boolean {
+  const normalized = filePath
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^"+|"+$/g, "")
+    .replace(/^(?:a|b)\//, "")
+    .replace(/^\.\//, "");
+  return Boolean(normalized) && (TEST_DIR_RE.test(normalized) || TEST_FILE_RE.test(normalized));
+}
+
+function normalizeRelativePath(value: string): string {
+  let cleaned = value.trim().replace(/\\/g, "/");
+  while (cleaned.startsWith("./")) {
+    cleaned = cleaned.slice(2);
+  }
+  return cleaned.replace(/^\/+/, "");
+}
+
+function globPatternToRegExp(pattern: string): RegExp {
+  let regex = "^";
+  let i = 0;
+  while (i < pattern.length) {
+    if (pattern.startsWith("/**", i) && i + 3 === pattern.length) {
+      regex += "(?:/.*)?";
+      i += 3;
+      continue;
+    }
+    if (pattern.startsWith("**/", i)) {
+      regex += "(?:.*/)?";
+      i += 3;
+      continue;
+    }
+    if (pattern.startsWith("**", i)) {
+      regex += ".*";
+      i += 2;
+      continue;
+    }
+    const ch = pattern[i];
+    if (ch === "*") {
+      regex += "[^/]*";
+    } else if (ch === "?") {
+      regex += "[^/]";
+    } else {
+      regex += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+    }
+    i += 1;
+  }
+  regex += "$";
+  return new RegExp(regex);
+}
+
+/**
+ * Match a repo-relative file path against an `allowed_paths` entry.
+ * Supports plain directory/file prefixes as well as glob wildcards (`*`, `**`, `?`),
+ * including trailing `/**` and `/*`.
+ */
+export function matchesAllowedPath(filePath: string, pattern: string): boolean {
+  const cleaned = normalizeRelativePath(pattern).replace(/\/+$/g, "");
+  if (!cleaned || cleaned === "." || cleaned === "**") {
     return true;
   }
-  return path === cleaned || path.startsWith(`${cleaned}/`);
+  const normalizedPath = normalizeRelativePath(filePath);
+  if (!normalizedPath) {
+    return false;
+  }
+  if (!/[*?]/.test(cleaned)) {
+    return normalizedPath === cleaned || normalizedPath.startsWith(`${cleaned}/`);
+  }
+  return globPatternToRegExp(cleaned).test(normalizedPath);
+}
+
+function matchesPrefix(path: string, prefix: string): boolean {
+  return matchesAllowedPath(path, prefix);
 }
 
 export interface DiffScope {
@@ -271,5 +344,284 @@ export function computeReview(jobMeta: Dict, peers: Dict[] | null | undefined): 
     reviewer_job_id: reviewer.job_id ?? null,
     reviewer_executor: reviewerExecutor ?? null,
     summary: oneLine(summary, 300) || null,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Verification receipt & risk calibration
+// ---------------------------------------------------------------------------
+
+export interface VerificationReceipt {
+  commands_passed: number;
+  commands_failed: number;
+  source_files_changed: number;
+  test_files_changed: number;
+  exported_api_changed: boolean;
+  test_assertions_removed: boolean;
+  outside_allowed_paths: number;
+  risk_level: "low" | "medium" | "high";
+  risk_reasons: string[];
+}
+
+export interface VerificationReceiptInput {
+  commands: ExecutedCommandRecord[];
+  changedFiles: string[];
+  diffScope: DiffScope;
+  diffText?: string | null;
+}
+
+const EXPORT_LINE_RE = /^\s*export\s+/;
+const COMMENT_LINE_RE = /^\s*(?:\/\/|\/\*|\*|#)/;
+const TEST_ASSERT_LINE_RE =
+  /\b(?:assert(?:\.[a-zA-Z_$][\w$]*)?|expect|should)\s*\(|^\s*assert\b|^\s*(?:it|test|describe)\s*(?:\.(?:only|skip|todo|each))?\s*\(|^\s*(?:def\s+test_|func\s+Test[A-Z])/;
+const CORE_SENSITIVE_PATH_RE =
+  /(?:^|\/)(?:auth|security|guard|permissions?|policies?|crypto|secrets?|token|oauth|rbac|acl|sandbox|hooks|locks?|mutex|semaphore|concurren\w*|worker|pool|transaction|atomic|ledgers?|webhooks?|payments?|billing)(?:[./_-]|$)|(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.toml|go\.mod|pyproject\.toml|tsconfig(?:\.[^/]+)?\.json|Dockerfile|docker-compose\.ya?ml|Makefile|hooks\.json|manifest\.json|\.env(?:\.[^/]+)?)$|(?:^|\/)(?:\.github\/workflows\/|config\/)|(?:^|\/)[^/]*config[^/]*\.(?:json|ya?ml|toml|ts|js|mjs|cjs)$/i;
+
+const ENV_ASSIGN_PREFIX_RE = /^(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)+/;
+const PROBE_GLUE_SEGMENT_RE = /^(?:cd(?:\s|$)|true(?:\s|$))/;
+const READ_ONLY_PROBE_SEGMENT_RE =
+  /^(?:(?:\/usr\/bin\/|\/bin\/)?(?:cat|ls|find|grep|egrep|fgrep|rg|head|tail|wc|which|test|stat)(?:\s|$)|command\s+-v(?:\s|$)|\[(?:\s|$)|git(?:\s+(?:-C\s+(?:"[^"]*"|'[^']*'|[^\s]+)|-c\s+(?:"[^"]*"|'[^']*'|[^\s]+)|--no-pager|--git-dir=\S+|--work-tree=\S+))*\s+(?:status|log|diff)(?:\s|$))/;
+
+/** Split a shell command string on top-level `&&`, `||`, `;`, `|` operators (outside quotes). */
+function splitShellSegments(command: string): string[] {
+  const segments: string[] = [];
+  let current = "";
+  let quote: "'" | '"' | null = null;
+  let escaped = false;
+
+  for (let i = 0; i < command.length; i += 1) {
+    const ch = command[i];
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && quote !== "'") {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (quote !== null) {
+      current += ch;
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === ";" || ch === "|") {
+      if (ch === "|" && command[i + 1] === "|") {
+        i += 1;
+      }
+      segments.push(current.trim());
+      current = "";
+      continue;
+    }
+    if (ch === "&" && command[i + 1] === "&") {
+      i += 1;
+      segments.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) {
+    segments.push(current.trim());
+  }
+  return segments;
+}
+
+/**
+ * True when a shell command consists solely of benign read-only exploration
+ * probes (`cat`, `ls`, `find`, `grep`, `rg`, `head`, `tail`, `wc`, `which`,
+ * `command -v`, `test`, `[`, `stat`, `git status`, `git log`, `git diff`).
+ * Non-zero exits from these probes (e.g. `rg` finding no matches) must not
+ * trigger high-risk `command_failed` alarms.
+ */
+export function isReadOnlyProbeCommand(command: string): boolean {
+  const trimmed = String(command ?? "").trim();
+  if (!trimmed) return false;
+  const segments = splitShellSegments(trimmed);
+  if (segments.length === 0) return false;
+
+  let sawProbe = false;
+  for (const rawSegment of segments) {
+    const seg = rawSegment.replace(ENV_ASSIGN_PREFIX_RE, "").trim();
+    if (!seg) continue;
+    if (PROBE_GLUE_SEGMENT_RE.test(seg)) {
+      continue;
+    }
+    if (READ_ONLY_PROBE_SEGMENT_RE.test(seg)) {
+      sawProbe = true;
+      continue;
+    }
+    return false;
+  }
+  return sawProbe;
+}
+
+function scanDiffHeuristics(diffText: string): {
+  exportedApiChanged: boolean;
+  exportedApiBreaking: boolean;
+  testAssertionsRemoved: boolean;
+} {
+  if (!diffText) {
+    return {
+      exportedApiChanged: false,
+      exportedApiBreaking: false,
+      testAssertionsRemoved: false,
+    };
+  }
+  let exportedApiChanged = false;
+  let exportedApiBreaking = false;
+  let testAssertionsRemoved = false;
+  let currentFile = "";
+  let currentIsTest = false;
+  let hasFileHeader = false;
+
+  for (const rawLine of diffText.split(/\r?\n/)) {
+    if (rawLine.startsWith("diff --git ")) {
+      hasFileHeader = true;
+      const match = /^diff --git (?:"?a\/.+?"?) (?:"?b\/(.+?)"?)$/.exec(rawLine);
+      currentFile = match?.[1] ?? "";
+      currentIsTest = currentFile ? isTestFilePath(currentFile) : false;
+      continue;
+    }
+    if (rawLine.startsWith("+++ ")) {
+      if (rawLine !== "+++ /dev/null") {
+        hasFileHeader = true;
+        currentFile = rawLine.slice(4).trim().replace(/^"+|"+$/g, "").replace(/^b\//, "");
+        currentIsTest = currentFile ? isTestFilePath(currentFile) : false;
+      }
+      continue;
+    }
+    if (rawLine.startsWith("--- ") || rawLine.startsWith("@@ ")) {
+      continue;
+    }
+    const isAdded = rawLine.startsWith("+");
+    const isRemoved = rawLine.startsWith("-");
+    if (!isAdded && !isRemoved) continue;
+    const content = rawLine.slice(1);
+    if (!content.trim() || COMMENT_LINE_RE.test(content)) continue;
+
+    if ((!hasFileHeader || !currentIsTest) && EXPORT_LINE_RE.test(content)) {
+      exportedApiChanged = true;
+      if (isRemoved) {
+        exportedApiBreaking = true;
+      }
+    }
+    if (
+      isRemoved &&
+      !testAssertionsRemoved &&
+      (!hasFileHeader || currentIsTest) &&
+      TEST_ASSERT_LINE_RE.test(content)
+    ) {
+      testAssertionsRemoved = true;
+    }
+    if (exportedApiChanged && exportedApiBreaking && testAssertionsRemoved) {
+      break;
+    }
+  }
+  return { exportedApiChanged, exportedApiBreaking, testAssertionsRemoved };
+}
+
+/** Build a compact, deterministic verification receipt with risk classification. */
+export function buildVerificationReceipt(input: VerificationReceiptInput): VerificationReceipt {
+  let commandsPassed = 0;
+  let lastPassingVerifyIdx = -1;
+
+  const analyzed = input.commands.map((cmd, index) => {
+    const passed = cmd.ok && (cmd.exit_code === 0 || cmd.exit_code === null);
+    const probe = isReadOnlyProbeCommand(cmd.command);
+    const verify = !probe && VERIFY_COMMAND_RE.test(cmd.command);
+    if (passed) {
+      commandsPassed += 1;
+      if (verify) {
+        lastPassingVerifyIdx = index;
+      }
+    }
+    return { index, passed, probe };
+  });
+
+  // Ignore benign read-only probes on failure, and treat earlier non-probe
+  // failures before the last passing verification command as resolved TDD steps.
+  let commandsFailed = 0;
+  for (const item of analyzed) {
+    if (item.passed || item.probe) continue;
+    if (lastPassingVerifyIdx >= 0 && item.index < lastPassingVerifyIdx) continue;
+    commandsFailed += 1;
+  }
+
+  const uniqueFiles: string[] = [];
+  const seen = new Set<string>();
+  for (const rawPath of input.changedFiles) {
+    const cleaned = String(rawPath ?? "").trim().replace(/\\/g, "/");
+    if (!cleaned || seen.has(cleaned)) continue;
+    seen.add(cleaned);
+    uniqueFiles.push(cleaned);
+  }
+
+  let sourceFilesChanged = 0;
+  let testFilesChanged = 0;
+  let sensitiveFileTouched = false;
+  for (const filePath of uniqueFiles) {
+    if (isTestFilePath(filePath)) {
+      testFilesChanged += 1;
+    } else {
+      sourceFilesChanged += 1;
+      if (CORE_SENSITIVE_PATH_RE.test(filePath)) {
+        sensitiveFileTouched = true;
+      }
+    }
+  }
+
+  const { exportedApiChanged, exportedApiBreaking, testAssertionsRemoved } = scanDiffHeuristics(
+    input.diffText ?? "",
+  );
+  const outsideAllowedPaths = input.diffScope.outside_allowed_paths.length;
+
+  const highReasons: string[] = [];
+  const mediumReasons: string[] = [];
+  if (commandsFailed > 0) {
+    highReasons.push("command_failed");
+  }
+  if (outsideAllowedPaths > 0) {
+    highReasons.push("outside_allowed_paths");
+  }
+  if (testAssertionsRemoved) {
+    highReasons.push("test_assertions_removed");
+  }
+  if (exportedApiBreaking && sourceFilesChanged > 1) {
+    highReasons.push("exported_api_changed_multi_file");
+  }
+  if (sensitiveFileTouched) {
+    highReasons.push("core_sensitive_file");
+  }
+
+  if (exportedApiChanged && !(exportedApiBreaking && sourceFilesChanged > 1)) {
+    mediumReasons.push("exported_api_changed");
+  }
+  if (sourceFilesChanged > 0 && commandsPassed === 0 && commandsFailed === 0) {
+    mediumReasons.push("unverified_source_changes");
+  }
+  if (sourceFilesChanged >= 5 || input.diffScope.insertions + input.diffScope.deletions >= 300) {
+    mediumReasons.push("large_diff");
+  }
+
+  const riskLevel: "low" | "medium" | "high" =
+    highReasons.length > 0 ? "high" : mediumReasons.length > 0 ? "medium" : "low";
+
+  return {
+    commands_passed: commandsPassed,
+    commands_failed: commandsFailed,
+    source_files_changed: sourceFilesChanged,
+    test_files_changed: testFilesChanged,
+    exported_api_changed: exportedApiChanged,
+    test_assertions_removed: testAssertionsRemoved,
+    outside_allowed_paths: outsideAllowedPaths,
+    risk_level: riskLevel,
+    risk_reasons: [...highReasons, ...mediumReasons],
   };
 }

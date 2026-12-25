@@ -42,6 +42,7 @@ import {
   resolveDshReasoningEffort,
   type ExecutorName,
 } from "../shared/settings";
+import { resolveDshReviewerReasoningEffort } from "./executors/dsh_impl/config";
 import { probeEnvironmentCapabilities, probeSingleExecutor } from "./capabilities";
 import type { EnvironmentCapabilities } from "./capability_types";
 import { composeExecutionPrompt } from "./execution_hints";
@@ -285,6 +286,7 @@ interface PreparedDispatch extends Omit<ParsedDispatchOptions, "executor" | "all
   configModel: string | null;
   model: string | null;
   explicitReasoningEffort: string | null;
+  effectiveReasoningEffort: string | null;
   baseCwd: string;
   jobId: string;
 }
@@ -425,7 +427,16 @@ async function prepareDispatch(
   const explicitReasoningEffort = reasoningEffortSchema.parse(
     parsed.reasoningEffort || (resolvedProfile?.reasoning_effort ?? "").trim().toLowerCase(),
   );
-
+  const reviewerDefaultReasoningEffort =
+    parsed.role === "reviewer"
+      ? executor === "dsh"
+        ? resolveDshReviewerReasoningEffort(model, { env: host.env })
+        : "medium"
+      : null;
+  const effectiveReasoningEffort =
+    explicitReasoningEffort === null || (explicitReasoningEffort as string) === "inherit"
+      ? reviewerDefaultReasoningEffort
+      : explicitReasoningEffort;
   const baseCwd = validateCwd(opts.cwd);
   if (acpAdapter !== null) {
     if (host.usesDefaultCliBuilder && !acpAdapter.isAvailable(await host.capabilities())) {
@@ -455,6 +466,7 @@ async function prepareDispatch(
     configModel,
     model,
     explicitReasoningEffort,
+    effectiveReasoningEffort,
     baseCwd,
     jobId,
   };
@@ -546,7 +558,7 @@ function buildDispatchCommandAndFiles(
   applyPrivateFileMode(promptPath);
 
   const effectiveReasoningEffort =
-    prep.explicitReasoningEffort ??
+    prep.effectiveReasoningEffort ??
     (executor === "dsh" ? resolveDshReasoningEffort(role, host.env) : "inherit");
 
   const [cmd, stdinText] = (() => {
@@ -615,6 +627,7 @@ function commitAndSpawnDispatch(
     configModel,
     model,
     explicitReasoningEffort,
+    effectiveReasoningEffort,
     parentJobId,
     taskTitle,
     batchId,
@@ -677,7 +690,7 @@ function commitAndSpawnDispatch(
     last_output_at: null,
     model,
     model_from_config: configModel !== null,
-    reasoning_effort: explicitReasoningEffort,
+    reasoning_effort: effectiveReasoningEffort,
     status: "running",
     created_at: host.clock(),
     finished_at: null,

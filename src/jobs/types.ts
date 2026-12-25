@@ -413,6 +413,10 @@ export interface JobManagerHost {
     cleanupOrOptions?: boolean | MergeWorktreeOptions,
     options?: MergeWorktreeOptions,
   ): Promise<Dict>;
+  mergeWorktrees?(
+    jobIds: string[],
+    options?: MergeWorktreeOptions,
+  ): Promise<{ ok: boolean; merged: Dict[]; failed: Dict[] }>;
   manageJob(
     action: string,
     jobId?: string | null,

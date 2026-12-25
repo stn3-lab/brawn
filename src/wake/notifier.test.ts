@@ -1125,6 +1125,90 @@ test("buildNotification includes concise failure-closure reminder for failed and
   assert.match(longFailedMsg, /cancel_task/);
 });
 
+test("readJobSnapshot and buildNotification include compact inline verification digest when stats exist", () => {
+  const stateDir = tmpRoot();
+  const jobDir = path.join(stateDir, "jobs", "dsh-010220-verify");
+  fs.mkdirSync(jobDir, { recursive: true });
+  const stdoutPath = path.join(jobDir, "stdout.log");
+  fs.writeFileSync(
+    stdoutPath,
+    [
+      JSON.stringify({ type: "tool_call", callId: "c1", tool: "bash", input: { command: "rg missing src/" } }),
+      JSON.stringify({ type: "tool_result", callId: "c1", status: "completed", result: "[exit code: 1]\n" }),
+      JSON.stringify({ type: "tool_call", callId: "c2", tool: "bash", input: { command: "npx vitest run" } }),
+      JSON.stringify({ type: "tool_result", callId: "c2", status: "completed", result: "12 passed\n" }),
+      JSON.stringify({ type: "tool_call", callId: "c3", tool: "bash", input: { command: "npm run typecheck" } }),
+      JSON.stringify({ type: "tool_result", callId: "c3", status: "completed", result: "ok\n" }),
+    ].join("\n"),
+    "utf8",
+  );
+  upsertJobMeta(stateDir, "dsh-010220-verify", {
+    job_id: "dsh-010220-verify",
+    task_title: "Rate limiter",
+    status: "completed",
+    exit_code: 0,
+    stdout_path: stdoutPath,
+    allowed_paths: ["packages/rate-limiter/**"],
+    final_diff_summary: {
+      is_git_repo: true,
+      changed_files: [
+        "packages/rate-limiter/src/index.mjs",
+        "packages/rate-limiter/test/index.test.mjs",
+      ],
+      changed_files_total: 2,
+      insertions: 180,
+      deletions: 5,
+      diff_stat: " 2 files changed, 180 insertions(+), 5 deletions(-)",
+    },
+  });
+
+  const snap = readJobSnapshot(jobDir);
+  assert.ok(snap);
+  assert.deepEqual(snap.verification_digest, {
+    risk_level: "low",
+    files_changed: 2,
+    insertions: 180,
+    deletions: 5,
+    commands_passed: 2,
+    commands_failed: 0,
+    outside_allowed_paths: 0,
+  });
+
+  const msg = buildNotification([{ ...snap, summary: "Added rate limiter." }]);
+  assert.match(msg, /^verify: risk=low \| files=2 \(\+180\/-5\) \| cmds=2 pass, 0 fail$/m);
+
+  // High-risk digest surfaces outside_scope and risk_reasons, while multi-job notifications label each job.
+  const multiMsg = buildNotification([
+    { ...snap, summary: "Done A." },
+    {
+      ...snap,
+      job_id: "dsh-010220-high",
+      task_title: "Billing",
+      summary: "Done B.",
+      verification_digest: {
+        risk_level: "high",
+        files_changed: 1,
+        insertions: 25,
+        deletions: 3,
+        commands_passed: 1,
+        commands_failed: 0,
+        outside_allowed_paths: 1,
+        risk_reasons: ["outside_allowed_paths", "core_sensitive_file"],
+      },
+    },
+  ]);
+  assert.match(multiMsg, /^verify \(dsh-010220-verify\): risk=low \| files=2 \(\+180\/-5\) \| cmds=2 pass, 0 fail$/m);
+  assert.match(
+    multiMsg,
+    /^verify \(dsh-010220-high\): risk=high \| files=1 \(\+25\/-3\) \| cmds=1 pass, 0 fail \| outside_scope=1 \| reasons=outside_allowed_paths,core_sensitive_file$/m,
+  );
+
+  // Bounded by maxChars even with digest lines.
+  const bounded = buildNotification([{ ...snap, summary: "X".repeat(600) }], { maxChars: 140 });
+  assert.ok(bounded.length <= 140);
+  assert.match(bounded, /verify: risk=low/);
+});
+
 test("resolveAgentapiInvocation unwraps Windows agentapi.bat to language_server.exe without cmd.exe", () => {
   const home = "C:\\Users\\alice";
   const batPath = `${home}\\.gemini\\antigravity\\bin\\agentapi.bat`;

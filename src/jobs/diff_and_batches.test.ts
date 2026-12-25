@@ -1064,8 +1064,12 @@ test("reorderDiffSourceFirst places source files before test files and preserves
     assert.equal(details.verification.receipt.source_files_changed, 1);
     assert.equal(details.verification.receipt.test_files_changed, 1);
     assert.equal(details.verification.receipt.exported_api_changed, true);
-    assert.equal(details.verification.receipt.risk_level, "high");
-    assert.ok(details.verification.receipt.risk_reasons.includes("exported_api_changed_multi_file"));
+    assert.equal(details.verification.receipt.risk_level, "medium");
+    assert.ok(details.verification.receipt.risk_reasons.includes("exported_api_changed"));
+    assert.equal(
+      details.verification.receipt.risk_reasons.includes("exported_api_changed_multi_file"),
+      false,
+    );
   } finally {
     cleanup(stateDir, root);
   }
@@ -1138,7 +1142,7 @@ test("buildVerificationReceipt classifies low, medium, and high risk determinist
   assert.equal(highDeletedAssert.risk_level, "high");
   assert.ok(highDeletedAssert.risk_reasons.includes("test_assertions_removed"));
 
-  // High risk: core security/concurrency/config file touched.
+  // High risk: core security/concurrency/config/financial file touched.
   const highSensitive = buildVerificationReceipt({
     commands: passCmd,
     changedFiles: ["src/guard/hook_guard.ts"],
@@ -1146,6 +1150,154 @@ test("buildVerificationReceipt classifies low, medium, and high risk determinist
   });
   assert.equal(highSensitive.risk_level, "high");
   assert.ok(highSensitive.risk_reasons.includes("core_sensitive_file"));
+
+  for (const financialFile of [
+    "src/ledger/postings.ts",
+    "src/webhooks/stripe.ts",
+    "src/payments/charge.ts",
+    "src/billing/invoice.ts",
+  ]) {
+    const fin = buildVerificationReceipt({
+      commands: passCmd,
+      changedFiles: [financialFile],
+      diffScope: cleanScope,
+    });
+    assert.equal(fin.risk_level, "high", `${financialFile} must be high risk`);
+    assert.ok(fin.risk_reasons.includes("core_sensitive_file"));
+  }
+
+  // Generic algorithmic module names (queue / scheduler) must not false-alarm.
+  for (const algoFile of ["src/job-queue/queue.ts", "src/scheduler/cron.ts"]) {
+    const algo = buildVerificationReceipt({
+      commands: passCmd,
+      changedFiles: [algoFile],
+      diffScope: cleanScope,
+    });
+    assert.equal(algo.risk_level, "low", `${algoFile} should not false-alarm as core_sensitive_file`);
+    assert.equal(algo.risk_reasons.includes("core_sensitive_file"), false);
+  }
+});
+
+test("buildVerificationReceipt ignores read-only probe non-zero exits and resolves earlier TDD failures", () => {
+  const cleanScope = { files_changed: 1, insertions: 10, deletions: 2, outside_allowed_paths: [] };
+
+  // Non-zero read-only probes never count as commands_failed.
+  const probesOnly = buildVerificationReceipt({
+    commands: [
+      { command: "rg 'not-found' src/", exit_code: 1, ok: false },
+      { command: "cd /repo && grep -rn foo src/ | head -n 5", exit_code: 1, ok: false },
+      { command: "ls nonexistent_dir", exit_code: 2, ok: false },
+      { command: "test -f missing.txt", exit_code: 1, ok: false },
+      { command: "[ -d missing ]", exit_code: 1, ok: false },
+      { command: "command -v missing_bin", exit_code: 1, ok: false },
+      { command: "git -C /repo diff --quiet", exit_code: 1, ok: false },
+      { command: "npx vitest run src/app.test.ts", exit_code: 0, ok: true, summary: "5 passed" },
+      { command: "which nope", exit_code: 1, ok: false },
+    ],
+    changedFiles: ["src/app.ts"],
+    diffScope: cleanScope,
+  });
+  assert.equal(probesOnly.commands_passed, 1);
+  assert.equal(probesOnly.commands_failed, 0);
+  assert.equal(probesOnly.risk_level, "low");
+
+  // Non-probe piped to a probe (e.g. `npm test | tail -n 20`) still counts on failure.
+  const pipedTestFail = buildVerificationReceipt({
+    commands: [{ command: "npm test | tail -n 20", exit_code: 1, ok: false }],
+    changedFiles: ["src/app.ts"],
+    diffScope: cleanScope,
+  });
+  assert.equal(pipedTestFail.commands_failed, 1);
+  assert.equal(pipedTestFail.risk_level, "high");
+  assert.ok(pipedTestFail.risk_reasons.includes("command_failed"));
+
+  // TDD red -> green: earlier failing test resolved by later passing verify command.
+  const tddResolved = buildVerificationReceipt({
+    commands: [
+      { command: "npx vitest run src/app.test.ts", exit_code: 1, ok: false, output_tail: "1 failed" },
+      { command: "npm run typecheck", exit_code: 1, ok: false, output_tail: "TS2322" },
+      { command: "npx vitest run src/app.test.ts", exit_code: 0, ok: true, summary: "8 passed" },
+      { command: "git status --short", exit_code: 0, ok: true },
+    ],
+    changedFiles: ["src/app.ts"],
+    diffScope: cleanScope,
+  });
+  assert.equal(tddResolved.commands_passed, 2);
+  assert.equal(tddResolved.commands_failed, 0);
+  assert.equal(tddResolved.risk_level, "low");
+
+  // A trailing passing read-only probe must NOT clear an earlier failed test.
+  const probeDoesNotResolve = buildVerificationReceipt({
+    commands: [
+      { command: "npx vitest run src/app.test.ts", exit_code: 1, ok: false },
+      { command: "git status --short", exit_code: 0, ok: true },
+    ],
+    changedFiles: ["src/app.ts"],
+    diffScope: cleanScope,
+  });
+  assert.equal(probeDoesNotResolve.commands_failed, 1);
+  assert.equal(probeDoesNotResolve.risk_level, "high");
+  assert.ok(probeDoesNotResolve.risk_reasons.includes("command_failed"));
+});
+
+test("buildVerificationReceipt distinguishes additive vs breaking multi-file exports and ignores test files in source count", () => {
+  const passCmd = [{ command: "npx vitest run", exit_code: 0, ok: true, summary: "10 passed" }];
+  const twoFileScope = { files_changed: 2, insertions: 30, deletions: 4, outside_allowed_paths: [] };
+
+  // Purely additive exports across multiple source files stay medium (not high).
+  const additiveMulti = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["src/a.ts", "src/b.ts"],
+    diffScope: twoFileScope,
+    diffText: [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -1 +1,2 @@",
+      "+export function newA() {}",
+      "diff --git a/src/b.ts b/src/b.ts",
+      "+++ b/src/b.ts",
+      "@@ -1 +1,2 @@",
+      "+export function newB() {}",
+    ].join("\n"),
+  });
+  assert.equal(additiveMulti.exported_api_changed, true);
+  assert.equal(additiveMulti.risk_level, "medium");
+  assert.equal(additiveMulti.risk_reasons.includes("exported_api_changed_multi_file"), false);
+
+  // Breaking export in 1 source file + 1 test file stays medium (source_files_changed === 1).
+  const breakingOneSrcPlusTest = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["src/a.ts", "src/a.test.ts"],
+    diffScope: twoFileScope,
+    diffText: [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -1 +1 @@",
+      "-export function oldApi(x: string) {}",
+      "+export function oldApi(x: number) {}",
+    ].join("\n"),
+  });
+  assert.equal(breakingOneSrcPlusTest.source_files_changed, 1);
+  assert.equal(breakingOneSrcPlusTest.test_files_changed, 1);
+  assert.equal(breakingOneSrcPlusTest.risk_level, "medium");
+  assert.equal(breakingOneSrcPlusTest.risk_reasons.includes("exported_api_changed_multi_file"), false);
+
+  // Breaking export with 2+ source files changed escalates to high.
+  const breakingMultiSrc = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["src/a.ts", "src/b.ts"],
+    diffScope: twoFileScope,
+    diffText: [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -1 +1 @@",
+      "-export function oldApi(x: string) {}",
+      "+export function oldApi(x: number) {}",
+    ].join("\n"),
+  });
+  assert.equal(breakingMultiSrc.source_files_changed, 2);
+  assert.equal(breakingMultiSrc.risk_level, "high");
+  assert.ok(breakingMultiSrc.risk_reasons.includes("exported_api_changed_multi_file"));
 });
 
 // ---------------------------------------------------------------------------

@@ -91,6 +91,65 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
     }
   });
 
+  it("defaults reviewer reasoning effort to medium only when the caller omitted it", async () => {
+    const stateDir = makeTempDir("brawn-reviewer-effort-state-");
+    const repoDir = makeTempDir("brawn-reviewer-effort-repo-");
+    const captured: Array<string | undefined> = [];
+    const manager = new JobManager(stateDir, {
+      probeCapabilities: async () => fakeCapabilities(),
+      buildCliCommand: (_executor, _prompt, _cwd, _mode, _last, _model, _session, _git, _wt, _env, extras) => {
+        captured.push(extras?.reasoningEffort);
+        return [[process.execPath, "-e", "process.exit(0)"], null];
+      },
+    });
+    try {
+      const implicit = await manager.dispatchTask({
+        executor: "codex",
+        prompt: "review the diff",
+        cwd: repoDir,
+        mode: "read_only",
+        role: "reviewer",
+      });
+      await manager.doneEvents.get(String(implicit.job_id))?.promise;
+      expect(captured.at(-1)).toBe("medium");
+      expect(manager.loadMeta(String(implicit.job_id)).reasoning_effort).toBe("medium");
+
+      const inherited = await manager.dispatchTask({
+        executor: "codex",
+        prompt: "review the diff",
+        cwd: repoDir,
+        mode: "read_only",
+        role: "reviewer",
+        reasoningEffort: "inherit",
+      });
+      await manager.doneEvents.get(String(inherited.job_id))?.promise;
+      expect(captured.at(-1)).toBe("medium");
+
+      const explicit = await manager.dispatchTask({
+        executor: "codex",
+        prompt: "review the diff",
+        cwd: repoDir,
+        mode: "read_only",
+        role: "reviewer",
+        reasoningEffort: "high",
+      });
+      await manager.doneEvents.get(String(explicit.job_id))?.promise;
+      expect(captured.at(-1)).toBe("high");
+
+      const dsh = await manager.dispatchTask({
+        executor: "dsh",
+        prompt: "review the diff",
+        cwd: repoDir,
+        mode: "read_only",
+        role: "reviewer",
+      });
+      await manager.doneEvents.get(String(dsh.job_id))?.promise;
+      expect(captured.at(-1)).toMatch(/^(?:low|medium)$/);
+    } finally {
+      manager.dispose();
+    }
+  });
+
   it("aborts pre-spawn dispatch without spawning a ghost worker or persisting a job", async () => {
     const stateDir = makeTempDir("brawn-abort-state-");
     const repoDir = makeTempDir("brawn-abort-repo-");

@@ -556,4 +556,95 @@ test("JobManager async hot paths: dispatchTask -> getTaskDetails -> resumeTask -
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("mergeWorktree allows glob allowed_paths and mergeWorktrees merges disjoint worktrees sequentially", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-batch-merge-"));
+  try {
+    const repo = path.join(root, "repo");
+    const stateDir = path.join(root, "state");
+    fs.mkdirSync(path.join(repo, "packages", "rate-limiter", "src"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "packages", "cache", "src"), { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "Test User"], { cwd: repo });
+    execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: repo });
+    fs.writeFileSync(path.join(repo, "packages", "rate-limiter", "src", "index.mjs"), "export const rl = 1;\n");
+    fs.writeFileSync(path.join(repo, "packages", "cache", "src", "index.mjs"), "export const c = 1;\n");
+    execFileSync("git", ["add", "-A"], { cwd: repo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+
+    const manager = new JobManager(stateDir, {
+      env: { PATH: process.env.PATH },
+      buildCliCommand: (_exec, prompt, effectiveCwd) => {
+        const target = prompt.includes("rate-limiter")
+          ? path.join(effectiveCwd, "packages", "rate-limiter", "src", "index.mjs")
+          : prompt.includes("outside")
+            ? path.join(effectiveCwd, "packages", "cache", "src", "index.mjs")
+            : path.join(effectiveCwd, "packages", "cache", "src", "index.mjs");
+        const content = prompt.includes("rate-limiter") ? "export const rl = 2;\n" : "export const c = 2;\n";
+        return [
+          [
+            process.execPath,
+            "-e",
+            `require("node:fs").writeFileSync(${JSON.stringify(target)}, ${JSON.stringify(content)});`,
+          ],
+          null,
+        ];
+      },
+    });
+
+    const jobA = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "update rate-limiter",
+      cwd: repo,
+      useWorktree: true,
+      allowedPaths: ["packages/rate-limiter/**"],
+    });
+    const jobB = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "update cache",
+      cwd: repo,
+      useWorktree: true,
+      allowedPaths: ["packages/cache/**"],
+    });
+    const jobBlocked = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "outside edit",
+      cwd: repo,
+      useWorktree: true,
+      allowedPaths: ["packages/rate-limiter/**"],
+    });
+    await manager.waitOrPoll([String(jobA.job_id), String(jobB.job_id), String(jobBlocked.job_id)], 10);
+
+    // Batch merge succeeds for both disjoint worktrees with glob allowed_paths,
+    // while cleanly reporting the out-of-scope third task in `failed`.
+    const batch = await manager.mergeWorktrees(
+      [String(jobA.job_id), String(jobB.job_id), String(jobBlocked.job_id)],
+      { cleanup: true },
+    );
+    assert.equal(batch.ok, false);
+    assert.deepEqual(
+      batch.merged.map((m) => m.task_id),
+      [String(jobA.job_id), String(jobB.job_id)],
+    );
+    assert.equal(batch.failed.length, 1);
+    assert.equal(batch.failed[0].task_id, String(jobBlocked.job_id));
+    assert.equal(batch.failed[0].blocked_by_allowed_paths, true);
+
+    assert.equal(
+      fs.readFileSync(path.join(repo, "packages", "rate-limiter", "src", "index.mjs"), "utf8"),
+      "export const rl = 2;\n",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(repo, "packages", "cache", "src", "index.mjs"), "utf8"),
+      "export const c = 2;\n",
+    );
+    assert.equal(manager.loadMeta(String(jobA.job_id)).worktree_status, "cleaned");
+    assert.equal(manager.loadMeta(String(jobB.job_id)).worktree_status, "cleaned");
+
+    await manager.manageJob("cleanup_worktree", String(jobBlocked.job_id));
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 })();

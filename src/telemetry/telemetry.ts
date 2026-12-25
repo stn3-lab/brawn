@@ -15,11 +15,17 @@ export { MAX_SCAN_BYTES, emptyTelemetry };
 export {
   SUMMARY_SCAN_BYTES,
   notRequiredReview,
+  matchesAllowedPath,
+  isTestFilePath,
+  isReadOnlyProbeCommand,
   buildDiffScope,
   buildVerification,
+  buildVerificationReceipt,
   computeReview,
   type DiffScope,
   type VerificationFactsInput,
+  type VerificationReceipt,
+  type VerificationReceiptInput,
 } from "./verification";
 export {
   WARN_CONSECUTIVE_ERRORS,

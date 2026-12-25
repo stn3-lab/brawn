@@ -47,6 +47,11 @@ export interface DshProfileModelConfig {
   reasoningEffort: string | null;
 }
 
+export interface DshProfileModelCapabilities {
+  /** Effort levels the profile's selected model explicitly declares. */
+  reasoningEfforts: string[] | null;
+}
+
 export type DshReadinessStatus = "ready" | "needs_setup";
 export type DshReadinessReason = "desktop_account_only" | "missing_api_key";
 
@@ -262,6 +267,179 @@ export function readDshProfileAgentDefaultModel(
     }
   }
   return null;
+}
+
+/**
+ * Parse ONLY the effort capability names for the selected model in a Cordis
+ * config/patch text. Credential and provider fields are never retained.
+ */
+export function parseDshModelReasoningEfforts(
+  yamlText: string,
+  model: string | null,
+): string[] | null {
+  if (!model || !model.trim()) {
+    return null;
+  }
+  const target = model.trim();
+  const efforts: string[] = [];
+  let inTarget = false;
+  let inEfforts = false;
+  let effortsIndent = -1;
+  let modelIndent = -1;
+
+  for (const rawLine of yamlText.split(/\r?\n/)) {
+    const trimmed = rawLine.trimStart();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = rawLine.length - trimmed.length;
+
+    if (inTarget && inEfforts) {
+      if (indent <= effortsIndent) {
+        inEfforts = false;
+      } else {
+        const effortMatch = /^(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.-]+))\s*:(.*)$/.exec(
+          trimmed,
+        );
+        if (effortMatch) {
+          const key = (effortMatch[1] ?? effortMatch[2] ?? effortMatch[3] ?? "").trim();
+          if (key) efforts.push(key.toLowerCase());
+        }
+        continue;
+      }
+    }
+
+    if (inTarget && indent <= modelIndent) {
+      inTarget = false;
+    }
+
+    const itemMatch = /^-\s*(.*)$/.exec(trimmed);
+    if (itemMatch) {
+      inTarget = false;
+      inEfforts = false;
+      const afterDash = itemMatch[1] ?? "";
+      const kv = /^([A-Za-z0-9_-]+)\s*:(.*)$/.exec(afterDash);
+      if (kv && kv[1] === "id") {
+        const value = unquoteDshYamlScalar(kv[2] ?? "");
+        if (value === target) {
+          inTarget = true;
+          modelIndent = indent;
+        }
+      }
+      continue;
+    }
+
+    if (!inTarget) continue;
+    const kv = /^([A-Za-z0-9_-]+)\s*:(.*)$/.exec(trimmed);
+    if (!kv) continue;
+    if (kv[1] === "reasoningEfforts") {
+      inEfforts = true;
+      effortsIndent = indent;
+    }
+  }
+
+  return efforts.length > 0 ? Array.from(new Set(efforts)) : null;
+}
+
+/**
+ * Bounded capability read for the profile's selected model. Only model ids and
+ * reasoning effort keys are parsed; secrets are never read into the result.
+ */
+export function readDshProfileModelCapabilities(
+  profile: string,
+  model: string | null,
+  options: DshProfileReadOptions = {},
+): DshProfileModelCapabilities {
+  const cleanProfile = profile.trim();
+  if (!cleanProfile || !model || !model.trim()) {
+    return { reasoningEfforts: null };
+  }
+  if (
+    cleanProfile.includes("/") ||
+    cleanProfile.includes("\\") ||
+    cleanProfile.includes("..")
+  ) {
+    return { reasoningEfforts: null };
+  }
+
+  const seen = new Set<string>();
+  for (const dshHome of resolveDshHomeDirs(options)) {
+    const profileDir = path.join(dshHome, "profiles", cleanProfile);
+    for (const fileName of ["cordis.patch.yml", "cordis.yml"]) {
+      const text = readBoundedDshProfileFile(path.join(profileDir, fileName));
+      if (!text) continue;
+      const found = parseDshModelReasoningEfforts(text, model);
+      if (found) {
+        for (const effort of found) seen.add(effort);
+      }
+    }
+    if (seen.size > 0) {
+      return { reasoningEfforts: [...seen] };
+    }
+  }
+  return { reasoningEfforts: null };
+}
+
+/**
+ * Resolve a requested effort against the selected model's declared levels.
+ *
+ * `medium` falls back to `low` only for reviewers. Other unsupported levels are
+ * omitted so a profile never receives an invalid dsh overlay.
+ */
+export function resolveDshModelReasoningEffort(
+  profile: string,
+  model: string | null,
+  requestedEffort: string | null | undefined,
+  options: DshProfileReadOptions & { role?: string | null } = {},
+): string | null {
+  const effort = typeof requestedEffort === "string" ? requestedEffort.trim().toLowerCase() : "";
+  if (
+    !effort ||
+    effort === "inherit" ||
+    !["low", "medium", "high", "max"].includes(effort) ||
+    !model ||
+    !model.trim()
+  ) {
+    return null;
+  }
+  const capabilities = readDshProfileModelCapabilities(profile, model, options);
+  if (capabilities.reasoningEfforts === null) {
+    return effort;
+  }
+  const supported = new Set(capabilities.reasoningEfforts);
+  if (supported.has(effort)) {
+    return effort;
+  }
+  if (effort === "medium" && options.role === "reviewer" && supported.has("low")) {
+    return "low";
+  }
+  return null;
+}
+
+/**
+ * Resolve the safe reviewer default for the selected dsh profile/model.
+ * Returns null when no provider/model can anchor the overlay.
+ */
+export function resolveDshReviewerReasoningEffort(
+  model: string | null | undefined,
+  options: DshProfileReadOptions = {},
+): string | null {
+  const env = options.env ?? (process.env as Record<string, string | undefined>);
+  const profile = resolveDshProfile({ env });
+  const requestedModel = typeof model === "string" && model.trim() ? model.trim() : null;
+  const requestedProvider = requestedModel
+    ? parseDshModel(requestedModel)?.provider ?? null
+    : null;
+  const profileModel = readDshProfileAgentDefaultModel(profile, { ...options, env });
+  const patchModel = requestedModel ?? profileModel?.model ?? null;
+  const patchProvider = requestedProvider ?? profileModel?.provider ?? null;
+  if (!patchModel || !patchProvider) {
+    return null;
+  }
+  const modelName = parseDshModel(patchModel)?.model ?? patchModel;
+  return resolveDshModelReasoningEffort(profile, modelName, "medium", {
+    ...options,
+    env,
+    role: "reviewer",
+  });
 }
 
 function isNonEmptyCredentialScalar(raw: string): boolean {

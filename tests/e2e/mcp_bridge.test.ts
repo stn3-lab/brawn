@@ -366,6 +366,48 @@ test("all six tools forward end-to-end to an ephemeral Daemon", async () => {
   });
 });
 
+test("merge_task supports batch task_ids sequentially and rejects missing or conflicting ids", async () => {
+  await withBridge(async ({ client, stateDir }) => {
+    const first = parsed(
+      await client.callTool({
+        name: "dispatch_task",
+        arguments: { prompt: "part 1", cwd: stateDir, use_worktree: true },
+      }),
+    );
+    const second = parsed(
+      await client.callTool({
+        name: "dispatch_task",
+        arguments: { prompt: "part 2", cwd: stateDir, use_worktree: true },
+      }),
+    );
+
+    const batch = parsed(
+      await client.callTool({
+        name: "merge_task",
+        arguments: { task_ids: [first.job_id, second.job_id], cleanup: true },
+      }),
+    );
+    assert.equal(batch.ok, true);
+    assert.equal(batch.failed.length, 0);
+    assert.deepEqual(
+      batch.merged.map((m: Dict) => m.task_id),
+      [first.job_id, second.job_id],
+    );
+
+    const missing = await client.callTool({
+      name: "merge_task",
+      arguments: { cleanup: true },
+    });
+    assert.equal(missing.isError, true);
+
+    const both = await client.callTool({
+      name: "merge_task",
+      arguments: { task_id: first.job_id, task_ids: [second.job_id] },
+    });
+    assert.equal(both.isError, true);
+  });
+});
+
 test("DaemonClient re-discovers metadata and retries once after ECONNREFUSED", async () => {
   const calls: Array<{ url: string; authorization: unknown }> = [];
   let ensures = 0;

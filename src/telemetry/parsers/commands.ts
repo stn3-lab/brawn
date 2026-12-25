@@ -12,7 +12,7 @@ import {
 } from "./helpers";
 
 const SHELL_WRAPPER_RE = /^(?:\/usr)?\/bin\/(?:zsh|bash|sh)\s+-l?c\s+([\s\S]*)$/;
-const VERIFY_COMMAND_RE =
+export const VERIFY_COMMAND_RE =
   /\b(?:pytest|unittest|vitest|jest|mocha|tsc|typecheck|eslint|ruff|flake8|mypy|pyright|pylint|biome|oxlint|lint|build|check|verify|ctest|rspec|phpunit|test)\b|\b(?:cargo|go|npm|pnpm|yarn|bun|make|mvn|gradle|dotnet|mix)\s+(?:run\s+)?(?:test|check|vet|clippy|build|lint|typecheck)\b/i;
 
 const SHELL_TOOL_NAMES = new Set([

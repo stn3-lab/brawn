@@ -266,6 +266,61 @@ export async function waitForExit(child: ChildProcess, timeoutMs: number): Promi
   return toReturnCode(child.exitCode, child.signalCode);
 }
 
+const DEFAULT_FATAL_ERROR_GRACE_SEC = 15;
+const FATAL_ERROR_SCAN_BYTES = 256 * 1024;
+
+function fatalErrorGraceSec(env: Record<string, string | undefined>): number {
+  const raw = env.BRAWN_FATAL_ERROR_GRACE_SEC;
+  if (typeof raw !== "string" || !raw.trim()) {
+    return DEFAULT_FATAL_ERROR_GRACE_SEC;
+  }
+  const parsed = Number(raw.trim());
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : DEFAULT_FATAL_ERROR_GRACE_SEC;
+}
+
+/**
+ * Return the newest complete JSONL event from a bounded stdout tail. A
+ * trailing partial write falls back to the previous complete line.
+ */
+export function newestStdoutEvent(stdoutText: string): Dict | null {
+  const lines = stdoutText.split(/\r?\n/);
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const line = lines[i]?.trim();
+    if (!line) continue;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (isDict(parsed)) return parsed;
+    } catch {
+      // A partial trailing write falls through to the previous complete line.
+    }
+  }
+  return null;
+}
+
+function fatalStreamErrorMessage(event: Dict): string | null {
+  if (event.type !== "error") return null;
+  if (event.fatal === false) return null;
+  const message =
+    typeof event.message === "string"
+      ? event.message
+      : isDict(event.error) && typeof event.error.message === "string"
+        ? event.error.message
+        : "";
+  const trimmed = message.trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * Only the newest complete top-level `type: "error"` event counts. Tool
+ * results that merely contain `status: "error"` are excluded, and any newer
+ * status/tool_call/final event clears the condition.
+ */
+function terminalFatalStreamError(stdoutPath: string): string | null {
+  const text = readBoundedTail(stdoutPath, FATAL_ERROR_SCAN_BYTES);
+  if (!text) return null;
+  return fatalStreamErrorMessage(newestStdoutEvent(text) ?? {});
+}
+
 export async function spawnWorker(
   host: JobManagerHost,
   jobId: string,
@@ -314,6 +369,7 @@ export async function spawnWorker(
   let timeoutReason: string | null = null;
   let loopWarningReason: string | null = null;
   let preflightFailureReason: string | null = null;
+  let diagnosticFatalError: string | null = null;
   let child: ChildProcess | null = null;
   let closeOutputWatchers: (() => void) | null = null;
 
@@ -473,6 +529,8 @@ export async function spawnWorker(
       let stderrSize = fileSize(stderrPath);
       let lastHeartbeatSaved = 0.0;
       let lastLoopCheck = 0.0;
+      let fatalErrorAt: number | null = null;
+      const fatalGraceSec = fatalErrorGraceSec(host.environment());
       let signature: { size: number; mtimeNs: bigint } | null = null;
       const loopCheckIntervalSec =
         typeof host.loopCheckIntervalSec === "number" &&
@@ -525,16 +583,34 @@ export async function spawnWorker(
         const now = host.clock();
         const currentStdoutSize = fileSize(stdoutPath);
         const currentStderrSize = fileSize(stderrPath);
+        const stdoutGrew = currentStdoutSize !== stdoutSize;
         if (currentStdoutSize !== stdoutSize || currentStderrSize !== stderrSize) {
           stdoutSize = currentStdoutSize;
           stderrSize = currentStderrSize;
           lastGrowthAt = now;
+          if (stdoutGrew) {
+            const fatalMessage = terminalFatalStreamError(stdoutPath);
+            if (fatalMessage) {
+              if (fatalErrorAt === null) {
+                fatalErrorAt = now;
+              }
+              diagnosticFatalError = fatalMessage;
+            } else {
+              fatalErrorAt = null;
+              diagnosticFatalError = null;
+            }
+          }
           if (now - lastHeartbeatSaved >= OUTPUT_HEARTBEAT_INTERVAL_SEC) {
             persistOutputHeartbeat(host, jobId);
             lastHeartbeatSaved = now;
           }
         }
 
+        if (fatalErrorAt !== null && now - fatalErrorAt >= fatalGraceSec) {
+          timedOut = true;
+          timeoutReason = "fatal_stream_error";
+          break;
+        }
         if (now - startedAt >= timeoutSec) {
           timedOut = true;
           timeoutReason = "wall_clock";
@@ -592,6 +668,9 @@ export async function spawnWorker(
       if (timedOut) {
         await terminateProcessGroup(child);
         exitCode = await waitForExit(child, 5000);
+        if (timeoutReason === "fatal_stream_error") {
+          exitCode = 1;
+        }
       }
     }
   } catch (error) {
@@ -702,8 +781,17 @@ export async function spawnWorker(
     meta.exit_code = exitCode;
     meta.finished_at = finishedAt;
     if (timedOut) {
-      meta.status = "timed_out";
-      meta.timeout_reason = timeoutReason ?? "wall_clock";
+      if (timeoutReason === "fatal_stream_error") {
+        meta.status = "failed";
+        meta.timeout_reason = "fatal_stream_error";
+        meta.failure_reason =
+          adapterFailureReason ??
+          diagnosticFatalError ??
+          "Executor stream reported a terminal fatal error and stopped.";
+      } else {
+        meta.status = "timed_out";
+        meta.timeout_reason = timeoutReason ?? "wall_clock";
+      }
       if (timeoutReason === "loop_guard") {
         meta.status = "failed";
         meta.loop_health = "tripped";

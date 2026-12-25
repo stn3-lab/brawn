@@ -6,9 +6,20 @@ import * as fs from "node:fs";
 
 import * as git_ops from "./git_ops";
 import { listJobRows } from "../shared/state_db";
-import { extractExecutedCommands, type ExecutedCommandRecord } from "../telemetry/parsers/commands";
+import { extractExecutedCommands } from "../telemetry/parsers/commands";
 import { parseStdout } from "../telemetry/parsers/tracker";
 import * as telemetry from "../telemetry/telemetry";
+import {
+  buildVerificationReceipt,
+  type VerificationReceipt,
+  type VerificationReceiptInput,
+} from "../telemetry/verification";
+
+export {
+  buildVerificationReceipt,
+  type VerificationReceipt,
+  type VerificationReceiptInput,
+};
 import { invalidateDoctorCache } from "../cockpit/doctor";
 import {
   TERMINAL_RESOLVABLE_STATUSES,
@@ -198,166 +209,6 @@ function needsDiffScope(meta: Dict): boolean {
     meta.mode === "workspace_write" ||
     (isDict(meta.worktree) && Object.keys(meta.worktree).length > 0)
   );
-}
-
-export interface VerificationReceipt {
-  commands_passed: number;
-  commands_failed: number;
-  source_files_changed: number;
-  test_files_changed: number;
-  exported_api_changed: boolean;
-  test_assertions_removed: boolean;
-  outside_allowed_paths: number;
-  risk_level: "low" | "medium" | "high";
-  risk_reasons: string[];
-}
-
-export interface VerificationReceiptInput {
-  commands: ExecutedCommandRecord[];
-  changedFiles: string[];
-  diffScope: telemetry.DiffScope;
-  diffText?: string | null;
-}
-
-const EXPORT_LINE_RE = /^\s*export\s+/;
-const COMMENT_LINE_RE = /^\s*(?:\/\/|\/\*|\*|#)/;
-const TEST_ASSERT_LINE_RE =
-  /\b(?:assert(?:\.[a-zA-Z_$][\w$]*)?|expect|should)\s*\(|^\s*assert\b|^\s*(?:it|test|describe)\s*(?:\.(?:only|skip|todo|each))?\s*\(|^\s*(?:def\s+test_|func\s+Test[A-Z])/;
-const CORE_SENSITIVE_PATH_RE =
-  /(?:^|\/)(?:auth|security|guard|permissions?|policies?|crypto|secrets?|token|oauth|rbac|acl|sandbox|hooks|locks?|mutex|semaphore|queue|scheduler|concurren\w*|worker|pool|transaction|atomic)(?:[./_-]|$)|(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.toml|go\.mod|pyproject\.toml|tsconfig(?:\.[^/]+)?\.json|Dockerfile|docker-compose\.ya?ml|Makefile|hooks\.json|manifest\.json|\.env(?:\.[^/]+)?)$|(?:^|\/)(?:\.github\/workflows\/|config\/)|(?:^|\/)[^/]*config[^/]*\.(?:json|ya?ml|toml|ts|js|mjs|cjs)$/i;
-
-function scanDiffHeuristics(diffText: string): {
-  exportedApiChanged: boolean;
-  testAssertionsRemoved: boolean;
-} {
-  if (!diffText) {
-    return { exportedApiChanged: false, testAssertionsRemoved: false };
-  }
-  let exportedApiChanged = false;
-  let testAssertionsRemoved = false;
-  let currentFile = "";
-  let currentIsTest = false;
-  let hasFileHeader = false;
-
-  for (const rawLine of diffText.split(/\r?\n/)) {
-    if (rawLine.startsWith("diff --git ")) {
-      hasFileHeader = true;
-      const match = /^diff --git (?:"?a\/.+?"?) (?:"?b\/(.+?)"?)$/.exec(rawLine);
-      currentFile = match?.[1] ?? "";
-      currentIsTest = currentFile ? git_ops.isTestFilePath(currentFile) : false;
-      continue;
-    }
-    if (rawLine.startsWith("+++ ")) {
-      if (rawLine !== "+++ /dev/null") {
-        hasFileHeader = true;
-        currentFile = rawLine.slice(4).trim().replace(/^"+|"+$/g, "").replace(/^b\//, "");
-        currentIsTest = currentFile ? git_ops.isTestFilePath(currentFile) : false;
-      }
-      continue;
-    }
-    if (rawLine.startsWith("--- ") || rawLine.startsWith("@@ ")) {
-      continue;
-    }
-    const isAdded = rawLine.startsWith("+");
-    const isRemoved = rawLine.startsWith("-");
-    if (!isAdded && !isRemoved) continue;
-    const content = rawLine.slice(1);
-    if (!content.trim() || COMMENT_LINE_RE.test(content)) continue;
-
-    if (!exportedApiChanged && (!hasFileHeader || !currentIsTest) && EXPORT_LINE_RE.test(content)) {
-      exportedApiChanged = true;
-    }
-    if (isRemoved && !testAssertionsRemoved && (!hasFileHeader || currentIsTest) && TEST_ASSERT_LINE_RE.test(content)) {
-      testAssertionsRemoved = true;
-    }
-    if (exportedApiChanged && testAssertionsRemoved) {
-      break;
-    }
-  }
-  return { exportedApiChanged, testAssertionsRemoved };
-}
-
-/** Build a compact, deterministic verification receipt with risk classification. */
-export function buildVerificationReceipt(input: VerificationReceiptInput): VerificationReceipt {
-  let commandsPassed = 0;
-  let commandsFailed = 0;
-  for (const cmd of input.commands) {
-    if (cmd.ok && (cmd.exit_code === 0 || cmd.exit_code === null)) {
-      commandsPassed += 1;
-    } else {
-      commandsFailed += 1;
-    }
-  }
-
-  const uniqueFiles: string[] = [];
-  const seen = new Set<string>();
-  for (const rawPath of input.changedFiles) {
-    const cleaned = String(rawPath ?? "").trim().replace(/\\/g, "/");
-    if (!cleaned || seen.has(cleaned)) continue;
-    seen.add(cleaned);
-    uniqueFiles.push(cleaned);
-  }
-
-  let sourceFilesChanged = 0;
-  let testFilesChanged = 0;
-  let sensitiveFileTouched = false;
-  for (const filePath of uniqueFiles) {
-    if (git_ops.isTestFilePath(filePath)) {
-      testFilesChanged += 1;
-    } else {
-      sourceFilesChanged += 1;
-      if (CORE_SENSITIVE_PATH_RE.test(filePath)) {
-        sensitiveFileTouched = true;
-      }
-    }
-  }
-
-  const { exportedApiChanged, testAssertionsRemoved } = scanDiffHeuristics(input.diffText ?? "");
-  const outsideAllowedPaths = input.diffScope.outside_allowed_paths.length;
-  const totalFiles = Math.max(sourceFilesChanged + testFilesChanged, input.diffScope.files_changed);
-
-  const highReasons: string[] = [];
-  const mediumReasons: string[] = [];
-  if (commandsFailed > 0) {
-    highReasons.push("command_failed");
-  }
-  if (outsideAllowedPaths > 0) {
-    highReasons.push("outside_allowed_paths");
-  }
-  if (testAssertionsRemoved) {
-    highReasons.push("test_assertions_removed");
-  }
-  if (exportedApiChanged && totalFiles > 1) {
-    highReasons.push("exported_api_changed_multi_file");
-  }
-  if (sensitiveFileTouched) {
-    highReasons.push("core_sensitive_file");
-  }
-
-  if (exportedApiChanged && totalFiles <= 1) {
-    mediumReasons.push("exported_api_changed");
-  }
-  if (sourceFilesChanged > 0 && commandsPassed === 0 && commandsFailed === 0) {
-    mediumReasons.push("unverified_source_changes");
-  }
-  if (sourceFilesChanged >= 5 || input.diffScope.insertions + input.diffScope.deletions >= 300) {
-    mediumReasons.push("large_diff");
-  }
-
-  const riskLevel: "low" | "medium" | "high" =
-    highReasons.length > 0 ? "high" : mediumReasons.length > 0 ? "medium" : "low";
-
-  return {
-    commands_passed: commandsPassed,
-    commands_failed: commandsFailed,
-    source_files_changed: sourceFilesChanged,
-    test_files_changed: testFilesChanged,
-    exported_api_changed: exportedApiChanged,
-    test_assertions_removed: testAssertionsRemoved,
-    outside_allowed_paths: outsideAllowedPaths,
-    risk_level: riskLevel,
-    risk_reasons: [...highReasons, ...mediumReasons],
-  };
 }
 
 function collectReceiptFiles(diffInfo: Dict | null, gitInfo: Dict | null, meta: Dict): string[] {
@@ -687,6 +538,63 @@ export async function mergeWorktree(
     result.cleanup = (await git_ops.removeWorktree(repoRoot, wtRoot, branch)) as Dict;
   }
   return recordMergedWorktreeStatus(host, jobId, result, cleanup);
+}
+
+/**
+ * Sequentially merge multiple disjoint worktrees in one call, returning
+ * `{ ok, merged, failed }` without aborting remaining tasks on one failure.
+ */
+export async function mergeWorktrees(
+  host: JobManagerHost,
+  jobIds: string[],
+  options: MergeWorktreeOptions = {},
+): Promise<{ ok: boolean; merged: Dict[]; failed: Dict[] }> {
+  const uniqueIds: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of jobIds) {
+    const id = typeof rawId === "string" ? rawId.trim() : "";
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    uniqueIds.push(id);
+  }
+  if (uniqueIds.length === 0) {
+    throw new Error("task_ids must contain at least one task id.");
+  }
+
+  const merged: Dict[] = [];
+  const failed: Dict[] = [];
+  for (const jobId of uniqueIds) {
+    try {
+      const result = await mergeWorktree(host, jobId, options);
+      if (result.applied) {
+        merged.push({ task_id: jobId, job_id: jobId, ...result });
+      } else {
+        failed.push({
+          task_id: jobId,
+          job_id: jobId,
+          error:
+            typeof result.error === "string" && result.error
+              ? result.error
+              : typeof result.message === "string" && result.message
+                ? result.message
+                : "Worktree merge did not apply.",
+          ...result,
+        });
+      }
+    } catch (error) {
+      failed.push({
+        task_id: jobId,
+        job_id: jobId,
+        applied: false,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  }
+  return {
+    ok: failed.length === 0,
+    merged,
+    failed,
+  };
 }
 
 export async function manageJob(

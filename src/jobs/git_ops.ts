@@ -11,7 +11,10 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { PRIVATE_DIR_MODE, rmWithRetryAsync, safeRealpath } from "../shared/utils";
+import { isTestFilePath } from "../telemetry/verification";
 import { warmupWorktree, type WorktreeWarmupReport } from "./worktree_warmup";
+
+export { isTestFilePath };
 
 interface GitResult {
   returncode: number;
@@ -185,20 +188,6 @@ function normalizeBaseCommit(baseCommit?: string | null): string | null {
 
 function gitErr(res: GitResult, fallback: string): string {
   return res.stderr.trim() || res.stdout.trim() || fallback;
-}
-
-const TEST_DIR_RE = /(?:^|\/)(?:tests?|__tests__)\//i;
-const TEST_FILE_RE = /(?:^|\/)(?:[^/]+\.(?:test|spec)\.[^/]+|test_[^/]+\.py|[^/]+_test\.(?:go|py))$/i;
-
-/** True when a repo-relative path refers to a test file or test directory. */
-export function isTestFilePath(filePath: string): boolean {
-  const normalized = filePath
-    .trim()
-    .replace(/\\/g, "/")
-    .replace(/^"+|"+$/g, "")
-    .replace(/^(?:a|b)\//, "")
-    .replace(/^\.\//, "");
-  return Boolean(normalized) && (TEST_DIR_RE.test(normalized) || TEST_FILE_RE.test(normalized));
 }
 
 function diffSectionPath(section: string): string {

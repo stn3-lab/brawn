@@ -38,6 +38,7 @@ vi.mock("node:fs", async (importOriginal) => {
 import * as fs from "node:fs";
 import { JobManager } from "./manager";
 import { closeStateDbsUnder } from "../shared/state_db";
+import { newestStdoutEvent } from "./runner";
 
 const identityProbes: Array<{ pid: number; bypass: boolean | undefined }> = [];
 vi.mock("../shared/process_identity", async (importOriginal) => {
@@ -65,6 +66,107 @@ async function waitForTerminal(
   }
   return manager.loadMeta(jobId);
 }
+
+test("fatal stream detection ignores tool_result status errors and clears on newer events", () => {
+  const failure = { type: "error", message: "provider unreachable" };
+  assert.equal(newestStdoutEvent(JSON.stringify(failure))?.type, "error");
+  assert.equal(newestStdoutEvent(`${JSON.stringify(failure)}\n`)?.type, "error");
+  assert.equal(newestStdoutEvent(`${JSON.stringify(failure)}\n{"type":"sta`)?.type, "error");
+  assert.deepEqual(
+    newestStdoutEvent(
+      [
+        JSON.stringify(failure),
+        JSON.stringify({
+          type: "tool_result",
+          status: "error",
+          content: "command failed",
+        }),
+      ].join("\n"),
+    ),
+    { type: "tool_result", status: "error", content: "command failed" },
+  );
+  assert.deepEqual(
+    newestStdoutEvent(
+      [
+        JSON.stringify(failure),
+        JSON.stringify({ type: "status", phase: "running" }),
+      ].join("\n"),
+    ),
+    { type: "status", phase: "running" },
+  );
+});
+
+test("runner fast-fails a dsh worker whose stdout ends on a top-level fatal error", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-fatal-stream-"));
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const script = [
+      'console.log(JSON.stringify({ type: "session", sessionId: "fatal-1" }));',
+      'console.log(JSON.stringify({ type: "error", message: "provider unreachable" }));',
+      "setTimeout(() => {}, 60000);",
+    ].join("\n");
+    const manager = new JobManager(stateDir, {
+      env: { ...process.env, BRAWN_FATAL_ERROR_GRACE_SEC: "0.3" },
+      buildCliCommand: () => [[process.execPath, "-e", script], null],
+    });
+    const startedAt = Date.now();
+    const job = await manager.dispatchTask({
+      executor: "dsh",
+      prompt: "run",
+      cwd: projectDir,
+      useWorktree: false,
+      maxConsecutiveErrors: 0,
+      maxTurns: 0,
+      timeoutSec: 60,
+      idleTimeoutSec: 0,
+    });
+    const meta = await waitForTerminal(manager, String(job.job_id));
+    assert.equal(meta.status, "failed");
+    assert.equal(meta.timeout_reason, "fatal_stream_error");
+    assert.match(String(meta.failure_reason), /provider unreachable/);
+    assert.ok(Date.now() - startedAt < 5_000);
+  } finally {
+    closeStateDbsUnder(root);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runner does not fast-fail transient tool_result error statuses", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-tool-error-"));
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const script = [
+      'console.log(JSON.stringify({ type: "tool_result", status: "error", content: "command failed" }));',
+      "setTimeout(() => {",
+      '  console.log(JSON.stringify({ type: "final", reason: { kind: "completed" }, text: "ok" }));',
+      "}, 700);",
+    ].join("\n");
+    const manager = new JobManager(stateDir, {
+      env: { ...process.env, BRAWN_FATAL_ERROR_GRACE_SEC: "0.1" },
+      buildCliCommand: () => [[process.execPath, "-e", script], null],
+    });
+    const job = await manager.dispatchTask({
+      executor: "dsh",
+      prompt: "run",
+      cwd: projectDir,
+      useWorktree: false,
+      maxConsecutiveErrors: 0,
+      maxTurns: 0,
+      timeoutSec: 60,
+      idleTimeoutSec: 0,
+    });
+    const meta = await waitForTerminal(manager, String(job.job_id));
+    assert.equal(meta.status, "completed");
+    assert.equal(meta.timeout_reason, null);
+  } finally {
+    closeStateDbsUnder(root);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test("runner finalize reads stdout once for codex result, model, and telemetry", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-finalize-"));

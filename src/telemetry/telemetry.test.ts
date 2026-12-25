@@ -506,6 +506,32 @@ test("diff scope is empty when nothing changed", () => {
   assert.deepEqual(scope.outside_allowed_paths, []);
 });
 
+test("diff scope and matchesAllowedPath support trailing /**, /*, and standard globs", () => {
+  assert.equal(telemetry.matchesAllowedPath("packages/rate-limiter/src/index.mjs", "packages/rate-limiter/**"), true);
+  assert.equal(telemetry.matchesAllowedPath("packages/rate-limiter/index.mjs", "packages/rate-limiter/**"), true);
+  assert.equal(telemetry.matchesAllowedPath("packages/rate-limiter-v2/src/index.mjs", "packages/rate-limiter/**"), false);
+  assert.equal(telemetry.matchesAllowedPath("packages/rate-limiter/index.mjs", "packages/rate-limiter/*"), true);
+  assert.equal(telemetry.matchesAllowedPath("packages/rate-limiter/src/index.mjs", "packages/rate-limiter/*"), false);
+  assert.equal(telemetry.matchesAllowedPath("src/a/b/core.ts", "src/**/*.ts"), true);
+  assert.equal(telemetry.matchesAllowedPath("src/core.ts", "src/**/*.ts"), true);
+  assert.equal(telemetry.matchesAllowedPath("src/a/b/core.js", "src/**/*.ts"), false);
+  assert.equal(telemetry.matchesAllowedPath("src/file1.ts", "src/file?.ts"), true);
+  assert.equal(telemetry.matchesAllowedPath("src/file12.ts", "src/file?.ts"), false);
+  assert.equal(telemetry.matchesAllowedPath("server/jobs.ts", "./server/"), true);
+
+  const scope = telemetry.buildDiffScope(
+    [
+      " M packages/rate-limiter/src/index.mjs",
+      "?? packages/rate-limiter/test/bucket.test.mjs",
+      " M packages/other/index.mjs",
+    ],
+    3,
+    " 3 files changed, 20 insertions(+), 1 deletion(-)",
+    ["packages/rate-limiter/**"],
+  );
+  assert.deepEqual(scope.outside_allowed_paths, ["packages/other/index.mjs"]);
+});
+
 test("buildVerification keeps diff facts and review linkage, never a gate verdict", () => {
   const diffScope = telemetry.buildDiffScope(
     [" M server/jobs.py", "?? ui/src/main.ts"],

@@ -20,6 +20,7 @@ import {
   RUNNING_STATUSES,
   SUMMARY_MAX_CHARS,
   type JobSnapshot,
+  type VerificationDigest,
 } from "./snapshot";
 import {
   DEFAULT_IDLE_GRACE_SEC,
@@ -58,6 +59,21 @@ function formatJobTitleAndMeta(job: JobSnapshot): { title: string; meta: string 
   return { title, meta };
 }
 
+function formatVerificationDigest(digest: VerificationDigest): string {
+  const parts = [
+    `risk=${digest.risk_level}`,
+    `files=${digest.files_changed} (+${digest.insertions}/-${digest.deletions})`,
+    `cmds=${digest.commands_passed} pass, ${digest.commands_failed} fail`,
+  ];
+  if (digest.outside_allowed_paths > 0) {
+    parts.push(`outside_scope=${digest.outside_allowed_paths}`);
+  }
+  if (digest.risk_level === "high" && Array.isArray(digest.risk_reasons) && digest.risk_reasons.length > 0) {
+    parts.push(`reasons=${digest.risk_reasons.slice(0, 3).join(",")}`);
+  }
+  return parts.join(" | ");
+}
+
 /**
  * Build the wake-up message. Batch jobs that finished in the same window
  * collapse into one message to minimize conversation replay cost.
@@ -80,6 +96,12 @@ export function buildNotification(
     for (const job of jobs) {
       const { title, meta } = formatJobTitleAndMeta(job);
       lines.push(`- ${title}：${STATUS_WORDS[job.status] ?? job.status}${meta}`);
+    }
+  }
+  for (const job of jobs) {
+    if (job.status === "completed" && job.verification_digest) {
+      const prefix = jobs.length === 1 ? "verify" : `verify (${job.job_id})`;
+      lines.push(`${prefix}: ${formatVerificationDigest(job.verification_digest)}`);
     }
   }
   for (const job of jobs) {

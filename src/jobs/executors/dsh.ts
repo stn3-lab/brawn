@@ -33,16 +33,48 @@ function buildCommand(
   const cmd = [dshBin, "--profile", profile];
 
   const extraPatch = dsh.resolveDshPatch({ env });
-  const patchModel: string | null =
+  const requestedModel: string | null =
     options.model && options.model.trim() ? options.model.trim() : null;
-  const patchReasoningEffort: string | null = options.reasoningEffort ?? null;
-
+  const requestedProvider = requestedModel ? dsh.parseDshModel(requestedModel)?.provider ?? null : null;
+  let patchReasoningEffort: string | null = options.reasoningEffort ?? null;
+  let patchModel: string | null = requestedModel;
+  let patchProvider: string | null = requestedProvider;
+  const needsEffortAnchor =
+    Boolean(patchReasoningEffort) &&
+    patchReasoningEffort !== "inherit" &&
+    requestedModel === null &&
+    !patchModel;
+  if ((requestedModel !== null && requestedProvider === null) || needsEffortAnchor) {
+    const profileModel = dsh.readDshProfileAgentDefaultModel(profile, { env });
+    if (requestedModel !== null && requestedProvider === null) {
+      patchProvider = profileModel?.provider ?? null;
+    } else {
+      patchModel = profileModel?.model ?? null;
+      patchProvider = profileModel?.provider ?? null;
+      if (patchProvider === null || patchModel === null) {
+        patchReasoningEffort = null;
+      }
+    }
+  }
+  if (patchReasoningEffort && patchReasoningEffort !== "inherit" && patchModel) {
+    const modelName = dsh.parseDshModel(patchModel)?.model ?? patchModel;
+    patchReasoningEffort = dsh.resolveDshModelReasoningEffort(
+      profile,
+      modelName,
+      patchReasoningEffort,
+      { env, role: options.role },
+    );
+  }
+  if (requestedModel === null && patchReasoningEffort === null) {
+    patchModel = null;
+    patchProvider = null;
+  }
   if (
     patchModel ||
     (patchReasoningEffort && patchReasoningEffort !== "inherit")
   ) {
     const patchPath = path.join(path.dirname(options.lastMsgPath), "dsh-model-patch.yml");
-    if (dsh.writeDshModelPatch(patchPath, patchModel, patchReasoningEffort)) {
+    if (dsh.writeDshModelPatch(patchPath, patchModel, patchReasoningEffort, patchProvider)) {
       cmd.push("--patch", patchPath);
     }
   }

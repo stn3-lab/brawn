@@ -28,7 +28,7 @@ import {
 } from "./shared";
 import { handleSidecarRoute } from "./sidecar";
 import { healthPayload, servePreload, serveStaticUi } from "./static";
-import { handleTasks, handleTasksCollection } from "./tasks";
+import { handleMergeBatch, handleTasks, handleTasksCollection } from "./tasks";
 
 type RouteParams = Record<string, string>;
 type RouteHandler = (ctx: RouteContext, params: RouteParams) => void | Promise<void>;
@@ -140,6 +140,7 @@ const ROUTES: readonly RouteEntry[] = [
   { methods: ["POST"], pattern: "/api/daemon/shutdown", handler: (ctx) => handleShutdown(ctx) },
   { methods: ["GET"], pattern: "/api/state/cockpit", handler: (ctx) => handleCockpitState(ctx) },
   { methods: ["GET", "POST"], pattern: "/api/tasks", handler: (ctx) => handleTasksCollection(ctx) },
+  { methods: ["POST"], pattern: "/api/tasks/merge-batch", handler: (ctx) => handleMergeBatch(ctx) },
   {
     methods: ["GET"],
     pattern: "/api/tasks/:id",

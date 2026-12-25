@@ -11,6 +11,8 @@ import {
 } from "../jobs/status";
 import { getJobMeta, jobIdFromDir, listJobIds } from "../shared/state_db";
 import { isDict, readBoundedTail } from "../shared/utils";
+import { extractExecutedCommands } from "../telemetry/parsers/commands";
+import { buildDiffScope, buildVerificationReceipt } from "../telemetry/verification";
 import type { OriginLs, WakeAnchor } from "../adapters/types";
 import type { WakeDeliveryAudit } from "./delivery_state";
 
@@ -51,6 +53,17 @@ export function logTail(text: string, max = LOG_TAIL_MAX_CHARS): string {
   return clip(lines.slice(-6).join("\n"), max);
 }
 
+export interface VerificationDigest {
+  risk_level: "low" | "medium" | "high";
+  files_changed: number;
+  insertions: number;
+  deletions: number;
+  commands_passed: number;
+  commands_failed: number;
+  outside_allowed_paths: number;
+  risk_reasons?: string[];
+}
+
 export interface JobSnapshot {
   job_id: string;
   status: string;
@@ -76,6 +89,130 @@ export interface JobSnapshot {
   review_status?: string | null;
   origin_ls?: OriginLs | null;
   wake_delivery?: WakeDeliveryAudit | null;
+  verification_digest?: VerificationDigest | null;
+}
+
+function asNonNegInt(value: unknown, fallback = 0): number {
+  const num = Number(value);
+  return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : fallback;
+}
+
+function deriveVerificationDigest(meta: Dict, jobDir: string): VerificationDigest | null {
+  if (String(meta.status ?? "").trim().toLowerCase() !== "completed") {
+    return null;
+  }
+  const verification = isDict(meta.verification) ? meta.verification : null;
+  const persistedReceipt = isDict(verification?.receipt) ? verification.receipt : null;
+  const finalDiff = isDict(meta.final_diff_summary) ? meta.final_diff_summary : null;
+  const persistedScope = isDict(verification?.diff_scope)
+    ? verification.diff_scope
+    : isDict(meta.diff_scope)
+      ? meta.diff_scope
+      : null;
+
+  if (
+    persistedReceipt &&
+    (persistedReceipt.risk_level === "low" ||
+      persistedReceipt.risk_level === "medium" ||
+      persistedReceipt.risk_level === "high")
+  ) {
+    const scope = persistedScope ?? finalDiff;
+    const fallbackFiles =
+      asNonNegInt(persistedReceipt.source_files_changed) +
+      asNonNegInt(persistedReceipt.test_files_changed);
+    const filesChanged = scope
+      ? asNonNegInt(scope.files_changed ?? scope.changed_files_total, fallbackFiles)
+      : fallbackFiles;
+    const insertions = scope ? asNonNegInt(scope.insertions) : 0;
+    const deletions = scope ? asNonNegInt(scope.deletions) : 0;
+    const riskReasons = Array.isArray(persistedReceipt.risk_reasons)
+      ? persistedReceipt.risk_reasons.map(String).filter(Boolean)
+      : undefined;
+    return {
+      risk_level: persistedReceipt.risk_level,
+      files_changed: filesChanged,
+      insertions,
+      deletions,
+      commands_passed: asNonNegInt(persistedReceipt.commands_passed),
+      commands_failed: asNonNegInt(persistedReceipt.commands_failed),
+      outside_allowed_paths: asNonNegInt(persistedReceipt.outside_allowed_paths),
+      ...(riskReasons && riskReasons.length > 0 ? { risk_reasons: riskReasons } : {}),
+    };
+  }
+
+  const stdoutPath =
+    typeof meta.stdout_path === "string" && meta.stdout_path
+      ? meta.stdout_path
+      : path.join(jobDir, "stdout.log");
+  const commands = fs.existsSync(stdoutPath) ? extractExecutedCommands(stdoutPath, 20) : [];
+
+  if (finalDiff === null && persistedScope === null && commands.length === 0) {
+    return null;
+  }
+
+  const allowedPaths = Array.isArray(meta.allowed_paths)
+    ? meta.allowed_paths.filter((p: unknown): p is string => typeof p === "string" && p.trim().length > 0)
+    : null;
+
+  let diffScope = buildDiffScope([], 0, "", allowedPaths);
+  if (finalDiff !== null) {
+    diffScope = buildDiffScope(
+      Array.isArray(finalDiff.changed_files) ? finalDiff.changed_files.map(String) : [],
+      asNonNegInt(finalDiff.changed_files_total, 0),
+      typeof finalDiff.diff_stat === "string" ? finalDiff.diff_stat : "",
+      allowedPaths,
+    );
+    if (diffScope.insertions === 0 && typeof finalDiff.insertions === "number") {
+      diffScope.insertions = asNonNegInt(finalDiff.insertions);
+    }
+    if (diffScope.deletions === 0 && typeof finalDiff.deletions === "number") {
+      diffScope.deletions = asNonNegInt(finalDiff.deletions);
+    }
+  } else if (persistedScope !== null) {
+    const outside = Array.isArray(persistedScope.outside_allowed_paths)
+      ? persistedScope.outside_allowed_paths.map(String).filter(Boolean)
+      : [];
+    diffScope = {
+      files_changed: asNonNegInt(persistedScope.files_changed),
+      insertions: asNonNegInt(persistedScope.insertions),
+      deletions: asNonNegInt(persistedScope.deletions),
+      outside_allowed_paths: outside,
+    };
+  }
+
+  const changedFiles: string[] = [];
+  if (finalDiff && Array.isArray(finalDiff.changed_file_stats) && finalDiff.changed_file_stats.length > 0) {
+    for (const entry of finalDiff.changed_file_stats) {
+      if (isDict(entry) && typeof entry.path === "string" && entry.path) {
+        changedFiles.push(entry.path);
+      }
+    }
+  } else if (finalDiff && Array.isArray(finalDiff.changed_files) && finalDiff.changed_files.length > 0) {
+    for (const entry of finalDiff.changed_files) {
+      if (typeof entry === "string" && entry) changedFiles.push(entry);
+    }
+  } else if (Array.isArray(meta.changed_files) && meta.changed_files.length > 0) {
+    for (const entry of meta.changed_files) {
+      if (typeof entry === "string" && entry) changedFiles.push(entry);
+    }
+  }
+
+  const receipt = buildVerificationReceipt({
+    commands,
+    changedFiles,
+    diffScope,
+  });
+
+  return {
+    risk_level: receipt.risk_level,
+    files_changed: diffScope.files_changed,
+    insertions: diffScope.insertions,
+    deletions: diffScope.deletions,
+    commands_passed: receipt.commands_passed,
+    commands_failed: receipt.commands_failed,
+    outside_allowed_paths: receipt.outside_allowed_paths,
+    ...(receipt.risk_reasons.length > 0 ? { risk_reasons: receipt.risk_reasons } : {}),
+  };
 }
 
 /** Read the fields the notifier needs from one job's stored metadata. */
@@ -105,6 +242,7 @@ export function readJobSnapshot(jobDir: string): JobSnapshot | null {
         : "";
   const reviewStatus = reviewStatusRaw.trim().toLowerCase().replace(/-/g, "_") || null;
   const notified = typeof meta.notified_at === "number" ? meta.notified_at : null;
+  const verificationDigest = deriveVerificationDigest(meta, jobDir);
   return {
     job_id: jobId,
     status: String(meta.status || "unknown").toLowerCase(),
@@ -231,6 +369,7 @@ export function readJobSnapshot(jobDir: string): JobSnapshot | null {
           };
         })()
       : null,
+    ...(verificationDigest !== null ? { verification_digest: verificationDigest } : {}),
   };
 }
 

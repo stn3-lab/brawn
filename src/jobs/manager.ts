@@ -100,6 +100,7 @@ import {
   getTaskDetails as readTaskDetails,
   manageJob as runManageJob,
   mergeWorktree as applyWorktreeMerge,
+  mergeWorktrees as applyWorktreeMerges,
   waitOrPoll,
 } from "./actions";
 
@@ -511,6 +512,12 @@ export class JobManager implements JobManagerHost {
     options?: MergeWorktreeOptions,
   ): Promise<Dict> {
     return applyWorktreeMerge(this, jobId, cleanupOrOptions, options);
+  }
+  mergeWorktrees(
+    jobIds: string[],
+    options: MergeWorktreeOptions = {},
+  ): Promise<{ ok: boolean; merged: Dict[]; failed: Dict[] }> {
+    return applyWorktreeMerges(this, jobIds, options);
   }
   manageJob(
     action: string,
