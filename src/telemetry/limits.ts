@@ -5,7 +5,7 @@
 export const WALL_TIMEOUT_DEFAULT_SEC = 14400;
 export const WALL_TIMEOUT_MIN_SEC = 30;
 export const WALL_TIMEOUT_MAX_SEC = 86400;
-export const IDLE_TIMEOUT_DEFAULT_SEC = 1080;
+export const IDLE_TIMEOUT_DEFAULT_SEC = 600;
 export const IDLE_TIMEOUT_MIN_SEC = 60;
 export const IDLE_TIMEOUT_MAX_SEC = 7200;
 

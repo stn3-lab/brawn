@@ -12,7 +12,11 @@ import { TOOL_DEFINITIONS } from "../mcp/tools";
 import { closeStateDb } from "../shared/state_db";
 import { DispatchAbortedError } from "./dispatch";
 import * as git_ops from "./git_ops";
-import { resolveReviewerIdleTimeoutSec, resolveReviewerTimeoutSec } from "./helpers";
+import {
+  resolveDefaultIdleTimeoutSec,
+  resolveReviewerIdleTimeoutSec,
+  resolveReviewerTimeoutSec,
+} from "./helpers";
 import { JobManager } from "./manager";
 import { VALID_REASONING_EFFORTS } from "./types";
 
@@ -162,6 +166,13 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
     expect(resolveReviewerIdleTimeoutSec({ BRAWN_REVIEWER_IDLE_TIMEOUT_SEC: "999999" })).toBe(7_200);
     expect(resolveReviewerIdleTimeoutSec({ BRAWN_REVIEWER_IDLE_TIMEOUT_SEC: "-5" })).toBe(180);
     expect(resolveReviewerIdleTimeoutSec({ BRAWN_REVIEWER_IDLE_TIMEOUT_SEC: "invalid" })).toBe(180);
+    expect(resolveDefaultIdleTimeoutSec({})).toBe(600);
+    expect(resolveDefaultIdleTimeoutSec({ BRAWN_DEFAULT_IDLE_TIMEOUT_SEC: "0" })).toBe(0);
+    expect(resolveDefaultIdleTimeoutSec({ BRAWN_DEFAULT_IDLE_TIMEOUT_SEC: "10" })).toBe(60);
+    expect(resolveDefaultIdleTimeoutSec({ BRAWN_DEFAULT_IDLE_TIMEOUT_SEC: "900" })).toBe(900);
+    expect(resolveDefaultIdleTimeoutSec({ BRAWN_DEFAULT_IDLE_TIMEOUT_SEC: "999999" })).toBe(7_200);
+    expect(resolveDefaultIdleTimeoutSec({ BRAWN_DEFAULT_IDLE_TIMEOUT_SEC: "-5" })).toBe(600);
+    expect(resolveDefaultIdleTimeoutSec({ BRAWN_DEFAULT_IDLE_TIMEOUT_SEC: "invalid" })).toBe(600);
     const stateDir = makeTempDir("brawn-reviewer-timeout-state-");
     const repoDir = makeTempDir("brawn-reviewer-timeout-repo-");
     const manager = new JobManager(stateDir, {
@@ -200,7 +211,34 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
       });
       await manager.doneEvents.get(String(implementer.job_id))?.promise;
       expect(manager.loadMeta(String(implementer.job_id)).timeout_sec).toBe(14_400);
-      expect(manager.loadMeta(String(implementer.job_id)).idle_timeout_sec).toBe(1_080);
+      expect(manager.loadMeta(String(implementer.job_id)).idle_timeout_sec).toBe(600);
+
+      const envOverrideManager = new JobManager(stateDir, {
+        env: { BRAWN_DEFAULT_IDLE_TIMEOUT_SEC: "900" },
+        probeCapabilities: async () => fakeCapabilities(),
+        buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
+      });
+      try {
+        const overriddenImpl = await envOverrideManager.dispatchTask({
+          executor: "codex",
+          prompt: "implement with env idle timeout",
+          cwd: repoDir,
+          role: "implementer",
+        });
+        await envOverrideManager.doneEvents.get(String(overriddenImpl.job_id))?.promise;
+        expect(envOverrideManager.loadMeta(String(overriddenImpl.job_id)).idle_timeout_sec).toBe(900);
+
+        const defaultReviewer = await envOverrideManager.dispatchTask({
+          executor: "codex",
+          prompt: "review keeps 180s default",
+          cwd: repoDir,
+          role: "reviewer",
+        });
+        await envOverrideManager.doneEvents.get(String(defaultReviewer.job_id))?.promise;
+        expect(envOverrideManager.loadMeta(String(defaultReviewer.job_id)).idle_timeout_sec).toBe(180);
+      } finally {
+        envOverrideManager.dispose();
+      }
     } finally {
       manager.dispose();
     }

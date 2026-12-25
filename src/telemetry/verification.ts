@@ -374,6 +374,7 @@ const EXPORT_LINE_RE = /^\s*export\s+/;
 const COMMENT_LINE_RE = /^\s*(?:\/\/|\/\*|\*|#)/;
 const TEST_ASSERT_LINE_RE =
   /\b(?:assert(?:\.[a-zA-Z_$][\w$]*)?|expect|should)\s*\(|^\s*assert\b|^\s*(?:it|test|describe)\s*(?:\.(?:only|skip|todo|each))?\s*\(|^\s*(?:def\s+test_|func\s+Test[A-Z])/;
+const TEST_SKIP_ONLY_RE = /\.(?:skip|only)\s*\(/;
 const CORE_SENSITIVE_PATH_RE =
   /(?:^|\/)(?:auth|security|guard|permissions?|policies?|crypto|secrets?|token|oauth|rbac|acl|sandbox|hooks|locks?|mutex|semaphore|concurren\w*|worker|pool|transaction|atomic|ledgers?|webhooks?|payments?|billing)(?:[./_-]|$)|(?:^|\/)(?:package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|Cargo\.toml|go\.mod|pyproject\.toml|tsconfig(?:\.[^/]+)?\.json|Dockerfile|docker-compose\.ya?ml|Makefile|hooks\.json|manifest\.json|\.env(?:\.[^/]+)?)$|(?:^|\/)(?:\.github\/workflows\/|config\/)|(?:^|\/)[^/]*config[^/]*\.(?:json|ya?ml|toml|ts|js|mjs|cjs)$/i;
 
@@ -476,7 +477,10 @@ function scanDiffHeuristics(diffText: string): {
   }
   let exportedApiChanged = false;
   let exportedApiBreaking = false;
-  let testAssertionsRemoved = false;
+  let removedTestAssertions = 0;
+  let addedTestAssertions = 0;
+  let testFileDeleted = false;
+  let testSkipAdded = false;
   let currentFile = "";
   let currentIsTest = false;
   let hasFileHeader = false;
@@ -489,15 +493,32 @@ function scanDiffHeuristics(diffText: string): {
       currentIsTest = currentFile ? isTestFilePath(currentFile) : false;
       continue;
     }
-    if (rawLine.startsWith("+++ ")) {
-      if (rawLine !== "+++ /dev/null") {
+    if (rawLine.startsWith("--- ")) {
+      const target = rawLine.slice(4).split("\t")[0].trim();
+      if (target !== "/dev/null") {
         hasFileHeader = true;
-        currentFile = rawLine.slice(4).trim().replace(/^"+|"+$/g, "").replace(/^b\//, "");
+        const prevFile = target.replace(/^"+|"+$/g, "").replace(/^a\//, "");
+        if (prevFile) {
+          currentFile = prevFile;
+          currentIsTest = isTestFilePath(currentFile);
+        }
+      }
+      continue;
+    }
+    if (rawLine.startsWith("+++ ")) {
+      const target = rawLine.slice(4).split("\t")[0].trim();
+      if (target === "/dev/null") {
+        if (currentIsTest) {
+          testFileDeleted = true;
+        }
+      } else {
+        hasFileHeader = true;
+        currentFile = target.replace(/^"+|"+$/g, "").replace(/^b\//, "");
         currentIsTest = currentFile ? isTestFilePath(currentFile) : false;
       }
       continue;
     }
-    if (rawLine.startsWith("--- ") || rawLine.startsWith("@@ ")) {
+    if (rawLine.startsWith("@@ ")) {
       continue;
     }
     const isAdded = rawLine.startsWith("+");
@@ -512,18 +533,22 @@ function scanDiffHeuristics(diffText: string): {
         exportedApiBreaking = true;
       }
     }
-    if (
-      isRemoved &&
-      !testAssertionsRemoved &&
-      (!hasFileHeader || currentIsTest) &&
-      TEST_ASSERT_LINE_RE.test(content)
-    ) {
-      testAssertionsRemoved = true;
-    }
-    if (exportedApiChanged && exportedApiBreaking && testAssertionsRemoved) {
-      break;
+    if (!hasFileHeader || currentIsTest) {
+      if (isAdded) {
+        if (TEST_SKIP_ONLY_RE.test(content)) {
+          testSkipAdded = true;
+        } else if (TEST_ASSERT_LINE_RE.test(content)) {
+          addedTestAssertions += 1;
+        }
+      } else if (isRemoved && TEST_ASSERT_LINE_RE.test(content)) {
+        removedTestAssertions += 1;
+      }
     }
   }
+  const testAssertionsRemoved =
+    testFileDeleted ||
+    testSkipAdded ||
+    (removedTestAssertions > 0 && removedTestAssertions > addedTestAssertions);
   return { exportedApiChanged, exportedApiBreaking, testAssertionsRemoved };
 }
 

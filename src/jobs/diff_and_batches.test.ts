@@ -1300,6 +1300,122 @@ test("buildVerificationReceipt distinguishes additive vs breaking multi-file exp
   assert.ok(breakingMultiSrc.risk_reasons.includes("exported_api_changed_multi_file"));
 });
 
+test("buildVerificationReceipt calibrates test_assertions_removed across expansion, net removal, skip/only, and deleted test files", () => {
+  const passCmd = [{ command: "npx vitest run", exit_code: 0, ok: true, summary: "40 passed" }];
+  const cleanScope = { files_changed: 1, insertions: 20, deletions: 2, outside_allowed_paths: [] };
+
+  // Refactoring 1 starter test while adding 10 new assertions -> NOT test_assertions_removed.
+  const expanded = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["src/app.test.ts"],
+    diffScope: cleanScope,
+    diffText: [
+      "diff --git a/src/app.test.ts b/src/app.test.ts",
+      "--- a/src/app.test.ts",
+      "+++ b/src/app.test.ts",
+      "@@ -1,3 +1,14 @@",
+      "-test('starter', () => {",
+      "-  assert.equal(1, 1);",
+      "+test('full suite', () => {",
+      ...Array.from({ length: 10 }, (_, i) => `+  expect(run(${i})).toBe(${i});`),
+      " });",
+    ].join("\n"),
+  });
+  assert.equal(expanded.test_assertions_removed, false);
+  assert.equal(expanded.risk_level, "low");
+  assert.equal(expanded.risk_reasons.includes("test_assertions_removed"), false);
+
+  // Removing 3 assertions and adding only 1 -> net reduction triggers test_assertions_removed.
+  const netRemoved = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["src/app.test.ts"],
+    diffScope: cleanScope,
+    diffText: [
+      "diff --git a/src/app.test.ts b/src/app.test.ts",
+      "--- a/src/app.test.ts",
+      "+++ b/src/app.test.ts",
+      "@@ -1,5 +1,3 @@",
+      "-expect(a).toBe(1);",
+      "-expect(b).toBe(2);",
+      "-expect(c).toBe(3);",
+      "+expect(a).toBe(1);",
+    ].join("\n"),
+  });
+  assert.equal(netRemoved.test_assertions_removed, true);
+  assert.equal(netRemoved.risk_level, "high");
+  assert.ok(netRemoved.risk_reasons.includes("test_assertions_removed"));
+
+  // Adding test.skip(...) or it.only(...) triggers test_assertions_removed even if other assertions are added.
+  for (const skippedLine of ["+test.skip('flaky', () => {});", "+it.only('focused', () => {});"]) {
+    const skipped = buildVerificationReceipt({
+      commands: passCmd,
+      changedFiles: ["src/app.test.ts"],
+      diffScope: cleanScope,
+      diffText: [
+        "diff --git a/src/app.test.ts b/src/app.test.ts",
+        "--- a/src/app.test.ts",
+        "+++ b/src/app.test.ts",
+        "@@ -1 +1,4 @@",
+        skippedLine,
+        "+expect(a).toBe(1);",
+        "+expect(b).toBe(2);",
+      ].join("\n"),
+    });
+    assert.equal(skipped.test_assertions_removed, true, `expected true for ${skippedLine}`);
+    assert.equal(skipped.risk_level, "high");
+    assert.ok(skipped.risk_reasons.includes("test_assertions_removed"));
+  }
+
+  // Source-file `.skip(` (e.g., query/iterator pagination) must NOT trigger test_assertions_removed.
+  const sourceSkip = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["src/query.ts"],
+    diffScope: cleanScope,
+    diffText: [
+      "diff --git a/src/query.ts b/src/query.ts",
+      "--- a/src/query.ts",
+      "+++ b/src/query.ts",
+      "@@ -1 +1,2 @@",
+      "+const page = cursor.skip(10);",
+    ].join("\n"),
+  });
+  assert.equal(sourceSkip.test_assertions_removed, false);
+  assert.equal(sourceSkip.risk_level, "low");
+
+  // Deleting a test file (with `diff --git` or standalone `--- a/...` + `+++ /dev/null`) triggers test_assertions_removed.
+  const deletedWithGitHeader = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["src/old.test.ts", "src/new.test.ts"],
+    diffScope: cleanScope,
+    diffText: [
+      "diff --git a/src/old.test.ts b/src/old.test.ts",
+      "deleted file mode 100644",
+      "--- a/src/old.test.ts",
+      "+++ /dev/null",
+      "@@ -1 +0,0 @@",
+      "-const helper = 1;",
+      "diff --git a/src/new.test.ts b/src/new.test.ts",
+      "--- /dev/null",
+      "+++ b/src/new.test.ts",
+      "@@ -0,0 +1,2 @@",
+      "+expect(1).toBe(1);",
+      "+expect(2).toBe(2);",
+    ].join("\n"),
+  });
+  assert.equal(deletedWithGitHeader.test_assertions_removed, true);
+  assert.equal(deletedWithGitHeader.risk_level, "high");
+  assert.ok(deletedWithGitHeader.risk_reasons.includes("test_assertions_removed"));
+
+  const deletedUnifiedOnly = buildVerificationReceipt({
+    commands: passCmd,
+    changedFiles: ["tests/legacy.spec.ts"],
+    diffScope: cleanScope,
+    diffText: ["--- a/tests/legacy.spec.ts", "+++ /dev/null", "@@ -1 +0,0 @@", "-// empty"].join("\n"),
+  });
+  assert.equal(deletedUnifiedOnly.test_assertions_removed, true);
+  assert.equal(deletedUnifiedOnly.risk_level, "high");
+});
+
 // ---------------------------------------------------------------------------
 // M5/M6: the side panel sends one merged request and checks the real result
 // ---------------------------------------------------------------------------

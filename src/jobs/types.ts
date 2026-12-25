@@ -51,7 +51,7 @@ export const DISPATCH_LIMITS = {
   timeoutDefaultSec: 14_400,
   idleTimeoutMinNonZeroSec: 60,
   idleTimeoutMaxSec: 7_200,
-  idleTimeoutDefaultSec: 1_080,
+  idleTimeoutDefaultSec: 600,
   maxConsecutiveErrorsMax: 100,
   maxConsecutiveErrorsDefault: 12,
   maxTurnsMax: 1_000,

@@ -52,6 +52,7 @@ import {
   isDict,
   normalizeIdleTimeout,
   normalizeTimeout,
+  resolveDefaultIdleTimeoutSec,
   resolveReviewerIdleTimeoutSec,
   resolveReviewerTimeoutSec,
   resolveDefaultExecutor,
@@ -421,8 +422,10 @@ async function prepareDispatch(
       : parsed.timeoutSec;
   const callerIdleTimeout = opts.idleTimeoutSec ?? opts.idle_timeout_sec;
   const idleTimeoutSec =
-    parsed.role === "reviewer" && (callerIdleTimeout === undefined || callerIdleTimeout === null)
-      ? resolveReviewerIdleTimeoutSec(host.env)
+    callerIdleTimeout === undefined || callerIdleTimeout === null
+      ? parsed.role === "reviewer"
+        ? resolveReviewerIdleTimeoutSec(host.env)
+        : resolveDefaultIdleTimeoutSec(host.env)
       : parsed.idleTimeoutSec;
   const allowedPaths = normalizeAllowedPaths(
     parsed.allowedPaths !== undefined && parsed.allowedPaths !== null

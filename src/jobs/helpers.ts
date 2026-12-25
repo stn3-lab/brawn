@@ -402,9 +402,34 @@ export function resolveReviewerIdleTimeoutSec(
   return Math.max(IDLE_TIMEOUT_MIN_SEC, Math.min(truncated, IDLE_TIMEOUT_MAX_SEC));
 }
 
-export function normalizeIdleTimeout(value?: number | null): number {
-  if (value === null || value === undefined) {
+/** Default idle-output timeout, overridable via `BRAWN_DEFAULT_IDLE_TIMEOUT_SEC` (0 disables). */
+export function resolveDefaultIdleTimeoutSec(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env.BRAWN_DEFAULT_IDLE_TIMEOUT_SEC;
+  if (typeof raw !== "string" || !raw.trim()) {
     return IDLE_TIMEOUT_DEFAULT_SEC;
+  }
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed)) {
+    return IDLE_TIMEOUT_DEFAULT_SEC;
+  }
+  const truncated = Math.trunc(parsed);
+  if (truncated < 0) {
+    return IDLE_TIMEOUT_DEFAULT_SEC;
+  }
+  if (truncated === 0) {
+    return 0;
+  }
+  return Math.max(IDLE_TIMEOUT_MIN_SEC, Math.min(truncated, IDLE_TIMEOUT_MAX_SEC));
+}
+
+export function normalizeIdleTimeout(
+  value?: number | null,
+  env: Record<string, string | undefined> = process.env,
+): number {
+  if (value === null || value === undefined) {
+    return resolveDefaultIdleTimeoutSec(env);
   }
   const seconds = coerceInt(value, "idle_timeout_sec must be an integer number of seconds.");
   if (seconds < 0) {

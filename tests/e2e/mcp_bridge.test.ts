@@ -1061,7 +1061,7 @@ test("HTTP POST /api/tasks and MCP dispatch_task preserve reviewer 300s wall and
     assert.equal(mcpMeta.timeout_sec, 300);
     assert.equal(mcpMeta.idle_timeout_sec, 180);
 
-    // 3. Implementer with omitted timeouts still gets 14400 / 1080.
+    // 3. Implementer with omitted timeouts still gets 14400 / 600.
     const mcpImpl = parsed(
       await client.callTool({
         name: "dispatch_task",
@@ -1077,7 +1077,7 @@ test("HTTP POST /api/tasks and MCP dispatch_task preserve reviewer 300s wall and
     await manager.doneEvents.get(implJobId)?.promise;
     const implMeta = manager.loadMeta(implJobId);
     assert.equal(implMeta.timeout_sec, 14400);
-    assert.equal(implMeta.idle_timeout_sec, 1080);
+    assert.equal(implMeta.idle_timeout_sec, 600);
   } finally {
     await client.close();
     await mcp.close();

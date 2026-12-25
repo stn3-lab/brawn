@@ -568,7 +568,7 @@ test("timeout defaults clamps and zero idle disable", async () => {
     });
     const defaultMeta = manager.loadMeta(defaultJob.job_id);
     assert.equal(defaultMeta.timeout_sec, 14400);
-    assert.equal(defaultMeta.idle_timeout_sec, 1080);
+    assert.equal(defaultMeta.idle_timeout_sec, 600);
     assert.ok(fs.statSync(defaultJob.log_dir).isDirectory());
     assert.equal(defaultJob.wait_command, undefined);
     assert.equal(defaultJob.end_your_turn, true);
@@ -583,7 +583,7 @@ test("idle timeout marks reason idle", async () => {
   const stateDir = tmp();
   const projectDir = tmp();
   try {
-    assert.equal(normalizeIdleTimeout(null), 1080);
+    assert.equal(normalizeIdleTimeout(null), 600);
     assert.equal(normalizeIdleTimeout(5), 60);
     assert.equal(normalizeIdleTimeout(5000), 5000);
     assert.equal(normalizeIdleTimeout(0), 0);
