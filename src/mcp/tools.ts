@@ -61,7 +61,7 @@ const dispatchShape = {
   reasoning_effort: z
     .enum(VALID_REASONING_EFFORTS)
     .optional()
-    .describe("Optional reasoning effort override for dsh/codex/claude/agy (default: inherit user config)."),
+    .describe("Optional reasoning effort override for dsh/codex/claude/agy (default: inherit user config, or calibrated low/medium default for reviewer jobs — omit on reviewer unless overriding)."),
   use_worktree: z.boolean().default(false).describe("Run in an isolated git worktree."),
   allowed_paths: z
     .array(z.string())

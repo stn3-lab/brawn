@@ -67,6 +67,7 @@ test("defaults to standby (opt_in) until explicitly enabled per session or alway
     assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /1 round per task/i);
     assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /task_ids/);
     assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /resume_task/);
+    assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /omit `reasoning_effort` on `reviewer` jobs/i);
     assert.equal(
       buildPreInvocationInjection({
         conversationId: cid,
@@ -228,6 +229,10 @@ test("dispatch_task MCP schema leaves executor optional so configured default_ex
     "default" in (props.executor ?? {}),
     false,
     "executor must not hardcode default='dsh' in MCP schema",
+  );
+  assert.match(
+    String(props.reasoning_effort?.description ?? ""),
+    /calibrated low\/medium default for reviewer jobs/i,
   );
 });
 
