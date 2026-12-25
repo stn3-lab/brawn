@@ -966,6 +966,14 @@ test("JobManager end-to-end dsh dispatch -> stream -> resume_task -> completion 
       fs.chmodSync(fakeBin, 0o755);
     }
 
+    const headlessDir = path.join(root, ".dsh", "profiles", "headless");
+    fs.mkdirSync(headlessDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(headlessDir, "cordis.patch.yml"),
+      "- id: agent-default-model\n  config:\n    provider: deepseek-official\n    model: deepseek-chat\n",
+      "utf8",
+    );
+
     const manager = new JobManager(stateDir, {
       env: {
         ...process.env,
@@ -987,10 +995,12 @@ test("JobManager end-to-end dsh dispatch -> stream -> resume_task -> completion 
       prompt: "First pass",
       cwd: projectDir,
       role: "explorer",
+      reasoningEffort: "high",
     });
     const [firstStatus] = await manager.waitOrPoll([String(first.job_id)], 10, 25);
     assert.equal(firstStatus.status, "completed");
     assert.equal(firstStatus.session_id, "dsh-sess-e2e-1");
+    assert.equal(manager.loadMeta(String(first.job_id)).reasoning_effort, "high");
     assert.match(String(firstStatus.summary), /Initial turn complete/);
 
     const resumed = await manager.resumeTask({
@@ -1000,6 +1010,7 @@ test("JobManager end-to-end dsh dispatch -> stream -> resume_task -> completion 
     const [resumedStatus] = await manager.waitOrPoll([String(resumed.job_id)], 10, 25);
     assert.equal(resumedStatus.status, "completed");
     assert.equal(resumedStatus.session_id, "dsh-sess-e2e-1");
+    assert.equal(manager.loadMeta(String(resumed.job_id)).reasoning_effort, "high");
     assert.match(String(resumedStatus.summary), /Resumed turn complete/);
 
     const recordedCalls = fs
@@ -1013,6 +1024,12 @@ test("JobManager end-to-end dsh dispatch -> stream -> resume_task -> completion 
     assert.equal(
       recordedCalls[1].args[recordedCalls[1].args.indexOf("--session-id") + 1],
       "dsh-sess-e2e-1",
+    );
+    const resumedPatchIdx = recordedCalls[1].args.indexOf("--patch");
+    assert.ok(resumedPatchIdx > 0, "resumed dsh job must preserve --patch for reasoningEffort");
+    assert.match(
+      fs.readFileSync(recordedCalls[1].args[resumedPatchIdx + 1], "utf8"),
+      /reasoningEffort:\s*"high"/,
     );
   } finally {
     cleanup(root);

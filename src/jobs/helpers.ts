@@ -81,6 +81,7 @@ export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 /** How long a hook-written conversation binding stays authoritative. */
 export const CONVERSATION_BINDING_TTL_SEC = 2 * 60 * 60;
 const REVIEWER_TIMEOUT_DEFAULT_SEC = 300;
+const REVIEWER_IDLE_TIMEOUT_DEFAULT_SEC = 180;
 
 /** Parse a number or numeric/ISO-8601 timestamp string; return null otherwise. */
 export function parseTimestamp(value: unknown): number | null {
@@ -377,6 +378,28 @@ export function resolveReviewerTimeoutSec(
     WALL_TIMEOUT_MIN_SEC,
     Math.min(Math.trunc(parsed), WALL_TIMEOUT_MAX_SEC),
   );
+}
+
+/** Reviewer idle-output default, clamped to the regular idle-timeout bounds (0 disables). */
+export function resolveReviewerIdleTimeoutSec(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env.BRAWN_REVIEWER_IDLE_TIMEOUT_SEC;
+  if (typeof raw !== "string" || !raw.trim()) {
+    return REVIEWER_IDLE_TIMEOUT_DEFAULT_SEC;
+  }
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed)) {
+    return REVIEWER_IDLE_TIMEOUT_DEFAULT_SEC;
+  }
+  const truncated = Math.trunc(parsed);
+  if (truncated < 0) {
+    return REVIEWER_IDLE_TIMEOUT_DEFAULT_SEC;
+  }
+  if (truncated === 0) {
+    return 0;
+  }
+  return Math.max(IDLE_TIMEOUT_MIN_SEC, Math.min(truncated, IDLE_TIMEOUT_MAX_SEC));
 }
 
 export function normalizeIdleTimeout(value?: number | null): number {

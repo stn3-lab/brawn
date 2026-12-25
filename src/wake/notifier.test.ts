@@ -1257,6 +1257,113 @@ test("readJobSnapshot and buildNotification include compact inline verification 
   assert.match(bounded, /verify: risk=low/);
 });
 
+test("worktree snapshot emits accurate files=N (+X/-Y) when materialized and never fast-paths missing or zero-file worktree diffs", () => {
+  const stateDir = tmpRoot();
+  try {
+    // 1. Materialized worktree diff & receipt -> accurate counts + fast_path=ok.
+    const goodDir = path.join(stateDir, "jobs", "dsh-wt-materialized");
+    fs.mkdirSync(goodDir, { recursive: true });
+    upsertJobMeta(stateDir, "dsh-wt-materialized", {
+      job_id: "dsh-wt-materialized",
+      task_title: "Worktree feature",
+      status: "completed",
+      exit_code: 0,
+      worktree: { branch: "brawn/dsh-wt-materialized" },
+      final_diff_summary: {
+        is_git_repo: true,
+        changed_files: ["src/a.ts", "src/a.test.ts"],
+        changed_files_total: 2,
+        insertions: 45,
+        deletions: 7,
+        diff_stat: " 2 files changed, 45 insertions(+), 7 deletions(-)",
+        outside_allowed_paths: [],
+      },
+      verification: {
+        diff_scope: {
+          files_changed: 2,
+          insertions: 45,
+          deletions: 7,
+          outside_allowed_paths: [],
+        },
+        receipt: {
+          commands_passed: 2,
+          commands_failed: 0,
+          source_files_changed: 1,
+          test_files_changed: 1,
+          exported_api_changed: false,
+          test_assertions_removed: false,
+          outside_allowed_paths: 0,
+          risk_level: "low",
+          risk_reasons: [],
+        },
+      },
+    });
+    const goodSnap = readJobSnapshot(goodDir);
+    assert.ok(goodSnap);
+    const goodMsg = buildNotification([{ ...goodSnap, summary: "Done." }]);
+    assert.match(
+      goodMsg,
+      /^verify: risk=low \| files=2 \(\+45\/-7\) \| cmds=2 pass, 0 fail \| scope=ok \| fast_path=ok$/m,
+    );
+
+    // 2. Worktree missing final_diff_summary (commands only) -> NEVER risk=low | files=0 | fast_path=ok.
+    const missingDir = path.join(stateDir, "jobs", "dsh-wt-missing-diff");
+    fs.mkdirSync(missingDir, { recursive: true });
+    const missingStdout = path.join(missingDir, "stdout.log");
+    fs.writeFileSync(
+      missingStdout,
+      [
+        JSON.stringify({ type: "tool_call", callId: "c1", tool: "bash", input: { command: "npx vitest run" } }),
+        JSON.stringify({ type: "tool_result", callId: "c1", status: "completed", result: "5 passed\n" }),
+      ].join("\n"),
+      "utf8",
+    );
+    upsertJobMeta(stateDir, "dsh-wt-missing-diff", {
+      job_id: "dsh-wt-missing-diff",
+      task_title: "Missing diff",
+      status: "completed",
+      exit_code: 0,
+      stdout_path: missingStdout,
+      worktree: { branch: "brawn/dsh-wt-missing-diff" },
+    });
+    const missingSnap = readJobSnapshot(missingDir);
+    assert.ok(missingSnap?.verification_digest);
+    assert.equal(missingSnap.verification_digest.fast_path_eligible, false);
+    assert.equal(missingSnap.verification_digest.risk_level, "medium");
+    const missingMsg = buildNotification([{ ...missingSnap, summary: "Done." }]);
+    assert.doesNotMatch(missingMsg, /fast_path=ok/);
+    assert.doesNotMatch(missingMsg, /risk=low/);
+    assert.match(missingMsg, /reasons=missing_diff_summary/);
+
+    // 3. Worktree with explicit 0 changed files also omits fast_path=ok.
+    const zeroDir = path.join(stateDir, "jobs", "dsh-wt-zero-files");
+    fs.mkdirSync(zeroDir, { recursive: true });
+    upsertJobMeta(stateDir, "dsh-wt-zero-files", {
+      job_id: "dsh-wt-zero-files",
+      status: "completed",
+      exit_code: 0,
+      stdout_path: missingStdout,
+      worktree: { branch: "brawn/dsh-wt-zero-files" },
+      final_diff_summary: {
+        is_git_repo: true,
+        changed_files: [],
+        changed_files_total: 0,
+        insertions: 0,
+        deletions: 0,
+        diff_stat: "",
+      },
+    });
+    const zeroSnap = readJobSnapshot(zeroDir);
+    assert.ok(zeroSnap?.verification_digest);
+    assert.equal(zeroSnap.verification_digest.fast_path_eligible, false);
+    const zeroMsg = buildNotification([{ ...zeroSnap, summary: "No edits." }]);
+    assert.doesNotMatch(zeroMsg, /fast_path=ok/);
+  } finally {
+    closeStateDb(stateDir);
+    fs.rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
 test("resolveAgentapiInvocation unwraps Windows agentapi.bat to language_server.exe without cmd.exe", () => {
   const home = "C:\\Users\\alice";
   const batPath = `${home}\\.gemini\\antigravity\\bin\\agentapi.bat`;

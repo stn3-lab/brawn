@@ -62,6 +62,7 @@ export interface VerificationDigest {
   commands_failed: number;
   outside_allowed_paths: number;
   risk_reasons?: string[];
+  fast_path_eligible?: boolean;
 }
 
 export interface JobSnapshot {
@@ -110,6 +111,39 @@ function deriveVerificationDigest(meta: Dict, jobDir: string): VerificationDiges
       ? meta.diff_scope
       : null;
 
+  const worktree = isDict(meta.worktree) ? meta.worktree : null;
+  const hasActiveWorktree =
+    worktree !== null &&
+    typeof worktree.branch === "string" &&
+    worktree.branch.trim().length > 0;
+  const missingWorktreeDiff =
+    hasActiveWorktree && finalDiff === null && persistedScope === null;
+
+  const finalizeDigest = (digest: VerificationDigest): VerificationDigest => {
+    if (!hasActiveWorktree) {
+      return digest;
+    }
+    if (missingWorktreeDiff) {
+      const reasons = [...(digest.risk_reasons ?? [])];
+      if (!reasons.includes("missing_diff_summary")) {
+        reasons.push("missing_diff_summary");
+      }
+      return {
+        ...digest,
+        risk_level: digest.risk_level === "low" ? "medium" : digest.risk_level,
+        risk_reasons: reasons,
+        fast_path_eligible: false,
+      };
+    }
+    if (digest.files_changed === 0) {
+      return {
+        ...digest,
+        fast_path_eligible: false,
+      };
+    }
+    return digest;
+  };
+
   if (
     persistedReceipt &&
     (persistedReceipt.risk_level === "low" ||
@@ -128,7 +162,7 @@ function deriveVerificationDigest(meta: Dict, jobDir: string): VerificationDiges
     const riskReasons = Array.isArray(persistedReceipt.risk_reasons)
       ? persistedReceipt.risk_reasons.map(String).filter(Boolean)
       : undefined;
-    return {
+    return finalizeDigest({
       risk_level: persistedReceipt.risk_level,
       files_changed: filesChanged,
       insertions,
@@ -137,7 +171,7 @@ function deriveVerificationDigest(meta: Dict, jobDir: string): VerificationDiges
       commands_failed: asNonNegInt(persistedReceipt.commands_failed),
       outside_allowed_paths: asNonNegInt(persistedReceipt.outside_allowed_paths),
       ...(riskReasons && riskReasons.length > 0 ? { risk_reasons: riskReasons } : {}),
-    };
+    });
   }
 
   const stdoutPath =
@@ -203,7 +237,7 @@ function deriveVerificationDigest(meta: Dict, jobDir: string): VerificationDiges
     diffScope,
   });
 
-  return {
+  return finalizeDigest({
     risk_level: receipt.risk_level,
     files_changed: diffScope.files_changed,
     insertions: diffScope.insertions,
@@ -212,7 +246,7 @@ function deriveVerificationDigest(meta: Dict, jobDir: string): VerificationDiges
     commands_failed: receipt.commands_failed,
     outside_allowed_paths: receipt.outside_allowed_paths,
     ...(receipt.risk_reasons.length > 0 ? { risk_reasons: receipt.risk_reasons } : {}),
-  };
+  });
 }
 
 /** Read the fields the notifier needs from one job's stored metadata. */

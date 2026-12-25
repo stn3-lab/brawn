@@ -33,7 +33,6 @@ import {
   zBoundedReason,
   zConversationId,
   zFlag,
-  zNumberOr,
   zOptionalInt,
   zStringList,
   zTrimmed,
@@ -45,9 +44,13 @@ const zPrompt = z.pipe(
   z.transform((v) => String(v ?? "")),
   z.string().check(z.refine((s) => s.trim().length > 0, { error: "prompt is required" })),
 );
-const zOptionalIdleTimeout = z.pipe(
-  z.transform((v) => (v === undefined || v === null ? null : numberFrom(v, 0))),
-  z.nullable(z.number()),
+const zOptionalTimeout = z.pipe(
+  z.transform((v) => {
+    if (v === undefined || v === null || v === "") return undefined;
+    const parsed = typeof v === "number" ? v : Number(v);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  }),
+  z.optional(z.number()),
 );
 const zSupersedes = z.pipe(
   z.transform((v) => (v === undefined || v === null ? null : v)),
@@ -74,11 +77,11 @@ const runLimitAliases = {
 } as const;
 
 const runLimitShape = {
-  timeoutSec: zNumberOr(14400),
+  timeoutSec: zOptionalTimeout,
   taskTitle: zTrimmed,
   batchId: zTrimmed,
   phase: zTrimmed,
-  idleTimeoutSec: zOptionalIdleTimeout,
+  idleTimeoutSec: zOptionalTimeout,
   maxConsecutiveErrors: zOptionalInt,
   maxTurns: zOptionalInt,
   allowedPaths: zStringList,

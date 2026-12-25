@@ -130,9 +130,15 @@ function commandOutputTail(raw: unknown, limit = 160): string | undefined {
 export function extractExecutedCommands(
   stdoutPath: string,
   maxCommands = 6,
+  preloadedRaw?: string,
 ): ExecutedCommandRecord[] {
-  if (!stdoutPath || maxCommands <= 0) return [];
-  const raw = readBounded(stdoutPath, COMMAND_SCAN_TAIL_BYTES, true);
+  if (maxCommands <= 0) return [];
+  const raw =
+    preloadedRaw !== undefined
+      ? preloadedRaw
+      : stdoutPath
+        ? readBounded(stdoutPath, COMMAND_SCAN_TAIL_BYTES, true)
+        : "";
   if (!raw) return [];
 
   const pendingDsh = new Map<string, string>();

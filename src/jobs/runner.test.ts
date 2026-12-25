@@ -35,9 +35,12 @@ vi.mock("node:fs", async (importOriginal) => {
   return { ...wrapped, default: wrapped };
 });
 
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { JobManager } from "./manager";
 import { closeStateDbsUnder } from "../shared/state_db";
+import { buildNotification } from "../wake/notification_builder";
+import { readJobSnapshot } from "../wake/snapshot";
 import { applyAgyResumeTelemetryDelta, newestStdoutEvent } from "./runner";
 
 const identityProbes: Array<{ pid: number; bypass: boolean | undefined }> = [];
@@ -632,6 +635,86 @@ test("runner uses single-pass stdoutSnapshot for dsh and logs sanitized abnormal
     const safeMeta = await waitForTerminal(throwingManager, String(safeJob.job_id));
     assert.equal(safeMeta.status, "failed");
     assert.equal(safeMeta.exit_code, 3);
+  } finally {
+    closeStateDbsUnder(root);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runner materializes worktree final_diff_summary and verification receipt before completion wake", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-wt-diff-"));
+  try {
+    const stateDir = path.join(root, "state");
+    const repoDir = path.join(root, "repo");
+    fs.mkdirSync(repoDir, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repoDir });
+    execFileSync("git", ["config", "user.name", "Test User"], { cwd: repoDir });
+    fs.writeFileSync(path.join(repoDir, "app.ts"), "const a = 1;\nconst b = 2;\n", "utf8");
+    execFileSync("git", ["add", "."], { cwd: repoDir });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repoDir });
+
+    const wakeObserved: Array<{
+      meta: Record<string, any>;
+      digest: Record<string, any> | null;
+      message: string;
+    }> = [];
+
+    const script = [
+      'const fs = require("node:fs");',
+      'fs.writeFileSync("app.ts", "const a = 10;\\nconst b = 2;\\nconst c = 3;\\n");',
+      'fs.writeFileSync("added.test.ts", "export const ok = true;\\n");',
+      'console.log(JSON.stringify({ type: "tool_call", callId: "c1", tool: "bash", input: { command: "npx vitest run" } }));',
+      'console.log(JSON.stringify({ type: "tool_result", callId: "c1", status: "completed", result: "2 passed\\n" }));',
+      'console.log(JSON.stringify({ type: "final", sessionId: "wt-s1", reason: { kind: "completed" }, text: "Updated app and tests." }));',
+    ].join("\n");
+
+    const manager = new JobManager(stateDir, {
+      env: { ...process.env },
+      buildCliCommand: () => [[process.execPath, "-e", script], null],
+    });
+    manager.onJobFinalized = (jobId, meta) => {
+      const snap = readJobSnapshot(path.join(manager.jobsDir, jobId));
+      wakeObserved.push({
+        meta: structuredClone(meta),
+        digest: snap?.verification_digest ?? null,
+        message: snap ? buildNotification([{ ...snap, summary: "Updated app and tests." }]) : "",
+      });
+    };
+
+    try {
+      const dispatched = await manager.dispatchTask({
+        executor: "dsh",
+        prompt: "update app in worktree",
+        cwd: repoDir,
+        useWorktree: true,
+        allowedPaths: ["app.ts", "added.test.ts"],
+        maxConsecutiveErrors: 0,
+        maxTurns: 0,
+      });
+      const jobId = String(dispatched.job_id);
+      const finalMeta = await waitForTerminal(manager, jobId);
+      assert.equal(finalMeta.status, "completed");
+      assert.equal(wakeObserved.length, 1, "onJobFinalized must fire once");
+
+      const observed = wakeObserved[0]!;
+      assert.ok(observed.meta.final_diff_summary, "final_diff_summary must exist before wake");
+      assert.equal(observed.meta.final_diff_summary.changed_files_total, 2);
+      assert.ok(observed.meta.final_diff_summary.insertions >= 3);
+      assert.ok(observed.meta.final_diff_summary.deletions >= 1);
+      assert.deepEqual(observed.meta.final_diff_summary.outside_allowed_paths, []);
+      assert.equal(observed.meta.verification?.receipt?.commands_passed, 1);
+      assert.equal(observed.meta.verification?.receipt?.commands_failed, 0);
+
+      assert.ok(observed.digest, "wake snapshot must carry verification_digest");
+      assert.equal(observed.digest!.files_changed, 2);
+      assert.ok(observed.digest!.insertions >= 3);
+      assert.ok(observed.digest!.deletions >= 1);
+      assert.doesNotMatch(observed.message, /files=0 \(\+0\/-0\)/);
+      assert.match(observed.message, /verify: risk=low \| files=2 \(\+\d+\/-\d+\) \| cmds=1 pass, 0 fail \| scope=ok \| fast_path=ok/);
+    } finally {
+      manager.dispose();
+    }
   } finally {
     closeStateDbsUnder(root);
     fs.rmSync(root, { recursive: true, force: true });

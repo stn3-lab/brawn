@@ -52,6 +52,7 @@ import {
   isDict,
   normalizeIdleTimeout,
   normalizeTimeout,
+  resolveReviewerIdleTimeoutSec,
   resolveReviewerTimeoutSec,
   resolveDefaultExecutor,
   resolveProjectIdentity,
@@ -418,6 +419,11 @@ async function prepareDispatch(
     parsed.role === "reviewer" && (callerTimeout === undefined || callerTimeout === null)
       ? resolveReviewerTimeoutSec(host.env)
       : parsed.timeoutSec;
+  const callerIdleTimeout = opts.idleTimeoutSec ?? opts.idle_timeout_sec;
+  const idleTimeoutSec =
+    parsed.role === "reviewer" && (callerIdleTimeout === undefined || callerIdleTimeout === null)
+      ? resolveReviewerIdleTimeoutSec(host.env)
+      : parsed.idleTimeoutSec;
   const allowedPaths = normalizeAllowedPaths(
     parsed.allowedPaths !== undefined && parsed.allowedPaths !== null
       ? (parsed.allowedPaths as string[])
@@ -463,6 +469,7 @@ async function prepareDispatch(
   return {
     ...parsed,
     timeoutSec,
+    idleTimeoutSec,
     opts,
     resolvedProfile,
     acpAdapter,

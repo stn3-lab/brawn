@@ -76,6 +76,7 @@ function formatVerificationDigest(digest: VerificationDigest): string {
     parts.push(`reasons=${digest.risk_reasons.slice(0, 3).join(",")}`);
   }
   if (
+    digest.fast_path_eligible !== false &&
     digest.risk_level !== "high" &&
     digest.commands_failed === 0 &&
     digest.outside_allowed_paths === 0 &&

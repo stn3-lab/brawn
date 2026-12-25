@@ -340,6 +340,9 @@ export function normalizeFinalDiffSummary(value: unknown): Dict | null {
         .filter((item) => item.path)
     : [];
   const total = Number(value.changed_files_total);
+  const outside = Array.isArray(value.outside_allowed_paths)
+    ? value.outside_allowed_paths.map(String).filter(Boolean)
+    : undefined;
   return {
     is_git_repo: true,
     changed_files: changedFiles,
@@ -348,6 +351,7 @@ export function normalizeFinalDiffSummary(value: unknown): Dict | null {
     insertions: Math.max(0, Math.trunc(Number(value.insertions) || 0)),
     deletions: Math.max(0, Math.trunc(Number(value.deletions) || 0)),
     diff_stat: typeof value.diff_stat === "string" ? value.diff_stat : "",
+    ...(outside !== undefined ? { outside_allowed_paths: outside } : {}),
     baseline_tree: typeof value.baseline_tree === "string" ? value.baseline_tree : undefined,
     end_tree: typeof value.end_tree === "string" ? value.end_tree : undefined,
     captured_at: Number.isFinite(Number(value.captured_at)) ? Number(value.captured_at) : null,
@@ -393,6 +397,21 @@ export async function diffSummaryForMeta(
           frozen.diff = incremental.diff;
           frozen.diff_truncated = incremental.diff_truncated;
           frozen.end_tree = incremental.end_tree;
+        } else {
+          const wtRoot =
+            isDict(meta.worktree) &&
+            typeof meta.worktree.worktree_root === "string" &&
+            meta.worktree.worktree_root
+              ? meta.worktree.worktree_root
+              : "";
+          const liveCwd = wtRoot && fs.existsSync(wtRoot) ? wtRoot : cwd;
+          if (liveCwd && fs.existsSync(liveCwd)) {
+            const live = await safeDiffSummary(liveCwd, true, maxLines, 0, worktreeBaseCommit(meta));
+            if (typeof live.diff === "string") {
+              frozen.diff = live.diff;
+              frozen.diff_truncated = live.diff_truncated === true;
+            }
+          }
         }
       }
       return frozen;

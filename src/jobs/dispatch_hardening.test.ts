@@ -12,7 +12,7 @@ import { TOOL_DEFINITIONS } from "../mcp/tools";
 import { closeStateDb } from "../shared/state_db";
 import { DispatchAbortedError } from "./dispatch";
 import * as git_ops from "./git_ops";
-import { resolveReviewerTimeoutSec } from "./helpers";
+import { resolveReviewerIdleTimeoutSec, resolveReviewerTimeoutSec } from "./helpers";
 import { JobManager } from "./manager";
 import { VALID_REASONING_EFFORTS } from "./types";
 
@@ -151,15 +151,21 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
     }
   });
 
-  it("caps reviewer wall time at 300s unless the caller or env overrides it", async () => {
+  it("caps reviewer wall and idle time at 300s/180s unless the caller or env overrides them", async () => {
     expect(resolveReviewerTimeoutSec({})).toBe(300);
     expect(resolveReviewerTimeoutSec({ BRAWN_REVIEWER_TIMEOUT_SEC: "5" })).toBe(30);
     expect(resolveReviewerTimeoutSec({ BRAWN_REVIEWER_TIMEOUT_SEC: "999999" })).toBe(86_400);
     expect(resolveReviewerTimeoutSec({ BRAWN_REVIEWER_TIMEOUT_SEC: "invalid" })).toBe(300);
+    expect(resolveReviewerIdleTimeoutSec({})).toBe(180);
+    expect(resolveReviewerIdleTimeoutSec({ BRAWN_REVIEWER_IDLE_TIMEOUT_SEC: "0" })).toBe(0);
+    expect(resolveReviewerIdleTimeoutSec({ BRAWN_REVIEWER_IDLE_TIMEOUT_SEC: "10" })).toBe(60);
+    expect(resolveReviewerIdleTimeoutSec({ BRAWN_REVIEWER_IDLE_TIMEOUT_SEC: "999999" })).toBe(7_200);
+    expect(resolveReviewerIdleTimeoutSec({ BRAWN_REVIEWER_IDLE_TIMEOUT_SEC: "-5" })).toBe(180);
+    expect(resolveReviewerIdleTimeoutSec({ BRAWN_REVIEWER_IDLE_TIMEOUT_SEC: "invalid" })).toBe(180);
     const stateDir = makeTempDir("brawn-reviewer-timeout-state-");
     const repoDir = makeTempDir("brawn-reviewer-timeout-repo-");
     const manager = new JobManager(stateDir, {
-      env: { BRAWN_REVIEWER_TIMEOUT_SEC: "450" },
+      env: { BRAWN_REVIEWER_TIMEOUT_SEC: "450", BRAWN_REVIEWER_IDLE_TIMEOUT_SEC: "240" },
       probeCapabilities: async () => fakeCapabilities(),
       buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
     });
@@ -172,6 +178,7 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
       });
       await manager.doneEvents.get(String(implicit.job_id))?.promise;
       expect(manager.loadMeta(String(implicit.job_id)).timeout_sec).toBe(450);
+      expect(manager.loadMeta(String(implicit.job_id)).idle_timeout_sec).toBe(240);
 
       const explicit = await manager.dispatchTask({
         executor: "codex",
@@ -179,9 +186,11 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
         cwd: repoDir,
         role: "reviewer",
         timeoutSec: 900,
+        idleTimeoutSec: 360,
       });
       await manager.doneEvents.get(String(explicit.job_id))?.promise;
       expect(manager.loadMeta(String(explicit.job_id)).timeout_sec).toBe(900);
+      expect(manager.loadMeta(String(explicit.job_id)).idle_timeout_sec).toBe(360);
 
       const implementer = await manager.dispatchTask({
         executor: "codex",
@@ -191,6 +200,7 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
       });
       await manager.doneEvents.get(String(implementer.job_id))?.promise;
       expect(manager.loadMeta(String(implementer.job_id)).timeout_sec).toBe(14_400);
+      expect(manager.loadMeta(String(implementer.job_id)).idle_timeout_sec).toBe(1_080);
     } finally {
       manager.dispose();
     }

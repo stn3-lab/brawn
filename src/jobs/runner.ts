@@ -20,8 +20,10 @@ import {
   extractModel,
   normalizeModelName,
 } from "../telemetry/parsers/model";
+import { extractExecutedCommands } from "../telemetry/parsers/commands";
 import { seedSnapshotCache } from "../telemetry/parsers/tracker";
 import * as telemetry from "../telemetry/telemetry";
+import { buildVerificationReceipt } from "../telemetry/verification";
 import {
   captureProcessStartToken,
   verifyProcessIdentity,
@@ -799,15 +801,47 @@ export async function spawnWorker(
   }
 
   // Freeze the real task-only diff against the pre-dispatch baseline while
-  // log analysis runs in parallel. This keeps every later poll on the same
-  // numbers even if the user keeps editing the workspace.
+  // log analysis runs in parallel. For worktree or workspace_write jobs
+  // without a baseline tree, capture the git diff before terminal wake so
+  // `final_diff_summary` and `verification.receipt` are materialized first.
   const baselineTree = workspaceBaselineTree(meta);
   const effectiveCwdForDiff =
     typeof meta.effective_cwd === "string" ? meta.effective_cwd : "";
+  const worktreeMeta =
+    isDict(meta.worktree) && Object.keys(meta.worktree).length > 0 ? meta.worktree : null;
+  const worktreeRoot =
+    worktreeMeta &&
+    typeof worktreeMeta.worktree_root === "string" &&
+    worktreeMeta.worktree_root
+      ? worktreeMeta.worktree_root
+      : "";
+  const worktreeBaseCommit =
+    worktreeMeta &&
+    typeof worktreeMeta.base_commit === "string" &&
+    worktreeMeta.base_commit
+      ? worktreeMeta.base_commit
+      : null;
+  const needsMaterializedDiff =
+    worktreeMeta !== null || meta.mode === "workspace_write";
+  const diffCwdForWorktree =
+    worktreeRoot && fs.existsSync(worktreeRoot) ? worktreeRoot : effectiveCwdForDiff;
+
   const finalDiffPromise: Promise<git_ops.IncrementalDiffSummary | null> =
     baselineTree !== null && effectiveCwdForDiff
       ? git_ops
-          .getIncrementalDiffSummary(effectiveCwdForDiff, baselineTree)
+          .getIncrementalDiffSummary(effectiveCwdForDiff, baselineTree, true, 500)
+          .catch(() => null)
+      : Promise.resolve(null);
+  const likelyCompleted =
+    meta.status !== "canceled" && !timedOut && exitCode === 0;
+  const worktreeDiffPromise: Promise<Dict | null> =
+    baselineTree === null &&
+    likelyCompleted &&
+    needsMaterializedDiff &&
+    diffCwdForWorktree &&
+    fs.existsSync(diffCwdForWorktree)
+      ? git_ops
+          .getDiffSummary(diffCwdForWorktree, true, 500, 0, worktreeBaseCommit)
           .catch(() => null)
       : Promise.resolve(null);
 
@@ -983,20 +1017,111 @@ export async function spawnWorker(
     meta.loop_warning_reason = loopWarningReason;
   }
 
-  const finalDiff = await finalDiffPromise;
-  if (finalDiff !== null) {
-    meta.final_diff_summary = {
-      is_git_repo: true,
-      baseline_tree: finalDiff.baseline_tree,
-      end_tree: finalDiff.end_tree,
-      changed_files: finalDiff.changed_files,
-      changed_files_total: finalDiff.changed_files_total,
-      changed_file_stats: finalDiff.changed_file_stats,
-      insertions: finalDiff.insertions,
-      deletions: finalDiff.deletions,
-      diff_stat: finalDiff.diff_stat,
-      captured_at: finishedAt,
-    };
+  try {
+    const finalDiff = await finalDiffPromise;
+    const worktreeDiff =
+      finalDiff === null && meta.status === "completed"
+        ? await worktreeDiffPromise
+        : null;
+    const rawDiff: Dict | null =
+      finalDiff !== null
+        ? finalDiff
+        : worktreeDiff !== null && worktreeDiff.is_git_repo === true
+          ? worktreeDiff
+          : null;
+
+    if (rawDiff !== null) {
+      const stats = Array.isArray(rawDiff.changed_file_stats)
+        ? rawDiff.changed_file_stats
+        : [];
+      const changedFilesRaw = Array.isArray(rawDiff.changed_files)
+        ? rawDiff.changed_files.map(String)
+        : [];
+      const allChangedFiles = Array.from(
+        new Set([
+          ...stats
+            .map((entry: unknown) => (isDict(entry) ? String(entry.path ?? "") : ""))
+            .filter(Boolean),
+          ...changedFilesRaw.filter(Boolean),
+        ]),
+      );
+      const changedFilesTotal =
+        typeof rawDiff.changed_files_total === "number" &&
+        Number.isFinite(rawDiff.changed_files_total)
+          ? Math.max(allChangedFiles.length, Math.trunc(rawDiff.changed_files_total))
+          : allChangedFiles.length;
+      const diffStat = typeof rawDiff.diff_stat === "string" ? rawDiff.diff_stat : "";
+      const allowedPaths = Array.isArray(meta.allowed_paths)
+        ? meta.allowed_paths.filter(
+            (p: unknown): p is string => typeof p === "string" && p.trim().length > 0,
+          )
+        : null;
+      const diffScope = telemetry.buildDiffScope(
+        allChangedFiles,
+        changedFilesTotal,
+        diffStat,
+        allowedPaths,
+      );
+      let statInsertions = 0;
+      let statDeletions = 0;
+      if (typeof rawDiff.insertions === "number" && Number.isFinite(rawDiff.insertions)) {
+        statInsertions = Math.max(0, Math.trunc(rawDiff.insertions));
+      } else {
+        for (const entry of stats) {
+          if (isDict(entry)) {
+            statInsertions += Math.max(0, Math.trunc(Number(entry.additions) || 0));
+          }
+        }
+      }
+      if (typeof rawDiff.deletions === "number" && Number.isFinite(rawDiff.deletions)) {
+        statDeletions = Math.max(0, Math.trunc(rawDiff.deletions));
+      } else {
+        for (const entry of stats) {
+          if (isDict(entry)) {
+            statDeletions += Math.max(0, Math.trunc(Number(entry.deletions) || 0));
+          }
+        }
+      }
+      diffScope.insertions = Math.max(diffScope.insertions, statInsertions);
+      diffScope.deletions = Math.max(diffScope.deletions, statDeletions);
+
+      meta.final_diff_summary = {
+        is_git_repo: true,
+        ...(typeof rawDiff.baseline_tree === "string"
+          ? { baseline_tree: rawDiff.baseline_tree }
+          : {}),
+        ...(typeof rawDiff.end_tree === "string" ? { end_tree: rawDiff.end_tree } : {}),
+        changed_files: changedFilesRaw,
+        changed_files_total: changedFilesTotal,
+        changed_file_stats: stats,
+        insertions: diffScope.insertions,
+        deletions: diffScope.deletions,
+        diff_stat: diffStat,
+        outside_allowed_paths: diffScope.outside_allowed_paths,
+        captured_at: finishedAt,
+      };
+
+      if (meta.status === "completed") {
+        const executedCommands = extractExecutedCommands(
+          stdoutPath,
+          20,
+          stdoutSnapshot?.telemetryText,
+        );
+        const receipt = buildVerificationReceipt({
+          commands: executedCommands,
+          changedFiles: allChangedFiles,
+          diffScope,
+          diffText: typeof rawDiff.diff === "string" ? rawDiff.diff : "",
+        });
+        meta.verification = {
+          ...(isDict(meta.verification) ? meta.verification : {}),
+          diff_scope: diffScope,
+          receipt,
+        };
+      }
+    }
+  } catch {
+    // Diff and receipt materialization is fail-safe; never abort finalize.
   }
 
   try {

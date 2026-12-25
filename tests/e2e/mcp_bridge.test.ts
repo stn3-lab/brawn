@@ -10,7 +10,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { HostAdapter } from "../../src/adapters/types";
 import { createDaemonServer, type DaemonServer } from "../../src/daemon/server";
 import type { DaemonMetadata } from "../../src/daemon/types";
-import type { JobManager } from "../../src/jobs/manager";
+import { JobManager } from "../../src/jobs/manager";
+import { closeStateDb } from "../../src/shared/state_db";
 import { DaemonClient, type FetchLike } from "../../src/mcp/daemon_client";
 import { createBrawnServer } from "../../src/mcp/server";
 import { resolveConversationId, TOOL_NAMES } from "../../src/mcp/tools";
@@ -245,7 +246,7 @@ test("tools/list exposes exactly the six flat tools", async () => {
         max: props.timeout_sec.maximum,
         default: props.timeout_sec.default,
       },
-      { min: 30, max: 86400, default: 14400 },
+      { min: 30, max: 86400, default: undefined },
     );
     assert.deepEqual(
       {
@@ -253,7 +254,7 @@ test("tools/list exposes exactly the six flat tools", async () => {
         max: props.idle_timeout_sec.maximum,
         default: props.idle_timeout_sec.default,
       },
-      { min: 0, max: 7200, default: 1080 },
+      { min: 0, max: 7200, default: undefined },
     );
     assert.deepEqual(
       {
@@ -981,4 +982,108 @@ test("MCP list_tasks defaults to 15 compact summaries and stays under 8KB for 45
     assert.equal("verification" in listed.tasks[0], false);
     assert.equal("worktree" in listed.tasks[0], false);
   });
+});
+
+test("HTTP POST /api/tasks and MCP dispatch_task preserve reviewer 300s wall and 180s idle timeout defaults", async () => {
+  const root = tmp();
+  const stateDir = path.join(root, "state");
+  const projectDir = path.join(root, "project");
+  fs.mkdirSync(projectDir, { recursive: true });
+  const manager = new JobManager(stateDir, {
+    env: {},
+    probeCapabilities: async () => ({
+      codex: true,
+      claude: false,
+      dsh: false,
+      agy: false,
+      agentapi: false,
+      default_executor: "codex",
+      executors: [
+        { name: "codex", available: true, path: "/usr/bin/codex", version: "1.0", is_default: true },
+      ],
+    }),
+    buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
+  });
+  const server = createDaemonServer({
+    manager,
+    monitor: {} as any,
+    adapter,
+    mode: "standalone",
+    token: "bridge-token",
+    dataDir: stateDir,
+    eventBus: undefined,
+  });
+  const bound = await server.start(0);
+  const daemonClient = new DaemonClient({
+    dataDir: stateDir,
+    env: {},
+    ensureDaemon: async () => metadata(bound.port),
+  });
+  const mcp = createBrawnServer(daemonClient, {
+    sessionId: "mcp-reviewer-timeout",
+    env: {},
+  });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await mcp.connect(serverTransport);
+  const client = new Client({ name: "reviewer-timeout-test", version: "1.0.0" });
+  await client.connect(clientTransport);
+  try {
+    // 1. Direct HTTP POST /api/tasks with role: "reviewer" and omitted timeouts.
+    const httpRes = await daemonPost(bound.url, "/api/tasks", {
+      prompt: "audit changes",
+      cwd: projectDir,
+      executor: "codex",
+      role: "reviewer",
+    });
+    assert.equal(httpRes.status, 201);
+    const httpBody = (await httpRes.json()) as Dict;
+    const httpJobId = String(httpBody.job_id);
+    await manager.doneEvents.get(httpJobId)?.promise;
+    const httpMeta = manager.loadMeta(httpJobId);
+    assert.equal(httpMeta.timeout_sec, 300);
+    assert.equal(httpMeta.idle_timeout_sec, 180);
+
+    // 2. MCP dispatch_task with role: "reviewer" and omitted timeouts.
+    const mcpReviewer = parsed(
+      await client.callTool({
+        name: "dispatch_task",
+        arguments: {
+          prompt: "audit changes via mcp",
+          cwd: projectDir,
+          executor: "codex",
+          role: "reviewer",
+        },
+      }),
+    );
+    const mcpJobId = String(mcpReviewer.job_id);
+    await manager.doneEvents.get(mcpJobId)?.promise;
+    const mcpMeta = manager.loadMeta(mcpJobId);
+    assert.equal(mcpMeta.timeout_sec, 300);
+    assert.equal(mcpMeta.idle_timeout_sec, 180);
+
+    // 3. Implementer with omitted timeouts still gets 14400 / 1080.
+    const mcpImpl = parsed(
+      await client.callTool({
+        name: "dispatch_task",
+        arguments: {
+          prompt: "implement change",
+          cwd: projectDir,
+          executor: "codex",
+          role: "implementer",
+        },
+      }),
+    );
+    const implJobId = String(mcpImpl.job_id);
+    await manager.doneEvents.get(implJobId)?.promise;
+    const implMeta = manager.loadMeta(implJobId);
+    assert.equal(implMeta.timeout_sec, 14400);
+    assert.equal(implMeta.idle_timeout_sec, 1080);
+  } finally {
+    await client.close();
+    await mcp.close();
+    await server.stop();
+    manager.dispose();
+    closeStateDb(stateDir);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

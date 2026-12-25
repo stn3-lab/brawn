@@ -82,8 +82,8 @@ const dispatchShape = {
     .int()
     .min(DISPATCH_LIMITS.timeoutMinSec)
     .max(DISPATCH_LIMITS.timeoutMaxSec)
-    .default(DISPATCH_LIMITS.timeoutDefaultSec)
-    .describe("Hard wall-clock timeout in seconds (30..86400)."),
+    .optional()
+    .describe("Hard wall-clock timeout in seconds (30..86400; defaults to 14400, or 300 for reviewer)."),
   idle_timeout_sec: z
     .number()
     .int()
@@ -92,8 +92,8 @@ const dispatchShape = {
     .refine((value) => value === 0 || value >= DISPATCH_LIMITS.idleTimeoutMinNonZeroSec, {
       message: "idle_timeout_sec must be 0 or at least 60 seconds",
     })
-    .default(DISPATCH_LIMITS.idleTimeoutDefaultSec)
-    .describe("Idle-output timeout in seconds (0 disables, otherwise 60..7200)."),
+    .optional()
+    .describe("Idle-output timeout in seconds (0 disables, otherwise 60..7200; defaults to 1080, or 180 for reviewer)."),
   max_consecutive_errors: z
     .number()
     .int()
@@ -117,8 +117,8 @@ const resumeShape = {
     .int()
     .min(DISPATCH_LIMITS.timeoutMinSec)
     .max(DISPATCH_LIMITS.timeoutMaxSec)
-    .default(DISPATCH_LIMITS.timeoutDefaultSec)
-    .describe("Hard timeout in seconds (30..86400)."),
+    .optional()
+    .describe("Hard timeout in seconds (30..86400; defaults to 14400, or 300 for reviewer)."),
   idle_timeout_sec: z
     .number()
     .int()
@@ -127,8 +127,8 @@ const resumeShape = {
     .refine((value) => value === 0 || value >= DISPATCH_LIMITS.idleTimeoutMinNonZeroSec, {
       message: "idle_timeout_sec must be 0 or at least 60 seconds",
     })
-    .default(DISPATCH_LIMITS.idleTimeoutDefaultSec)
-    .describe("Idle-output timeout in seconds (0 disables, otherwise 60..7200)."),
+    .optional()
+    .describe("Idle-output timeout in seconds (0 disables, otherwise 60..7200; defaults to 1080, or 180 for reviewer)."),
   max_consecutive_errors: z
     .number()
     .int()
