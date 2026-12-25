@@ -12,12 +12,70 @@ const BLOCKING_REVIEW_RE =
   /(?:changes?\s+requested|request(?:ing)?\s+changes|blocking|rejected|cannot\s+approve|not\s+approved|不通过|需修改|无法通过|拒绝)/i;
 const NO_BLOCKING_RE = /\bno\s+(?:blocking|critical|major)\s+issues?\b|\bno\s+issues?\s+found\b/i;
 
+export type ModelFamily =
+  | "deepseek"
+  | "gemini"
+  | "claude"
+  | "openai"
+  | "minimax"
+  | "unknown";
+
+const GENERIC_MODEL_LABELS = new Set(["", "default", "auto"]);
+const GEMINI_SHORT_ALIAS_RE = /(?:^|[\s/._-])(?:carbon|helium|neon)(?:$|[\s/._-])/;
+const OPENAI_MODEL_RE =
+  /(?:openai|gpt[-_\s.]?\d|gpt-|codex|chatgpt)|(?:^|[\s/:_-])o[134](?:$|[\s._-])/;
+
+/** Infer the canonical model family from a model identifier with executor fallback. */
+export function inferModelFamily(model: unknown, executor?: unknown): ModelFamily {
+  const normalizedModel =
+    typeof model === "string" ? model.trim().toLowerCase() : "";
+
+  if (!GENERIC_MODEL_LABELS.has(normalizedModel)) {
+    if (normalizedModel.includes("deepseek")) return "deepseek";
+    if (normalizedModel.includes("minimax")) return "minimax";
+    if (/(?:claude|anthropic|sonnet|opus|haiku)/.test(normalizedModel)) return "claude";
+    if (
+      /(?:gemini|hydrogen|flash[-_\s]?lite)/.test(normalizedModel) ||
+      GEMINI_SHORT_ALIAS_RE.test(normalizedModel)
+    ) {
+      return "gemini";
+    }
+    if (OPENAI_MODEL_RE.test(normalizedModel)) return "openai";
+    return "unknown";
+  }
+
+  const normalizedExecutor =
+    typeof executor === "string" ? executor.trim().toLowerCase() : "";
+  switch (normalizedExecutor) {
+    case "dsh":
+      return "deepseek";
+    case "claude":
+      return "claude";
+    case "codex":
+      return "openai";
+    case "agy":
+      return "gemini";
+    default:
+      return "unknown";
+  }
+}
+
+function normalizedMetaModel(meta: Dict): string | null {
+  const raw =
+    (typeof meta.resolved_model === "string" && meta.resolved_model.trim()) ||
+    (typeof meta.model === "string" && meta.model.trim()) ||
+    "";
+  return raw || null;
+}
+
 export function notRequiredReview(): Dict {
   return {
     status: "not_required",
     cross_reviewed: false,
+    cross_model_reviewed: false,
     reviewer_job_id: null,
     reviewer_executor: null,
+    reviewer_model: null,
     summary: null,
   };
 }
@@ -336,13 +394,24 @@ export function computeReview(jobMeta: Dict, peers: Dict[] | null | undefined): 
   }
 
   const reviewerExecutor = reviewer.executor;
+  const reviewerModel = normalizedMetaModel(reviewer);
+  const jobModel = normalizedMetaModel(jobMeta);
+  const jobFamily = inferModelFamily(jobModel, jobMeta.executor);
+  const reviewerFamily = inferModelFamily(reviewerModel, reviewerExecutor);
+  const crossModelReviewed =
+    jobFamily !== "unknown" &&
+    reviewerFamily !== "unknown" &&
+    jobFamily !== reviewerFamily;
+
   return {
     status,
     cross_reviewed: Boolean(
       reviewerExecutor && jobMeta.executor && reviewerExecutor !== jobMeta.executor,
     ),
+    cross_model_reviewed: crossModelReviewed,
     reviewer_job_id: reviewer.job_id ?? null,
     reviewer_executor: reviewerExecutor ?? null,
+    reviewer_model: reviewerModel,
     summary: oneLine(summary, 300) || null,
   };
 }

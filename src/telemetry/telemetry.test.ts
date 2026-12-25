@@ -1093,3 +1093,209 @@ test("clean completed job is not a hotspot", () => {
   assert.equal(summary.hotspot_job_id, null);
   assert.equal(summary.hotspot_reason, null);
 });
+
+// ---------------------------------------------------------------------------
+// Model-aware token pricing
+// ---------------------------------------------------------------------------
+
+test("resolvePricingRates applies model rules before executor defaults and preserves customPricing precedence", () => {
+  const deepseekRates = {
+    input_per_mtok: 0.27,
+    cached_input_per_mtok: 0.07,
+    cache_creation_per_mtok: 0.27,
+    output_per_mtok: 1.1,
+  };
+  assert.deepEqual(
+    telemetry.resolvePricingRates({
+      executor: "claude",
+      resolved_model: "auto/deepseek-v4.1-flash",
+    }),
+    deepseekRates,
+  );
+  assert.deepEqual(
+    telemetry.resolvePricingRates({
+      executor: "codex",
+      resolved_model: "auto/deepseek-v4.1-flash",
+    }),
+    deepseekRates,
+  );
+  assert.deepEqual(
+    telemetry.resolvePricingRates({
+      executor: "agy",
+      resolved_model: "gemini-4-carbon-medium",
+    }),
+    {
+      input_per_mtok: 0.3,
+      cached_input_per_mtok: 0.075,
+      cache_creation_per_mtok: 0.3,
+      output_per_mtok: 2.5,
+    },
+  );
+  assert.deepEqual(
+    telemetry.resolvePricingRates({
+      executor: "agy",
+      resolved_model: "gemini-4-neon-high",
+    }),
+    {
+      input_per_mtok: 1.25,
+      cached_input_per_mtok: 0.3125,
+      cache_creation_per_mtok: 1.25,
+      output_per_mtok: 10.0,
+    },
+  );
+  assert.deepEqual(
+    telemetry.resolvePricingRates({
+      executor: "agy",
+      resolved_model: "gemini-4-hydrogen-tiered-high",
+    }),
+    {
+      input_per_mtok: 0.1,
+      cached_input_per_mtok: 0.025,
+      cache_creation_per_mtok: 0.1,
+      output_per_mtok: 0.4,
+    },
+  );
+  assert.deepEqual(
+    telemetry.resolvePricingRates(
+      { executor: "claude", resolved_model: "auto/deepseek-v4.1-flash" },
+      { "auto/deepseek-v4.1-flash": { input_per_mtok: 0.5, output_per_mtok: 2.0 } },
+    ),
+    {
+      input_per_mtok: 0.5,
+      cached_input_per_mtok: 0.07,
+      cache_creation_per_mtok: 0.27,
+      output_per_mtok: 2.0,
+    },
+  );
+  assert.deepEqual(
+    telemetry.resolvePricingRates(
+      { executor: "claude", resolved_model: "auto/deepseek-v4.1-flash" },
+      { claude: { input_per_mtok: 0.4 } },
+    ),
+    {
+      input_per_mtok: 0.4,
+      cached_input_per_mtok: 0.07,
+      cache_creation_per_mtok: 0.27,
+      output_per_mtok: 1.1,
+    },
+  );
+});
+
+test("estimateJobCostUsd prices DeepSeek-backed claude/codex with model rates and keeps native Claude reported cost", () => {
+  const tokens = {
+    input_tokens: 1_000_000,
+    cached_input_tokens: 800_000,
+    cache_creation_tokens: 0,
+    output_tokens: 100_000,
+    total_tokens: 1_100_000,
+  };
+
+  // Gateway-backed Claude running DeepSeek overrides inflated Anthropic reported total_cost_usd.
+  const claudeDeepseek = telemetry.estimateJobCostUsd({
+    executor: "claude",
+    resolved_model: "auto/deepseek-v4.1-flash",
+    telemetry: { ...tokens, cost_usd: 2.34 },
+  });
+  assert.equal(claudeDeepseek.source, "estimated");
+  assert.ok(Math.abs(claudeDeepseek.cost_usd - 0.22) < 1e-9);
+
+  // Codex running DeepSeek without reported cost estimates with DeepSeek rates, not Codex defaults.
+  const codexDeepseek = telemetry.estimateJobCostUsd({
+    executor: "codex",
+    resolved_model: "auto/deepseek-v4.1-flash",
+    telemetry: { ...tokens, cost_usd: null },
+  });
+  assert.equal(codexDeepseek.source, "estimated");
+  assert.ok(Math.abs(codexDeepseek.cost_usd - 0.22) < 1e-9);
+
+  // Native Claude model keeps reported cost authoritative.
+  const nativeClaude = telemetry.estimateJobCostUsd({
+    executor: "claude",
+    resolved_model: "claude-sonnet-4-5",
+    telemetry: { ...tokens, cost_usd: 2.34 },
+  });
+  assert.deepEqual(nativeClaude, { cost_usd: 2.34, source: "reported" });
+
+  // Claude with unset model keeps reported cost authoritative.
+  const unsetClaude = telemetry.estimateJobCostUsd({
+    executor: "claude",
+    telemetry: { ...tokens, cost_usd: 1.75 },
+  });
+  assert.deepEqual(unsetClaude, { cost_usd: 1.75, source: "reported" });
+});
+
+// ---------------------------------------------------------------------------
+// Cross-model-family review metadata
+// ---------------------------------------------------------------------------
+
+test("inferModelFamily and computeReview distinguish cross-engine vs cross-model-family reviews", () => {
+  assert.equal(telemetry.inferModelFamily("auto/deepseek-v4.1-flash", "claude"), "deepseek");
+  assert.equal(telemetry.inferModelFamily("gemini-4-neon-high", "agy"), "gemini");
+  assert.equal(telemetry.inferModelFamily("claude-sonnet-4-5", "claude"), "claude");
+  assert.equal(telemetry.inferModelFamily("gpt-5-codex", "codex"), "openai");
+  assert.equal(telemetry.inferModelFamily("MiniMax-M2", "claude"), "minimax");
+  assert.equal(telemetry.inferModelFamily(null, "dsh"), "deepseek");
+  assert.equal(telemetry.inferModelFamily(null, "unknown-exec"), "unknown");
+
+  assert.deepEqual(telemetry.notRequiredReview(), {
+    status: "not_required",
+    cross_reviewed: false,
+    cross_model_reviewed: false,
+    reviewer_job_id: null,
+    reviewer_executor: null,
+    reviewer_model: null,
+    summary: null,
+  });
+
+  // DeepSeek impl + Gemini rev => cross_reviewed: true, cross_model_reviewed: true
+  const crossModel = telemetry.computeReview(
+    {
+      job_id: "impl-ds",
+      executor: "dsh",
+      resolved_model: "auto/deepseek-v4.1-flash",
+      role: "implementer",
+      batch_id: "b-cm",
+    },
+    [
+      {
+        job_id: "rev-gem",
+        executor: "agy",
+        resolved_model: "gemini-4-neon-high",
+        role: "reviewer",
+        batch_id: "b-cm",
+        depends_on: ["impl-ds"],
+        status: "completed",
+        exit_code: 0,
+      },
+    ],
+  );
+  assert.equal(crossModel.cross_reviewed, true);
+  assert.equal(crossModel.cross_model_reviewed, true);
+  assert.equal(crossModel.reviewer_model, "gemini-4-neon-high");
+
+  // DeepSeek dsh impl + DeepSeek codex rev => cross_reviewed: true, cross_model_reviewed: false
+  const sameModelDiffExec = telemetry.computeReview(
+    {
+      job_id: "impl-ds-2",
+      executor: "dsh",
+      resolved_model: "auto/deepseek-v4.1-flash",
+      role: "implementer",
+      batch_id: "b-sm",
+    },
+    [
+      {
+        job_id: "rev-codex-ds",
+        executor: "codex",
+        resolved_model: "auto/deepseek-v4.1-flash",
+        role: "reviewer",
+        batch_id: "b-sm",
+        depends_on: ["impl-ds-2"],
+        status: "completed",
+        exit_code: 0,
+      },
+    ],
+  );
+  assert.equal(sameModelDiffExec.cross_reviewed, true);
+  assert.equal(sameModelDiffExec.cross_model_reviewed, false);
+  assert.equal(sameModelDiffExec.reviewer_model, "auto/deepseek-v4.1-flash");
+});

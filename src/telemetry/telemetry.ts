@@ -22,7 +22,9 @@ export {
   buildVerification,
   buildVerificationReceipt,
   computeReview,
+  inferModelFamily,
   type DiffScope,
+  type ModelFamily,
   type VerificationFactsInput,
   type VerificationReceipt,
   type VerificationReceiptInput,
@@ -37,8 +39,10 @@ export {
 } from "./loop_health";
 export {
   DEFAULT_EXECUTOR_PRICING,
+  MODEL_PRICING_RULES,
   resolvePricingRates,
   estimateJobCostUsd,
+  type ModelPricingRule,
   type TokenPricingRates,
 } from "./pricing";
 
