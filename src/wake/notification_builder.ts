@@ -64,12 +64,24 @@ function formatVerificationDigest(digest: VerificationDigest): string {
     `risk=${digest.risk_level}`,
     `files=${digest.files_changed} (+${digest.insertions}/-${digest.deletions})`,
     `cmds=${digest.commands_passed} pass, ${digest.commands_failed} fail`,
+    digest.outside_allowed_paths === 0
+      ? "scope=ok"
+      : `outside_scope=${digest.outside_allowed_paths}`,
   ];
-  if (digest.outside_allowed_paths > 0) {
-    parts.push(`outside_scope=${digest.outside_allowed_paths}`);
-  }
-  if (digest.risk_level === "high" && Array.isArray(digest.risk_reasons) && digest.risk_reasons.length > 0) {
+  if (
+    (digest.risk_level === "medium" || digest.risk_level === "high") &&
+    Array.isArray(digest.risk_reasons) &&
+    digest.risk_reasons.length > 0
+  ) {
     parts.push(`reasons=${digest.risk_reasons.slice(0, 3).join(",")}`);
+  }
+  if (
+    digest.risk_level !== "high" &&
+    digest.commands_failed === 0 &&
+    digest.outside_allowed_paths === 0 &&
+    digest.commands_passed >= 1
+  ) {
+    parts.push("fast_path=ok");
   }
   return parts.join(" | ");
 }

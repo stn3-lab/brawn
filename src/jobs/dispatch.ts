@@ -52,6 +52,7 @@ import {
   isDict,
   normalizeIdleTimeout,
   normalizeTimeout,
+  resolveReviewerTimeoutSec,
   resolveDefaultExecutor,
   resolveProjectIdentity,
   validateCwd,
@@ -412,6 +413,11 @@ async function prepareDispatch(
   }
   const executorRequested = executorFallback?.requested ?? executor;
   const resolvedMode = inferMode(parsed.role, opts.mode);
+  const callerTimeout = opts.timeoutSec ?? opts.timeout_sec;
+  const timeoutSec =
+    parsed.role === "reviewer" && (callerTimeout === undefined || callerTimeout === null)
+      ? resolveReviewerTimeoutSec(host.env)
+      : parsed.timeoutSec;
   const allowedPaths = normalizeAllowedPaths(
     parsed.allowedPaths !== undefined && parsed.allowedPaths !== null
       ? (parsed.allowedPaths as string[])
@@ -431,7 +437,9 @@ async function prepareDispatch(
     parsed.role === "reviewer"
       ? executor === "dsh"
         ? resolveDshReviewerReasoningEffort(model, { env: host.env })
-        : "medium"
+        : executor === "codex"
+          ? "low"
+          : "medium"
       : null;
   const effectiveReasoningEffort =
     explicitReasoningEffort === null || (explicitReasoningEffort as string) === "inherit"
@@ -454,6 +462,7 @@ async function prepareDispatch(
 
   return {
     ...parsed,
+    timeoutSec,
     opts,
     resolvedProfile,
     acpAdapter,

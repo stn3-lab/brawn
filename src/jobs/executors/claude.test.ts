@@ -47,3 +47,43 @@ test("claude buildCommand and buildResumeCommand preserve permissions and forwar
   assert.equal(inheritCmd.includes("--effort"), false);
   assert.equal(inheritCmd[inheritCmd.indexOf("--permission-mode") + 1], "dontAsk");
 });
+
+test("claude read-only reviewers get git-only Bash and a bounded turn cap", () => {
+  const [cmd] = claudeAdapter.buildCommand({
+    prompt: "review",
+    mode: "read_only",
+    effectiveCwd: "/tmp/repo",
+    lastMsgPath: "/tmp/last.txt",
+    role: "reviewer",
+    env: { ...NO_PATH_ENV, BRAWN_CLAUDE_REVIEWER_MAX_TURNS: "12" },
+  });
+  assert.equal(cmd[cmd.indexOf("--tools") + 1], "Read,Glob,Grep,Bash");
+  assert.equal(
+    cmd[cmd.indexOf("--allowedTools") + 1],
+    "Read,Glob,Grep,Bash(git diff*),Bash(git status*),Bash(git log*),Bash(git show*)",
+  );
+  assert.equal(
+    cmd[cmd.indexOf("--disallowedTools") + 1],
+    "Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch",
+  );
+  assert.equal(cmd[cmd.indexOf("--max-turns") + 1], "12");
+
+  const [defaultCmd] = claudeAdapter.buildCommand({
+    prompt: "review",
+    mode: "read_only",
+    effectiveCwd: "/tmp/repo",
+    lastMsgPath: "/tmp/last.txt",
+    env: NO_PATH_ENV,
+  });
+  assert.equal(defaultCmd[defaultCmd.indexOf("--max-turns") + 1], "25");
+
+  const [writerCmd] = claudeAdapter.buildCommand({
+    prompt: "fix",
+    mode: "workspace_write",
+    effectiveCwd: "/tmp/repo",
+    lastMsgPath: "/tmp/last.txt",
+    role: "implementer",
+    env: NO_PATH_ENV,
+  });
+  assert.equal(writerCmd.includes("--max-turns"), false);
+});

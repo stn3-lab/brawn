@@ -1175,11 +1175,48 @@ test("readJobSnapshot and buildNotification include compact inline verification 
   });
 
   const msg = buildNotification([{ ...snap, summary: "Added rate limiter." }]);
-  assert.match(msg, /^verify: risk=low \| files=2 \(\+180\/-5\) \| cmds=2 pass, 0 fail$/m);
+  assert.match(
+    msg,
+    /^verify: risk=low \| files=2 \(\+180\/-5\) \| cmds=2 pass, 0 fail \| scope=ok \| fast_path=ok$/m,
+  );
 
-  // High-risk digest surfaces outside_scope and risk_reasons, while multi-job notifications label each job.
+  // Medium-risk verified receipts surface scope=ok, compact reasons, and fast_path=ok;
+  // unverified medium receipts (0 passed commands) omit fast_path=ok;
+  // high-risk receipts surface outside_scope and reasons without fast_path=ok.
   const multiMsg = buildNotification([
     { ...snap, summary: "Done A." },
+    {
+      ...snap,
+      job_id: "dsh-010220-med-ok",
+      task_title: "Exported API",
+      summary: "Done M1.",
+      verification_digest: {
+        risk_level: "medium",
+        files_changed: 3,
+        insertions: 120,
+        deletions: 10,
+        commands_passed: 2,
+        commands_failed: 0,
+        outside_allowed_paths: 0,
+        risk_reasons: ["exported_api_changed"],
+      },
+    },
+    {
+      ...snap,
+      job_id: "dsh-010220-med-unv",
+      task_title: "Unverified",
+      summary: "Done M2.",
+      verification_digest: {
+        risk_level: "medium",
+        files_changed: 1,
+        insertions: 12,
+        deletions: 2,
+        commands_passed: 0,
+        commands_failed: 0,
+        outside_allowed_paths: 0,
+        risk_reasons: ["unverified_source_changes"],
+      },
+    },
     {
       ...snap,
       job_id: "dsh-010220-high",
@@ -1197,7 +1234,18 @@ test("readJobSnapshot and buildNotification include compact inline verification 
       },
     },
   ]);
-  assert.match(multiMsg, /^verify \(dsh-010220-verify\): risk=low \| files=2 \(\+180\/-5\) \| cmds=2 pass, 0 fail$/m);
+  assert.match(
+    multiMsg,
+    /^verify \(dsh-010220-verify\): risk=low \| files=2 \(\+180\/-5\) \| cmds=2 pass, 0 fail \| scope=ok \| fast_path=ok$/m,
+  );
+  assert.match(
+    multiMsg,
+    /^verify \(dsh-010220-med-ok\): risk=medium \| files=3 \(\+120\/-10\) \| cmds=2 pass, 0 fail \| scope=ok \| reasons=exported_api_changed \| fast_path=ok$/m,
+  );
+  assert.match(
+    multiMsg,
+    /^verify \(dsh-010220-med-unv\): risk=medium \| files=1 \(\+12\/-2\) \| cmds=0 pass, 0 fail \| scope=ok \| reasons=unverified_source_changes$/m,
+  );
   assert.match(
     multiMsg,
     /^verify \(dsh-010220-high\): risk=high \| files=1 \(\+25\/-3\) \| cmds=1 pass, 0 fail \| outside_scope=1 \| reasons=outside_allowed_paths,core_sensitive_file$/m,

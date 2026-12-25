@@ -38,7 +38,7 @@ vi.mock("node:fs", async (importOriginal) => {
 import * as fs from "node:fs";
 import { JobManager } from "./manager";
 import { closeStateDbsUnder } from "../shared/state_db";
-import { newestStdoutEvent } from "./runner";
+import { applyAgyResumeTelemetryDelta, newestStdoutEvent } from "./runner";
 
 const identityProbes: Array<{ pid: number; bypass: boolean | undefined }> = [];
 vi.mock("../shared/process_identity", async (importOriginal) => {
@@ -94,6 +94,98 @@ test("fatal stream detection ignores tool_result status errors and clears on new
     ),
     { type: "status", phase: "running" },
   );
+});
+
+test("agy resume telemetry subtracts each immediate parent across a three-hop chain", () => {
+  const turn1 = {
+    input_tokens: 100,
+    cached_input_tokens: 40,
+    cache_creation_tokens: 0,
+    output_tokens: 10,
+    net_new_input_tokens: 60,
+    total_tokens: 110,
+    cache_hit_rate: 0.4,
+    cost_usd: 0.01,
+  };
+  const turn2 = {
+    input_tokens: 160,
+    cached_input_tokens: 100,
+    cache_creation_tokens: 0,
+    output_tokens: 20,
+    net_new_input_tokens: 60,
+    total_tokens: 180,
+    cache_hit_rate: 0.625,
+    cost_usd: 0.03,
+  };
+  const turn3 = {
+    input_tokens: 220,
+    cached_input_tokens: 150,
+    cache_creation_tokens: 0,
+    output_tokens: 30,
+    net_new_input_tokens: 70,
+    total_tokens: 250,
+    cache_hit_rate: 0.6818,
+    cost_usd: 0.06,
+  };
+
+  const first = applyAgyResumeTelemetryDelta({}, turn1, null);
+  assert.deepEqual(first.agy_raw_telemetry, turn1);
+  assert.equal(first.telemetry.total_tokens, 110);
+
+  const second = applyAgyResumeTelemetryDelta({ parent_job_id: "one" }, turn2, first.agy_raw_telemetry);
+  assert.deepEqual(second.agy_raw_telemetry, turn2);
+  assert.equal(second.telemetry.total_tokens, 70);
+  assert.equal(second.telemetry.input_tokens, 60);
+  assert.equal(second.telemetry.cached_input_tokens, 60);
+  assert.equal(second.telemetry.output_tokens, 10);
+  assert.equal(second.telemetry.net_new_input_tokens, 0);
+  assert.equal(second.telemetry.cost_usd, 0.02);
+  assert.equal(second.telemetry.cache_hit_rate, 1);
+
+  const third = applyAgyResumeTelemetryDelta({ parent_job_id: "two" }, turn3, second.agy_raw_telemetry);
+  assert.equal(third.telemetry.total_tokens, 70);
+  assert.equal(third.telemetry.input_tokens, 60);
+  assert.equal(third.telemetry.cached_input_tokens, 50);
+  assert.equal(third.telemetry.output_tokens, 10);
+  assert.equal(third.telemetry.net_new_input_tokens, 10);
+  assert.equal(third.telemetry.cost_usd, 0.03);
+  assert.equal(third.telemetry.cache_hit_rate, 0.8333);
+
+  const freshSession = applyAgyResumeTelemetryDelta(
+    { parent_job_id: "two" },
+    { ...turn3, total_tokens: 20 },
+    second.agy_raw_telemetry,
+  );
+  assert.equal(freshSession.telemetry.total_tokens, 20);
+  assert.equal(freshSession.telemetry.input_tokens, 220);
+
+  const clamped = applyAgyResumeTelemetryDelta(
+    {},
+    {
+      input_tokens: 80,
+      cached_input_tokens: 70,
+      cache_creation_tokens: 0,
+      output_tokens: 40,
+      net_new_input_tokens: 0,
+      total_tokens: 120,
+      cost_usd: 0.01,
+    },
+    {
+      input_tokens: 90,
+      cached_input_tokens: 80,
+      cache_creation_tokens: 5,
+      output_tokens: 10,
+      net_new_input_tokens: 10,
+      total_tokens: 100,
+      cost_usd: 0.02,
+    },
+  );
+  assert.equal(clamped.telemetry.input_tokens, 0);
+  assert.equal(clamped.telemetry.cached_input_tokens, 0);
+  assert.equal(clamped.telemetry.cache_creation_tokens, 0);
+  assert.equal(clamped.telemetry.net_new_input_tokens, 0);
+  assert.equal(clamped.telemetry.cost_usd, 0);
+  assert.equal(clamped.telemetry.cache_hit_rate, null);
 });
 
 test("runner fast-fails a dsh worker whose stdout ends on a top-level fatal error", async () => {
@@ -216,6 +308,77 @@ test("runner finalize reads stdout once for codex result, model, and telemetry",
         readFiles: fsReads.readFiles.get(stdoutPath) ?? 0,
       }),
     );
+  } finally {
+    closeStateDbsUnder(root);
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("runner stores agy cumulative telemetry and finalizes three resumed hops as deltas", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-agy-hops-"));
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const usages = [
+      { input: 100, cached: 40, output: 10 },
+      { input: 160, cached: 100, output: 20 },
+      { input: 220, cached: 150, output: 30 },
+    ];
+    let invocation = 0;
+    const manager = new JobManager(stateDir, {
+      env: { ...process.env },
+      buildCliCommand: () => {
+        const usage = usages[invocation++]!;
+        const total = usage.input + usage.cached + usage.output;
+        const script = [
+          `console.log(JSON.stringify({ event: "init", conversation_id: "agy-hop-conv", init: { model: "gemini-test" } }));`,
+          `console.log(JSON.stringify({ event: "result", result: { conversation_id: "agy-hop-conv", status: "SUCCESS", response: "done", num_turns: 1, usage: { input_tokens: ${usage.input}, cache_read_tokens: ${usage.cached}, output_tokens: ${usage.output}, total_tokens: ${total} } } }));`,
+        ].join("\n");
+        return [[process.execPath, "-e", script], null];
+      },
+    });
+    try {
+      const first = await manager.dispatchTask({
+        executor: "agy",
+        prompt: "turn one",
+        cwd: projectDir,
+        useWorktree: false,
+      });
+      const firstMeta = await waitForTerminal(manager, String(first.job_id));
+      assert.equal(firstMeta.telemetry.total_tokens, 150);
+      assert.equal(firstMeta.agy_raw_telemetry.total_tokens, 150);
+
+      const second = await manager.resumeTask({
+        jobId: String(first.job_id),
+        prompt: "turn two",
+      });
+      const secondMeta = await waitForTerminal(manager, String(second.job_id));
+      assert.equal(secondMeta.parent_job_id, first.job_id);
+      assert.equal(secondMeta.telemetry.total_tokens, 130);
+      assert.equal(secondMeta.telemetry.input_tokens, 120);
+      assert.equal(secondMeta.telemetry.cached_input_tokens, 60);
+      assert.equal(secondMeta.telemetry.output_tokens, 10);
+      assert.equal(secondMeta.telemetry.net_new_input_tokens, 60);
+      assert.equal(secondMeta.telemetry.cache_hit_rate, 0.5);
+      assert.equal(secondMeta.agy_raw_telemetry.total_tokens, 280);
+
+      const third = await manager.resumeTask({
+        jobId: String(second.job_id),
+        prompt: "turn three",
+      });
+      const thirdMeta = await waitForTerminal(manager, String(third.job_id));
+      assert.equal(thirdMeta.parent_job_id, second.job_id);
+      assert.equal(thirdMeta.telemetry.total_tokens, 120);
+      assert.equal(thirdMeta.telemetry.input_tokens, 110);
+      assert.equal(thirdMeta.telemetry.cached_input_tokens, 50);
+      assert.equal(thirdMeta.telemetry.output_tokens, 10);
+      assert.equal(thirdMeta.telemetry.net_new_input_tokens, 60);
+      assert.equal(thirdMeta.telemetry.cache_hit_rate, 0.4545);
+      assert.equal(thirdMeta.agy_raw_telemetry.total_tokens, 400);
+    } finally {
+      manager.dispose();
+    }
   } finally {
     closeStateDbsUnder(root);
     fs.rmSync(root, { recursive: true, force: true });

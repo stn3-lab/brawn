@@ -26,6 +26,20 @@ function normalizeClaudeEffort(raw?: string): string | null {
   return null;
 }
 
+const REVIEWER_MAX_TURNS_DEFAULT = 25;
+
+function reviewerMaxTurns(env: Record<string, string | undefined>): number {
+  const raw = env.BRAWN_CLAUDE_REVIEWER_MAX_TURNS;
+  if (typeof raw !== "string" || !raw.trim()) {
+    return REVIEWER_MAX_TURNS_DEFAULT;
+  }
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    return REVIEWER_MAX_TURNS_DEFAULT;
+  }
+  return Math.min(Math.trunc(parsed), 1000);
+}
+
 function buildCommand(
   options: ExecutorCommandOptions,
   resumeSessionId: string | null,
@@ -51,11 +65,11 @@ function buildCommand(
       "--permission-mode",
       "dontAsk",
       "--tools",
-      "Read,Glob,Grep",
+      "Read,Glob,Grep,Bash",
       "--allowedTools",
-      "Read,Glob,Grep",
+      "Read,Glob,Grep,Bash(git diff*),Bash(git status*),Bash(git log*),Bash(git show*)",
       "--disallowedTools",
-      "Edit,Write,MultiEdit,NotebookEdit,Bash,WebFetch,WebSearch",
+      "Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch",
     );
   } else {
     cmd.push(
@@ -66,6 +80,9 @@ function buildCommand(
       "--disallowedTools",
       "Bash(rm -rf /*),Bash(rm -rf ~*),Bash(git push --force*),Bash(git reset --hard*)",
     );
+  }
+  if (options.mode === "read_only" || options.role === "reviewer") {
+    cmd.push("--max-turns", String(reviewerMaxTurns(options.env ?? process.env)));
   }
   return [cmd, null];
 }

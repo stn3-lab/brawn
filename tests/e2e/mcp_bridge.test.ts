@@ -283,7 +283,7 @@ test("tools/list exposes exactly the six flat tools", async () => {
     const listProps = listTask.inputSchema.properties as Dict;
     assert.equal(listProps.limit.minimum, 1);
     assert.equal(listProps.limit.maximum, 200);
-    assert.equal(listProps.limit.default, 50);
+    assert.equal(listProps.limit.default, 15);
   });
 });
 
@@ -934,4 +934,51 @@ test("MCP inspect_task strips duplicate git.changed_files and internal worktree.
     await sdkClient.close();
     await mcp.close();
   }
+});
+
+test("MCP list_tasks defaults to 15 compact summaries and stays under 8KB for 45 bulky historical jobs", async () => {
+  await withBridge(async ({ client, manager }) => {
+    const baseTime = Date.now() / 1000 - 1000;
+    for (let i = 1; i <= 45; i += 1) {
+      const dispatched = manager.dispatchTask({
+        prompt: `Detailed task contract #${i}: ${"x".repeat(1200)}`,
+        cwd: "/tmp/project",
+        originConversationId: "mcp-fallback-session",
+      });
+      dispatched.task_title = `Task ${i}`;
+      dispatched.status = "completed";
+      dispatched.exit_code = 0;
+      dispatched.created_at = baseTime + i;
+      dispatched.finished_at = baseTime + i + 10;
+      dispatched.worktree = {
+        repo_root: "/tmp/project",
+        worktree_root: `/tmp/wt/job-${i}`,
+        branch: `brawn/job-${i}`,
+        warmup: { enabled: true, copied_env_files: [".env"], warmed_dirs: ["node_modules"] },
+      };
+      dispatched.worktree_status = "cleaned";
+      dispatched.final_diff_summary = {
+        changed_files: Array.from({ length: 20 }, (_, idx) => `src/file-${idx}.ts`),
+        diff_stat: "20 files changed, 400 insertions(+), 50 deletions(-)",
+      };
+      dispatched.telemetry = { input_tokens: 50000, output_tokens: 4000, tool_calls: 18 };
+      dispatched.verification = { diff_scope: { files_changed: 20 }, review: { status: "approved" } };
+    }
+
+    const listedRaw = await client.callTool({ name: "list_tasks", arguments: {} });
+    const text = (listedRaw.content as Array<{ text: string }>)[0]?.text ?? "";
+    assert.ok(text.length < 8192, `list_tasks payload must stay <8KB, got ${text.length} bytes`);
+    const listed = parsed(listedRaw);
+    assert.equal(listed.total, 15);
+    assert.equal(listed.tasks.length, 15);
+    assert.equal(listed.truncated, true);
+    assert.equal(listed.total_matching, 45);
+    assert.equal(listed.tasks[0].job_id, "job-45");
+    assert.equal(listed.tasks[0].worktree_branch, "brawn/job-45");
+    assert.equal("prompt" in listed.tasks[0], false);
+    assert.equal("final_diff_summary" in listed.tasks[0], false);
+    assert.equal("telemetry" in listed.tasks[0], false);
+    assert.equal("verification" in listed.tasks[0], false);
+    assert.equal("worktree" in listed.tasks[0], false);
+  });
 });

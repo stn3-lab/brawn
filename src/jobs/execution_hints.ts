@@ -35,13 +35,14 @@ const BATCH_NOTE =
 const EDITOR_NOTE =
   `${BATCH_NOTE}\n` +
   "- Keep edits minimal and strictly scoped to the task contract; do not write speculative extra tests or unrelated refactors.\n" +
+  "- Avoid redundant reasoning and re-reads; inspect only what the edit requires.\n" +
   "- While iterating, run only targeted tests for the files you changed.\n" +
-  "- Run the full verification gate once at the end as a single chained command. Do not list changed files, paste diffs, or repeat full test logs (captured automatically); end with at most 3 bullets of non-obvious decisions/caveats, or simply 'Done.'";
+  "- After all edits are complete, run the single targeted verification command once: the full verification gate as a single chained command. Do not repeat it. Do not list changed files, paste diffs, or repeat full test logs (captured automatically); end with at most 3 bullets of non-obvious decisions/caveats, or simply 'Done.'";
 
 const REVIEWER_NOTE =
-  "- Perform a focused diff review (`git diff` + directly impacted callers) targeting ~2 minutes.\n" +
+  "- Perform a focused diff review within <=90 seconds and <=8 tool calls: run `git diff` once, inspect impacted callers once, then emit the verdict immediately.\n" +
   `${NO_NESTING_NOTE}\n` +
-  "- Check correctness, regressions, edge cases, and security; avoid speculative style nitpicks or re-reading unrelated files.\n" +
+  "- Check correctness, regressions, edge cases, and security; avoid speculative style nitpicks, unrelated files, and re-reads.\n" +
   "- Keep reasoning tight and emit a concise verdict (`APPROVE` or actionable findings with file:line).";
 
 const READER_NOTE =

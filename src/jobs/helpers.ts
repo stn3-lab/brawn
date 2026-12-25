@@ -80,6 +80,7 @@ const FLOAT_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** How long a hook-written conversation binding stays authoritative. */
 export const CONVERSATION_BINDING_TTL_SEC = 2 * 60 * 60;
+const REVIEWER_TIMEOUT_DEFAULT_SEC = 300;
 
 /** Parse a number or numeric/ISO-8601 timestamp string; return null otherwise. */
 export function parseTimestamp(value: unknown): number | null {
@@ -358,6 +359,24 @@ export function normalizeTimeout(value?: number | null): number {
   }
   const seconds = coerceInt(value, "timeout_sec must be an integer number of seconds.");
   return Math.max(WALL_TIMEOUT_MIN_SEC, Math.min(seconds, WALL_TIMEOUT_MAX_SEC));
+}
+
+/** Reviewer wall-clock default, clamped to the regular timeout bounds. */
+export function resolveReviewerTimeoutSec(
+  env: Record<string, string | undefined> = process.env,
+): number {
+  const raw = env.BRAWN_REVIEWER_TIMEOUT_SEC;
+  if (typeof raw !== "string" || !raw.trim()) {
+    return REVIEWER_TIMEOUT_DEFAULT_SEC;
+  }
+  const parsed = Number(raw.trim());
+  if (!Number.isFinite(parsed)) {
+    return REVIEWER_TIMEOUT_DEFAULT_SEC;
+  }
+  return Math.max(
+    WALL_TIMEOUT_MIN_SEC,
+    Math.min(Math.trunc(parsed), WALL_TIMEOUT_MAX_SEC),
+  );
 }
 
 export function normalizeIdleTimeout(value?: number | null): number {

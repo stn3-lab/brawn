@@ -63,6 +63,8 @@ test("defaults to standby (opt_in) until explicitly enabled per session or alway
     assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /receipt\.risk_level === "high"/);
     assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /single-engine/i);
     assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /risk=low/);
+    assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /fast_path=ok/);
+    assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /1 round per task/i);
     assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /task_ids/);
     assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /resume_task/);
     assert.equal(

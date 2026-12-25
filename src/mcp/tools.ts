@@ -154,7 +154,7 @@ const listShape = {
     .enum(["queued", "running", "completed", "failed", "canceled", "timed_out", "interrupted"])
     .optional()
     .describe("Filter by status."),
-  limit: z.number().int().min(1).max(200).default(50).describe("Maximum tasks to return (1..200)."),
+  limit: z.number().int().min(1).max(200).default(15).describe("Maximum tasks to return (1..200)."),
 } as const;
 const mergeShape = {
   task_id: z.string().optional().describe(TASK_ID_DESCRIPTION),
@@ -307,6 +307,74 @@ function cleanTaskDetailsForMcp(details: Record<string, unknown>): Record<string
   return cleaned;
 }
 
+const LIST_TASK_SUMMARY_SCALAR_FIELDS = [
+  "job_id",
+  "task_title",
+  "status",
+  "executor",
+  "role",
+  "mode",
+  "batch_id",
+  "phase",
+  "parent_job_id",
+  "origin_conversation_id",
+  "project_root",
+  "exit_code",
+  "created_at",
+  "finished_at",
+  "worktree_status",
+  "timeout_reason",
+] as const;
+
+function compactTaskForMcpList(task: unknown): unknown {
+  if (!isRecord(task)) return task;
+  const compact: Record<string, unknown> = {};
+  for (const key of LIST_TASK_SUMMARY_SCALAR_FIELDS) {
+    const value = task[key];
+    if (value !== undefined && value !== null && value !== "") {
+      compact[key] = value;
+    }
+  }
+  const wtBranch =
+    typeof task.worktree_branch === "string" && task.worktree_branch
+      ? task.worktree_branch
+      : isRecord(task.worktree) && typeof task.worktree.branch === "string" && task.worktree.branch
+        ? task.worktree.branch
+        : null;
+  if (wtBranch) compact.worktree_branch = wtBranch;
+  if (Array.isArray(task.depends_on) && task.depends_on.length > 0) {
+    compact.depends_on = task.depends_on;
+  }
+  if (typeof task.failure_reason === "string" && task.failure_reason.trim()) {
+    const trimmed = task.failure_reason.trim();
+    compact.failure_reason = trimmed.length > 160 ? `${trimmed.slice(0, 159)}…` : trimmed;
+  }
+  if (task.resolved === true) {
+    compact.resolved = true;
+  } else if (isRecord(task.resolution) && typeof task.resolution.kind === "string" && task.resolution.kind) {
+    compact.resolved = true;
+  }
+  return compact;
+}
+
+function shapeListTasksResponse(
+  raw: Record<string, unknown>,
+): Record<string, unknown> {
+  if (!Array.isArray(raw.tasks)) return raw;
+  const shaped: Record<string, unknown> = {
+    ok: raw.ok ?? true,
+    tasks: raw.tasks.map(compactTaskForMcpList),
+    total: typeof raw.total === "number" ? raw.total : raw.tasks.length,
+  };
+  if (raw.truncated === true) {
+    shaped.truncated = true;
+    if (typeof raw.total_matching === "number") {
+      shaped.total_matching = raw.total_matching;
+    }
+  }
+  return shaped;
+}
+
 function shapeInspectTaskResponse(
   raw: Record<string, unknown>,
 ): Record<string, unknown> {
@@ -431,10 +499,10 @@ export function registerTools(
     try {
       const payload = await client.get(
         "/api/tasks",
-        { ...args, conversation_id: conversationFor(args) },
+        { ...args, conversation_id: conversationFor(args), compact: "true" },
         extra?.signal,
       );
-      return textResult(payload, true);
+      return textResult(shapeListTasksResponse(payload), true);
     } catch (error) {
       return errorResult(error);
     }

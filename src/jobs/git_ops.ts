@@ -513,10 +513,11 @@ function scheduleWarmPoolReplenish(
 
 /** Wait for any in-flight background warm-pool replenishment to settle. */
 export async function waitForWarmPoolIdle(repoRoot?: string): Promise<void> {
+  const target = repoRoot !== undefined ? safeRealpath(repoRoot) : undefined;
   while (true) {
     const pending: Promise<void>[] = [];
     for (const [key, slot] of WARM_POOL) {
-      if ((repoRoot === undefined || key === repoRoot) && slot.pending !== null) {
+      if ((target === undefined || samePath(safeRealpath(key), target)) && slot.pending !== null) {
         pending.push(slot.pending);
       }
     }
@@ -531,10 +532,11 @@ export async function clearWarmWorktreePool(
   options?: { timeoutMs?: number; background?: boolean },
 ): Promise<void> {
   const background = options?.background === true;
+  const target = repoRoot !== undefined ? safeRealpath(repoRoot) : undefined;
   const work = (async () => {
-    await waitForWarmPoolIdle(repoRoot);
+    await waitForWarmPoolIdle(target);
     for (const [key, slot] of [...WARM_POOL.entries()]) {
-      if (repoRoot !== undefined && key !== repoRoot) continue;
+      if (target !== undefined && !samePath(safeRealpath(key), target)) continue;
       if (slot.dir) await discardWarmWorktree(key, slot.dir, null, background);
       WARM_POOL.delete(key);
     }

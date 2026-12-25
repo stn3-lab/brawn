@@ -28,6 +28,7 @@ import {
 } from "../shared/process_identity";
 import {
   PRIVATE_FILE_MODE,
+  roundHalfEven,
   readBoundedTail,
   resolveSpawnCommand,
   terminateProcessGroup as terminatePidGroup,
@@ -308,6 +309,77 @@ function fatalStreamErrorMessage(event: Dict): string | null {
         : "";
   const trimmed = message.trim();
   return trimmed ? trimmed : null;
+}
+
+const AGY_DELTA_FIELDS = [
+  "input_tokens",
+  "cached_input_tokens",
+  "cache_creation_tokens",
+  "output_tokens",
+  "net_new_input_tokens",
+  "total_tokens",
+] as const;
+
+function nonNegativeNumber(value: unknown): number {
+  const numeric = Number(value);
+  return Number.isFinite(numeric) && numeric > 0 ? numeric : 0;
+}
+
+function loadImmediateParentTelemetry(host: JobManagerHost, meta: Dict): Dict | null {
+  const parentId =
+    typeof meta.parent_job_id === "string" ? meta.parent_job_id.trim() : "";
+  if (!parentId) {
+    return null;
+  }
+  try {
+    const parent = host.loadMeta(parentId);
+    if (isDict(parent.agy_raw_telemetry)) {
+      return parent.agy_raw_telemetry;
+    }
+    return isDict(parent.telemetry) ? parent.telemetry : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * `agy --conversation` reports cumulative session usage. Persist the raw
+ * counters for the next hop, then expose only this hop's delta.
+ */
+export function applyAgyResumeTelemetryDelta(
+  meta: Dict,
+  raw: Dict,
+  parentRaw: Dict | null,
+): Dict {
+  meta.agy_raw_telemetry = { ...raw };
+  meta.telemetry = raw;
+  if (
+    parentRaw === null ||
+    nonNegativeNumber(raw.total_tokens) < nonNegativeNumber(parentRaw.total_tokens)
+  ) {
+    return meta;
+  }
+
+  const delta: Dict = { ...raw };
+  for (const field of AGY_DELTA_FIELDS) {
+    delta[field] = Math.max(
+      0,
+      nonNegativeNumber(raw[field]) - nonNegativeNumber(parentRaw[field]),
+    );
+  }
+  const rawCost = raw.cost_usd;
+  const parentCost = parentRaw.cost_usd;
+  if (typeof rawCost === "number" && Number.isFinite(rawCost)) {
+    delta.cost_usd =
+      typeof parentCost === "number" && Number.isFinite(parentCost)
+        ? roundHalfEven(Math.max(0, rawCost - parentCost), 6)
+        : rawCost;
+  }
+  const input = nonNegativeNumber(delta.input_tokens);
+  delta.cache_hit_rate =
+    input > 0 ? roundHalfEven(nonNegativeNumber(delta.cached_input_tokens) / input, 4) : null;
+  meta.telemetry = delta;
+  return meta;
 }
 
 /**
@@ -893,9 +965,14 @@ export async function spawnWorker(
       ? telemetry.analyzeStdout(stdoutPath, executor)
       : telemetry.analyzeStdout(stdoutPath, executor, stdoutSnapshot.telemetryText);
   const tele = analysis.telemetry;
-  meta.telemetry = tele;
+  if (executor === "agy") {
+    applyAgyResumeTelemetryDelta(meta, tele, loadImmediateParentTelemetry(host, meta));
+  } else {
+    meta.telemetry = tele;
+  }
+  const effectiveTele = isDict(meta.telemetry) ? meta.telemetry : tele;
   if (meta.loop_health !== "tripped") {
-    const [health, reason] = telemetry.evaluateLoopHealth(tele, {
+    const [health, reason] = telemetry.evaluateLoopHealth(effectiveTele, {
       status: meta.status,
       timeoutReason: meta.timeout_reason,
       persisted: null,

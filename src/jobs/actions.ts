@@ -38,7 +38,7 @@ import {
   normalizeTaskResolution,
 } from "./resolution";
 import { ACTIVE_TASK_STATUSES } from "./status";
-import { roundHalfEven, terminateProcessGroup as terminatePidGroup } from "../shared/utils";
+import { roundHalfEven, safeRealpath, terminateProcessGroup as terminatePidGroup } from "../shared/utils";
 import { delayMs, isDict } from "./helpers";
 import {
   STDERR_TOTAL_BYTE_CAP,
@@ -476,21 +476,52 @@ function recordCleanedWorktreeStatus(host: JobManagerHost, jobId: string, result
   return result;
 }
 
-export async function mergeWorktree(
+function sameRepoPath(left: string, right: string): boolean {
+  const a = safeRealpath(left);
+  const b = safeRealpath(right);
+  return process.platform === "win32" ? a.toLowerCase() === b.toLowerCase() : a === b;
+}
+
+function hasActiveJobsForRepo(
+  host: JobManagerHost,
+  repoRoot: string,
+  excludeJobIds?: ReadonlySet<string>,
+): boolean {
+  if (typeof host.loadAllMetas !== "function") return false;
+  for (const meta of host.loadAllMetas()) {
+    const id = typeof meta.job_id === "string" ? meta.job_id : "";
+    if (id && excludeJobIds?.has(id)) continue;
+    const status = String(meta.status ?? "").trim().toLowerCase();
+    if (!ACTIVE_TASK_STATUSES.has(status)) continue;
+    const candidate =
+      (isDict(meta.worktree) && typeof meta.worktree.repo_root === "string" && meta.worktree.repo_root) ||
+      (typeof meta.project_root === "string" && meta.project_root) ||
+      (typeof meta.effective_cwd === "string" && meta.effective_cwd) ||
+      "";
+    if (candidate && sameRepoPath(candidate, repoRoot)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function finalizeCleanedRepoWorktrees(
+  host: JobManagerHost,
+  repoRoot: string,
+  excludeJobIds?: ReadonlySet<string>,
+): Promise<void> {
+  if (hasActiveJobsForRepo(host, repoRoot, excludeJobIds)) return;
+  await git_ops.clearWarmWorktreePool(repoRoot);
+  await git_ops.runGit(repoRoot, ["worktree", "prune"]);
+}
+
+async function mergeSingleWorktree(
   host: JobManagerHost,
   jobId: string,
-  cleanupOrOptions: boolean | MergeWorktreeOptions = false,
-  extraOptions?: MergeWorktreeOptions,
-): Promise<Dict> {
-  const cleanup =
-    typeof cleanupOrOptions === "boolean"
-      ? cleanupOrOptions
-      : cleanupOrOptions.cleanup === true;
-  const allowOutsidePaths =
-    extraOptions?.allowOutsidePaths === true ||
-    (typeof cleanupOrOptions === "object" &&
-      cleanupOrOptions !== null &&
-      cleanupOrOptions.allowOutsidePaths === true);
+  cleanup: boolean,
+  allowOutsidePaths: boolean,
+  finalizeRepo: boolean,
+): Promise<{ result: Dict; repoRoot: string }> {
   const meta = host.loadMeta(jobId);
   const { wtRoot, repoRoot, branch, baseCommit } = resolveWorktreeForMerge(host, jobId);
   const allowedPaths = Array.isArray(meta.allowed_paths)
@@ -503,12 +534,15 @@ export async function mergeWorktree(
     const changedPaths = await git_ops.listWorktreeChangedPaths(wtRoot, baseCommit);
     if (changedPaths === null) {
       return {
-        applied: false,
-        blocked_by_allowed_paths: true,
-        outside_allowed_paths: [],
-        message:
-          "Merge blocked: unable to inspect worktree changes against the base commit " +
-          "(worktree missing or git diff failed).",
+        repoRoot,
+        result: {
+          applied: false,
+          blocked_by_allowed_paths: true,
+          outside_allowed_paths: [],
+          message:
+            "Merge blocked: unable to inspect worktree changes against the base commit " +
+            "(worktree missing or git diff failed).",
+        },
       };
     }
     const scope = telemetry.buildDiffScope(
@@ -524,12 +558,15 @@ export async function mergeWorktree(
           ? ` (+${scope.outside_allowed_paths.length - 5} more)`
           : "";
       return {
-        applied: false,
-        blocked_by_allowed_paths: true,
-        outside_allowed_paths: scope.outside_allowed_paths,
-        message:
-          `Merge blocked: ${scope.outside_allowed_paths.length} modified file(s) fall outside allowed_paths (${sample}${extra}). ` +
-          `Re-run merge_task with allow_outside_paths: true if these edits are intentional.`,
+        repoRoot,
+        result: {
+          applied: false,
+          blocked_by_allowed_paths: true,
+          outside_allowed_paths: scope.outside_allowed_paths,
+          message:
+            `Merge blocked: ${scope.outside_allowed_paths.length} modified file(s) fall outside allowed_paths (${sample}${extra}). ` +
+            `Re-run merge_task with allow_outside_paths: true if these edits are intentional.`,
+        },
       };
     }
   }
@@ -537,7 +574,30 @@ export async function mergeWorktree(
   if (result.applied && cleanup) {
     result.cleanup = (await git_ops.removeWorktree(repoRoot, wtRoot, branch)) as Dict;
   }
-  return recordMergedWorktreeStatus(host, jobId, result, cleanup);
+  const recorded = recordMergedWorktreeStatus(host, jobId, result, cleanup);
+  if (finalizeRepo && recorded.applied && cleanup) {
+    await finalizeCleanedRepoWorktrees(host, repoRoot, new Set([jobId]));
+  }
+  return { result: recorded, repoRoot };
+}
+
+export async function mergeWorktree(
+  host: JobManagerHost,
+  jobId: string,
+  cleanupOrOptions: boolean | MergeWorktreeOptions = false,
+  extraOptions?: MergeWorktreeOptions,
+): Promise<Dict> {
+  const cleanup =
+    typeof cleanupOrOptions === "boolean"
+      ? cleanupOrOptions
+      : cleanupOrOptions.cleanup === true;
+  const allowOutsidePaths =
+    extraOptions?.allowOutsidePaths === true ||
+    (typeof cleanupOrOptions === "object" &&
+      cleanupOrOptions !== null &&
+      cleanupOrOptions.allowOutsidePaths === true);
+  const { result } = await mergeSingleWorktree(host, jobId, cleanup, allowOutsidePaths, true);
+  return result;
 }
 
 /**
@@ -561,13 +621,27 @@ export async function mergeWorktrees(
     throw new Error("task_ids must contain at least one task id.");
   }
 
+  const cleanup = options.cleanup === true;
+  const allowOutsidePaths = options.allowOutsidePaths === true;
   const merged: Dict[] = [];
   const failed: Dict[] = [];
+  const cleanedRepos = new Map<string, string>();
   for (const jobId of uniqueIds) {
     try {
-      const result = await mergeWorktree(host, jobId, options);
+      const { result, repoRoot } = await mergeSingleWorktree(
+        host,
+        jobId,
+        cleanup,
+        allowOutsidePaths,
+        false,
+      );
       if (result.applied) {
         merged.push({ task_id: jobId, job_id: jobId, ...result });
+        if (cleanup) {
+          const normalized = safeRealpath(repoRoot);
+          const key = process.platform === "win32" ? normalized.toLowerCase() : normalized;
+          cleanedRepos.set(key, repoRoot);
+        }
       } else {
         failed.push({
           task_id: jobId,
@@ -589,6 +663,10 @@ export async function mergeWorktrees(
         error: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+  const excludeIds = new Set(uniqueIds);
+  for (const repoRoot of cleanedRepos.values()) {
+    await finalizeCleanedRepoWorktrees(host, repoRoot, excludeIds);
   }
   return {
     ok: failed.length === 0,
@@ -713,7 +791,11 @@ export async function manageJob(
     }
     const { repoRoot, wtRoot, branch } = resolved.target;
     const result = (await git_ops.removeWorktree(repoRoot, wtRoot, branch)) as Dict;
-    return recordCleanedWorktreeStatus(host, jobId, result);
+    const recorded = recordCleanedWorktreeStatus(host, jobId, result);
+    if (recorded.cleaned) {
+      await finalizeCleanedRepoWorktrees(host, repoRoot, new Set([jobId]));
+    }
+    return recorded;
   }
 
   if (action === "resolve") {

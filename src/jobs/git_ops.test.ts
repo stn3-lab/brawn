@@ -8,6 +8,7 @@ import { safeRealpath } from "../shared/utils";
 import {
   applyWorktreeToRepo,
   captureWorkspaceTree,
+  clearWarmWorktreePool,
   createWorktree,
   getDiffSummary,
   getIncrementalDiffSummary,
@@ -644,6 +645,89 @@ test("mergeWorktree allows glob allowed_paths and mergeWorktrees merges disjoint
 
     await manager.manageJob("cleanup_worktree", String(jobBlocked.job_id));
   } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("batch mergeWorktrees with cleanup leaves ONLY the main repo in git worktree list even with warm pool enabled", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-batch-clean-wt-"));
+  try {
+    const repo = path.join(root, "repo");
+    const stateDir = path.join(root, "state");
+    fs.mkdirSync(path.join(repo, "pkg-a"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "pkg-b"), { recursive: true });
+    fs.mkdirSync(path.join(repo, "pkg-c"), { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "Test User"], { cwd: repo });
+    execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: repo });
+    fs.writeFileSync(path.join(repo, "pkg-a", "a.ts"), "export const a = 1;\n");
+    fs.writeFileSync(path.join(repo, "pkg-b", "b.ts"), "export const b = 1;\n");
+    fs.writeFileSync(path.join(repo, "pkg-c", "c.ts"), "export const c = 1;\n");
+    execFileSync("git", ["add", "-A"], { cwd: repo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+
+    const manager = new JobManager(stateDir, {
+      env: {
+        PATH: process.env.PATH,
+        BRAWN_WORKTREE_WARM_POOL: "1",
+        BRAWN_WORKTREE_WARMUP: "0",
+      },
+      buildCliCommand: (_exec, prompt, effectiveCwd) => {
+        const key = prompt.includes("edit-pkg-a")
+          ? "a"
+          : prompt.includes("edit-pkg-b")
+            ? "b"
+            : "c";
+        const target = path.join(effectiveCwd, `pkg-${key}`, `${key}.ts`);
+        const content = `export const ${key} = 2;\n`;
+        return [
+          [
+            process.execPath,
+            "-e",
+            `require("node:fs").writeFileSync(${JSON.stringify(target)}, ${JSON.stringify(content)});`,
+          ],
+          null,
+        ];
+      },
+    });
+
+    const [jobA, jobB, jobC] = await Promise.all([
+      manager.dispatchTask({ executor: "codex", prompt: "edit-pkg-a", cwd: repo, useWorktree: true }),
+      manager.dispatchTask({ executor: "codex", prompt: "edit-pkg-b", cwd: repo, useWorktree: true }),
+      manager.dispatchTask({ executor: "codex", prompt: "edit-pkg-c", cwd: repo, useWorktree: true }),
+    ]);
+    await manager.waitOrPoll([String(jobA.job_id), String(jobB.job_id), String(jobC.job_id)], 10);
+
+    const batch = await manager.mergeWorktrees(
+      [String(jobA.job_id), String(jobB.job_id), String(jobC.job_id)],
+      { cleanup: true },
+    );
+    assert.equal(batch.ok, true, JSON.stringify(batch));
+    assert.equal(batch.merged.length, 3);
+    assert.equal(batch.failed.length, 0);
+
+    assert.equal(fs.readFileSync(path.join(repo, "pkg-a", "a.ts"), "utf8"), "export const a = 2;\n");
+    assert.equal(fs.readFileSync(path.join(repo, "pkg-b", "b.ts"), "utf8"), "export const b = 2;\n");
+    assert.equal(fs.readFileSync(path.join(repo, "pkg-c", "c.ts"), "utf8"), "export const c = 2;\n");
+
+    const wtList = execFileSync("git", ["worktree", "list", "--porcelain"], {
+      cwd: repo,
+      encoding: "utf8",
+    });
+    const worktreePaths = wtList
+      .split(/\r?\n/)
+      .filter((line) => line.startsWith("worktree "))
+      .map((line) => safeRealpath(line.slice("worktree ".length).trim()));
+    assert.deepEqual(worktreePaths, [safeRealpath(repo)]);
+
+    const leftoverBranches = execFileSync("git", ["branch", "--list", "brawn/*"], {
+      cwd: repo,
+      encoding: "utf8",
+    }).trim();
+    assert.equal(leftoverBranches, "");
+  } finally {
+    await clearWarmWorktreePool();
     fs.rmSync(root, { recursive: true, force: true });
   }
 });

@@ -386,6 +386,51 @@ export async function handleMergeBatch(ctx: RouteContext): Promise<void> {
   sendJson(res, 200, result);
 }
 
+const COMPACT_TASK_LIST_FIELDS = [
+  "job_id",
+  "task_title",
+  "status",
+  "executor",
+  "role",
+  "mode",
+  "batch_id",
+  "phase",
+  "parent_job_id",
+  "origin_conversation_id",
+  "project_root",
+  "exit_code",
+  "created_at",
+  "finished_at",
+  "worktree_status",
+  "timeout_reason",
+] as const;
+
+function compactTaskSummary(meta: Dict): Dict {
+  const summary: Dict = {};
+  for (const key of COMPACT_TASK_LIST_FIELDS) {
+    const value = meta[key];
+    if (value !== undefined && value !== null && value !== "") {
+      summary[key] = value;
+    }
+  }
+  const worktreeBranch =
+    (typeof meta.worktree_branch === "string" && meta.worktree_branch) ||
+    (isRecord(meta.worktree) && typeof meta.worktree.branch === "string" && meta.worktree.branch) ||
+    "";
+  if (worktreeBranch) summary.worktree_branch = worktreeBranch;
+  if (Array.isArray(meta.depends_on) && meta.depends_on.length > 0) {
+    summary.depends_on = meta.depends_on;
+  }
+  if (typeof meta.failure_reason === "string" && meta.failure_reason.trim()) {
+    const trimmed = meta.failure_reason.trim();
+    summary.failure_reason = trimmed.length > 160 ? `${trimmed.slice(0, 159)}…` : trimmed;
+  }
+  if (isRecord(meta.resolution) && typeof meta.resolution.kind === "string" && meta.resolution.kind) {
+    summary.resolved = true;
+  }
+  return summary;
+}
+
 export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
   const { deps, req, res, url } = ctx;
   const { manager } = deps;
@@ -396,9 +441,10 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
     const project = asString(url.searchParams.get("project_root"));
     const batch = asString(url.searchParams.get("batch_id"));
     const status = statusText(url.searchParams.get("status"));
-    const limit = clampInt(url.searchParams.get("limit"), 1, 200, 50);
+    const compact = url.searchParams.get("compact") === "true";
+    const limit = clampInt(url.searchParams.get("limit"), 1, 200, compact ? 15 : 50);
 
-    const tasks = manager
+    const matching = manager
       .loadAllMetas()
       .filter((meta) => {
         if (conversation && meta.origin_conversation_id !== conversation && meta.conversation_id !== conversation) {
@@ -409,9 +455,15 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
         if (status && statusText(meta.status) !== status) return false;
         return true;
       })
-      .sort((a, b) => numberFrom(b.created_at, 0) - numberFrom(a.created_at, 0))
-      .slice(0, limit);
-    sendJson(res, 200, { ok: true, tasks, total: tasks.length });
+      .sort((a, b) => numberFrom(b.created_at, 0) - numberFrom(a.created_at, 0));
+    const sliced = matching.slice(0, limit);
+    const tasks = compact ? sliced.map(compactTaskSummary) : sliced;
+    const response: Dict = { ok: true, tasks, total: tasks.length };
+    if (compact && matching.length > sliced.length) {
+      response.truncated = true;
+      response.total_matching = matching.length;
+    }
+    sendJson(res, 200, response);
     return;
   }
 

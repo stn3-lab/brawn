@@ -22,7 +22,9 @@ test("implementer and tester hints push batched calls and one final full gate", 
     assert.ok(prompt.startsWith(ROLE));
     assert.match(prompt, /\[Execution Efficiency\]/);
     assert.match(prompt, /3-6 independent/);
+    assert.match(prompt, /redundant reasoning and re-reads/);
     assert.match(prompt, /targeted tests/);
+    assert.match(prompt, /single targeted verification command once/);
     assert.match(prompt, /full verification gate/);
     assert.match(prompt, /single chained command/);
     assert.match(prompt, /do not spawn nested subagents/i);
@@ -43,7 +45,9 @@ test("explorer hints push parallel reads and reviewer hints enforce fast focused
     env: {},
   });
   assert.match(reviewer, /focused diff review/i);
-  assert.match(reviewer, /~2 minutes/);
+  assert.match(reviewer, /<=90 seconds/);
+  assert.match(reviewer, /<=8 tool calls/);
+  assert.match(reviewer, /git diff.*once/);
   assert.match(reviewer, /APPROVE/);
   assert.doesNotMatch(reviewer, /full verification gate/);
 });

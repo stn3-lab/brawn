@@ -12,6 +12,7 @@ import { TOOL_DEFINITIONS } from "../mcp/tools";
 import { closeStateDb } from "../shared/state_db";
 import { DispatchAbortedError } from "./dispatch";
 import * as git_ops from "./git_ops";
+import { resolveReviewerTimeoutSec } from "./helpers";
 import { JobManager } from "./manager";
 import { VALID_REASONING_EFFORTS } from "./types";
 
@@ -91,7 +92,7 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
     }
   });
 
-  it("defaults reviewer reasoning effort to medium only when the caller omitted it", async () => {
+  it("defaults codex reviewer reasoning effort to low only when the caller omitted it", async () => {
     const stateDir = makeTempDir("brawn-reviewer-effort-state-");
     const repoDir = makeTempDir("brawn-reviewer-effort-repo-");
     const captured: Array<string | undefined> = [];
@@ -111,8 +112,8 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
         role: "reviewer",
       });
       await manager.doneEvents.get(String(implicit.job_id))?.promise;
-      expect(captured.at(-1)).toBe("medium");
-      expect(manager.loadMeta(String(implicit.job_id)).reasoning_effort).toBe("medium");
+      expect(captured.at(-1)).toBe("low");
+      expect(manager.loadMeta(String(implicit.job_id)).reasoning_effort).toBe("low");
 
       const inherited = await manager.dispatchTask({
         executor: "codex",
@@ -123,7 +124,7 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
         reasoningEffort: "inherit",
       });
       await manager.doneEvents.get(String(inherited.job_id))?.promise;
-      expect(captured.at(-1)).toBe("medium");
+      expect(captured.at(-1)).toBe("low");
 
       const explicit = await manager.dispatchTask({
         executor: "codex",
@@ -145,6 +146,51 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
       });
       await manager.doneEvents.get(String(dsh.job_id))?.promise;
       expect(captured.at(-1)).toMatch(/^(?:low|medium)$/);
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it("caps reviewer wall time at 300s unless the caller or env overrides it", async () => {
+    expect(resolveReviewerTimeoutSec({})).toBe(300);
+    expect(resolveReviewerTimeoutSec({ BRAWN_REVIEWER_TIMEOUT_SEC: "5" })).toBe(30);
+    expect(resolveReviewerTimeoutSec({ BRAWN_REVIEWER_TIMEOUT_SEC: "999999" })).toBe(86_400);
+    expect(resolveReviewerTimeoutSec({ BRAWN_REVIEWER_TIMEOUT_SEC: "invalid" })).toBe(300);
+    const stateDir = makeTempDir("brawn-reviewer-timeout-state-");
+    const repoDir = makeTempDir("brawn-reviewer-timeout-repo-");
+    const manager = new JobManager(stateDir, {
+      env: { BRAWN_REVIEWER_TIMEOUT_SEC: "450" },
+      probeCapabilities: async () => fakeCapabilities(),
+      buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
+    });
+    try {
+      const implicit = await manager.dispatchTask({
+        executor: "codex",
+        prompt: "review the diff",
+        cwd: repoDir,
+        role: "reviewer",
+      });
+      await manager.doneEvents.get(String(implicit.job_id))?.promise;
+      expect(manager.loadMeta(String(implicit.job_id)).timeout_sec).toBe(450);
+
+      const explicit = await manager.dispatchTask({
+        executor: "codex",
+        prompt: "review the diff",
+        cwd: repoDir,
+        role: "reviewer",
+        timeoutSec: 900,
+      });
+      await manager.doneEvents.get(String(explicit.job_id))?.promise;
+      expect(manager.loadMeta(String(explicit.job_id)).timeout_sec).toBe(900);
+
+      const implementer = await manager.dispatchTask({
+        executor: "codex",
+        prompt: "implement the change",
+        cwd: repoDir,
+        role: "implementer",
+      });
+      await manager.doneEvents.get(String(implementer.job_id))?.promise;
+      expect(manager.loadMeta(String(implementer.job_id)).timeout_sec).toBe(14_400);
     } finally {
       manager.dispose();
     }
