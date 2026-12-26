@@ -1100,10 +1100,10 @@ test("clean completed job is not a hotspot", () => {
 
 test("resolvePricingRates applies model rules before executor defaults and preserves customPricing precedence", () => {
   const deepseekRates = {
-    input_per_mtok: 0.27,
-    cached_input_per_mtok: 0.07,
-    cache_creation_per_mtok: 0.27,
-    output_per_mtok: 1.1,
+    input_per_mtok: 0.3,
+    cached_input_per_mtok: 0.006,
+    cache_creation_per_mtok: 0.3,
+    output_per_mtok: 1.2,
   };
   assert.deepEqual(
     telemetry.resolvePricingRates({
@@ -1125,10 +1125,10 @@ test("resolvePricingRates applies model rules before executor defaults and prese
       resolved_model: "gemini-4-carbon-medium",
     }),
     {
-      input_per_mtok: 0.3,
-      cached_input_per_mtok: 0.075,
-      cache_creation_per_mtok: 0.3,
-      output_per_mtok: 2.5,
+      input_per_mtok: 4.0,
+      cached_input_per_mtok: 0.2,
+      cache_creation_per_mtok: 4.0,
+      output_per_mtok: 20.0,
     },
   );
   assert.deepEqual(
@@ -1137,10 +1137,10 @@ test("resolvePricingRates applies model rules before executor defaults and prese
       resolved_model: "gemini-4-neon-high",
     }),
     {
-      input_per_mtok: 1.25,
-      cached_input_per_mtok: 0.3125,
-      cache_creation_per_mtok: 1.25,
-      output_per_mtok: 10.0,
+      input_per_mtok: 3.0,
+      cached_input_per_mtok: 0.15,
+      cache_creation_per_mtok: 3.0,
+      output_per_mtok: 15.0,
     },
   );
   assert.deepEqual(
@@ -1149,10 +1149,10 @@ test("resolvePricingRates applies model rules before executor defaults and prese
       resolved_model: "gemini-4-hydrogen-tiered-high",
     }),
     {
-      input_per_mtok: 0.1,
-      cached_input_per_mtok: 0.025,
-      cache_creation_per_mtok: 0.1,
-      output_per_mtok: 0.4,
+      input_per_mtok: 1.5,
+      cached_input_per_mtok: 0.075,
+      cache_creation_per_mtok: 1.5,
+      output_per_mtok: 7.5,
     },
   );
   assert.deepEqual(
@@ -1162,8 +1162,8 @@ test("resolvePricingRates applies model rules before executor defaults and prese
     ),
     {
       input_per_mtok: 0.5,
-      cached_input_per_mtok: 0.07,
-      cache_creation_per_mtok: 0.27,
+      cached_input_per_mtok: 0.006,
+      cache_creation_per_mtok: 0.3,
       output_per_mtok: 2.0,
     },
   );
@@ -1174,9 +1174,9 @@ test("resolvePricingRates applies model rules before executor defaults and prese
     ),
     {
       input_per_mtok: 0.4,
-      cached_input_per_mtok: 0.07,
-      cache_creation_per_mtok: 0.27,
-      output_per_mtok: 1.1,
+      cached_input_per_mtok: 0.006,
+      cache_creation_per_mtok: 0.3,
+      output_per_mtok: 1.2,
     },
   );
 });
@@ -1197,7 +1197,7 @@ test("estimateJobCostUsd prices DeepSeek-backed claude/codex with model rates an
     telemetry: { ...tokens, cost_usd: 2.34 },
   });
   assert.equal(claudeDeepseek.source, "estimated");
-  assert.ok(Math.abs(claudeDeepseek.cost_usd - 0.22) < 1e-9);
+  assert.ok(Math.abs(claudeDeepseek.cost_usd - 0.1848) < 1e-9);
 
   // Codex running DeepSeek without reported cost estimates with DeepSeek rates, not Codex defaults.
   const codexDeepseek = telemetry.estimateJobCostUsd({
@@ -1206,7 +1206,7 @@ test("estimateJobCostUsd prices DeepSeek-backed claude/codex with model rates an
     telemetry: { ...tokens, cost_usd: null },
   });
   assert.equal(codexDeepseek.source, "estimated");
-  assert.ok(Math.abs(codexDeepseek.cost_usd - 0.22) < 1e-9);
+  assert.ok(Math.abs(codexDeepseek.cost_usd - 0.1848) < 1e-9);
 
   // Native Claude model keeps reported cost authoritative.
   const nativeClaude = telemetry.estimateJobCostUsd({

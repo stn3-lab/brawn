@@ -16,16 +16,18 @@ export interface TokenPricingRates {
 }
 
 /**
- * Conservative built-in fallback token rates (USD per 1M tokens) used only when
- * `telemetry.cost_usd` is absent from a job's `meta.json`. Callers may override
- * per executor or model key via `DelegationBenchmarkOptions.pricing`.
+ * Built-in official Dec-2026 fallback token rates (USD per 1M tokens) used
+ * when `telemetry.cost_usd` is absent from a job's `meta.json` and no
+ * model-specific rule matches. Callers may override per executor or model key
+ * via `DelegationBenchmarkOptions.pricing`.
  */
 export const DEFAULT_EXECUTOR_PRICING: Readonly<Record<string, TokenPricingRates>> = {
+  // DeepSeek V4.1 Flash (Peak official)
   dsh: {
-    input_per_mtok: 0.27,
-    cached_input_per_mtok: 0.07,
-    cache_creation_per_mtok: 0.27,
-    output_per_mtok: 1.1,
+    input_per_mtok: 0.3,
+    cached_input_per_mtok: 0.006,
+    cache_creation_per_mtok: 0.3,
+    output_per_mtok: 1.2,
   },
   claude: {
     input_per_mtok: 3.0,
@@ -39,11 +41,12 @@ export const DEFAULT_EXECUTOR_PRICING: Readonly<Record<string, TokenPricingRates
     cache_creation_per_mtok: 2.5,
     output_per_mtok: 10.0,
   },
+  // Gemini 4 Neon
   agy: {
-    input_per_mtok: 1.25,
-    cached_input_per_mtok: 0.3125,
-    cache_creation_per_mtok: 1.25,
-    output_per_mtok: 10.0,
+    input_per_mtok: 3.0,
+    cached_input_per_mtok: 0.15,
+    cache_creation_per_mtok: 3.0,
+    output_per_mtok: 15.0,
   },
   acp: {
     input_per_mtok: 1.5,
@@ -65,47 +68,94 @@ export interface ModelPricingRule {
 }
 
 /**
- * Deterministic model-aware token pricing rules (USD per 1M tokens) checked
- * against normalized `resolved_model ?? model` before falling back to
- * `DEFAULT_EXECUTOR_PRICING[executor]`. Order matters: more specific rules
- * (e.g. `deepseek`, `hydrogen`/`flash-lite`) precede broader Gemini/Claude
- * family matchers.
+ * Deterministic model-aware token pricing rules (official Dec-2026 API list
+ * prices, USD per 1M tokens) checked against normalized `resolved_model ?? model`
+ * before falling back to `DEFAULT_EXECUTOR_PRICING[executor]`.
+ *
+ * Order matters:
+ * - `deepseek.*pro` precedes generic `deepseek`
+ * - `carbon`, `neon`, and `hydrogen|helium` precede generic `gemini.*pro` / `gemini.*flash`
+ * - `gemini.*flash[-_\s]?lite` precedes generic `gemini.*flash`
  */
 export const MODEL_PRICING_RULES: readonly ModelPricingRule[] = [
+  // DeepSeek V4 Pro (Peak official)
+  {
+    pattern: /deepseek.*pro/,
+    rates: {
+      input_per_mtok: 1.32,
+      cached_input_per_mtok: 0.044,
+      cache_creation_per_mtok: 1.32,
+      output_per_mtok: 3.96,
+    },
+  },
+  // DeepSeek V4.1 Flash / deepseek-flash (Peak official)
   {
     pattern: /deepseek/,
     rates: {
-      input_per_mtok: 0.27,
-      cached_input_per_mtok: 0.07,
-      cache_creation_per_mtok: 0.27,
-      output_per_mtok: 1.1,
+      input_per_mtok: 0.3,
+      cached_input_per_mtok: 0.006,
+      cache_creation_per_mtok: 0.3,
+      output_per_mtok: 1.2,
     },
   },
+  // Gemini 4 Carbon (must precede any generic gemini rule)
   {
-    pattern: /(?:hydrogen|flash[-_\s]?lite)/,
+    pattern: /carbon/,
     rates: {
-      input_per_mtok: 0.1,
-      cached_input_per_mtok: 0.025,
-      cache_creation_per_mtok: 0.1,
-      output_per_mtok: 0.4,
+      input_per_mtok: 4.0,
+      cached_input_per_mtok: 0.2,
+      cache_creation_per_mtok: 4.0,
+      output_per_mtok: 20.0,
     },
   },
+  // Gemini 4 Neon
   {
-    pattern: /gemini.*(?:carbon|flash|helium)/,
+    pattern: /neon/,
+    rates: {
+      input_per_mtok: 3.0,
+      cached_input_per_mtok: 0.15,
+      cache_creation_per_mtok: 3.0,
+      output_per_mtok: 15.0,
+    },
+  },
+  // Gemini 4 Hydrogen / Gemini Helium
+  {
+    pattern: /(?:hydrogen|helium)/,
+    rates: {
+      input_per_mtok: 1.5,
+      cached_input_per_mtok: 0.075,
+      cache_creation_per_mtok: 1.5,
+      output_per_mtok: 7.5,
+    },
+  },
+  // Budget Gemini Flash-Lite (must precede generic gemini.*flash)
+  {
+    pattern: /gemini.*flash[-_\s]?lite/,
     rates: {
       input_per_mtok: 0.3,
-      cached_input_per_mtok: 0.075,
+      cached_input_per_mtok: 0.03,
       cache_creation_per_mtok: 0.3,
       output_per_mtok: 2.5,
     },
   },
+  // Legacy Gemini 3.1 Pro fallback (after neon/carbon)
   {
-    pattern: /gemini.*(?:neon|pro)/,
+    pattern: /gemini.*pro/,
     rates: {
-      input_per_mtok: 1.25,
-      cached_input_per_mtok: 0.3125,
-      cache_creation_per_mtok: 1.25,
-      output_per_mtok: 10.0,
+      input_per_mtok: 2.0,
+      cached_input_per_mtok: 0.2,
+      cache_creation_per_mtok: 2.0,
+      output_per_mtok: 12.0,
+    },
+  },
+  // Standard Gemini Flash fallback (after flash-lite)
+  {
+    pattern: /gemini.*flash/,
+    rates: {
+      input_per_mtok: 1.5,
+      cached_input_per_mtok: 0.075,
+      cache_creation_per_mtok: 1.5,
+      output_per_mtok: 7.5,
     },
   },
   {

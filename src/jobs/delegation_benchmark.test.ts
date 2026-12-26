@@ -48,9 +48,9 @@ test("estimateJobCostUsd prefers reported cost_usd and falls back to token prici
   );
   assert.deepEqual(reported, { cost_usd: 0.42, source: "reported" });
 
-  // dsh default rates: uncached 0.27/M, cached 0.07/M, output 1.10/M
+  // dsh default rates (DeepSeek V4.1 Flash Peak): uncached 0.30/M, cached 0.006/M, output 1.20/M
   // input=1_000_000 (cached 800k => uncached 200k), output=100k
-  // cost = 0.2*0.27 + 0.8*0.07 + 0.1*1.10 = 0.054 + 0.056 + 0.11 = 0.22
+  // cost = 0.2*0.30 + 0.8*0.006 + 0.1*1.20 = 0.06 + 0.0048 + 0.12 = 0.1848
   const estimated = estimateJobCostUsd(
     makeMeta({
       executor: "dsh",
@@ -65,7 +65,7 @@ test("estimateJobCostUsd prefers reported cost_usd and falls back to token prici
     }),
   );
   assert.equal(estimated.source, "estimated");
-  assert.ok(Math.abs(estimated.cost_usd - 0.22) < 1e-9);
+  assert.ok(Math.abs(estimated.cost_usd - 0.1848) < 1e-9);
 
   const empty = estimateJobCostUsd(makeMeta({ telemetry: {} }));
   assert.deepEqual(empty, { cost_usd: 0, source: "none" });
