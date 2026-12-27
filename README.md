@@ -30,10 +30,10 @@
 
 <p align="center"><img src=".github/assets/cockpit-hero.png" alt="Brawn Cockpit — Live Star Map, Execution Graph, and Inline Diffs" width="100%"></p>
 
-Brawn lets you stay inside the coding environment you already use while offloading heavy file reading, editing, and test runs to local coding agents — `dsh` (DeepSeek Harness), `claude` (Claude Code), `codex` (Codex CLI), or `agy` (Antigravity CLI). Even when both your main Brain and workers run flagship models (such as Antigravity delegating to `agy`), moving execution off-thread keeps your main conversation lean and unblocked, lets independent sub-tasks run in parallel across isolated Git worktrees, and lets you balance cost and capability by pairing affordable workers (`dsh`) for routine implementation with flagship or specialized engines (`claude`, `codex`, `agy`) for complex refactors and cross-engine review.
+Brawn lets you stay inside the coding environment you already use — **Antigravity** or **Codex Desktop (ChatGPT Desktop) & Codex CLI** — while offloading heavy file reading, editing, and test runs to local coding agents (`dsh`, `claude`, `codex`, or `agy`) through one shared, host-agnostic singleton Daemon and Cockpit. Even when both your main Brain and workers run flagship models (such as Antigravity delegating to `agy` or Codex orchestrating parallel worktrees), moving execution off-thread keeps your main conversation lean and unblocked, lets independent sub-tasks run in parallel across isolated Git worktrees, and lets you balance cost and capability by pairing affordable workers (`dsh`) for routine implementation with flagship or specialized engines (`claude`, `codex`, `agy`) for complex refactors and cross-engine review.
 
 > [!NOTE]
-> **Active Public Beta:** Brawn is iterating rapidly toward `v1.0`. It is ready to try in everyday development — just use standard Git precautions before relying on it for mission-critical production workflows. Right now we are focused on integrating deeply with **Antigravity** first to nail stability and ergonomics, before expanding host support to **Codex** and **Claude Code**. If you find this direction useful, consider **starring this repository** to follow new releases and multi-host updates.
+> **Active Public Beta:** Brawn is iterating rapidly toward `v1.0` with **dual first-class host support for Antigravity and Codex Desktop / CLI** sharing one local Daemon and Cockpit. It is ready to try in everyday development — just use standard Git precautions before relying on it for mission-critical production workflows. Next on our roadmap is expanding host support to **Claude Code**. If you find this direction useful, consider **starring this repository** to follow new releases and multi-host updates.
 
 ## Why Brawn
 
@@ -76,16 +76,16 @@ You can enable or disable individual local agents and change the default executo
 
 | Host Surface | Status | Notes |
 | --- | --- | --- |
-| **Antigravity** | Available now | Current primary integration focus: native stdio MCP, `PreToolUse`/`PostToolUse`/`Stop` hooks, frameless Sidecar cockpit |
-| **Codex** | Planned next | After Antigravity beta stabilizes; host adapter seam (`HostAdapterRegistry` & declarative `HostCapabilities`) already in place |
+| **Antigravity** | Available now | Native stdio MCP, `PreToolUse`/`PostToolUse`/`Stop` hooks, frameless Sidecar cockpit, and push auto-wake |
+| **Codex Desktop / CLI** | Available now | Native Codex Desktop plugin (`brawn@brawn`) & MCP fallback, event-driven `wait_for_tasks`, real Codex context/cost telemetry, and live browser Cockpit (`open_cockpit`) — see [docs/CODEX.md](docs/CODEX.md) |
 | **Claude Code** | Planned next | Expanding host-agnostic local Daemon integration |
 | **Standalone Browser UI** | Supported | Served directly by the host-agnostic local Daemon with HttpOnly cookie auth |
 
 ## Install
 
-**Prerequisites:** Antigravity, Git, Node.js (`22.13+`), and at least one local coding CLI (`dsh`, `claude`, `codex`, or `agy`) on macOS, Linux (including WSL), or Windows.
+**Prerequisites:** Antigravity or Codex Desktop (ChatGPT Desktop) / Codex CLI (`0.177+`), Git, Node.js (`22.13+`), and at least one local coding CLI (`dsh`, `claude`, `codex`, or `agy`) on macOS, Linux (including WSL), or Windows.
 
-### One-Prompt Install
+### Antigravity (One-Prompt Install)
 
 Paste this into Antigravity (or any coding agent with shell access):
 
@@ -155,6 +155,24 @@ rm -rf ~/.gemini/config/plugins/brawn ~/.gemini/antigravity/plugin_data/brawn
 
 </details>
 
+### Codex Desktop / CLI
+
+Install Brawn as a native Codex Desktop plugin (with `--mode mcp` fallback for older Codex versions and optional `--with-hooks`), sharing the same local Daemon and Cockpit:
+
+```bash
+# From a source checkout
+git clone https://github.com/stn3-lab/brawn.git && cd brawn
+npm ci && npm --prefix ui ci && npm run publish:codex
+
+# Or from a release archive (brawn-codex-v<ver>.tar.gz / .zip)
+node install.mjs install
+
+# Open the live browser Cockpit anytime (or ask Codex to call open_cockpit)
+node dist/codex-cli.mjs cockpit
+```
+
+See [docs/CODEX.md](docs/CODEX.md) for the full Codex quick start, parallel worktree & cross-model review workflows, upgrade/uninstall commands, and the Antigravity vs. Codex host capability table.
+
 ## Everyday Use
 
 Brawn starts in silent **Standby** in every new conversation so it never gets in the way of native workflows:
@@ -171,12 +189,13 @@ Brawn starts in silent **Standby** in every new conversation so it never gets in
 
 - **100% local execution:** The Daemon binds strictly to `127.0.0.1` with a per-process bearer token (and HttpOnly session cookie for standalone browser access). No external servers, no telemetry, and no analytics.
 - **Zero API-key custody:** Brawn delegates to your existing local CLIs (`dsh`, `claude`, `codex`, `agy`) and never collects, stores, or transmits credentials.
-- **Clean local state:** All job history, worktrees, and settings live under `~/.gemini/antigravity/plugin_data/brawn/` and can be removed in one command.
+- **Clean local state:** All job history, worktrees, and settings live under `~/.gemini/antigravity/plugin_data/brawn/` (automatically shared when coexisting with Antigravity) or `~/.brawn/` on standalone Codex machines (`BRAWN_STATE_DIR` override supported) and can be removed in one command.
 
 See [SECURITY.md](SECURITY.md) for the full threat model, supported versions, and private vulnerability reporting instructions.
 
 ## Documentation & Community
 
+- [docs/CODEX.md](docs/CODEX.md) — Codex Desktop (ChatGPT Desktop) & Codex CLI quick start, workflows, and host capability comparison
 - [DEVELOPMENT.md](DEVELOPMENT.md) — Architecture, hook guard, telemetry contract, environment variables, and build/release pipeline
 - [CONTRIBUTING.md](CONTRIBUTING.md) — Local setup, verification gate, and pull request guidelines
 - [CHANGELOG.md](CHANGELOG.md) — Release history and unreleased changes

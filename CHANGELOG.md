@@ -6,6 +6,37 @@ All notable changes to Brawn are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Codex Desktop & CLI First-Class Host Support (`CodexHostAdapter`)**: Thread discovery and live
+  context/cost/cache telemetry from Codex's local session store (`state_5.sqlite` +
+  `sessions/**/rollout-*.jsonl`), Codex hook protocol support, and declarative
+  `CODEX_HOST_CAPABILITIES`.
+- **Event-Driven MCP Sync & Cockpit Launch Tools**: Added `wait_for_tasks` (event-driven
+  `all`/`any` task waiter with progress heartbeats for hosts without native push wake) and
+  `open_cockpit` (ensures the singleton Daemon is running and opens/returns the authenticated
+  loopback Cockpit URL) to `brawn_bridge`.
+- **Native Codex Desktop Plugin & Cross-Platform Installer**: Added the `codex-plugin/`
+  marketplace & plugin bundle (`brawn@brawn` with `.codex-plugin/plugin.json`, `.mcp.json`,
+  `skills/brawn/SKILL.md`, and `AGENTS.codex.md`), the standalone `dist/codex-cli.mjs` CLI
+  (`install`, `upgrade`, `uninstall`, `status`, `doctor`, `cockpit`; `--mode plugin|mcp`, optional
+  `--with-hooks`, and surgical `config.toml` patching that preserves `auth.json` and provider
+  entries/comments), and `npm run publish:codex`.
+- **Dual-Host Release Packaging & Docs**: Added `brawn-codex-v<ver>.{tar.gz,zip}` release archives
+  with a bundled `install.mjs` wrapper and `codex_artifacts` metadata in `update-manifest.json`,
+  plus the Codex guide in `docs/CODEX.md` and synchronized dual-host `README.md` / `README.zh-CN.md`.
+
+### Changed
+
+- **Multi-Host Singleton Daemon & `HostAdapterRegistry`**: Refactored the Daemon, per-host wake
+  routing (`supportsNativeWake`), and `ContextMonitor` to run cleanly across Antigravity and Codex
+  hosts simultaneously; state directory resolution automatically shares
+  `~/.gemini/antigravity/plugin_data/brawn` when coexisting with Antigravity and defaults to
+  `~/.brawn` on pure Codex machines (`BRAWN_STATE_DIR` override supported).
+- **Multi-Host Cockpit UI**: Updated the Cockpit UI to surface dynamic host identity, Codex thread
+  context/cache/cost telemetry, and standalone browser Cockpit workflows alongside Antigravity's
+  embedded Sidecar.
+
 ## [0.2.6-beta] - 2026-12-27
 
 ### Added
@@ -210,7 +241,9 @@ First public beta of the cross-platform Brawn plugin.
   preventing accidental deletion when `BRAWN_PLUGIN_DIR` points at an unrelated folder.
 - Node 20 test runs skip `node:sqlite`-dependent cases instead of crashing during module import.
 
-[Unreleased]: https://github.com/stn3-lab/brawn/compare/v0.2.4-beta...HEAD
+[Unreleased]: https://github.com/stn3-lab/brawn/compare/v0.2.6-beta...HEAD
+[0.2.6-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.5-beta...v0.2.6-beta
+[0.2.5-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.4-beta...v0.2.5-beta
 [0.2.4-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.3-beta...v0.2.4-beta
 [0.2.3-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.2-beta...v0.2.3-beta
 [0.2.2-beta]: https://github.com/stn3-lab/brawn/compare/v0.2.1-beta...v0.2.2-beta

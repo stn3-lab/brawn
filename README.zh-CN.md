@@ -30,10 +30,10 @@
 
 <p align="center"><img src=".github/assets/cockpit-hero.png" alt="Brawn 驾驶舱 —— 实时星图、执行拓扑与内联 Diff" width="100%"></p>
 
-Brawn 让你不必离开熟悉的编码环境，就能将繁重的读代码、改代码与测试验证卸载给本地编码 Agent —— `dsh`（DeepSeek Harness）、`claude`（Claude Code）、`codex`（Codex CLI）或 `agy`（Antigravity CLI）。即便主脑与执行器同样使用旗舰模型（例如 Antigravity 派发给 `agy`），将重执行移出主线程依然能让主对话保持精简、随时可聊；多个独立子任务还可在隔离的 Git worktree 中并发推进；同时你也能自由平衡成本与能力——常规实现交给平价执行器（`dsh`），复杂重构与跨引擎审查交给旗舰或专长引擎（`claude`、`codex`、`agy`）。
+Brawn 让你不必离开熟悉的编码环境——无论是 **Antigravity** 还是 **Codex Desktop（ChatGPT Desktop）与 Codex CLI**——就能通过同一个宿主无关的本地单例守护进程与驾驶舱，将繁重的读代码、改代码与测试验证卸载给本地编码 Agent（`dsh`、`claude`、`codex` 或 `agy`）。即便主脑与执行器同样使用旗舰模型（例如 Antigravity 派发给 `agy`，或 Codex 编排并行 worktree），将重执行移出主线程依然能让主对话保持精简、随时可聊；多个独立子任务还可在隔离的 Git worktree 中并发推进；同时你也能自由平衡成本与能力——常规实现交给平价执行器（`dsh`），复杂重构与跨引擎审查交给旗舰或专长引擎（`claude`、`codex`、`agy`）。
 
 > [!NOTE]
-> **活跃公测中（Public Beta）：** Brawn 正快速向 `v1.0` 迭代。欢迎在日常开发中直接试用；在用于关键生产流程前，建议配合常规 Git 提交与分支保护习惯。现阶段我们优先深耕 **Antigravity** 集成，先把稳定性与交互体验打磨扎实，随后再扩展至 **Codex** 与 **Claude Code**。如果你认同这个方向，欢迎 **Star 本仓库**，第一时间跟进版本发布与多宿主支持进展。
+> **活跃公测中（Public Beta）：** Brawn 正快速向 `v1.0` 迭代，现已提供 **Antigravity 与 Codex Desktop / CLI 双一流宿主支持**，共享同一套本地守护进程与实时驾驶舱。欢迎在日常开发中直接试用；在用于关键生产流程前，建议配合常规 Git 提交与分支保护习惯。下一阶段我们计划继续扩展至 **Claude Code**。如果你认同这个方向，欢迎 **Star 本仓库**，第一时间跟进版本发布与多宿主支持进展。
 
 ## 为什么选择 Brawn
 
@@ -76,16 +76,16 @@ Brawn 按固定优先级自动探测本机已安装的 CLI（`dsh` -> `claude` -
 
 | 宿主形态 | 当前状态 | 说明 |
 | --- | --- | --- |
-| **Antigravity** | 已支持 | 当前核心深耕宿主：原生 stdio MCP、`PreToolUse`/`PostToolUse`/`Stop` 钩子、无边框 Sidecar 驾驶舱 |
-| **Codex** | 下一阶段计划 | 待 Antigravity 公测趋于稳定后推进；`HostAdapterRegistry` 与声明式 `HostCapabilities` 适配层已就绪 |
+| **Antigravity** | 已支持 | 原生 stdio MCP、`PreToolUse`/`PostToolUse`/`Stop` 钩子、无边框 Sidecar 驾驶舱与推送式自动唤醒 |
+| **Codex Desktop / CLI** | 已支持 | 原生 Codex Desktop 插件（`brawn@brawn`）与 MCP 回退模式、事件驱动 `wait_for_tasks`、真实 Codex 上下文/成本遥测与浏览器实时驾驶舱（`open_cockpit`）——详见 [docs/CODEX.md](docs/CODEX.md) |
 | **Claude Code** | 下一阶段计划 | 扩展宿主无关的本地守护进程集成 |
 | **独立浏览器界面** | 已支持 | 由宿主无关的本地守护进程直接提供服务，采用 HttpOnly Cookie 鉴权 |
 
 ## 安装
 
-**前置要求：** Antigravity、Git、Node.js（`22.13+`），以及本机至少安装一个编码 CLI（`dsh`、`claude`、`codex` 或 `agy`）；支持 macOS、Linux（含 WSL）与 Windows。
+**前置要求：** Antigravity 或 Codex Desktop（ChatGPT Desktop）/ Codex CLI（`0.177+`）、Git、Node.js（`22.13+`），以及本机至少安装一个编码 CLI（`dsh`、`claude`、`codex` 或 `agy`）；支持 macOS、Linux（含 WSL）与 Windows。
 
-### 一句话安装
+### Antigravity（一句话安装）
 
 把下面这段话直接发给 Antigravity（或任意带终端权限的 Agent）：
 
@@ -151,6 +151,24 @@ rm -rf ~/.gemini/config/plugins/brawn ~/.gemini/antigravity/plugin_data/brawn
 
 </details>
 
+### Codex Desktop / CLI
+
+将 Brawn 安装为原生 Codex Desktop 插件（同时支持面向旧版 Codex 的 `--mode mcp` 回退模式及可选 `--with-hooks`），复用同一套本地守护进程与实时驾驶舱：
+
+```bash
+# 从源码仓库构建安装
+git clone https://github.com/stn3-lab/brawn.git && cd brawn
+npm ci && npm --prefix ui ci && npm run publish:codex
+
+# 或从发布压缩包安装（brawn-codex-v<ver>.tar.gz / .zip）
+node install.mjs install
+
+# 随时打开浏览器实时驾驶舱（或在 Codex 对话中调用 open_cockpit）
+node dist/codex-cli.mjs cockpit
+```
+
+完整的 Codex 快速上手、并行 worktree 与跨模型审查工作流、升级/卸载命令，以及 Antigravity 与 Codex 宿主能力对比表，请参阅 [docs/CODEX.md](docs/CODEX.md)。
+
 ## 日常使用
 
 每个新会话默认处于静默 **待机（Standby）** 状态，不干扰原有原生使用习惯：
@@ -167,12 +185,13 @@ rm -rf ~/.gemini/config/plugins/brawn ~/.gemini/antigravity/plugin_data/brawn
 
 - **100% 本地运行：** 守护进程仅绑定 `127.0.0.1` 回环地址，使用单进程随机 Bearer Token（独立浏览器模式使用 HttpOnly Cookie）鉴权；无外部服务器、无遥测、无使用分析。
 - **零 API Key 托管：** 直接调用你本机已登录的 CLI（`dsh`、`claude`、`codex`、`agy`），Brawn 从不收集、保存或上传任何凭据。
-- **本地状态一键清空：** 所有任务记录、worktree 与设置集中存放在 `~/.gemini/antigravity/plugin_data/brawn/`，一条命令即可彻底清理。
+- **本地状态一键清空：** 所有任务记录、worktree 与设置集中存放在 `~/.gemini/antigravity/plugin_data/brawn/`（与 Antigravity 共存时自动共享）或纯 Codex 机器上的 `~/.brawn/`（支持通过 `BRAWN_STATE_DIR` 自定义），一条命令即可彻底清理。
 
 完整的威胁模型、支持版本与私密漏洞披露流程见 [SECURITY.md](SECURITY.md)。
 
 ## 文档与社区
 
+- [docs/CODEX.md](docs/CODEX.md) — Codex Desktop（ChatGPT Desktop）与 Codex CLI 快速上手、核心工作流及宿主能力对比
 - [DEVELOPMENT.md](DEVELOPMENT.md) — 架构设计、Hook 守卫、遥测契约、环境变量与构建发布流水线
 - [CONTRIBUTING.md](CONTRIBUTING.md) — 本地开发准备、PR 验证门禁与贡献规范
 - [CHANGELOG.md](CHANGELOG.md) — 版本变更记录与未发布更新
