@@ -206,6 +206,24 @@ const openNativeBodySchema = z.object({
   mode: z.pipe(z.transform((v) => asString(v) || "open"), z.enum(["open", "command"], { error: 'mode must be "open" or "command"' })),
 });
 
+function publishTaskAndAncestors(
+  deps: RouteContext["deps"],
+  jobId: string,
+  fallback: Dict,
+): void {
+  const updated = findTask(deps.manager, jobId);
+  publishTask(deps, updated ?? fallback);
+  const visited = new Set<string>([jobId]);
+  let parentId = asString(updated?.parent_job_id);
+  while (parentId && !visited.has(parentId)) {
+    visited.add(parentId);
+    const ancestor = findTask(deps.manager, parentId);
+    if (!ancestor) break;
+    publishTask(deps, ancestor);
+    parentId = asString(ancestor.parent_job_id);
+  }
+}
+
 export async function handleTasks(
   ctx: RouteContext,
   task: { jobId: string; action: string | null },
@@ -276,7 +294,7 @@ export async function handleTasks(
     const result = allowOutsidePaths
       ? await manager.mergeWorktree(task.jobId, cleanup, { allowOutsidePaths: true })
       : await manager.mergeWorktree(task.jobId, cleanup);
-    publishTask(deps, result);
+    publishTaskAndAncestors(deps, task.jobId, result);
     sendJson(res, 200, { ok: true, ...result });
     return;
   }
@@ -323,7 +341,7 @@ export async function handleTasks(
 
   if (task.action === "cleanup") {
     const result = await manager.manageJob("cleanup_worktree", task.jobId);
-    publishTask(deps, result);
+    publishTaskAndAncestors(deps, task.jobId, result);
     sendJson(res, 200, { ok: true, ...result });
     return;
   }
@@ -393,8 +411,11 @@ export async function handleMergeBatch(ctx: RouteContext): Promise<void> {
 
   for (const item of result.merged) {
     const id = asString(item.job_id) || asString(item.task_id);
-    const updated = id ? findTask(manager, id) : null;
-    publishTask(deps, updated ?? item);
+    if (id) {
+      publishTaskAndAncestors(deps, id, item);
+    } else {
+      publishTask(deps, item);
+    }
   }
   sendJson(res, 200, result);
 }

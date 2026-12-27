@@ -18,6 +18,7 @@ export {
   readCodexThreadMeta,
   readSessionIndexMap,
   resolveActiveThreadForCwd,
+  sanitizeCodexTitle,
   scanCodexRolloutFiles,
   stableCodexProjectSessionId,
   type CodexThreadMeta,

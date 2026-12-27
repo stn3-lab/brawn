@@ -409,3 +409,142 @@ test("full-stack MCP stdio -> Daemon -> JobManager -> FakeCLI worktree dispatch,
     cleanup(root);
   }
 });
+
+test("Codex MCP bridge open_cockpit reuses real resolved thread UUID from dispatch_task instead of mcp-*", async () => {
+  const root = tmp("brawn-e2e-codex-cockpit-");
+  const stateDir = path.join(root, "state");
+  const codexHome = path.join(root, "codex-home");
+  const repo = initRepo(root, "repo");
+  const realThreadUuid = "0195d000-0000-7000-8000-000000000777";
+  const serverPath = real("dist", "server.mjs");
+  assert.ok(fs.existsSync(serverPath), "build dist/server.mjs before running npm test");
+
+  // Seed a real Codex thread rollout in temp CODEX_HOME matching `repo`.
+  const rolloutPath = path.join(codexHome, "sessions", `rollout-2026-12-28-${realThreadUuid}.jsonl`);
+  fs.mkdirSync(path.dirname(rolloutPath), { recursive: true });
+  fs.writeFileSync(
+    rolloutPath,
+    `${JSON.stringify({
+      timestamp: "2026-12-28T00:00:00Z",
+      type: "session_meta",
+      payload: { id: realThreadUuid, cwd: repo, originator: "codex_desktop", source: "desktop" },
+    })}\n`,
+    "utf8",
+  );
+
+  const token = "e2e-codex-token";
+  const daemonEnv = {
+    ...process.env,
+    BRAWN_NO_WAKE: "1",
+    BRAWN_HOST: "codex",
+    CODEX_HOME: codexHome,
+  };
+  const registry = createDefaultHostRegistry({ env: daemonEnv, stateDir });
+  const codexAdapter = registry.resolve("codex");
+  const manager = new JobManager(stateDir, {
+    env: daemonEnv,
+    hostAdapter: codexAdapter,
+    hostRegistry: registry,
+    probeCapabilities: () => ({
+      dsh: true,
+      claude: true,
+      codex: true,
+      agy: true,
+      agentapi: false,
+    }),
+    buildCliCommand: () => [
+      [
+        process.execPath,
+        "-e",
+        'process.stdout.write(JSON.stringify({ type: "thread.started", thread_id: "worker-sess-1" }) + "\\n");',
+      ],
+      null,
+    ],
+  });
+
+  const daemon = createDaemonServer({
+    manager,
+    monitor: {} as unknown as ContextMonitor,
+    adapter: codexAdapter,
+    registry,
+    mode: "standalone",
+    token,
+    dataDir: stateDir,
+    openBrowser: () => {},
+  });
+  const bound = await daemon.start(0);
+  writeDaemonMetadata(stateDir, {
+    pid: process.pid,
+    port: bound.port,
+    token,
+    mode: "standalone",
+    version: daemonVersion(),
+    started_at: new Date().toISOString(),
+    host_adapter: "codex",
+  });
+
+  const bridgeEnv = { ...process.env } as Record<string, string>;
+  delete bridgeEnv.CODEX_THREAD_ID;
+  delete bridgeEnv.ANTIGRAVITY_LS_ADDRESS;
+  bridgeEnv.PLUGIN_DATA = stateDir;
+  bridgeEnv.BRAWN_HOST = "codex";
+  bridgeEnv.CODEX_HOME = codexHome;
+
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [serverPath],
+    env: bridgeEnv,
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "codex-desktop", version: "1.0.0" });
+  try {
+    await client.connect(transport);
+
+    const dispatched = parsedToolResult(
+      await client.callTool({
+        name: "dispatch_task",
+        arguments: {
+          executor: "codex",
+          prompt: "inspect repo",
+          cwd: repo,
+          role: "explorer",
+        },
+      }),
+    );
+    assert.equal(
+      dispatched.origin_conversation_id,
+      realThreadUuid,
+      "Daemon must resolve real Codex thread UUID for dispatch_task",
+    );
+
+    const opened = parsedToolResult(
+      await client.callTool({
+        name: "open_cockpit",
+        arguments: { open_browser: false },
+      }),
+    );
+    assert.equal(opened.conversation_id, realThreadUuid);
+    assert.ok(
+      !String(opened.conversation_id ?? "").startsWith("mcp-"),
+      `open_cockpit must not fall back to mcp-* once real UUID is resolved, got ${String(opened.conversation_id)}`,
+    );
+    assert.match(String(opened.url ?? ""), new RegExp(`conversation_id=${realThreadUuid}`));
+    assert.match(String(opened.url ?? ""), /host=codex/);
+
+    const listed = parsedToolResult(
+      await client.callTool({
+        name: "list_tasks",
+        arguments: {},
+      }),
+    );
+    assert.ok(
+      Array.isArray(listed.tasks) &&
+        listed.tasks.some((task: Dict) => task.job_id === dispatched.job_id),
+      "list_tasks without explicit conversation_id must reuse the resolved Codex thread UUID",
+    );
+  } finally {
+    await client.close();
+    await daemon.stop();
+    cleanup(root);
+  }
+});

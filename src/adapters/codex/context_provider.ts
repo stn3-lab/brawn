@@ -13,6 +13,7 @@ import {
   listSqliteRolloutPaths,
   readCodexThreadMeta,
   readSessionIndexMap,
+  sanitizeCodexTitle,
   scanCodexRolloutFiles,
 } from "./thread_store";
 
@@ -269,7 +270,8 @@ export function readCodexAnnotationTitle(
   ) {
     const titles = new Map<string, string>();
     for (const [id, meta] of readSessionIndexMap(codexHome).entries()) {
-      if (meta.title) titles.set(id, meta.title);
+      const clean = sanitizeCodexTitle(meta.title ?? "");
+      if (clean) titles.set(id, clean);
     }
     entry = { at: now, indexSig, dbSig, titles };
     titleCacheByHome.set(codexHome, entry);
@@ -280,7 +282,7 @@ export function readCodexAnnotationTitle(
 
   if (dbSig) {
     const meta = readCodexThreadMeta(conversationId, { codexHome });
-    const title = meta?.title?.trim() ?? "";
+    const title = sanitizeCodexTitle(meta?.title ?? "");
     entry.titles.set(conversationId, title);
     return title;
   }
@@ -799,13 +801,11 @@ export function codexMemoryPaths(
 
 /** Strip Codex environment/instruction wrappers when forming a short user turn label. */
 export function formatCodexUserTurnLabel(content: string): string {
-  return asString(content)
+  const stripped = asString(content)
     .replace(/<environment_context>[\s\S]*?<\/environment_context>/gi, " ")
     .replace(/<INSTRUCTIONS>[\s\S]*?<\/INSTRUCTIONS>/gi, " ")
-    .replace(/<turn_aborted>[\s\S]*?<\/turn_aborted>/gi, " ")
-    .replace(/[ \t]+/g, " ")
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+    .replace(/<turn_aborted>[\s\S]*?<\/turn_aborted>/gi, " ");
+  return sanitizeCodexTitle(stripped);
 }
 
 /** Codex implementation of `HostContextProvider`. */

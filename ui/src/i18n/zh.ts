@@ -204,6 +204,7 @@ export const ZH: Record<string, string> = {
   "graph.verification": "客观证据",
   "graph.files": "改动文件",
   "graph.filesToggle": "改动了 {n} 个文件",
+  "graph.filesToggleOne": "改动了 1 个文件",
 
   "settings.title": "设置",
   "settings.subtitle": "0 Token 即时生效 · 自动跟随宿主",

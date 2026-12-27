@@ -24,6 +24,7 @@ import {
   readCodexThreadMeta,
   resolveActiveThreadForCwd,
   resolveCodexPluginsDir,
+  sanitizeCodexTitle,
   stableCodexProjectSessionId,
 } from "./codex";
 
@@ -767,5 +768,32 @@ describe("codexHookProtocol and CodexHostAdapter", () => {
     assert.equal(registry.resolve("agy").name, "agy");
     assert.equal(registry.resolve("codex").name, "codex");
     assert.equal(registry.resolve("generic").name, "generic");
+  });
+
+  test("sanitizeCodexTitle turns multi-line 1000-char prompts into crisp <=72-char single-line titles", () => {
+    const longFirstLine = `   Fix   multi-host   cockpit   binding   ${"detail ".repeat(140)}`;
+    const multiLine = `\n\n${longFirstLine}\n\nSecond line with huge stack trace\nThird line`;
+    assert.ok(multiLine.length > 1000);
+
+    const sanitized = sanitizeCodexTitle(multiLine);
+    assert.ok(sanitized.length <= 72, `expected <=72 chars, got ${sanitized.length}`);
+    assert.equal(sanitized.includes("\n"), false);
+    assert.equal(sanitized.includes("\r"), false);
+    assert.equal(sanitized.includes("  "), false);
+    assert.ok(sanitized.endsWith("…"));
+    assert.ok(sanitized.startsWith("Fix multi-host cockpit binding "));
+
+    // Also verified through readAnnotationTitle and formatUserTurnLabel.
+    const codexHome = makeTmp("brawn-codex-title-");
+    const threadId = "0195d000-0000-7000-8000-000000000888";
+    writeJsonl(path.join(codexHome, "session_index.jsonl"), [
+      { id: threadId, thread_name: multiLine, updated_at: "2026-12-28T00:00:00Z" },
+    ]);
+    const fromIndex = codexContextProvider.readAnnotationTitle?.(codexHome, threadId) ?? "";
+    assert.equal(fromIndex, sanitized);
+
+    const wrappedTurn = `<environment_context>cwd=/repo</environment_context>\n\n${multiLine}`;
+    const turnLabel = codexContextProvider.formatUserTurnLabel?.(wrappedTurn) ?? "";
+    assert.equal(turnLabel, sanitized);
   });
 });

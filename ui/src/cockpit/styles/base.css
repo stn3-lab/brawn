@@ -446,6 +446,24 @@
   white-space: nowrap;
 }
 
+.gi-session-host {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--ink) 16%, transparent);
+  border-radius: 999px;
+  color: var(--ink-soft, var(--ink));
+  font-size: var(--gi-text-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.gi-session-host.is-codex {
+  border-color: color-mix(in srgb, var(--gi-sky, #38bdf8) 40%, transparent);
+  color: var(--gi-sky, #38bdf8);
+}
+
 .gi-session-check {
   flex: none;
   width: 12px;

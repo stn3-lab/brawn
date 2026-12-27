@@ -731,4 +731,103 @@ test("batch mergeWorktrees with cleanup leaves ONLY the main repo in git worktre
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("mergeWorktree on resumed child job resolves ancestor worktree, cleans up, and deduplicates batch merge", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-resumed-merge-"));
+  try {
+    const repo = path.join(root, "repo");
+    const stateDir = path.join(root, "state");
+    fs.mkdirSync(repo, { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("git", ["config", "user.email", "test@example.com"], { cwd: repo });
+    execFileSync("git", ["config", "user.name", "Test User"], { cwd: repo });
+    execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: repo });
+    fs.writeFileSync(path.join(repo, "app.ts"), "export const step = 0;\n");
+    execFileSync("git", ["add", "app.ts"], { cwd: repo });
+    execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: repo });
+
+    const manager = new JobManager(stateDir, {
+      env: { PATH: process.env.PATH, BRAWN_WORKTREE_WARM_POOL: "0", BRAWN_WORKTREE_WARMUP: "0" },
+      buildCliCommand: (_exec, prompt, effectiveCwd) => {
+        const target = path.join(effectiveCwd, "app.ts");
+        const content = prompt.includes("follow-up")
+          ? "export const step = 2;\n"
+          : "export const step = 1;\n";
+        return [
+          [
+            process.execPath,
+            "-e",
+            `const fs = require("node:fs"); fs.writeFileSync(${JSON.stringify(target)}, ${JSON.stringify(content)}); console.log(JSON.stringify({ type: "thread.started", thread_id: "sess-resumed-wt" }));`,
+          ],
+          null,
+        ];
+      },
+    });
+
+    // 1. Single mergeWorktree(childId, true)
+    const parent = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "initial edit",
+      cwd: repo,
+      useWorktree: true,
+    });
+    const parentId = String(parent.job_id);
+    const wtRoot = String(parent.worktree_root);
+    await manager.waitOrPoll([parentId], 10);
+    const parentMeta = manager.loadMeta(parentId);
+    if (!parentMeta.session_id) {
+      parentMeta.session_id = "sess-resumed-wt";
+      manager.saveMeta(parentMeta);
+    }
+
+    const child = await manager.resumeTask(parentId, "follow-up edit");
+    const childId = String(child.job_id);
+    await manager.waitOrPoll([childId], 10);
+    assert.equal(manager.loadMeta(childId).parent_job_id, parentId);
+    assert.equal(manager.loadMeta(childId).worktree ?? null, null);
+
+    const merged = await manager.mergeWorktree(childId, true);
+    assert.equal(merged.applied, true, JSON.stringify(merged));
+    assert.equal(merged.cleanup?.cleaned, true);
+    assert.equal(fs.readFileSync(path.join(repo, "app.ts"), "utf8"), "export const step = 2;\n");
+    assert.equal(fs.existsSync(wtRoot), false, "worktree directory must be removed");
+    assert.equal(manager.loadMeta(childId).worktree_status, "cleaned");
+    assert.equal(manager.loadMeta(parentId).worktree_status, "cleaned");
+
+    // Commit part 1's merged edits so part 2 starts from a clean repo HEAD.
+    execFileSync("git", ["add", "app.ts"], { cwd: repo });
+    execFileSync("git", ["commit", "-q", "-m", "apply part 1"], { cwd: repo });
+
+    // 2. Batch mergeWorktrees([parentId2, childId2]) deduplicates by ownerJobId
+    const parent2 = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "initial edit",
+      cwd: repo,
+      useWorktree: true,
+    });
+    const parent2Id = String(parent2.job_id);
+    await manager.waitOrPoll([parent2Id], 10);
+    const p2Meta = manager.loadMeta(parent2Id);
+    if (!p2Meta.session_id) {
+      p2Meta.session_id = "sess-resumed-wt-2";
+      manager.saveMeta(p2Meta);
+    }
+    const child2 = await manager.resumeTask(parent2Id, "follow-up edit");
+    const child2Id = String(child2.job_id);
+    await manager.waitOrPoll([child2Id], 10);
+    // Write a distinct change in the shared worktree so the patch is non-empty.
+    fs.writeFileSync(path.join(String(parent2.worktree_root), "app.ts"), "export const step = 3;\n");
+
+    const batch = await manager.mergeWorktrees([parent2Id, child2Id], { cleanup: true });
+    assert.equal(batch.ok, true, JSON.stringify(batch));
+    assert.equal(batch.merged.length, 1, "parent + resumed child sharing one worktree must not double-merge");
+    assert.equal(batch.failed.length, 0);
+    assert.equal(fs.readFileSync(path.join(repo, "app.ts"), "utf8"), "export const step = 3;\n");
+    assert.equal(manager.loadMeta(parent2Id).worktree_status, "cleaned");
+    assert.equal(manager.loadMeta(child2Id).worktree_status, "cleaned");
+  } finally {
+    await clearWarmWorktreePool();
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
 })();

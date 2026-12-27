@@ -31,6 +31,29 @@ function recentProjectTag(
   return parts[parts.length - 1] ?? "";
 }
 
+function hostBadgeLabel(hostId?: string | null): string {
+  const normalized = normalizeHostId(hostId);
+  if (normalized === "codex") return "Codex";
+  if (normalized === "agy") return "AGY";
+  if (normalized) return normalized.slice(0, 1).toUpperCase() + normalized.slice(1);
+  return "";
+}
+
+function shouldShowHostBadges(
+  sessions: readonly CockpitRecentSession[],
+): boolean {
+  const hosts = new Set<string>();
+  for (const session of sessions) {
+    const normalized = normalizeHostId(session.hostId);
+    if (normalized) hosts.add(normalized);
+  }
+  if (hosts.size > 1) return true;
+  for (const host of hosts) {
+    if (host !== "agy") return true;
+  }
+  return false;
+}
+
 export interface UnboundSessionPickerProps {
   recentSessions: readonly CockpitRecentSession[];
   currentProjectRoot?: string | null;
@@ -51,6 +74,7 @@ export function UnboundSessionPicker({
   onSelectSession,
 }: UnboundSessionPickerProps): VNode {
   const normalizedHost = normalizeHostId(hostId);
+  const showHostBadges = shouldShowHostBadges(recentSessions);
   const bodyKey =
     normalizedHost === "codex"
       ? "unbound.bodyCodex"
@@ -75,6 +99,8 @@ export function UnboundSessionPicker({
           <div class="gi-unbound-list">
             {recentSessions.map((entry) => {
               const tag = recentProjectTag(entry, currentProjectRoot);
+              const entryHost = normalizeHostId(entry.hostId);
+              const hostBadge = showHostBadges ? hostBadgeLabel(entryHost) : "";
               return (
                 <button
                   key={entry.conversationId}
@@ -93,6 +119,14 @@ export function UnboundSessionPicker({
                   <span class="gi-unbound-session-title" title={entry.title}>
                     {entry.title}
                   </span>
+                  {hostBadge ? (
+                    <span
+                      class={`gi-session-host${entryHost === "codex" ? " is-codex" : ""}`}
+                      data-session-host={entryHost}
+                    >
+                      {hostBadge}
+                    </span>
+                  ) : null}
                   {tag ? (
                     <span
                       class="gi-unbound-session-project"
@@ -153,6 +187,7 @@ export function SessionSwitcherMenu({
       .filter(Boolean),
   );
   const hasMultipleProjects = distinctProjects.size > 1 && Boolean(currentRoot);
+  const showHostBadges = shouldShowHostBadges(recentSessions);
   const filterActive = hasMultipleProjects && onlyCurrentProject;
   const visibleSessions = filterActive
     ? recentSessions.filter((session) => {
@@ -235,6 +270,8 @@ export function SessionSwitcherMenu({
             const active =
               session.active || activeConversationId === session.conversationId;
             const tag = recentProjectTag(session, currentProjectRoot);
+            const sessionHost = normalizeHostId(session.hostId);
+            const hostBadge = showHostBadges ? hostBadgeLabel(sessionHost) : "";
             const alertCount = session.attentionCount ?? 0;
             const runningCount = session.runningCount ?? 0;
             return (
@@ -272,6 +309,14 @@ export function SessionSwitcherMenu({
                 <span class="gi-session-option-title" title={session.title}>
                   {session.title}
                 </span>
+                {hostBadge ? (
+                  <span
+                    class={`gi-session-host${sessionHost === "codex" ? " is-codex" : ""}`}
+                    data-session-host={sessionHost}
+                  >
+                    {hostBadge}
+                  </span>
+                ) : null}
                 {tag ? (
                   <span class="gi-session-project" title={session.projectRoot}>
                     {tag}

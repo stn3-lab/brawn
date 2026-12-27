@@ -410,68 +410,139 @@ interface WorktreeTarget {
   repoRoot: string;
   branch: string | null;
   baseCommit: string | null;
+  ownerJobId: string;
+  chainJobIds: string[];
+  allowedPaths: string[];
+}
+
+function extractAllowedPaths(meta: Dict): string[] {
+  return Array.isArray(meta.allowed_paths)
+    ? meta.allowed_paths.filter(
+        (p: unknown): p is string => typeof p === "string" && p.trim().length > 0,
+      )
+    : [];
+}
+
+function resolveWorktreeChain(
+  host: JobManagerHost,
+  jobId: string,
+): { requestedMeta: Dict; ownerMeta: Dict | null; target: WorktreeTarget | null } {
+  const requestedMeta = host.loadMeta(jobId);
+  let currentMeta: Dict | null = requestedMeta;
+  let currentId = jobId;
+  const visited = new Set<string>();
+  const chainJobIds: string[] = [];
+  let resolvedAllowedPaths = extractAllowedPaths(requestedMeta);
+
+  while (currentMeta && currentId && !visited.has(currentId)) {
+    visited.add(currentId);
+    chainJobIds.push(currentId);
+    if (resolvedAllowedPaths.length === 0) {
+      resolvedAllowedPaths = extractAllowedPaths(currentMeta);
+    }
+    const wt = currentMeta.worktree;
+    if (
+      isDict(wt) &&
+      Object.keys(wt).length > 0 &&
+      typeof wt.worktree_root === "string" &&
+      wt.worktree_root.trim().length > 0 &&
+      typeof wt.repo_root === "string" &&
+      wt.repo_root.trim().length > 0
+    ) {
+      return {
+        requestedMeta,
+        ownerMeta: currentMeta,
+        target: {
+          wtRoot: String(wt.worktree_root),
+          repoRoot: String(wt.repo_root),
+          branch: typeof wt.branch === "string" && wt.branch ? wt.branch : null,
+          baseCommit: typeof wt.base_commit === "string" && wt.base_commit ? wt.base_commit : null,
+          ownerJobId: currentId,
+          chainJobIds,
+          allowedPaths: resolvedAllowedPaths,
+        },
+      };
+    }
+    const parentId =
+      typeof currentMeta.parent_job_id === "string" ? currentMeta.parent_job_id.trim() : "";
+    if (!parentId || visited.has(parentId)) break;
+    try {
+      currentMeta = host.loadMeta(parentId);
+      currentId = parentId;
+    } catch {
+      break;
+    }
+  }
+  return { requestedMeta, ownerMeta: null, target: null };
 }
 
 function resolveWorktreeForMerge(host: JobManagerHost, jobId: string): WorktreeTarget {
-  const meta = host.loadMeta(jobId);
-  if (meta.status === "running") {
+  const { requestedMeta, ownerMeta, target } = resolveWorktreeChain(host, jobId);
+  if (requestedMeta.status === "running") {
     throw new Error(`Job ${jobId} is still running.`);
   }
-  const wt = meta.worktree;
-  if (!isDict(wt) || Object.keys(wt).length === 0) {
+  if (!target) {
     throw new Error(
-      `Job ${jobId} did not use an isolated worktree; edits are already in ${meta.effective_cwd}.`,
+      `Job ${jobId} did not use an isolated worktree; edits are already in ${requestedMeta.effective_cwd}.`,
     );
   }
-  return {
-    wtRoot: String(wt.worktree_root),
-    repoRoot: String(wt.repo_root),
-    branch: typeof wt.branch === "string" && wt.branch ? wt.branch : null,
-    baseCommit: typeof wt.base_commit === "string" && wt.base_commit ? wt.base_commit : null,
-  };
+  if (ownerMeta && ownerMeta.status === "running") {
+    throw new Error(`Job ${target.ownerJobId} is still running.`);
+  }
+  return target;
+}
+
+function writeWorktreeStatusForChain(
+  host: JobManagerHost,
+  chainJobIds: readonly string[],
+  nextStatus: "merged" | "cleaned",
+): void {
+  for (const id of new Set(chainJobIds)) {
+    try {
+      const latest = host.loadMeta(id);
+      latest.worktree_status = nextStatus;
+      host.saveMeta(latest);
+    } catch {
+      // Best-effort chain bookkeeping.
+    }
+  }
 }
 
 function recordMergedWorktreeStatus(
   host: JobManagerHost,
-  jobId: string,
+  chainJobIds: readonly string[],
   result: Dict,
   cleanup: boolean,
 ): Dict {
   if (result.applied) {
-    const latest = host.loadMeta(jobId);
-    latest.worktree_status =
+    const nextStatus =
       cleanup && result.cleanup && result.cleanup.cleaned ? "cleaned" : "merged";
-    host.saveMeta(latest);
+    writeWorktreeStatusForChain(host, chainJobIds, nextStatus);
   }
   return result;
 }
 
 function resolveWorktreeForCleanup(
-  meta: Dict,
+  host: JobManagerHost,
   jobId: string,
 ): { target: WorktreeTarget } | { earlyResult: Dict } {
-  const wt = meta.worktree;
-  if (!isDict(wt) || Object.keys(wt).length === 0) {
+  const { requestedMeta, ownerMeta, target } = resolveWorktreeChain(host, jobId);
+  if (!target) {
     return { earlyResult: { job_id: jobId, cleaned: false, message: "Job has no worktree." } };
   }
-  if (meta.status === "running") {
+  if (requestedMeta.status === "running" || ownerMeta?.status === "running") {
     throw new Error("Cannot cleanup worktree while job is running; cancel it first.");
   }
-  return {
-    target: {
-      wtRoot: String(wt.worktree_root),
-      repoRoot: String(wt.repo_root),
-      branch: typeof wt.branch === "string" && wt.branch ? wt.branch : null,
-      baseCommit: typeof wt.base_commit === "string" && wt.base_commit ? wt.base_commit : null,
-    },
-  };
+  return { target };
 }
 
-function recordCleanedWorktreeStatus(host: JobManagerHost, jobId: string, result: Dict): Dict {
+function recordCleanedWorktreeStatus(
+  host: JobManagerHost,
+  chainJobIds: readonly string[],
+  result: Dict,
+): Dict {
   if (result.cleaned) {
-    const latest = host.loadMeta(jobId);
-    latest.worktree_status = "cleaned";
-    host.saveMeta(latest);
+    writeWorktreeStatusForChain(host, chainJobIds, "cleaned");
   }
   return result;
 }
@@ -521,12 +592,10 @@ async function mergeSingleWorktree(
   cleanup: boolean,
   allowOutsidePaths: boolean,
   finalizeRepo: boolean,
-): Promise<{ result: Dict; repoRoot: string }> {
-  const meta = host.loadMeta(jobId);
-  const { wtRoot, repoRoot, branch, baseCommit } = resolveWorktreeForMerge(host, jobId);
-  const allowedPaths = Array.isArray(meta.allowed_paths)
-    ? meta.allowed_paths.filter((p: unknown): p is string => typeof p === "string" && p.trim().length > 0)
-    : [];
+  preResolvedTarget?: WorktreeTarget,
+): Promise<{ result: Dict; repoRoot: string; chainJobIds: string[]; ownerJobId: string }> {
+  const target = preResolvedTarget ?? resolveWorktreeForMerge(host, jobId);
+  const { wtRoot, repoRoot, branch, baseCommit, allowedPaths, chainJobIds, ownerJobId } = target;
   if (allowedPaths.length > 0 && !allowOutsidePaths) {
     // Always inspect the full live worktree path list right before merging so
     // truncated summaries, collapsed untracked dirs, and rename sources cannot
@@ -535,6 +604,8 @@ async function mergeSingleWorktree(
     if (changedPaths === null) {
       return {
         repoRoot,
+        chainJobIds,
+        ownerJobId,
         result: {
           applied: false,
           blocked_by_allowed_paths: true,
@@ -559,6 +630,8 @@ async function mergeSingleWorktree(
           : "";
       return {
         repoRoot,
+        chainJobIds,
+        ownerJobId,
         result: {
           applied: false,
           blocked_by_allowed_paths: true,
@@ -574,11 +647,11 @@ async function mergeSingleWorktree(
   if (result.applied && cleanup) {
     result.cleanup = (await git_ops.removeWorktree(repoRoot, wtRoot, branch)) as Dict;
   }
-  const recorded = recordMergedWorktreeStatus(host, jobId, result, cleanup);
+  const recorded = recordMergedWorktreeStatus(host, chainJobIds, result, cleanup);
   if (finalizeRepo && recorded.applied && cleanup) {
-    await finalizeCleanedRepoWorktrees(host, repoRoot, new Set([jobId]));
+    await finalizeCleanedRepoWorktrees(host, repoRoot, new Set(chainJobIds));
   }
-  return { result: recorded, repoRoot };
+  return { result: recorded, repoRoot, chainJobIds, ownerJobId };
 }
 
 export async function mergeWorktree(
@@ -626,16 +699,35 @@ export async function mergeWorktrees(
   const merged: Dict[] = [];
   const failed: Dict[] = [];
   const cleanedRepos = new Map<string, string>();
+  const excludeIds = new Set<string>(uniqueIds);
+  const seenOwners = new Set<string>();
+  const mergedOwnerStatus = new Map<string, "merged" | "cleaned">();
   for (const jobId of uniqueIds) {
     try {
+      const target = resolveWorktreeForMerge(host, jobId);
+      for (const id of target.chainJobIds) excludeIds.add(id);
+      if (seenOwners.has(target.ownerJobId)) {
+        // Deduplicate parent + resumed child targeting the same worktree so we
+        // never attempt a double-merge while keeping every chain meta in sync.
+        const alreadyStatus = mergedOwnerStatus.get(target.ownerJobId);
+        if (alreadyStatus !== undefined) {
+          writeWorktreeStatusForChain(host, target.chainJobIds, alreadyStatus);
+        }
+        continue;
+      }
+      seenOwners.add(target.ownerJobId);
       const { result, repoRoot } = await mergeSingleWorktree(
         host,
         jobId,
         cleanup,
         allowOutsidePaths,
         false,
+        target,
       );
       if (result.applied) {
+        const appliedStatus =
+          cleanup && result.cleanup && result.cleanup.cleaned ? "cleaned" : "merged";
+        mergedOwnerStatus.set(target.ownerJobId, appliedStatus);
         merged.push({ task_id: jobId, job_id: jobId, ...result });
         if (cleanup) {
           const normalized = safeRealpath(repoRoot);
@@ -664,7 +756,6 @@ export async function mergeWorktrees(
       });
     }
   }
-  const excludeIds = new Set(uniqueIds);
   for (const repoRoot of cleanedRepos.values()) {
     await finalizeCleanedRepoWorktrees(host, repoRoot, excludeIds);
   }
@@ -785,15 +876,15 @@ export async function manageJob(
   }
 
   if (action === "cleanup_worktree") {
-    const resolved = resolveWorktreeForCleanup(meta, jobId);
+    const resolved = resolveWorktreeForCleanup(host, jobId);
     if ("earlyResult" in resolved) {
       return resolved.earlyResult;
     }
-    const { repoRoot, wtRoot, branch } = resolved.target;
+    const { repoRoot, wtRoot, branch, chainJobIds } = resolved.target;
     const result = (await git_ops.removeWorktree(repoRoot, wtRoot, branch)) as Dict;
-    const recorded = recordCleanedWorktreeStatus(host, jobId, result);
+    const recorded = recordCleanedWorktreeStatus(host, chainJobIds, result);
     if (recorded.cleaned) {
-      await finalizeCleanedRepoWorktrees(host, repoRoot, new Set([jobId]));
+      await finalizeCleanedRepoWorktrees(host, repoRoot, new Set(chainJobIds));
     }
     return recorded;
   }

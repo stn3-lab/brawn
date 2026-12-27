@@ -535,8 +535,26 @@ export function registerTools(
   const currentCapabilities = (): HostCapabilities =>
     getHostCapabilities(createHostAdapter({ host: currentHostId, env }));
 
+  let lastResolvedConversationId: string | null = null;
+  const rememberResolvedConversation = (payload: Record<string, unknown>): void => {
+    const nested = isRecord(payload.task) ? payload.task : null;
+    const raw =
+      typeof payload.origin_conversation_id === "string"
+        ? payload.origin_conversation_id
+        : typeof nested?.origin_conversation_id === "string"
+          ? nested.origin_conversation_id
+          : "";
+    const normalized = normalizeConversationId(raw);
+    if (normalized && !normalized.startsWith("mcp-")) {
+      lastResolvedConversationId = normalized;
+    }
+  };
+
   const conversationFor = (args: { conversation_id?: string; session_id?: string }) =>
     resolveConversationId(args, sessionId, env, currentHostId);
+
+  const conversationForWithResolved = (args: { conversation_id?: string; session_id?: string }) =>
+    resolveConversationId(args, lastResolvedConversationId ?? sessionId, env, currentHostId);
 
   const register = <N extends AnyToolName>(
     name: N,
@@ -574,7 +592,8 @@ export function registerTools(
           const explicitConv =
             normalizeConversationId(args.conversation_id) ??
             normalizeConversationId(args.session_id);
-          const conversationId = explicitConv ?? (hasExplicitTargets ? undefined : conversationFor(args));
+          const conversationId =
+            explicitConv ?? (hasExplicitTargets ? undefined : conversationForWithResolved(args));
           const progressToken = extra?._meta?.progressToken;
           let progressTimer: ReturnType<typeof setInterval> | null = null;
           let elapsedSec = 0;
@@ -635,7 +654,7 @@ export function registerTools(
             const payload = await client.post(
               "/api/cockpit/open",
               {
-                conversation_id: conversationFor(args),
+                conversation_id: conversationForWithResolved(args),
                 open_browser: args.open_browser !== false,
                 host: currentHostId,
               },
@@ -654,22 +673,18 @@ export function registerTools(
   register("dispatch_task", TOOL_SPECS[0], async (args, extra) => {
     try {
       const caps = hostIdentified ? currentCapabilities() : undefined;
-      return textResult(
-        shapeTaskLaunchResponse(
-          await client.post(
-            "/api/tasks",
-            {
-              ...args,
-              conversation_id: conversationFor(args),
-              ...(hostIdentified ? { origin_host: currentHostId } : {}),
-            },
-            extra?.signal,
-            DISPATCH_REQUEST_TIMEOUT_MS,
-          ),
-          caps,
-        ),
-        true,
+      const raw = await client.post(
+        "/api/tasks",
+        {
+          ...args,
+          conversation_id: conversationFor(args),
+          ...(hostIdentified ? { origin_host: currentHostId } : {}),
+        },
+        extra?.signal,
+        DISPATCH_REQUEST_TIMEOUT_MS,
       );
+      rememberResolvedConversation(raw);
+      return textResult(shapeTaskLaunchResponse(raw, caps), true);
     } catch (error) {
       return errorResult(error);
     }
@@ -677,22 +692,18 @@ export function registerTools(
   register("resume_task", TOOL_SPECS[1], async (args, extra) => {
     try {
       const caps = hostIdentified ? currentCapabilities() : undefined;
-      return textResult(
-        shapeTaskLaunchResponse(
-          await client.post(
-            taskPath(args.task_id, "resume"),
-            {
-              ...args,
-              conversation_id: conversationFor(args),
-              ...(hostIdentified ? { origin_host: currentHostId } : {}),
-            },
-            extra?.signal,
-            DISPATCH_REQUEST_TIMEOUT_MS,
-          ),
-          caps,
-        ),
-        true,
+      const raw = await client.post(
+        taskPath(args.task_id, "resume"),
+        {
+          ...args,
+          conversation_id: conversationFor(args),
+          ...(hostIdentified ? { origin_host: currentHostId } : {}),
+        },
+        extra?.signal,
+        DISPATCH_REQUEST_TIMEOUT_MS,
       );
+      rememberResolvedConversation(raw);
+      return textResult(shapeTaskLaunchResponse(raw, caps), true);
     } catch (error) {
       return errorResult(error);
     }
@@ -722,7 +733,7 @@ export function registerTools(
     try {
       const payload = await client.get(
         "/api/tasks",
-        { ...args, conversation_id: conversationFor(args), compact: "true" },
+        { ...args, conversation_id: conversationForWithResolved(args), compact: "true" },
         extra?.signal,
       );
       return textResult(shapeListTasksResponse(payload), true);

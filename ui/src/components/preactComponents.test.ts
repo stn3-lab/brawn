@@ -8,6 +8,8 @@ import { normalizeCockpitState } from "../cockpit/cockpitContract";
 import type { CockpitSessionComparison } from "../cockpit/scorecardMath";
 import { SETTINGS_GROUP_KEYS, SettingsView } from "./settings/SettingsView";
 import { DualBarScorecard } from "./DualBarScorecard";
+import { SessionSwitcherMenu } from "./CockpitChrome";
+import { GitGraphPanel } from "./GitGraphPanel";
 import { SidePanel, type SidePanelView } from "./SidePanel";
 import { SettingsPanel } from "./settings/SettingsPanel";
 import { mountPreact as mountComponent } from "../../../tests/helpers/happyDom";
@@ -558,6 +560,153 @@ test("SettingsPanel mounts live for host_id codex with positive Event-driven syn
     assert.match(
       host.querySelector("[data-settings-update-reload]")?.textContent ?? "",
       /Restart ChatGPT Desktop \/ Codex to reload the updated Brawn plugin/,
+    );
+    unmount();
+  } finally {
+    await cleanup();
+  }
+});
+
+test("SessionSwitcherMenu renders compact Codex/AGY host badges for multi-host or non-AGY sessions", async () => {
+  const { host, cleanup } = createHappyDom();
+  setLanguage("en");
+  try {
+    // Mixed hosts -> shows both Codex and AGY badges.
+    const unmount = mountComponent(
+      h(SessionSwitcherMenu, {
+        title: "Codex thread",
+        activeConversationId: "conv-codex",
+        recentSessions: [
+          {
+            conversationId: "conv-codex",
+            title: "Codex session",
+            updatedAt: 200,
+            jobCount: 2,
+            active: true,
+            projectRoot: "/repo",
+            projectName: "repo",
+            hostId: "codex",
+          },
+          {
+            conversationId: "conv-agy",
+            title: "AGY session",
+            updatedAt: 100,
+            jobCount: 1,
+            active: false,
+            projectRoot: "/repo",
+            projectName: "repo",
+            hostId: "agy",
+          },
+        ],
+        currentProjectRoot: "/repo",
+        open: true,
+        onlyCurrentProject: false,
+      }),
+      host,
+    );
+    const codexBadge = host.querySelector('[data-session-id="conv-codex"] [data-session-host="codex"]');
+    const agyBadge = host.querySelector('[data-session-id="conv-agy"] [data-session-host="agy"]');
+    assert.equal(codexBadge?.textContent, "Codex");
+    assert.equal(agyBadge?.textContent, "AGY");
+
+    // AGY-only sessions -> no host badge clutter.
+    mountComponent(
+      h(SessionSwitcherMenu, {
+        title: "AGY session",
+        activeConversationId: "conv-agy",
+        recentSessions: [
+          {
+            conversationId: "conv-agy",
+            title: "AGY session",
+            updatedAt: 100,
+            jobCount: 1,
+            active: true,
+            projectRoot: "/repo",
+            projectName: "repo",
+            hostId: "agy",
+          },
+        ],
+        currentProjectRoot: "/repo",
+        open: true,
+        onlyCurrentProject: false,
+      }),
+      host,
+    );
+    assert.equal(host.querySelector("[data-session-host]"), null);
+    unmount();
+  } finally {
+    await cleanup();
+  }
+});
+
+test("GitGraphPanel renders singular '1 file changed' vs plural '2 files changed'", async () => {
+  const { host, cleanup } = createHappyDom();
+  setLanguage("en");
+  try {
+    const oneFileState = normalizeCockpitState({
+      priority_state: "done",
+      session: {
+        conversation_id: "conv-files",
+        title: "Files test",
+        scoped: true,
+        source: "explicit",
+        pinned: true,
+        unbound: false,
+        recent_sessions: [],
+      },
+      topology: {
+        nodes: [
+          {
+            id: "job-one",
+            job_id: "job-one",
+            kind: "worker",
+            title: "Single file task",
+            executor: "codex",
+            status: "completed",
+            changed_file_stats: [{ path: "src/a.ts", additions: 3, deletions: 1 }],
+          },
+          {
+            id: "job-two",
+            job_id: "job-two",
+            kind: "worker",
+            title: "Two files task",
+            executor: "codex",
+            status: "completed",
+            changed_file_stats: [
+              { path: "src/a.ts", additions: 3, deletions: 1 },
+              { path: "src/b.ts", additions: 2, deletions: 0 },
+            ],
+          },
+        ],
+        edges: [],
+      },
+    });
+    const workerNodes = oneFileState.nodes.filter((n) => n.id !== "brain");
+    const unmount = mountComponent(
+      h(GitGraphPanel, {
+        nodes: workerNodes,
+        assignment: null,
+        brainState: "idle",
+        state: oneFileState,
+        openIds: new Set(["job-one", "job-two"]),
+        filesOpenIds: new Set<string>(),
+        selectedAttempts: new Map<string, number>(),
+        armedCancelJobId: null,
+        busyActions: new Set<string>(),
+      }),
+      host,
+    );
+    assert.match(
+      host.querySelector('[data-graph-files-toggle="job-one"]')?.textContent ?? "",
+      /1 file changed/,
+    );
+    assert.doesNotMatch(
+      host.querySelector('[data-graph-files-toggle="job-one"]')?.textContent ?? "",
+      /1 files changed/,
+    );
+    assert.match(
+      host.querySelector('[data-graph-files-toggle="job-two"]')?.textContent ?? "",
+      /2 files changed/,
     );
     unmount();
   } finally {

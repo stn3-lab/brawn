@@ -182,6 +182,28 @@ export function sidecarTokenFromSearch(
   }
 }
 
+function readStandaloneUrlContext(): { conversationId: string; hostHint: string } {
+  if (typeof window === "undefined") return { conversationId: "", hostHint: "" };
+  const raw = typeof window.location?.search === "string" ? window.location.search.trim() : "";
+  if (!raw) return { conversationId: "", hostHint: "" };
+  try {
+    const params = new URLSearchParams(raw.startsWith("?") ? raw : `?${raw}`);
+    const conversationId = (
+      params.get("conversation_id") ??
+      params.get("conversationId") ??
+      ""
+    ).trim();
+    const hostHint = (
+      params.get("host") ??
+      params.get("host_id") ??
+      ""
+    ).trim().toLowerCase();
+    return { conversationId, hostHint };
+  } catch {
+    return { conversationId: "", hostHint: "" };
+  }
+}
+
 function asSidecar(): SidecarApi | null {
   if (typeof window === "undefined") return null;
   const candidate = window.sidecar;
@@ -310,6 +332,7 @@ export class HttpDaemonClient {
     this.abortInFlight();
   };
   private conversation = "";
+  private hostHint = "";
   private workspaceRoot = "";
   private ready = false;
   private serverHostCapabilities: CockpitHostCapabilities | undefined = undefined;
@@ -336,7 +359,17 @@ export class HttpDaemonClient {
     this.wsPingTimeoutMs = Math.max(1, options.wsPingTimeoutMs ?? DEFAULT_WS_PING_TIMEOUT_MS);
     const sidecarContext = Boolean(this.sidecar) || hasSidecarHostGlobals();
     this.sidecarUiToken = sidecarContext ? readSidecarUiToken() : "";
-    if (sidecarContext) scrubSidecarTokenFromUrl();
+    if (sidecarContext) {
+      scrubSidecarTokenFromUrl();
+    } else {
+      const urlContext = readStandaloneUrlContext();
+      if (urlContext.conversationId) {
+        this.conversation = urlContext.conversationId;
+      }
+      if (urlContext.hostHint) {
+        this.hostHint = urlContext.hostHint;
+      }
+    }
     this.capabilities = {
       serverTools: true,
       // The instruction action always has a fallback: copy the prompt.
@@ -356,7 +389,13 @@ export class HttpDaemonClient {
   }
 
   setConversation(conversationId: string | null | undefined): void {
-    this.conversation = typeof conversationId === "string" ? conversationId.trim() : "";
+    const next = typeof conversationId === "string" ? conversationId.trim() : "";
+    if (next !== this.conversation && (this.conversation !== "" || next !== "")) {
+      // Once the user switches away from the URL-seeded session, let the Daemon
+      // resolve each newly focused conversation's own host_id.
+      this.hostHint = "";
+    }
+    this.conversation = next;
   }
 
   get projectRoot(): string {
@@ -663,7 +702,11 @@ export class HttpDaemonClient {
         detachExternal = () => external.removeEventListener("abort", onAbort);
       }
     }
-    return this.json<Json>(`${STATE_PATH}${queryString(args)}`, {
+    const effectiveArgs =
+      this.hostHint && args.host === undefined && args.host_id === undefined
+        ? { ...args, host: this.hostHint }
+        : args;
+    return this.json<Json>(`${STATE_PATH}${queryString(effectiveArgs)}`, {
       ...init,
       signal: controller.signal,
     }).finally(() => {

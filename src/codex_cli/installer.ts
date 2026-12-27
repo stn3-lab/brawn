@@ -264,14 +264,19 @@ export function resolveCodexHome(options: {
 }
 
 function readPackageVersion(sourceRoot: string): string {
-  try {
-    const raw = fs.readFileSync(path.join(sourceRoot, "package.json"), "utf8");
-    const parsed = JSON.parse(raw) as { version?: unknown };
-    if (typeof parsed.version === "string" && parsed.version.trim()) {
-      return parsed.version.trim();
+  for (const candidate of [
+    path.join(sourceRoot, "package.json"),
+    path.join(sourceRoot, "plugins", CODEX_PLUGIN_NAME, ".codex-plugin", "plugin.json"),
+  ]) {
+    try {
+      const raw = fs.readFileSync(candidate, "utf8");
+      const parsed = JSON.parse(raw) as { version?: unknown };
+      if (typeof parsed.version === "string" && parsed.version.trim()) {
+        return parsed.version.trim();
+      }
+    } catch {
+      // Try next candidate.
     }
-  } catch {
-    // Fall back to embedded SERVER_VERSION.
   }
   return SERVER_VERSION;
 }
@@ -437,19 +442,82 @@ function replaceDirectoryAtomically(stagingDir: string, targetDir: string): void
   }
 }
 
-function resolveTemplateRoot(sourceRoot: string): string {
-  const templateRoot = path.join(sourceRoot, "codex-plugin");
-  const marketplaceFile = path.join(templateRoot, ".agents", "plugins", "marketplace.json");
-  const pluginFile = path.join(templateRoot, "plugins", "brawn", ".codex-plugin", "plugin.json");
-  const mcpFile = path.join(templateRoot, "plugins", "brawn", ".mcp.json");
-  const skillFile = path.join(templateRoot, "plugins", "brawn", "skills", "brawn", "SKILL.md");
+function hasRequiredTemplateFiles(root: string): boolean {
+  return [
+    path.join(root, ".agents", "plugins", "marketplace.json"),
+    path.join(root, "plugins", "brawn", ".codex-plugin", "plugin.json"),
+    path.join(root, "plugins", "brawn", ".mcp.json"),
+    path.join(root, "plugins", "brawn", "skills", "brawn", "SKILL.md"),
+  ].every((filePath) => fs.existsSync(filePath));
+}
 
-  for (const required of [marketplaceFile, pluginFile, mcpFile, skillFile]) {
-    if (!fs.existsSync(required)) {
-      throw new Error(`Required Codex plugin template file is missing: ${required}`);
+function resolveTemplateRoot(sourceRoot: string): string {
+  const repoTemplateRoot = path.join(sourceRoot, "codex-plugin");
+  if (hasRequiredTemplateFiles(repoTemplateRoot)) {
+    return repoTemplateRoot;
+  }
+  if (hasRequiredTemplateFiles(sourceRoot)) {
+    return sourceRoot;
+  }
+
+  const required = [
+    path.join(repoTemplateRoot, ".agents", "plugins", "marketplace.json"),
+    path.join(repoTemplateRoot, "plugins", "brawn", ".codex-plugin", "plugin.json"),
+    path.join(repoTemplateRoot, "plugins", "brawn", ".mcp.json"),
+    path.join(repoTemplateRoot, "plugins", "brawn", "skills", "brawn", "SKILL.md"),
+  ];
+  for (const filePath of required) {
+    if (!fs.existsSync(filePath)) {
+      throw new Error(`Required Codex plugin template file is missing: ${filePath}`);
     }
   }
-  return templateRoot;
+  return repoTemplateRoot;
+}
+
+function firstExistingPath(candidates: readonly string[]): string | null {
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function resolvePayloadPaths(sourceRoot: string, templateRoot: string): {
+  assetsSrc: string | null;
+  distSrc: string | null;
+  licenseSrc: string | null;
+  thirdPartySrc: string | null;
+} {
+  const isArchiveRoot = path.resolve(templateRoot) === path.resolve(sourceRoot);
+  const archivePluginRoot = path.join(sourceRoot, "plugins", CODEX_PLUGIN_NAME);
+  return {
+    assetsSrc: firstExistingPath(
+      isArchiveRoot
+        ? [path.join(archivePluginRoot, "assets"), path.join(sourceRoot, "assets")]
+        : [path.join(sourceRoot, "assets")],
+    ),
+    distSrc: firstExistingPath(
+      isArchiveRoot
+        ? [path.join(archivePluginRoot, "dist"), path.join(sourceRoot, "dist")]
+        : [path.join(sourceRoot, "dist")],
+    ),
+    licenseSrc: firstExistingPath(
+      isArchiveRoot
+        ? [path.join(archivePluginRoot, "LICENSE"), path.join(sourceRoot, "LICENSE")]
+        : [path.join(sourceRoot, "LICENSE")],
+    ),
+    thirdPartySrc: firstExistingPath(
+      isArchiveRoot
+        ? [
+            path.join(archivePluginRoot, "THIRD_PARTY_LICENSES.txt"),
+            path.join(sourceRoot, "dist", "THIRD_PARTY_LICENSES.txt"),
+            path.join(sourceRoot, "THIRD_PARTY_LICENSES.txt"),
+          ]
+        : [
+            path.join(sourceRoot, "dist", "THIRD_PARTY_LICENSES.txt"),
+            path.join(sourceRoot, "THIRD_PARTY_LICENSES.txt"),
+          ],
+    ),
+  };
 }
 
 /**
@@ -535,10 +603,10 @@ export function stageCodexMarketplace(
     }
 
     // 5. Assets
-    const assetsSrc = path.join(sourceRoot, "assets");
-    if (copyAssets && fs.existsSync(assetsSrc)) {
+    const payloadPaths = resolvePayloadPaths(sourceRoot, templateRoot);
+    if (copyAssets && payloadPaths.assetsSrc) {
       copyFilteredDir(
-        assetsSrc,
+        payloadPaths.assetsSrc,
         path.join(pluginRootDest, "assets"),
         "plugins/brawn/assets",
         copied,
@@ -546,10 +614,9 @@ export function stageCodexMarketplace(
     }
 
     // 6. Dist bundles (filtered to exclude test files, .build-info.json, and top-level notice)
-    const distSrc = path.join(sourceRoot, "dist");
-    if (copyDist && fs.existsSync(distSrc)) {
+    if (copyDist && payloadPaths.distSrc) {
       copyFilteredDir(
-        distSrc,
+        payloadPaths.distSrc,
         path.join(pluginRootDest, "dist"),
         "plugins/brawn/dist",
         copied,
@@ -558,21 +625,16 @@ export function stageCodexMarketplace(
     }
 
     // 7. Legal notices
-    const licenseSrc = path.join(sourceRoot, "LICENSE");
-    if (fs.existsSync(licenseSrc)) {
-      fs.copyFileSync(licenseSrc, path.join(pluginRootDest, "LICENSE"));
+    if (payloadPaths.licenseSrc) {
+      fs.copyFileSync(payloadPaths.licenseSrc, path.join(pluginRootDest, "LICENSE"));
       copied.push("plugins/brawn/LICENSE");
     }
-    const thirdPartyCandidates = [
-      path.join(sourceRoot, "dist", "THIRD_PARTY_LICENSES.txt"),
-      path.join(sourceRoot, "THIRD_PARTY_LICENSES.txt"),
-    ];
-    for (const candidate of thirdPartyCandidates) {
-      if (fs.existsSync(candidate)) {
-        fs.copyFileSync(candidate, path.join(pluginRootDest, "THIRD_PARTY_LICENSES.txt"));
-        copied.push("plugins/brawn/THIRD_PARTY_LICENSES.txt");
-        break;
-      }
+    if (payloadPaths.thirdPartySrc) {
+      fs.copyFileSync(
+        payloadPaths.thirdPartySrc,
+        path.join(pluginRootDest, "THIRD_PARTY_LICENSES.txt"),
+      );
+      copied.push("plugins/brawn/THIRD_PARTY_LICENSES.txt");
     }
 
     assertNoForbiddenArtifacts(stagingDir);
@@ -614,15 +676,14 @@ export function stageCodexRuntime(
   const copied: string[] = [];
 
   try {
-    const distSrc = path.join(sourceRoot, "dist");
-    if (copyDist && fs.existsSync(distSrc)) {
-      copyFilteredDir(distSrc, path.join(stagingDir, "dist"), "dist", copied, {
+    const payloadPaths = resolvePayloadPaths(sourceRoot, templateRoot);
+    if (copyDist && payloadPaths.distSrc) {
+      copyFilteredDir(payloadPaths.distSrc, path.join(stagingDir, "dist"), "dist", copied, {
         skipTopLevelNotices: true,
       });
     }
-    const assetsSrc = path.join(sourceRoot, "assets");
-    if (copyAssets && fs.existsSync(assetsSrc)) {
-      copyFilteredDir(assetsSrc, path.join(stagingDir, "assets"), "assets", copied);
+    if (copyAssets && payloadPaths.assetsSrc) {
+      copyFilteredDir(payloadPaths.assetsSrc, path.join(stagingDir, "assets"), "assets", copied);
     }
     copyFilteredDir(
       path.join(templateRoot, "plugins", "brawn", "skills"),
@@ -635,20 +696,13 @@ export function stageCodexRuntime(
       fs.copyFileSync(agentsCodexSrc, path.join(stagingDir, "AGENTS.codex.md"));
       copied.push("AGENTS.codex.md");
     }
-    const licenseSrc = path.join(sourceRoot, "LICENSE");
-    if (fs.existsSync(licenseSrc)) {
-      fs.copyFileSync(licenseSrc, path.join(stagingDir, "LICENSE"));
+    if (payloadPaths.licenseSrc) {
+      fs.copyFileSync(payloadPaths.licenseSrc, path.join(stagingDir, "LICENSE"));
       copied.push("LICENSE");
     }
-    for (const candidate of [
-      path.join(sourceRoot, "dist", "THIRD_PARTY_LICENSES.txt"),
-      path.join(sourceRoot, "THIRD_PARTY_LICENSES.txt"),
-    ]) {
-      if (fs.existsSync(candidate)) {
-        fs.copyFileSync(candidate, path.join(stagingDir, "THIRD_PARTY_LICENSES.txt"));
-        copied.push("THIRD_PARTY_LICENSES.txt");
-        break;
-      }
+    if (payloadPaths.thirdPartySrc) {
+      fs.copyFileSync(payloadPaths.thirdPartySrc, path.join(stagingDir, "THIRD_PARTY_LICENSES.txt"));
+      copied.push("THIRD_PARTY_LICENSES.txt");
     }
 
     assertNoForbiddenArtifacts(stagingDir);

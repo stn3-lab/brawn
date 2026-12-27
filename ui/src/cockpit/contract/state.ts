@@ -111,10 +111,12 @@ function normalizeSession(source: Dict, context: CockpitContext): CockpitSession
   const recentSessions: CockpitRecentSession[] = arr(s.recent_sessions).slice(0, 20)
     .map((entry): CockpitRecentSession | null => {
       const r = obj(entry), id = str(r.conversation_id ?? r.id);
+      const hostId = normalizeHostId(str(r.host_id ?? r.hostId)) || undefined;
       return id ? {
         conversationId: id, title: str(r.title) || id.slice(0, 8), updatedAt: toStamp(r.updated_at) ?? 0,
         jobCount: nn(r.job_count), active: r.active === true, projectRoot: str(r.project_root),
-        projectName: str(r.project_name), runningCount: nn(r.running_count), attentionCount: nn(r.attention_count),
+        projectName: str(r.project_name), ...(hostId ? { hostId } : {}),
+        runningCount: nn(r.running_count), attentionCount: nn(r.attention_count),
       } : null;
     })
     .filter((item): item is CockpitRecentSession => item !== null);

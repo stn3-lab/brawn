@@ -204,6 +204,7 @@ export const EN: Record<string, string> = {
   "graph.verification": "Objective evidence",
   "graph.files": "Changed files",
   "graph.filesToggle": "{n} files changed",
+  "graph.filesToggleOne": "1 file changed",
 
   "settings.title": "Settings",
   "settings.subtitle": "Applies instantly at 0 tokens · follows the host",

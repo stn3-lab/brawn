@@ -53,6 +53,7 @@ async function runBoot(): Promise<void> {
   registerPainter();
   installCockpitVisibilityRefresh();
   applyStoredLanguageOnBoot();
+  adoptHostConversation();
   requestFullRender();
 
   if (client.hostBridgeError) {

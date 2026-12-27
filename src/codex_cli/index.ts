@@ -26,6 +26,7 @@ export interface ParsedCodexCliArgs {
   command: CodexCliCommand;
   codexHome?: string;
   stateDir?: string;
+  source?: string;
   mode?: CodexInstallMode;
   withHooks: boolean;
   purgeState: boolean;
@@ -59,6 +60,7 @@ Commands:
 Options:
   --codex-home <path>   Override Codex home directory (default: $CODEX_HOME or ~/.codex)
   --state-dir <path>    Override Brawn state directory
+  --source <path>       Override Brawn source directory (repo checkout or extracted archive)
   --mode <plugin|mcp>   Install mode: native Codex plugin (default) or standalone MCP + skill
   --with-hooks          Merge optional Brawn guard hooks into hooks.json
   --purge-state         (uninstall) Also remove Brawn's state directory
@@ -146,6 +148,15 @@ export function parseCodexCliArgs(argv: readonly string[]): ParsedCodexCliArgs {
     }
     if (arg.startsWith("--state-dir=")) {
       parsed.stateDir = arg.slice("--state-dir=".length);
+      continue;
+    }
+    if (arg === "--source") {
+      parsed.source = requireFlagValue(argv, i, arg);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--source=")) {
+      parsed.source = arg.slice("--source=".length);
       continue;
     }
     if (arg === "--mode") {
@@ -346,7 +357,7 @@ export async function runCodexCli(
 
       const result = installCodexPlugin({
         codexHome: parsed.codexHome,
-        sourceRoot: io.sourceRoot,
+        sourceRoot: parsed.source ?? io.sourceRoot,
         stateDir: parsed.stateDir,
         mode,
         withHooks,

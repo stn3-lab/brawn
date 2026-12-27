@@ -45,6 +45,28 @@ const ROLLOUT_HEAD_BYTES = 32 * 1024;
 const ROLLOUT_UUID_RE =
   /([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\.jsonl)?$/i;
 
+/**
+ * Normalize a Codex thread title or first user prompt into a crisp single-line
+ * label (first non-empty line, collapsed whitespace, clamped to `maxChars` with `…`).
+ */
+export function sanitizeCodexTitle(raw: string, maxChars = 72): string {
+  const text = asString(raw);
+  if (!text) return "";
+  let firstLine = "";
+  for (const line of text.split(/\r\n|\n|\r/)) {
+    const collapsed = line.replace(/\s+/g, " ").trim();
+    if (collapsed) {
+      firstLine = collapsed;
+      break;
+    }
+  }
+  if (!firstLine) return "";
+  const limit = Math.max(1, Math.trunc(maxChars));
+  if (firstLine.length <= limit) return firstLine;
+  if (limit === 1) return "…";
+  return `${firstLine.slice(0, limit - 1).trimEnd()}…`;
+}
+
 function isFile(target: string): boolean {
   try {
     return fs.statSync(target).isFile();
@@ -274,7 +296,7 @@ export function readSessionIndexMap(codexHome: string): Map<string, Partial<Code
     const id = asString(parsed.id ?? parsed.thread_id ?? parsed.session_id);
     if (!id) continue;
     const prev = indexMap.get(id) ?? {};
-    const title = asString(parsed.thread_name ?? parsed.title) || prev.title || "";
+    const title = sanitizeCodexTitle(asString(parsed.thread_name ?? parsed.title)) || prev.title || "";
     const updatedAtMs = Math.max(
       toEpochMs(parsed.updated_at ?? parsed.updatedAt ?? parsed.timestamp),
       prev.updatedAtMs ?? 0,
@@ -352,7 +374,7 @@ function readSqliteThreads(
         const id = asString(row.id);
         if (!id) return null;
         const rolloutPath = asString(row.rollout_path) || null;
-        const title = asString(row.title) || asString(row.first_user_message);
+        const title = sanitizeCodexTitle(asString(row.title) || asString(row.first_user_message));
         const archivedRaw = row.archived;
         const archived =
           archivedRaw === 1 || archivedRaw === true || archivedRaw === "1";

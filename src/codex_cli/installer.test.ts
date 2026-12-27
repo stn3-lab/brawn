@@ -786,4 +786,72 @@ describe("openCodexCockpit, path resolution, and CLI entrypoint", () => {
     expect(doctorJson.ok).toBe(true);
     expect(Array.isArray(doctorJson.checks)).toBe(true);
   });
+
+  it("supports --source <dir> and stages directly from an extracted Codex release archive root", async () => {
+    const parsedFlag = parseCodexCliArgs(["install", "--source", "/tmp/archive-dir"]);
+    expect(parsedFlag.source).toBe("/tmp/archive-dir");
+    const parsedEq = parseCodexCliArgs(["upgrade", "--source=/tmp/archive-eq"]);
+    expect(parsedEq.source).toBe("/tmp/archive-eq");
+
+    // Stage a marketplace first, simulating an extracted release archive root
+    // (`.agents/plugins/marketplace.json` + `plugins/brawn/...` with no `codex-plugin/` wrapper).
+    const repoSource = makeFixtureSourceRoot("0.3.1");
+    const archiveRoot = makeTempDir("brawn-codex-archive-");
+    stageCodexMarketplace({
+      sourceRoot: repoSource,
+      targetDir: archiveRoot,
+    });
+    fs.rmSync(path.join(archiveRoot, MANAGED_MARKER_FILENAME), { force: true });
+
+    const codexHome = makeTempDir("brawn-from-archive-home-");
+    const stateDir = makeTempDir("brawn-from-archive-state-");
+    const out: string[] = [];
+    const err: string[] = [];
+
+    const code = await runCodexCli(
+      [
+        "install",
+        "--source",
+        archiveRoot,
+        "--codex-home",
+        codexHome,
+        "--state-dir",
+        stateDir,
+        "--mode",
+        "plugin",
+        "--json",
+      ],
+      {
+        stdout: (t) => out.push(t),
+        stderr: (t) => err.push(t),
+        env: { PATH: "" },
+      },
+    );
+    expect(code).toBe(0);
+    expect(err.join("")).toBe("");
+    const result = JSON.parse(out.join(""));
+    expect(result.ok).toBe(true);
+    expect(result.version).toBe("0.3.1");
+    expect(
+      fs.existsSync(
+        path.join(codexHome, CODEX_MARKETPLACE_DIR_NAME, "plugins", "brawn", "dist", "server.mjs"),
+      ),
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        path.join(codexHome, CODEX_MARKETPLACE_DIR_NAME, "plugins", "brawn", "LICENSE"),
+      ),
+    ).toBe(true);
+    expect(
+      fs.existsSync(
+        path.join(
+          codexHome,
+          CODEX_MARKETPLACE_DIR_NAME,
+          "plugins",
+          "brawn",
+          "THIRD_PARTY_LICENSES.txt",
+        ),
+      ),
+    ).toBe(true);
+  });
 });

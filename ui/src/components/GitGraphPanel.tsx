@@ -671,7 +671,11 @@ function GitGraphRow({
                 handlers.onToggleFiles?.(node.id);
               }}
             >
-              <span>{t("graph.filesToggle", { n: shown.files.length })}</span>
+              <span>
+                {shown.files.length === 1
+                  ? t("graph.filesToggleOne")
+                  : t("graph.filesToggle", { n: shown.files.length })}
+              </span>
               <span aria-hidden="true">{filesOpen ? "▾" : "▸"}</span>
             </button>
             {filesOpen ? (

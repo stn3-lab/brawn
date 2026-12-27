@@ -932,3 +932,46 @@ test("EventStream.checkHealth probes with ping and reconnects cleanly if pong ti
   assert.equal(FakeWebSocket.instances.length, 2, "stale zombie socket reconnects cleanly");
   stream.close();
 });
+
+test("standalone client seeds conversationId and hostHint from window.location.search", async () => {
+  const originalWindow = (globalThis as { window?: unknown }).window;
+  (globalThis as { window?: unknown }).window = {
+    location: {
+      href: "http://127.0.0.1:7777/?conversation_id=0195c000-0000-7000-8000-000000000042&host=codex",
+      search: "?conversation_id=0195c000-0000-7000-8000-000000000042&host=codex",
+    },
+  };
+  try {
+    const calls: Call[] = [];
+    const client = new HttpDaemonClient({
+      sidecar: null,
+      fetchImpl: fakeFetch(calls, [{ ok: true }, { ok: true }, { ok: true }]),
+    });
+    assert.equal(client.mode, "standalone");
+    assert.equal(client.conversationId, "0195c000-0000-7000-8000-000000000042");
+
+    await client.state({
+      conversation_id: client.conversationId,
+      scope: "session",
+    });
+    assert.equal(
+      calls[0]?.path,
+      "/api/state/cockpit?conversation_id=0195c000-0000-7000-8000-000000000042&scope=session&host=codex",
+    );
+
+    // Setting the same conversation preserves hostHint; switching clears it so
+    // the Daemon resolves the newly selected session's own host_id.
+    client.setConversation("0195c000-0000-7000-8000-000000000042");
+    await client.state({ conversation_id: client.conversationId, scope: "session" });
+    assert.match(calls[1]?.path ?? "", /host=codex/);
+
+    client.setConversation("conv-agy-other");
+    await client.state({ conversation_id: "conv-agy-other", scope: "session" });
+    assert.equal(
+      calls[2]?.path,
+      "/api/state/cockpit?conversation_id=conv-agy-other&scope=session",
+    );
+  } finally {
+    (globalThis as { window?: unknown }).window = originalWindow;
+  }
+});
