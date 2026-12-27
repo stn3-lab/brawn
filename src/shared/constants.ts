@@ -12,7 +12,7 @@ import { expandHomePath, safeRealpath } from "./utils";
 
 export const PACKAGE_ID = "com.stn3.brawn";
 export const SERVER_NAME = "brawn";
-export const SERVER_VERSION = "0.2.5-beta";
+export const SERVER_VERSION = "0.2.6-beta";
 
 /**
  * Resolve the plugin root without assuming a fixed directory depth.

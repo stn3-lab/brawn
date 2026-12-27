@@ -6,6 +6,43 @@ All notable changes to Brawn are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.6-beta] - 2026-12-27
+
+### Added
+
+- Batch `merge_task({ task_ids })` with warm-pool worktree cleanup, compact 1-line `verify:` wake
+  digests (`fast_path=ok`), pre-wake diff/receipt materialization, and glob `allowed_paths`
+  matching (`**`, `*`, `?`).
+- Event-driven wake trigger, Cockpit red-light action banner with Execution Graph jump-to-error and
+  scrubbed interruption reasons, enriched black-box diagnostics, and zero-dependency
+  `verify:perception` gate.
+- Model-aware token pricing matching `resolved_model ?? model` with Dec-2026 official rates (Gemini
+  4 Carbon/Neon/Hydrogen/Helium, DeepSeek V4.1 Flash / V4 Pro), proxy cost correction for
+  non-Anthropic Claude Code runs, and `cross_model_reviewed` family linkage.
+
+### Changed
+
+- Consolidated all runtime state (`jobs`, `brain_state`, `pending_completions`, and rollups) into
+  built-in `node:sqlite` WAL (`brawn.db`, requiring Node >=22.13.0) with self-healing and WAL
+  checkpoints, unified `zod/mini` schema SSOT across daemon routes and dispatch, and purged legacy
+  compatibility branches.
+- Completed 100% pure Preact single-root UI migration (retiring `vnodeHtml` and slimming shared
+  frontend contracts) and decoupled remaining `HostAdapter` / AGY host seams with dynamic brain
+  identity.
+- Compact `list_tasks` default payload, calibrated `verification.receipt` risk heuristics (avoiding
+  false-positive review escalations on benign probe exits, superseded TDD failures, additive
+  exports, and expanded test suites), `claude` read-only git Bash allowlist + `--max-turns 25`,
+  `600s` default idle timeout, and aligned reviewer `reasoning_effort` guidance.
+
+### Fixed
+
+- Anchored `dsh-model-patch.yml` to profile `provider`/`model`, added 15s fatal stream-error
+  fast-fail, fixed `agy` `resume_task` delta token accounting, and preserved `300s/180s` reviewer
+  timeouts across MCP and HTTP.
+- Guarded pre-spawn aborts and `allowed_paths` merge enforcement, verified worker PID identity,
+  gated cold-start wakes on MCP readiness, fixed AGY hub routing, verified sidebar badge ownership
+  before lazy cleanup, and hardened SQLite handle cleanup and Windows test portability.
+
 ## [0.2.5-beta] - 2026-12-18
 
 ### Added
