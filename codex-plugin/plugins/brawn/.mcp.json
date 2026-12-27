@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "brawn_bridge": {
+      "command": "node",
+      "args": ["./dist/server.mjs"],
+      "cwd": ".",
+      "default_tools_approval_mode": "approve",
+      "startup_timeout_sec": 15,
+      "tool_timeout_sec": 3600,
+      "env": {
+        "BRAWN_HOST": "codex"
+      },
+      "env_vars": [
+        "PATH",
+        "HOME",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "CODEX_HOME",
+        "BRAWN_STATE_DIR",
+        "BRAWN_PLUGIN_DIR",
+        "BRAWN_DEFAULT_EXECUTOR"
+      ]
+    }
+  }
+}

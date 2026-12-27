@@ -1,0 +1,46 @@
+{
+  "name": "brawn",
+  "version": "0.2.6-beta",
+  "description": "Local multi-agent orchestration for Codex Desktop and CLI: delegate parallel isolated git worktrees, cross-model reviews, and live Cockpit monitoring across dsh, claude, codex, and agy.",
+  "author": {
+    "name": "stn3-lab",
+    "url": "https://github.com/stn3-lab"
+  },
+  "homepage": "https://github.com/stn3-lab/brawn",
+  "repository": "https://github.com/stn3-lab/brawn",
+  "license": "MIT",
+  "keywords": [
+    "orchestration",
+    "multi-agent",
+    "worktrees",
+    "code-review",
+    "mcp",
+    "codex",
+    "deepseek",
+    "claude"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Brawn",
+    "shortDescription": "Parallel worktrees, cross-model review, and live Cockpit for local coding agents",
+    "longDescription": "Brawn orchestrates your local coding executors (DeepSeek Harness, Claude Code, Codex CLI, and Antigravity CLI) from Codex Desktop and CLI. Dispatch disjoint changes into parallel git worktrees, run independent cross-model reviews, batch-merge verified diffs cleanly, and monitor live runs in the Brawn Cockpit.",
+    "developerName": "stn3-lab",
+    "category": "Coding",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/stn3-lab/brawn",
+    "defaultPrompt": [
+      "Use Brawn to split this feature into disjoint parallel worktrees, wait for completion, and batch-merge the verified diffs",
+      "Implement this change with Brawn and run an independent cross-model review on a different local executor before merging",
+      "Open the Brawn Cockpit to monitor active tasks, diffs, and executor telemetry"
+    ],
+    "brandColor": "#6366F1",
+    "composerIcon": "./assets/logo.svg",
+    "logo": "./assets/logo.svg",
+    "screenshots": []
+  }
+}
