@@ -8,6 +8,7 @@ import { normalizeCockpitState } from "../cockpit/cockpitContract";
 import type { CockpitSessionComparison } from "../cockpit/scorecardMath";
 import { SETTINGS_GROUP_KEYS, SettingsView } from "./settings/SettingsView";
 import { DualBarScorecard } from "./DualBarScorecard";
+import { SidePanel, type SidePanelView } from "./SidePanel";
 import { SettingsPanel } from "./settings/SettingsPanel";
 import { mountPreact as mountComponent } from "../../../tests/helpers/happyDom";
 
@@ -447,6 +448,118 @@ test("DualBarScorecard mounts live into happy-dom, reconciles prop updates witho
     // Calling the original unmount hook on an already-unmounted host is a safe no-op.
     unmount();
     assert.equal(host.childNodes.length, 0);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("SidePanel hides Antigravity Marketplace migration banner on codex or non-sidecar hosts and shows it on agy sidecar", async () => {
+  const { host, cleanup } = createHappyDom();
+  setLanguage("en");
+  try {
+    const githubMarketplaceUpdate = {
+      current_version: "0.2.0",
+      latest_version: "0.2.4",
+      available: true,
+      urgency: "normal",
+      summary: "Update summary",
+      release_url: "https://example.test/v0.2.4",
+      checked_at: 1_700_000_000,
+      install_source: "github",
+      can_self_upgrade: true,
+      dismissed: false,
+      marketplace_id: "antigravity-plugins-partners/plugin/brawn",
+      marketplace_url: "antigravity://plugin/brawn",
+      upgrade_command: "npm run upgrade",
+    };
+
+    const makeView = (cockpitState: ReturnType<typeof normalizeCockpitState>): SidePanelView => ({
+      activeProject: { projectRoot: "/workspace/repo", projectName: "repo" },
+      hostCanMessage: false,
+      hostMode: "standalone",
+      connectionStatus: "connected",
+      notice: "",
+      noticeKind: "info",
+      toolError: "",
+      cockpitState,
+    });
+
+    // 1. Codex Desktop: NEVER show Antigravity Marketplace migration banner.
+    const codexState = makeSettingsState({
+      host_id: "codex",
+      update: githubMarketplaceUpdate,
+    });
+    const unmount = mountComponent(h(SidePanel, { view: makeView(codexState) }), host);
+    assert.equal(host.querySelector("[data-marketplace-migration]"), null);
+
+    // 2. AGY with supportsSidecar: false: NEVER show Marketplace migration banner.
+    const agyBrowserState = makeSettingsState({
+      host_id: "agy",
+      host_capabilities: {
+        supportsSidecar: false,
+        supportsNativeWake: true,
+        supportsContextTelemetry: true,
+        supportsSidebarTitle: true,
+        supportsHookInjection: true,
+      },
+      update: githubMarketplaceUpdate,
+    });
+    mountComponent(h(SidePanel, { view: makeView(agyBrowserState) }), host);
+    assert.equal(host.querySelector("[data-marketplace-migration]"), null);
+
+    // 3. AGY with default sidecar capabilities: Marketplace migration banner IS shown.
+    const agySidecarState = makeSettingsState({
+      host_id: "agy",
+      update: githubMarketplaceUpdate,
+    });
+    mountComponent(h(SidePanel, { view: makeView(agySidecarState) }), host);
+    assert.ok(host.querySelector("[data-marketplace-migration]"));
+
+    unmount();
+  } finally {
+    await cleanup();
+  }
+});
+
+test("SettingsPanel mounts live for host_id codex with positive Event-driven sync doctor row and Codex reload copy", async () => {
+  const { host, cleanup } = createHappyDom();
+  setLanguage("en");
+  try {
+    const codexState = makeSettingsState({
+      host_id: "codex",
+      doctor: {
+        platform: "darwin",
+        arch: "arm64",
+        node_version: "v22",
+        git_available: true,
+        git_version: "git version 2",
+        sqlite_mode: "node:sqlite",
+        data_dir_writable: true,
+        wake_status: "unavailable",
+        wake_detail: "sidecar disabled",
+        default_executor: "dsh",
+        storage: { total_bytes: 2048, jobs_count: 1, orphan_worktrees_count: 0 },
+        executors: [],
+        checked_at: new Date(0).toISOString(),
+      },
+    });
+    const unmount = mountComponent(
+      h(SettingsPanel, {
+        state: codexState,
+        advancedOpen: true,
+        environment: { upgradedVersion: "0.3.0" },
+      }),
+      host,
+    );
+    assert.equal(host.querySelector('button[data-setting="sidebar-title"]'), null);
+    assert.ok(host.querySelector("[data-session-activation-hint]"));
+    assert.match(host.textContent ?? "", /Event-driven sync \(wait_for_tasks\)/);
+    assert.doesNotMatch(host.textContent ?? "", /unavailable · sidecar disabled/);
+    assert.match(
+      host.querySelector("[data-settings-update-reload]")?.textContent ?? "",
+      /Restart ChatGPT Desktop \/ Codex to reload the updated Brawn plugin/,
+    );
+    unmount();
   } finally {
     await cleanup();
   }

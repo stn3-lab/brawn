@@ -6,6 +6,7 @@ import { h } from "preact";
 import { createHappyDom, flush, installHappyDomGlobals, mountPreact as mountComponent } from "../../../tests/helpers/happyDom";
 import {
   emptyState,
+  normalizeCockpitState,
   type CockpitAdapter,
   type CockpitContext,
   type CockpitNode,
@@ -904,6 +905,201 @@ test("OnboardingCard mounts live for 0-agent and welcome states and dispatches a
 
     unmount();
     assert.equal(host.childNodes.length, 0);
+  } finally {
+    await cleanup();
+  }
+});
+
+test("StarMapView shows context arc/badge on agy and codex and hides them only when supportsContextTelemetry is false", async () => {
+  const dom = installHappyDomGlobals({
+    width: 440,
+    height: 720,
+    layoutBox: { width: 440, height: 180 },
+    noopRaf: true,
+  });
+  setLanguage("en");
+  try {
+    const root = dom.document.createElement("div");
+    dom.document.body.append(root);
+
+    // 1. Antigravity: context arc & badge shown.
+    const agyState = normalizeCockpitState({
+      host_id: "agy",
+      context: { total_used_tokens: 80_000, window_limit: 400_000, used_pct: 20 },
+    });
+    const unmount = mountComponent(h(StarMapView, { state: agyState }), root);
+    assert.equal(
+      root.querySelector<HTMLElement>('[data-star-node="brain"]')?.dataset.contextTelemetry,
+      "true",
+    );
+    assert.ok(root.querySelector(".gi-context-arc-svg"));
+    assert.match(root.querySelector("[data-context-badge]")?.textContent ?? "", /20% · 80\.0k/);
+
+    // 2. Codex Desktop (omitted host_capabilities -> defaults supportsContextTelemetry: true):
+    // displays its real context window ring and token count just like Antigravity.
+    const codexState = normalizeCockpitState({
+      host_id: "codex",
+      context: { total_used_tokens: 64_000, window_limit: 200_000, used_pct: 32 },
+    });
+    mountComponent(h(StarMapView, { state: codexState }), root);
+    assert.equal(
+      root.querySelector<HTMLElement>('[data-star-node="brain"]')?.dataset.contextTelemetry,
+      "true",
+    );
+    assert.ok(root.querySelector(".gi-context-arc-svg"));
+    assert.match(root.querySelector("[data-context-badge]")?.textContent ?? "", /32% · 64\.0k/);
+
+    // 3. Generic host (omitted host_capabilities -> defaults supportsContextTelemetry: false):
+    // hides context ring SVG and badge.
+    const genericState = normalizeCockpitState({
+      host_id: "generic",
+      context: { total_used_tokens: 0, window_limit: 512_000, used_pct: 0 },
+    });
+    mountComponent(h(StarMapView, { state: genericState }), root);
+    assert.equal(
+      root.querySelector<HTMLElement>('[data-star-node="brain"]')?.dataset.contextTelemetry,
+      "false",
+    );
+    assert.equal(root.querySelector(".gi-context-arc-svg"), null);
+    assert.equal(root.querySelector("[data-context-badge]"), null);
+
+    unmount();
+
+    // ContextPopover omits percentage/buckets when supportsContextTelemetry is false.
+    const popHost = dom.document.createElement("div");
+    dom.document.body.append(popHost);
+    const unmountPop = mountComponent(
+      h(ContextPopover, {
+        context: genericState.context,
+        brainProvider: "generic",
+        supportsContextTelemetry: false,
+      }),
+      popHost,
+    );
+    assert.equal(popHost.querySelector(".gi-pop-head strong")?.textContent, "Brain");
+    assert.equal(popHost.querySelector(".gi-pop-kv-grid"), null);
+    assert.match(popHost.textContent ?? "", /No context telemetry yet/);
+    unmountPop();
+  } finally {
+    dom.restore();
+  }
+});
+
+test("OnboardingCard, SidePanelOverlays, and HttpCockpitAdapter render Codex-native copy without AGY wording", async () => {
+  const { host, cleanup } = createHappyDom();
+  try {
+    setLanguage("en");
+    const baseWelcome = {
+      executors: [
+        { name: "dsh", available: true, path: "/bin/dsh", version: "1.0", is_default: true },
+        { name: "codex", available: true, path: "/bin/codex", version: "2.0", is_default: false },
+      ],
+      onboarding: { needed: true, completed_at: null },
+    };
+
+    // Codex onboarding avoids /brawn and Antigravity Sidecar wording.
+    const codexWelcome = normalizeCockpitState({ host_id: "codex", ...baseWelcome });
+    const unmount = mountComponent(
+      h(OnboardingCard, {
+        state: codexWelcome,
+        onboardingDismissedLocal: false,
+        recheckBusy: false,
+      }),
+      host,
+    );
+    assert.equal(
+      host.querySelector<HTMLElement>("[data-onboarding-card]")?.dataset.onboardingHost,
+      "codex",
+    );
+    const codexGuideEn = host.querySelector(".gi-onboarding-guide")?.textContent ?? "";
+    assert.match(codexGuideEn, /Codex/i);
+    assert.match(codexGuideEn, /Brawn MCP/i);
+    assert.doesNotMatch(codexGuideEn, /\/brawn|Antigravity|Sidecar/i);
+
+    setLanguage("zh");
+    mountComponent(
+      h(OnboardingCard, {
+        state: codexWelcome,
+        onboardingDismissedLocal: false,
+        recheckBusy: false,
+      }),
+      host,
+    );
+    const codexGuideZh = host.querySelector(".gi-onboarding-guide")?.textContent ?? "";
+    assert.match(codexGuideZh, /Codex/);
+    assert.doesNotMatch(codexGuideZh, /\/brawn|Antigravity|Sidecar/i);
+
+    // Antigravity onboarding preserves /brawn copy untouched.
+    setLanguage("en");
+    const agyWelcome = normalizeCockpitState({ host_id: "agy", ...baseWelcome });
+    mountComponent(
+      h(OnboardingCard, {
+        state: agyWelcome,
+        onboardingDismissedLocal: false,
+        recheckBusy: false,
+      }),
+      host,
+    );
+    assert.match(host.querySelector(".gi-onboarding-guide")?.textContent ?? "", /\/brawn/);
+    unmount();
+
+    // Update overlays branch reload guidance on Codex vs Antigravity.
+    const unmountPanel = mountComponent(
+      h(SidePanelUpdatePanel, {
+        update: makeUpdate(),
+        hostId: "codex",
+        supportsSidecar: false,
+        upgradedVersion: "0.3.0",
+        upgradeBusy: false,
+      }),
+      host,
+    );
+    assert.match(
+      host.querySelector("[data-update-reload]")?.textContent ?? "",
+      /Restart ChatGPT Desktop \/ Codex to reload the updated Brawn plugin/,
+    );
+    assert.doesNotMatch(host.textContent ?? "", /Antigravity/);
+    unmountPanel();
+
+    // Session mode active hint avoids AGY in ZH when hostId is codex.
+    setLanguage("zh");
+    const unmountMode = mountComponent(
+      h(SidePanelSessionModeToggle, {
+        visible: true,
+        enabled: true,
+        busy: false,
+        hostId: "codex",
+      }),
+      host,
+    );
+    const modeTip = host.querySelector<HTMLButtonElement>("[data-session-mode]")?.title ?? "";
+    assert.match(modeTip, /Codex/);
+    assert.doesNotMatch(modeTip, /AGY/);
+    unmountMode();
+
+    // HttpCockpitAdapter upgrade and pause toasts are Codex-aware.
+    setLanguage("en");
+    const notices: string[] = [];
+    const adapter = new HttpCockpitAdapter({
+      client: {
+        selfUpgrade: async () => ({ ok: true, version: "0.3.0", requires_reload: true }),
+        setSessionOrchestrationMode: async () => ({
+          ok: true,
+          active_jobs_count: 0,
+          active_same_cwd_count: 0,
+        }),
+      } as unknown as HttpDaemonClient,
+      cockpitState: () => codexWelcome,
+      refresh: async () => undefined,
+      notify: (msg) => notices.push(msg),
+      openFullPanel: () => undefined,
+    });
+    await adapter.selfUpgrade();
+    await adapter.setSessionOrchestrationMode("conv-codex", false);
+    assert.match(notices[0] ?? "", /restart ChatGPT Desktop \/ Codex/i);
+    assert.doesNotMatch(notices[0] ?? "", /Antigravity/i);
+    assert.match(notices[1] ?? "", /native Codex mode/i);
+    assert.doesNotMatch(notices[1] ?? "", /AGY/i);
   } finally {
     await cleanup();
   }

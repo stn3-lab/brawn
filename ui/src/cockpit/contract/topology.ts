@@ -348,10 +348,11 @@ export function normalizeTopology(
       : (chain?.attempts.map((a, idx) => hydrateAttempt(buildTaskFields(a, undefined, "unknown"), str(a.job_id ?? a.id), num(a.attempt_index) ?? idx)) ?? []);
 
     const rawDeps = arr(raw.depends_on).map(str).filter(Boolean);
+    const brainVisuals = isBrain ? resolveBrainVisuals(str(raw.vendor ?? raw.executor) || options?.brainProvider) : null;
     const node: CockpitNode = {
       ...fields, id: canonicalId,
-      title: str(raw.title) || str(source?.task_title ?? source?.title) || t("cockpit.nodeDefault"),
-      subtitle: str(raw.subtitle) || (source ? executorBadge(fields.vendor) : str(raw.executor)),
+      title: str(raw.title) || (isBrain ? brainNodeTitle(str(raw.vendor ?? raw.executor) || options?.brainProvider) : str(source?.task_title ?? source?.title) || t("cockpit.nodeDefault")),
+      subtitle: str(raw.subtitle) || (isBrain ? brainVisuals!.subtitle : source ? executorBadge(fields.vendor) : str(raw.executor)),
       orbState: calmBrain ? "queued" : fields.orbState, tone: calmBrain ? "queued" : fields.tone,
       pill: isBrain ? brainPillFor(lifecycle) : fields.pill,
       activity: calmBrain ? t("cockpit.brainActivity.working") : fields.activity,

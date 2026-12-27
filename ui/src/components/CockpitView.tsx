@@ -20,6 +20,7 @@ import {
 } from "../i18n";
 import {
   emptyState,
+  resolveHostId,
   type CockpitAdapter,
   type CockpitState,
 } from "../cockpit/cockpitContract";
@@ -429,6 +430,7 @@ export function CockpitView({
     >
       <CockpitShell
         mode={mode}
+        hostId={resolveHostId(guardedState)}
         unbound={unbound}
         recentSessions={guardedState.session.recentSessions}
         currentProjectRoot={projectRoot}
@@ -444,7 +446,11 @@ export function CockpitView({
         scorecard={
           <DualBarScorecard
             comparison={guardedState.scorecard.comparison}
-            brainProvider={guardedState.brain.provider || guardedState.hostAdapter}
+            brainProvider={
+              guardedState.brain.provider ||
+              guardedState.hostId ||
+              guardedState.hostAdapter
+            }
           />
         }
         starMap={

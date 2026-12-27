@@ -402,8 +402,19 @@ export class HttpDaemonClient {
           const origin = originFrom(record.daemon_origin as string);
           if (origin) this.daemonBaseUrl = origin;
         }
+        const rawHostId =
+          typeof record.host_id === "string"
+            ? record.host_id
+            : typeof record.hostId === "string"
+              ? record.hostId
+              : typeof record.host_adapter === "string"
+                ? record.host_adapter
+                : typeof record.hostAdapter === "string"
+                  ? record.hostAdapter
+                  : undefined;
         const caps = normalizeHostCapabilities(
           record.host_capabilities ?? record.hostCapabilities,
+          rawHostId,
         );
         if (caps) this.serverHostCapabilities = caps;
       }

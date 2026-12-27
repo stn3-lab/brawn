@@ -9,7 +9,10 @@
 import type { RefObject, VNode } from "preact";
 import { t, type UiLanguage } from "../../i18n";
 import { getUiBuildInfo, isBuildMismatch } from "../../cockpit/buildInfo";
-import { resolveHostCapabilities } from "../../cockpit/contract/settings";
+import {
+  resolveHostCapabilities,
+  resolveHostId,
+} from "../../cockpit/contract/settings";
 import type {
   CockpitBuildInfo,
   CockpitState,
@@ -154,7 +157,8 @@ export function SettingsPanel({
       settings,
       executors: [],
     } as unknown as CockpitState);
-  const hostCaps = resolveHostCapabilities(state?.hostCapabilities);
+  const hostId = resolveHostId(state);
+  const hostCaps = resolveHostCapabilities(state?.hostCapabilities, hostId);
 
   return (
     <div
@@ -196,6 +200,8 @@ export function SettingsPanel({
             <SessionActivationSection
               key="activation"
               settings={settings}
+              hostId={hostId}
+              supportsHookInjection={hostCaps.supportsHookInjection}
               onSelectActivationMode={onSelectActivationMode}
             />,
             <AgentsSection
@@ -245,7 +251,9 @@ export function SettingsPanel({
               state={safeState}
               card={environment}
               uiBuildInfo={uiBuildInfo}
+              hostId={hostId}
               supportsSidecar={hostCaps.supportsSidecar}
+              supportsNativeWake={hostCaps.supportsNativeWake}
               onCleanup={onCleanup}
               onCopyDiagnostics={onCopyDiagnostics}
               onOpenLogs={onOpenLogs}

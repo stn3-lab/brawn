@@ -5,8 +5,39 @@
  */
 
 import type { VNode } from "preact";
-import type { CockpitState } from "../../cockpit/cockpitContract";
+import {
+  normalizeHostId,
+  resolveHostId,
+  type CockpitState,
+} from "../../cockpit/cockpitContract";
 import { t } from "../../i18n";
+
+export function onboardingCopyKeys(hostId?: string | null): {
+  guide: string;
+  starterPrompt: string;
+  starterCopyFailed: string;
+} {
+  const normalized = normalizeHostId(hostId);
+  if (normalized === "codex") {
+    return {
+      guide: "onboarding.guideCodex",
+      starterPrompt: "onboarding.starterPromptCodex",
+      starterCopyFailed: "onboarding.starterCopyFailedCodex",
+    };
+  }
+  if (!normalized || normalized === "agy") {
+    return {
+      guide: "onboarding.guide",
+      starterPrompt: "onboarding.starterPrompt",
+      starterCopyFailed: "onboarding.starterCopyFailed",
+    };
+  }
+  return {
+    guide: "onboarding.guideGeneric",
+    starterPrompt: "onboarding.starterPromptGeneric",
+    starterCopyFailed: "onboarding.starterCopyFailedGeneric",
+  };
+}
 
 export type OnboardingAction =
   | "recheck"
@@ -140,13 +171,17 @@ export function OnboardingCard({
     );
   }
 
+  const hostId = resolveHostId(state);
+  const copyKeys = onboardingCopyKeys(hostId);
+
   return (
     <section
       class="gi-onboarding-card"
       data-onboarding-card={true}
+      data-onboarding-host={hostId}
       aria-label={t("onboarding.welcomeTitle")}
     >
-      <p class="gi-onboarding-guide">{t("onboarding.guide")}</p>
+      <p class="gi-onboarding-guide">{t(copyKeys.guide)}</p>
       {view.agents.length > 0 ? (
         <div class="gi-onboarding-chips">
           {view.agents.map((agent) => (

@@ -36,6 +36,7 @@ import { SettingsPanel } from "./SettingsPanel";
 import { formatBytes } from "./shared";
 
 export {
+  appearanceAutoLabel,
   guardSettingsSnapshot,
   SETTINGS_GROUP_KEYS,
   SETTINGS_OPTIMISTIC_HOLD_MS,

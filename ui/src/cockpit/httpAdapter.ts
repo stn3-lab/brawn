@@ -26,6 +26,10 @@ import {
   normalizeExecutorStatuses,
   normalizeSettingsPatch,
   normalizeUpdate,
+  resolveHostCapabilities,
+  resolveHostId,
+  sessionPausedToastKey,
+  upgradeSuccessToastKey,
 } from "./cockpitContract";
 import type { HttpDaemonClient } from "./httpClient";
 import { copyText } from "./httpClient";
@@ -401,13 +405,14 @@ export class HttpCockpitAdapter implements CockpitAdapter {
       0,
       Number(payload.active_same_cwd_count) || 0,
     );
+    const hostId = resolveHostId(this.host.cockpitState?.());
     const message = enabled
       ? t("session.mode.enabledToast")
       : activeSameCwd > 0
         ? t("session.mode.pausedWithActiveSameCwdToast", { n: activeJobs })
         : activeJobs > 0
           ? t("session.mode.pausedWithActiveToast", { n: activeJobs })
-          : t("session.mode.pausedToast");
+          : t(sessionPausedToastKey(hostId));
     this.host.notify(message, "success");
     await this.host.refresh();
   }
@@ -478,8 +483,16 @@ export class HttpCockpitAdapter implements CockpitAdapter {
     }
     const version = typeof payload.version === "string" ? payload.version : "";
     const requiresReload = payload.requires_reload !== false;
+    const currentState = this.host.cockpitState?.();
+    const hostId = resolveHostId(currentState);
+    const hostCaps = resolveHostCapabilities(
+      currentState?.hostCapabilities ?? this.host.client.hostCapabilities,
+      hostId,
+    );
     this.host.notify(
-      t("update.upgradeSuccessToast", { version: version || "" }),
+      t(upgradeSuccessToastKey(hostId, hostCaps.supportsSidecar), {
+        version: version || "",
+      }),
       "success",
     );
     void Promise.resolve(this.host.refresh()).catch(() => undefined);

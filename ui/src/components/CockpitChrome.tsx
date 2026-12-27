@@ -9,7 +9,10 @@
 import type { ComponentChildren, VNode } from "preact";
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { t } from "../i18n";
-import type { CockpitRecentSession } from "../cockpit/cockpitContract";
+import {
+  normalizeHostId,
+  type CockpitRecentSession,
+} from "../cockpit/cockpitContract";
 
 export function normalizedProjectRoot(value: string | null | undefined): string {
   return (value ?? "").trim().replace(/\\/g, "/").replace(/\/+$/, "");
@@ -31,6 +34,7 @@ function recentProjectTag(
 export interface UnboundSessionPickerProps {
   recentSessions: readonly CockpitRecentSession[];
   currentProjectRoot?: string | null;
+  hostId?: string;
   onSelectSession?: (conversationId: string, projectRoot: string | null) => void;
 }
 
@@ -43,8 +47,16 @@ export interface UnboundSessionPickerProps {
 export function UnboundSessionPicker({
   recentSessions,
   currentProjectRoot = null,
+  hostId = "agy",
   onSelectSession,
 }: UnboundSessionPickerProps): VNode {
+  const normalizedHost = normalizeHostId(hostId);
+  const bodyKey =
+    normalizedHost === "codex"
+      ? "unbound.bodyCodex"
+      : !normalizedHost || normalizedHost === "agy"
+        ? "unbound.body"
+        : "unbound.bodyGeneric";
   return (
     <section
       class="gi-unbound"
@@ -56,7 +68,7 @@ export function UnboundSessionPicker({
         <span />
       </div>
       <h2 class="gi-unbound-title">{t("unbound.title")}</h2>
-      <p class="gi-unbound-body">{t("unbound.body")}</p>
+      <p class="gi-unbound-body">{t(bodyKey)}</p>
       {recentSessions.length > 0 ? (
         <>
           <div class="gi-unbound-pick">{t("unbound.pick")}</div>
@@ -431,6 +443,7 @@ export function GraphSectionHeader({
 
 export interface CockpitShellProps {
   mode: "drawer" | "embedded";
+  hostId?: string;
   unbound: boolean;
   recentSessions: readonly CockpitRecentSession[];
   currentProjectRoot?: string | null;
@@ -452,6 +465,7 @@ export interface CockpitShellProps {
 
 export function CockpitShell({
   mode,
+  hostId = "agy",
   unbound,
   recentSessions,
   currentProjectRoot = null,
@@ -476,6 +490,7 @@ export function CockpitShell({
               <UnboundSessionPicker
                 recentSessions={recentSessions}
                 currentProjectRoot={currentProjectRoot}
+                hostId={hostId}
                 onSelectSession={onSelectUnboundSession}
               />
             ) : null}

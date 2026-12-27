@@ -24,6 +24,8 @@ export interface ContextPopoverProps {
   context: CockpitContext;
   /** Active host/brain provider driving the popover header label. */
   brainProvider?: string;
+  /** Whether the active host emits real brain context window telemetry. */
+  supportsContextTelemetry?: boolean;
   standbyActivatable?: boolean;
 }
 
@@ -75,8 +77,23 @@ function FailureBanner({ node }: { node: CockpitNode }): VNode | null {
 export function ContextPopover({
   context,
   brainProvider,
+  supportsContextTelemetry = true,
   standbyActivatable = false,
 }: ContextPopoverProps): VNode {
+  if (!supportsContextTelemetry) {
+    return (
+      <>
+        <PopoverHead title={brainScorecardLabel(brainProvider)} />
+        <div class="gi-pop-empty">{t("context.noData")}</div>
+        {standbyActivatable ? (
+          <div class="gi-pop-standby-hint" data-brain-standby-hint={true}>
+            {t("brain.standbyPopoverHint")}
+          </div>
+        ) : null}
+      </>
+    );
+  }
+
   const used = context.totalUsedTokens || context.tokens;
   const pct = Math.max(0, Math.min(100, Math.round(context.usedPct)));
   const tone =

@@ -10,11 +10,13 @@
 
 import { render, type VNode } from "preact";
 import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type {
-  CockpitAdapter,
-  CockpitRecentSession,
-  CockpitState,
-  CockpitUpdate,
+import {
+  resolveHostCapabilities,
+  resolveHostId,
+  type CockpitAdapter,
+  type CockpitRecentSession,
+  type CockpitState,
+  type CockpitUpdate,
 } from "../cockpit/cockpitContract";
 import {
   copyText,
@@ -516,6 +518,11 @@ export function SidePanel({ view, resetNonce = 0 }: SidePanelProps): VNode {
   );
 
   // Updates & Marketplace migration
+  const hostId = resolveHostId(effectiveCockpitState);
+  const hostCaps = resolveHostCapabilities(
+    effectiveCockpitState?.hostCapabilities,
+    hostId,
+  );
   const update: CockpitUpdate | null = effectiveCockpitState?.update ?? null;
   const isCritical = Boolean(
     update &&
@@ -530,7 +537,9 @@ export function SidePanel({ view, resetNonce = 0 }: SidePanelProps): VNode {
       !update.dismissed &&
       update.latestVersion,
   );
+  const migrationAllowed = hostId === "agy" && hostCaps.supportsSidecar;
   const showMigration =
+    migrationAllowed &&
     !migrationDismissed &&
     Boolean(
       (update &&
@@ -705,6 +714,8 @@ export function SidePanel({ view, resetNonce = 0 }: SidePanelProps): VNode {
           {showUpdateBanners ? (
             <SidePanelUpdateBanners
               update={update}
+              hostId={hostId}
+              supportsSidecar={hostCaps.supportsSidecar}
               isCritical={isCritical}
               showMigration={showMigration}
               upgradedVersion={upgradedVersion}
@@ -772,6 +783,8 @@ export function SidePanel({ view, resetNonce = 0 }: SidePanelProps): VNode {
         {showInlinePanel && update ? (
           <SidePanelUpdatePanel
             update={update}
+            hostId={hostId}
+            supportsSidecar={hostCaps.supportsSidecar}
             upgradedVersion={upgradedVersion}
             upgradeBusy={upgradeBusy}
             onClose={() => setUpdatePanelOpen(false)}
@@ -794,6 +807,7 @@ export function SidePanel({ view, resetNonce = 0 }: SidePanelProps): VNode {
             visible={modeVisible}
             enabled={modeEnabled}
             busy={orchestrationBusy}
+            hostId={hostId}
             revealPending={capsuleRevealPending}
             revealing={capsuleRevealing}
             suppressStandbyHover={capsuleStandbyHoverSuppressed}

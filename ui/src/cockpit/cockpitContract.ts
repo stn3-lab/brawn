@@ -74,12 +74,19 @@ export {
   readAttention,
 } from "./contract/lifecycle";
 export {
+  appearanceAutoKey,
   normalizeBrain,
   normalizeDisabledExecutors,
   normalizeExecutorStatuses,
   normalizeHostCapabilities,
+  normalizeHostId,
   normalizeSettingsPatch,
+  reloadRequiredKey,
   resolveHostCapabilities,
+  resolveHostId,
+  sessionActiveHintKey,
+  sessionPausedToastKey,
+  upgradeSuccessToastKey,
 } from "./contract/settings";
 export { emptyState, normalizeCockpitState, normalizeUpdate } from "./contract/state";
 export { formatSanitizedDiagnostics } from "../../../shared/contracts/cockpit";

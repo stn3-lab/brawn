@@ -6,6 +6,7 @@ import { h, render } from "preact";
 import { EN, ZH, setLanguage } from "../i18n";
 import { normalizeCockpitState, normalizeSettingsPatch } from "./cockpitContract";
 import {
+  appearanceAutoLabel,
   SETTINGS_GROUP_KEYS,
   SETTINGS_PATCH_TO_FIELD,
   SETTINGS_SECTION_KEYS,
@@ -376,6 +377,17 @@ test("new i18n keys exist in ZH and EN, stay CJK-free in EN, and omit copy /comp
     "scorecard.legend.cached",
     "scorecard.legend.uncached",
     "scorecard.legend.output",
+    "settings.environment.wakeEventDriven",
+    "settings.appearance.autoCodex",
+    "settings.appearance.autoGeneric",
+    "settings.guards.activation.hint.codexNoHooks",
+    "settings.guards.activation.hint.noHooks",
+    "session.mode.activeHintCodex",
+    "session.mode.pausedToastCodex",
+    "onboarding.guideCodex",
+    "onboarding.starterPromptCodex",
+    "update.reloadRequiredCodex",
+    "update.upgradeSuccessToastCodex",
   ];
   for (const key of expectedKeys) {
     assert.ok(key in ZH, `missing ZH key ${key}`);
@@ -426,6 +438,87 @@ test("SettingsPanel hides sidebar controls and adjusts sidecar hints based on ho
     assert.match(html, /refresh the browser tab to sync/);
     assert.doesNotMatch(html, /reopen the side panel/);
     assert.match(html, /Restart the daemon and refresh to apply/);
+  } finally {
+    setLanguage("auto");
+  }
+});
+
+test("SettingsPanel renders symmetric host-aware copy for host_id codex vs agy (Doctor wake, sidebar, hooks, reload, appearance)", () => {
+  try {
+    const doctorPayload = {
+      platform: "darwin",
+      arch: "arm64",
+      node_version: "v22",
+      git_available: true,
+      git_version: "git version 2",
+      sqlite_mode: "node:sqlite" as const,
+      data_dir_writable: true,
+      wake_status: "unavailable" as const,
+      wake_detail: "no native wake",
+      default_executor: "dsh" as const,
+      storage: { total_bytes: 1024, jobs_count: 2, orphan_worktrees_count: 0 },
+      executors: [],
+      checked_at: new Date(0).toISOString(),
+    };
+    const buildInfo = {
+      version: "0.2.3",
+      git_sha: "backend1",
+      built_at: "2026-12-10T03:26:00.000Z",
+      build_id: "b-1",
+    };
+    const uiBuild = {
+      version: "0.2.3",
+      gitSha: "frontend2",
+      builtAt: "2026-12-10T03:26:00.000Z",
+      buildId: "f-2",
+    };
+
+    // Codex Desktop host (omitting host_capabilities exercises Codex defaults).
+    setLanguage("en");
+    const codexState = normalizeCockpitState({
+      host_id: "codex",
+      priority_state: "idle",
+      build_info: buildInfo,
+      doctor: doctorPayload,
+    });
+    const codexEnHtml = renderSettingsHtml(codexState, "", uiBuild, {
+      upgradedVersion: "0.2.5",
+    });
+    assert.doesNotMatch(codexEnHtml, /data-setting="sidebar-title"/);
+    assert.match(codexEnHtml, /Event-driven sync \(wait_for_tasks\)/);
+    assert.doesNotMatch(codexEnHtml, /unavailable · no native wake/);
+    assert.match(codexEnHtml, /data-session-activation-hint/);
+    assert.match(codexEnHtml, /Restart ChatGPT Desktop \/ Codex to reload the updated Brawn plugin/);
+    assert.doesNotMatch(codexEnHtml, /Reload Antigravity/);
+    assert.match(codexEnHtml, /refresh the browser tab to sync/);
+    assert.match(appearanceAutoLabel("codex"), /Auto-following Codex/);
+    assert.doesNotMatch(appearanceAutoLabel("codex"), /Antigravity/);
+
+    setLanguage("zh");
+    const codexZhHtml = renderSettingsHtml(codexState, "", uiBuild, {
+      upgradedVersion: "0.2.5",
+    });
+    assert.match(codexZhHtml, /事件驱动同步 \(wait_for_tasks\)/);
+    assert.match(codexZhHtml, /请重启 ChatGPT Desktop \/ Codex 以重新加载更新后的 Brawn 插件/);
+    assert.doesNotMatch(codexZhHtml, /重启 Antigravity/);
+    assert.match(appearanceAutoLabel("codex"), /已自动跟随 Codex/);
+
+    // Antigravity host keeps sidebar toggle, native wake status, and AGY reload copy.
+    setLanguage("en");
+    const agyState = normalizeCockpitState({
+      host_id: "agy",
+      priority_state: "idle",
+      build_info: buildInfo,
+      doctor: { ...doctorPayload, wake_status: "ready", wake_detail: "sidecar" },
+    });
+    const agyEnHtml = renderSettingsHtml(agyState, "", uiBuild, {
+      upgradedVersion: "0.2.5",
+    });
+    assert.match(agyEnHtml, /data-setting="sidebar-title"/);
+    assert.match(agyEnHtml, /ready · sidecar/);
+    assert.match(agyEnHtml, /Reload Antigravity to apply/);
+    assert.match(agyEnHtml, /reopen the side panel/);
+    assert.match(appearanceAutoLabel("agy"), /Auto-following Antigravity/);
   } finally {
     setLanguage("auto");
   }

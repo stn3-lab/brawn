@@ -8,7 +8,13 @@ import {
   arr, camelObj, clamp, clampContextThresholds, CONTEXT_WARN_MAX, CONTEXT_WARN_MIN,
   nn, num, obj, str, toPct, toStamp, type Dict,
 } from "./lifecycle";
-import { normalizeBrain, normalizeExecutorStatuses, normalizeHostCapabilities, normalizeSettings } from "./settings";
+import {
+  normalizeBrain,
+  normalizeExecutorStatuses,
+  normalizeHostCapabilities,
+  normalizeHostId,
+  normalizeSettings,
+} from "./settings";
 import { deriveLifecycleFromJobs, normalizeTopology } from "./topology";
 import type {
   CockpitBuildInfo, CockpitCapabilities, CockpitComparisonMain, CockpitComparisonSubagents,
@@ -199,8 +205,11 @@ export function normalizeCockpitState(raw: unknown): CockpitState {
   const jobs = arr(source.jobs).map((j) => { const r = obj(j); return scopeBatchId && !r.batch_id ? { ...r, batch_id: scopeBatchId } : r; });
   const rawLife = str(source.priority_state ?? source.lifecycle).toLowerCase() as CockpitLifecycle;
   const lifecycle: CockpitLifecycle = LIFECYCLES.has(rawLife) ? rawLife : deriveLifecycleFromJobs(jobs);
-  const hostAdapter = str(source.host_adapter ?? source.hostAdapter) || undefined;
-  const brainProvider = str(obj(source.brain ?? source.brain_state).provider) || hostAdapter;
+  const rawHostId = str(source.host_id ?? source.hostId ?? source.host_adapter ?? source.hostAdapter);
+  const hostId = normalizeHostId(rawHostId) || undefined;
+  const hostAdapter =
+    str(source.host_adapter ?? source.hostAdapter ?? source.host_id ?? source.hostId) || undefined;
+  const brainProvider = str(obj(source.brain ?? source.brain_state).provider) || hostId || hostAdapter;
   const { nodes, edges } = normalizeTopology(topology, jobs, lifecycle, { brainProvider });
   const context = normalizeContext(source.context, source, jobs.length > 0);
   const pendingCompletions = normalizePendingCompletions(source);
@@ -222,7 +231,10 @@ export function normalizeCockpitState(raw: unknown): CockpitState {
 
   const openNodeAttention = nodes.filter((n) => n.attention.active).length;
   const rawAttentionCount = num(source.attention_open_count);
-  const hostCapabilities = normalizeHostCapabilities(source.host_capabilities ?? source.hostCapabilities);
+  const hostCapabilities = normalizeHostCapabilities(
+    source.host_capabilities ?? source.hostCapabilities,
+    hostId,
+  );
   const onboardingRaw = obj(source.onboarding), completedAt = num(onboardingRaw.completed_at);
   const doctorRaw = obj(source.doctor);
   const b = camelObj<CockpitBuildInfo>(source.build_info ?? source.buildInfo);
@@ -234,6 +246,7 @@ export function normalizeCockpitState(raw: unknown): CockpitState {
   return {
     lifecycle, granularity: rawGran === "coarse" || rawGran === "fine" ? (rawGran as CockpitGranularity) : "balanced",
     projectName: str(obj(source.active_project).project_name) || str(source.project_name) || t("cockpit.currentProject"),
+    ...(hostId ? { hostId } : {}),
     ...(hostAdapter ? { hostAdapter } : {}),
     capabilities, nodes, edges, context,
     degraded: source.degraded === true || source.offline === true,

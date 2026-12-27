@@ -6,6 +6,7 @@
 
 import { Fragment, type VNode } from "preact";
 import { t } from "../../i18n";
+import { normalizeHostId } from "../../cockpit/contract/settings";
 import type {
   CockpitState,
   CockpitUiSettings,
@@ -15,14 +16,22 @@ import { SettingsSection } from "./shared";
 
 export function SessionActivationSection({
   settings,
+  hostId = "agy",
+  supportsHookInjection = true,
   onSelectActivationMode,
 }: {
   settings: CockpitUiSettings;
+  hostId?: string;
+  supportsHookInjection?: boolean;
   onSelectActivationMode?: (mode: "opt_in" | "always_on") => void;
 }): VNode {
   const activationLocked = settings.envOverrides?.sessionActivationMode;
   const activationMode =
     settings.sessionActivationMode === "always_on" ? "always_on" : "opt_in";
+  const noHooksHintKey =
+    normalizeHostId(hostId) === "codex"
+      ? "settings.guards.activation.hint.codexNoHooks"
+      : "settings.guards.activation.hint.noHooks";
   return (
     <SettingsSection title={t("settings.guards.activation.title")}>
       <div
@@ -55,6 +64,10 @@ export function SessionActivationSection({
       {activationLocked ? (
         <p class="gi-settings-hint" data-session-activation-hint={true}>
           {t("settings.env.locked", { env: activationLocked })}
+        </p>
+      ) : !supportsHookInjection ? (
+        <p class="gi-settings-hint" data-session-activation-hint={true}>
+          {t(noHooksHintKey)}
         </p>
       ) : null}
     </SettingsSection>

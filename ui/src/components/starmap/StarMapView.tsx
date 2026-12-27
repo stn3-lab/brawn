@@ -10,11 +10,13 @@
 
 import type { VNode } from "preact";
 import { useCallback, useLayoutEffect, useRef, useState } from "preact/hooks";
-import type {
-  CockpitAdapter,
-  CockpitNode,
-  CockpitPendingCompletion,
-  CockpitState,
+import {
+  resolveHostCapabilities,
+  resolveHostId,
+  type CockpitAdapter,
+  type CockpitNode,
+  type CockpitPendingCompletion,
+  type CockpitState,
 } from "../../cockpit/cockpitContract";
 import { copyText } from "../../cockpit/httpClient";
 import { activeAttentionNodes } from "../../cockpit/failureDiagnostics";
@@ -54,6 +56,7 @@ import { AttentionBanner } from "./AttentionBanner";
 import { ContextPopover, NodePopover } from "./NodePopover";
 import {
   OnboardingCard,
+  onboardingCopyKeys,
   resolveOnboardingView,
   type OnboardingAction,
 } from "./OnboardingCard";
@@ -309,7 +312,13 @@ export function StarMapView({
   const pendingIds = pendingJobIds(effectivePendingCompletions);
 
   // Node partitioning & settled gem projection.
-  const brainIdentity = effectiveState.brain.provider || effectiveState.hostAdapter;
+  const hostId = resolveHostId(effectiveState);
+  const hostCaps = resolveHostCapabilities(effectiveState.hostCapabilities, hostId);
+  const showContextTelemetry = hostCaps.supportsContextTelemetry !== false;
+  const brainIdentity =
+    effectiveState.brain.provider ||
+    effectiveState.hostId ||
+    effectiveState.hostAdapter;
   const allNodes: readonly CockpitNode[] = effectiveState.nodes.some(
     (node) => node.id === "brain",
   )
@@ -430,7 +439,9 @@ export function StarMapView({
       : pct >= effectiveState.context.warnPct
         ? "warn"
         : "calm";
-  const brainBaseLabel = `${t("context.arc")} · ${Math.round(pct)}%`;
+  const brainBaseLabel = showContextTelemetry
+    ? `${t("context.arc")} · ${Math.round(pct)}%`
+    : brain.title;
   const brainLabel = canActivateBrain
     ? `${brainBaseLabel} · ${t("brain.standbyActivateHint")}`
     : brainBaseLabel;
@@ -939,11 +950,12 @@ export function StarMapView({
     }
 
     if (action === "copy-starter") {
-      const copied = await copyText(t("onboarding.starterPrompt"));
+      const copyKeys = onboardingCopyKeys(hostId);
+      const copied = await copyText(t(copyKeys.starterPrompt));
       onNotify?.(
         copied
           ? t("onboarding.starterCopied")
-          : t("onboarding.starterCopyFailed"),
+          : t(copyKeys.starterCopyFailed),
       );
       return;
     }
@@ -1109,6 +1121,7 @@ export function StarMapView({
               data-brain-state={palette.state}
               data-orchestration={orchestrationActive ? "active" : "standby"}
               data-brain-activatable={canActivateBrain ? "true" : "false"}
+              data-context-telemetry={showContextTelemetry ? "true" : "false"}
               data-context-tone={contextTone}
               data-safe-left={
                 brainPlaced ? brainPlaced.bounds.left.toFixed(1) : undefined
@@ -1127,24 +1140,26 @@ export function StarMapView({
               aria-label={brainLabel}
             >
               <span class="gi-star-brain-ring" aria-hidden="true">
-                <svg viewBox="0 0 68 68" class="gi-context-arc-svg">
-                  <circle
-                    class="gi-context-arc-track"
-                    cx="34"
-                    cy="34"
-                    r="31"
-                  />
-                  <circle
-                    class="gi-context-arc"
-                    data-brain-arc=""
-                    cx="34"
-                    cy="34"
-                    r="31"
-                    style={{
-                      strokeDasharray: `${(circumference * pct) / 100} ${circumference}`,
-                    }}
-                  />
-                </svg>
+                {showContextTelemetry ? (
+                  <svg viewBox="0 0 68 68" class="gi-context-arc-svg">
+                    <circle
+                      class="gi-context-arc-track"
+                      cx="34"
+                      cy="34"
+                      r="31"
+                    />
+                    <circle
+                      class="gi-context-arc"
+                      data-brain-arc=""
+                      cx="34"
+                      cy="34"
+                      r="31"
+                      style={{
+                        strokeDasharray: `${(circumference * pct) / 100} ${circumference}`,
+                      }}
+                    />
+                  </svg>
+                ) : null}
                 <OrbCanvas
                   isBrain
                   size={58}
@@ -1178,15 +1193,17 @@ export function StarMapView({
                   </svg>
                 </span>
               </span>
-              <span class="gi-context-badge mono" data-context-badge="">
-                {t("context.badge", {
-                  pct: Math.round(pct),
-                  tokens: compactTokenText(
-                    effectiveState.context.totalUsedTokens ||
-                      effectiveState.context.tokens,
-                  ),
-                })}
-              </span>
+              {showContextTelemetry ? (
+                <span class="gi-context-badge mono" data-context-badge="">
+                  {t("context.badge", {
+                    pct: Math.round(pct),
+                    tokens: compactTokenText(
+                      effectiveState.context.totalUsedTokens ||
+                        effectiveState.context.tokens,
+                    ),
+                  })}
+                </span>
+              ) : null}
             </button>
 
             {primaryNodes.map((node) => {
@@ -1590,6 +1607,7 @@ export function StarMapView({
             <ContextPopover
               context={effectiveState.context}
               brainProvider={brainIdentity}
+              supportsContextTelemetry={showContextTelemetry}
               standbyActivatable={canActivateBrain}
             />
           ) : showPopover && hoveredNode && hoveredAttempt ? (

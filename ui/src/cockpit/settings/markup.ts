@@ -4,14 +4,15 @@
  */
 
 import { t, type UiLanguage } from "../../i18n";
-import type {
-  CockpitBuildInfo,
-  CockpitSelfUpgradeResult,
-  CockpitSettingsSaveResult,
-  CockpitState,
-  CockpitStorageCleanupResult,
-  CockpitUiSettings,
-  CockpitUpdate,
+import {
+  appearanceAutoKey,
+  type CockpitBuildInfo,
+  type CockpitSelfUpgradeResult,
+  type CockpitSettingsSaveResult,
+  type CockpitState,
+  type CockpitStorageCleanupResult,
+  type CockpitUiSettings,
+  type CockpitUpdate,
 } from "../cockpitContract";
 
 export {
@@ -64,6 +65,10 @@ export function themeLabel(): string {
     typeof window.matchMedia === "function" &&
     window.matchMedia("(prefers-color-scheme: light)")?.matches === true;
   return prefersLight ? t("settings.appearance.light") : t("settings.appearance.dark");
+}
+
+export function appearanceAutoLabel(hostId?: string | null): string {
+  return t(appearanceAutoKey(hostId), { theme: themeLabel() });
 }
 
 export const SETTINGS_OPTIMISTIC_HOLD_MS = 4000;

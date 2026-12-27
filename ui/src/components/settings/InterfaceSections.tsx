@@ -6,6 +6,10 @@
 
 import type { VNode } from "preact";
 import { t, type UiLanguage } from "../../i18n";
+import {
+  normalizeHostId,
+  reloadRequiredKey,
+} from "../../cockpit/contract/settings";
 import type {
   CockpitBuildInfo,
   CockpitState,
@@ -90,7 +94,9 @@ export function MaintenanceSection({
   state,
   card = {},
   uiBuildInfo = null,
+  hostId = "agy",
   supportsSidecar = true,
+  supportsNativeWake = true,
   onCleanup,
   onCopyDiagnostics,
   onOpenLogs,
@@ -100,7 +106,9 @@ export function MaintenanceSection({
   state: CockpitState;
   card?: EnvironmentCardState;
   uiBuildInfo?: CockpitBuildInfo | null;
+  hostId?: string;
   supportsSidecar?: boolean;
+  supportsNativeWake?: boolean;
   onCleanup?: () => void;
   onCopyDiagnostics?: () => void;
   onOpenLogs?: () => void;
@@ -109,6 +117,8 @@ export function MaintenanceSection({
 }): VNode {
   const doctor = state.doctor;
   const update = state.update ?? null;
+  const usesEventDrivenSync =
+    normalizeHostId(hostId) === "codex" || !supportsNativeWake;
   const copyLabel =
     card.copyState === "copied"
       ? t("settings.environment.copied")
@@ -160,7 +170,9 @@ export function MaintenanceSection({
         ],
         [
           t("settings.environment.wake"),
-          `${doctor.wake_status}${doctor.wake_detail ? ` · ${doctor.wake_detail}` : ""}`,
+          usesEventDrivenSync
+            ? t("settings.environment.wakeEventDriven")
+            : `${doctor.wake_status}${doctor.wake_detail ? ` · ${doctor.wake_detail}` : ""}`,
         ],
         [
           t("settings.environment.storage"),
@@ -232,12 +244,9 @@ export function MaintenanceSection({
       <div class="gi-maintenance-block">
         {card.upgradedVersion ? (
           <p class="gi-settings-hint" data-settings-update-reload={true}>
-            {t(
-              supportsSidecar
-                ? "update.reloadRequired"
-                : "update.reloadRequiredBrowser",
-              { version: card.upgradedVersion },
-            )}
+            {t(reloadRequiredKey(hostId, supportsSidecar), {
+              version: card.upgradedVersion,
+            })}
           </p>
         ) : update?.available && update.latestVersion ? (
           <p

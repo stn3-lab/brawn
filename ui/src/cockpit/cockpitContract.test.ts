@@ -1,6 +1,9 @@
 import { test } from "vitest";
 import {
   normalizeCockpitState,
+  normalizeHostCapabilities,
+  resolveHostCapabilities,
+  resolveHostId,
   filterBenignLogLines,
 } from "./cockpitContract";
 import type {
@@ -1171,6 +1174,113 @@ test("UI brain titles, scorecard, and context popover render dynamic non-AGY lab
   } finally {
     setLanguage("zh");
     cleanup();
+  }
+});
+
+test("resolveHostCapabilities defaults by hostId (agy, codex, generic/unknown) and explicit fields always win", () => {
+  // Legacy omitted hostId and explicit agy preserve true defaults.
+  const agyExpected = {
+    supportsSidecar: true,
+    supportsNativeWake: true,
+    supportsContextTelemetry: true,
+    supportsSidebarTitle: true,
+    supportsHookInjection: true,
+  };
+  assert.deepEqual(resolveHostCapabilities(undefined), agyExpected);
+  assert.deepEqual(resolveHostCapabilities(undefined, "agy"), agyExpected);
+  assert.deepEqual(resolveHostCapabilities(null, "antigravity"), agyExpected);
+
+  // Codex defaults: no sidecar/native wake/sidebar/hooks, but real context telemetry = true.
+  assert.deepEqual(resolveHostCapabilities(undefined, "codex"), {
+    supportsSidecar: false,
+    supportsNativeWake: false,
+    supportsContextTelemetry: true,
+    supportsSidebarTitle: false,
+    supportsHookInjection: false,
+  });
+
+  // Generic and unknown hosts default to all false.
+  const allFalse = {
+    supportsSidecar: false,
+    supportsNativeWake: false,
+    supportsContextTelemetry: false,
+    supportsSidebarTitle: false,
+    supportsHookInjection: false,
+  };
+  assert.deepEqual(resolveHostCapabilities(undefined, "generic"), allFalse);
+  assert.deepEqual(resolveHostCapabilities(undefined, "cursor"), allFalse);
+
+  // Explicit boolean fields from the backend payload always win over host defaults.
+  assert.deepEqual(
+    resolveHostCapabilities({ supportsNativeWake: true, supportsContextTelemetry: false }, "codex"),
+    {
+      supportsSidecar: false,
+      supportsNativeWake: true,
+      supportsContextTelemetry: false,
+      supportsSidebarTitle: false,
+      supportsHookInjection: false,
+    },
+  );
+  assert.deepEqual(
+    resolveHostCapabilities({ supportsSidecar: false }, "agy"),
+    {
+      supportsSidecar: false,
+      supportsNativeWake: true,
+      supportsContextTelemetry: true,
+      supportsSidebarTitle: true,
+      supportsHookInjection: true,
+    },
+  );
+  assert.deepEqual(
+    normalizeHostCapabilities({ supports_context_telemetry: true }, "generic"),
+    {
+      supportsSidecar: false,
+      supportsNativeWake: false,
+      supportsContextTelemetry: true,
+      supportsSidebarTitle: false,
+      supportsHookInjection: false,
+    },
+  );
+});
+
+test("normalizeCockpitState supports host_id symmetrically for agy and codex including provided bare brain nodes", () => {
+  try {
+    setLanguage("en");
+    const codexState = normalizeCockpitState({
+      host_id: "codex",
+      topology: {
+        nodes: [
+          { id: "brain", kind: "brain" },
+          { id: "w1", kind: "worker", job_id: "w1", status: "running" },
+        ],
+      },
+    });
+    assert.equal(codexState.hostId, "codex");
+    assert.equal(codexState.hostAdapter, "codex");
+    assert.equal(resolveHostId(codexState), "codex");
+    assert.equal(codexState.brain.provider, "codex");
+    const codexBrain = codexState.nodes.find((n) => n.id === "brain");
+    assert.equal(codexBrain?.title, "Codex Brain");
+    assert.equal(codexBrain?.subtitle, "Codex");
+    assert.equal(codexBrain?.vendor, "codex");
+
+    const agyState = normalizeCockpitState({
+      host_id: "agy",
+      topology: {
+        nodes: [
+          { id: "brain", kind: "brain" },
+          { id: "w1", kind: "worker", job_id: "w1", status: "running" },
+        ],
+      },
+    });
+    assert.equal(agyState.hostId, "agy");
+    assert.equal(resolveHostId(agyState), "agy");
+    const agyBrain = agyState.nodes.find((n) => n.id === "brain");
+    assert.equal(agyBrain?.title, "AGY Brain");
+    assert.equal(agyBrain?.subtitle, "AGY");
+    assert.equal(agyBrain?.vendor, "agy");
+  } finally {
+    setLanguage("zh");
   }
 });
 })();

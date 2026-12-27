@@ -8,7 +8,11 @@
  */
 
 import type { VNode } from "preact";
-import type { CockpitUpdate } from "../cockpit/cockpitContract";
+import {
+  reloadRequiredKey,
+  sessionActiveHintKey,
+  type CockpitUpdate,
+} from "../cockpit/cockpitContract";
 import type { EventStreamStatus } from "../cockpit/httpClient";
 import { t } from "../i18n";
 
@@ -21,6 +25,8 @@ export interface MigrationResult {
 
 export interface SidePanelUpdateBannersProps {
   update: CockpitUpdate | null;
+  hostId?: string;
+  supportsSidecar?: boolean;
   isCritical: boolean;
   showMigration: boolean;
   upgradedVersion: string;
@@ -38,6 +44,8 @@ export interface SidePanelUpdateBannersProps {
 
 export function SidePanelUpdateBanners({
   update,
+  hostId = "agy",
+  supportsSidecar = true,
   isCritical,
   showMigration,
   upgradedVersion,
@@ -75,7 +83,9 @@ export function SidePanelUpdateBanners({
           <p class="side-update-summary">{summary}</p>
           {upgradedVersion ? (
             <div class="side-update-reload" data-update-reload={true}>
-              {t("update.reloadRequired", { version: upgradedVersion })}
+              {t(reloadRequiredKey(hostId, supportsSidecar), {
+                version: upgradedVersion,
+              })}
             </div>
           ) : (
             <div class="side-update-actions">
@@ -196,6 +206,8 @@ export function SidePanelUpdateBanners({
 
 export interface SidePanelUpdatePanelProps {
   update: CockpitUpdate;
+  hostId?: string;
+  supportsSidecar?: boolean;
   upgradedVersion: string;
   upgradeBusy: boolean;
   onClose?: () => void;
@@ -206,6 +218,8 @@ export interface SidePanelUpdatePanelProps {
 
 export function SidePanelUpdatePanel({
   update,
+  hostId = "agy",
+  supportsSidecar = true,
   upgradedVersion,
   upgradeBusy,
   onClose,
@@ -235,7 +249,9 @@ export function SidePanelUpdatePanel({
       <p class="side-update-summary">{summary}</p>
       {upgradedVersion ? (
         <div class="side-update-reload" data-update-reload={true}>
-          {t("update.reloadRequired", { version: upgradedVersion })}
+          {t(reloadRequiredKey(hostId, supportsSidecar), {
+            version: upgradedVersion,
+          })}
         </div>
       ) : (
         <div class="side-update-actions">
@@ -309,6 +325,7 @@ export interface SidePanelSessionModeToggleProps {
   visible: boolean;
   enabled: boolean;
   busy: boolean;
+  hostId?: string;
   /** True while waiting for Brain Orb boot to finish before lighting up the Active capsule. */
   revealPending?: boolean;
   /** True once a post-boot choreographed reveal triggers its in-place ignition transition. */
@@ -323,6 +340,7 @@ export function SidePanelSessionModeToggle({
   visible,
   enabled,
   busy,
+  hostId = "agy",
   revealPending = false,
   revealing = false,
   suppressStandbyHover = false,
@@ -336,7 +354,7 @@ export function SidePanelSessionModeToggle({
     ? t("session.mode.active")
     : t("session.mode.standby");
   const tip = isVisualActive
-    ? t("session.mode.activeHint")
+    ? t(sessionActiveHintKey(hostId))
     : t("session.mode.standbyHint");
   const revealState = !visible
     ? "hidden"
