@@ -6,6 +6,11 @@ import {
   type AgyAdapterOptions,
 } from "./agy_adapter";
 import {
+  CODEX_HOST_CAPABILITIES,
+  CodexHostAdapter,
+  type CodexAdapterOptions,
+} from "./codex_adapter";
+import {
   GENERIC_HOST_CAPABILITIES,
   GenericHostAdapter,
 } from "./generic_adapter";
@@ -17,11 +22,14 @@ import {
 } from "./types";
 import { isAgyHookWirePayload } from "./agy/hook_protocol";
 import { hasAntigravityEnv } from "./agy/platform_discovery";
+import { hasCodexEnv, resolveCodexHome } from "./codex/platform_discovery";
 import { HostAdapterRegistry } from "./registry";
 
 export type KnownHostId = "agy" | "generic" | "codex";
 
-export interface CreateHostAdapterOptions extends AgyAdapterOptions {
+export interface CreateHostAdapterOptions
+  extends AgyAdapterOptions,
+    CodexAdapterOptions {
   /** Force one adapter; omitted means "detect from the environment". */
   host?: KnownHostId | (string & {});
 }
@@ -32,6 +40,7 @@ export type HostAdapterFactory = (
 
 const HOST_FACTORIES = new Map<string, HostAdapterFactory>([
   ["agy", (opts) => new AgyHostAdapter(opts)],
+  ["codex", (opts) => new CodexHostAdapter(opts)],
   ["generic", () => new GenericHostAdapter()],
 ]);
 
@@ -44,10 +53,12 @@ export function resolveHostKind(
     .trim()
     .toLowerCase();
   if (requested) return requested;
-  return hasAntigravityEnv(env) ? "agy" : "generic";
+  if (hasAntigravityEnv(env)) return "agy";
+  if (hasCodexEnv(env)) return "codex";
+  return "generic";
 }
 
-/** Register (or replace) a factory for a host id (e.g. future `codex` host). */
+/** Register (or replace) a factory for a host id. */
 export function registerHostAdapterFactory(
   hostId: string,
   factory: HostAdapterFactory,
@@ -66,6 +77,37 @@ export function createHostAdapter(
   const hostId = resolveHostKind(env, options.host);
   const factory = HOST_FACTORIES.get(hostId);
   return factory ? factory(options) : new GenericHostAdapter();
+}
+
+/**
+ * Construct a `HostAdapterRegistry` populated with `agy`, `codex`, and
+ * `generic` adapters, with the active host selected from `options` / `env`.
+ */
+export function createDefaultHostRegistry(
+  options: CreateHostAdapterOptions = {},
+): HostAdapterRegistry {
+  const env = options.env ?? process.env;
+  const activeHostId = resolveHostKind(env, options.host);
+  const resolvedActiveId = HOST_FACTORIES.has(activeHostId)
+    ? activeHostId
+    : "generic";
+  const registry = new HostAdapterRegistry();
+
+  const builtInIds: readonly string[] = ["agy", "codex", "generic"];
+  for (const id of builtInIds) {
+    const factory = HOST_FACTORIES.get(id);
+    if (!factory) continue;
+    registry.register(factory(options), { active: id === resolvedActiveId });
+  }
+
+  if (!builtInIds.includes(resolvedActiveId)) {
+    const customFactory = HOST_FACTORIES.get(resolvedActiveId);
+    if (customFactory) {
+      registry.register(customFactory(options), { active: true });
+    }
+  }
+
+  return registry;
 }
 
 /**
@@ -105,13 +147,17 @@ export function resolveContextualHostAdapter(options: {
   return resolved;
 }
 
-export type { HostAdapter, HostCapabilities, AgyAdapterOptions };
+export type { HostAdapter, HostCapabilities, AgyAdapterOptions, CodexAdapterOptions };
 export {
   AGY_HOST_CAPABILITIES,
   AgyHostAdapter,
+  CODEX_HOST_CAPABILITIES,
+  CodexHostAdapter,
   DEFAULT_HOST_CAPABILITIES,
   GENERIC_HOST_CAPABILITIES,
   GenericHostAdapter,
   HostAdapterRegistry,
   getHostCapabilities,
+  hasCodexEnv,
+  resolveCodexHome,
 };

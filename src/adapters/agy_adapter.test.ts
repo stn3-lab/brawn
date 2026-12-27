@@ -23,6 +23,7 @@ import { agyHookProtocol, AGY_PANEL_PILL_MARKDOWN } from "./agy/hook_protocol";
 import { getDoctorSnapshotAsync } from "../cockpit/doctor";
 import { probeEnvironmentCapabilities } from "../jobs/capabilities";
 import {
+  CodexHostAdapter,
   createHostAdapter,
   DEFAULT_HOST_CAPABILITIES,
   getDefaultHostAdapter,
@@ -1203,7 +1204,7 @@ test("HostAdapter injection decouples JobManager, dispatch, path_rules, and Cont
     manager.dispose();
   } finally {
     setGuardHostAdapter(null);
-    registerHostAdapterFactory("codex", () => new GenericHostAdapter());
+    registerHostAdapterFactory("codex", (opts) => new CodexHostAdapter(opts));
     cleanup(root);
   }
 });

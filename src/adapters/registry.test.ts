@@ -2,6 +2,7 @@ import { describe, test } from "vitest";
 import assert from "node:assert/strict";
 
 import { HostAdapterRegistry } from "./registry";
+import { createDefaultHostRegistry } from "./index";
 import type { HostAdapter } from "./types";
 
 function makeAdapter(name: string, available = true): HostAdapter {
@@ -75,5 +76,27 @@ describe("HostAdapterRegistry", () => {
     // Switching back to the earlier adapter.
     registry.register(first, { active: true });
     assert.equal(registry.resolve(), first);
+  });
+
+  test("createDefaultHostRegistry registers agy, codex, and generic with detected active host", () => {
+    const agyReg = createDefaultHostRegistry({
+      env: { ANTIGRAVITY_LS_ADDRESS: "127.0.0.1:4321" },
+    });
+    assert.equal(agyReg.resolve().name, "agy");
+    assert.deepEqual(
+      agyReg.list().map((adapter) => adapter.name),
+      ["agy", "codex", "generic"],
+    );
+
+    const codexReg = createDefaultHostRegistry({
+      env: { CODEX_THREAD_ID: "0195a000-0000-7000-8000-000000000001" },
+    });
+    assert.equal(codexReg.resolve().name, "codex");
+    assert.equal(codexReg.resolve("agy").name, "agy");
+    assert.equal(codexReg.resolve("generic").name, "generic");
+
+    const genericReg = createDefaultHostRegistry({ env: {} });
+    assert.equal(genericReg.resolve().name, "generic");
+    assert.equal(genericReg.resolve("codex").name, "codex");
   });
 });

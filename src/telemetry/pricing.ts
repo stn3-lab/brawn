@@ -194,6 +194,155 @@ export const MODEL_PRICING_RULES: readonly ModelPricingRule[] = [
       output_per_mtok: 1.2,
     },
   },
+  // OpenAI GPT-5.4 family (pro / nano / mini precede base gpt-5.4 / gpt-5.4-codex)
+  {
+    pattern: /gpt-5\.4.*pro/,
+    rates: {
+      input_per_mtok: 30.0,
+      cached_input_per_mtok: 3.0,
+      cache_creation_per_mtok: 30.0,
+      output_per_mtok: 180.0,
+    },
+  },
+  {
+    pattern: /gpt-5\.4.*nano/,
+    rates: {
+      input_per_mtok: 0.2,
+      cached_input_per_mtok: 0.02,
+      cache_creation_per_mtok: 0.2,
+      output_per_mtok: 1.25,
+    },
+  },
+  {
+    pattern: /gpt-5\.4.*mini/,
+    rates: {
+      input_per_mtok: 0.75,
+      cached_input_per_mtok: 0.075,
+      cache_creation_per_mtok: 0.75,
+      output_per_mtok: 4.5,
+    },
+  },
+  {
+    pattern: /gpt-5\.4/,
+    rates: {
+      input_per_mtok: 2.5,
+      cached_input_per_mtok: 0.25,
+      cache_creation_per_mtok: 2.5,
+      output_per_mtok: 15.0,
+    },
+  },
+  // OpenAI GPT-5.2 / GPT-5.3 / GPT-5.3-Codex family
+  {
+    pattern: /gpt-5\.[23].*pro/,
+    rates: {
+      input_per_mtok: 21.0,
+      cached_input_per_mtok: 2.1,
+      cache_creation_per_mtok: 21.0,
+      output_per_mtok: 168.0,
+    },
+  },
+  {
+    pattern: /gpt-5\.[23].*mini/,
+    rates: {
+      input_per_mtok: 0.25,
+      cached_input_per_mtok: 0.025,
+      cache_creation_per_mtok: 0.25,
+      output_per_mtok: 2.0,
+    },
+  },
+  {
+    pattern: /gpt-5\.[23]/,
+    rates: {
+      input_per_mtok: 1.75,
+      cached_input_per_mtok: 0.175,
+      cache_creation_per_mtok: 1.75,
+      output_per_mtok: 14.0,
+    },
+  },
+  // OpenAI GPT-5 / GPT-5.1 / GPT-5-Codex / GPT-5.1-Codex family
+  {
+    pattern: /gpt-5(?:\.1)?.*pro/,
+    rates: {
+      input_per_mtok: 15.0,
+      cached_input_per_mtok: 1.5,
+      cache_creation_per_mtok: 15.0,
+      output_per_mtok: 120.0,
+    },
+  },
+  {
+    pattern: /gpt-5(?:\.1)?.*nano/,
+    rates: {
+      input_per_mtok: 0.05,
+      cached_input_per_mtok: 0.005,
+      cache_creation_per_mtok: 0.05,
+      output_per_mtok: 0.4,
+    },
+  },
+  {
+    pattern: /gpt-5(?:\.1)?.*mini/,
+    rates: {
+      input_per_mtok: 0.25,
+      cached_input_per_mtok: 0.025,
+      cache_creation_per_mtok: 0.25,
+      output_per_mtok: 2.0,
+    },
+  },
+  {
+    pattern: /gpt-5/,
+    rates: {
+      input_per_mtok: 1.25,
+      cached_input_per_mtok: 0.125,
+      cache_creation_per_mtok: 1.25,
+      output_per_mtok: 10.0,
+    },
+  },
+  // OpenAI Codex-Mini standalone
+  {
+    pattern: /codex[-_\s]?mini/,
+    rates: {
+      input_per_mtok: 1.5,
+      cached_input_per_mtok: 0.375,
+      cache_creation_per_mtok: 1.5,
+      output_per_mtok: 6.0,
+    },
+  },
+  // OpenAI o4-mini & o3 reasoning family
+  {
+    pattern: /(?:^|[\s/:_-])o4[-_\s]?mini(?:$|[\s._-])/,
+    rates: {
+      input_per_mtok: 1.1,
+      cached_input_per_mtok: 0.275,
+      cache_creation_per_mtok: 1.1,
+      output_per_mtok: 4.4,
+    },
+  },
+  {
+    pattern: /(?:^|[\s/:_-])o3[-_\s]?pro(?:$|[\s._-])/,
+    rates: {
+      input_per_mtok: 20.0,
+      cached_input_per_mtok: 5.0,
+      cache_creation_per_mtok: 20.0,
+      output_per_mtok: 80.0,
+    },
+  },
+  {
+    pattern: /(?:^|[\s/:_-])o3[-_\s]?mini(?:$|[\s._-])/,
+    rates: {
+      input_per_mtok: 1.1,
+      cached_input_per_mtok: 0.55,
+      cache_creation_per_mtok: 1.1,
+      output_per_mtok: 4.4,
+    },
+  },
+  {
+    pattern: /(?:^|[\s/:_-])o3(?:$|[\s._-])/,
+    rates: {
+      input_per_mtok: 2.0,
+      cached_input_per_mtok: 0.5,
+      cache_creation_per_mtok: 2.0,
+      output_per_mtok: 8.0,
+    },
+  },
 ];
 
 const ANTHROPIC_MODEL_RE = /(?:claude|anthropic|sonnet|opus|haiku)/;

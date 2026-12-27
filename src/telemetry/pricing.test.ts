@@ -169,3 +169,103 @@ test("DEFAULT_EXECUTOR_PRICING matches DeepSeek V4.1 Flash for dsh and Gemini 4 
   assert.equal(proCost.source, "estimated");
   assert.ok(Math.abs(proCost.cost_usd - 0.6952) < 1e-9);
 });
+
+test("resolvePricingRates matches OpenAI GPT-5 / GPT-5.1 / GPT-5.2 / GPT-5.3 / GPT-5.4 / Codex / o3 / o4-mini rules", () => {
+  assert.deepEqual(
+    resolvePricingRates({ executor: "codex", resolved_model: "gpt-5.4" }),
+    {
+      input_per_mtok: 2.5,
+      cached_input_per_mtok: 0.25,
+      cache_creation_per_mtok: 2.5,
+      output_per_mtok: 15.0,
+    },
+  );
+  assert.deepEqual(
+    resolvePricingRates({ executor: "codex", resolved_model: "gpt-5.4-mini" }),
+    {
+      input_per_mtok: 0.75,
+      cached_input_per_mtok: 0.075,
+      cache_creation_per_mtok: 0.75,
+      output_per_mtok: 4.5,
+    },
+  );
+  assert.deepEqual(
+    resolvePricingRates({ executor: "codex", resolved_model: "gpt-5.3-codex" }),
+    {
+      input_per_mtok: 1.75,
+      cached_input_per_mtok: 0.175,
+      cache_creation_per_mtok: 1.75,
+      output_per_mtok: 14.0,
+    },
+  );
+  assert.deepEqual(
+    resolvePricingRates({ executor: "codex", resolved_model: "gpt-5.2-codex" }),
+    {
+      input_per_mtok: 1.75,
+      cached_input_per_mtok: 0.175,
+      cache_creation_per_mtok: 1.75,
+      output_per_mtok: 14.0,
+    },
+  );
+  assert.deepEqual(
+    resolvePricingRates({ executor: "codex", resolved_model: "gpt-5.1-codex" }),
+    {
+      input_per_mtok: 1.25,
+      cached_input_per_mtok: 0.125,
+      cache_creation_per_mtok: 1.25,
+      output_per_mtok: 10.0,
+    },
+  );
+  assert.deepEqual(
+    resolvePricingRates({ executor: "codex", resolved_model: "gpt-5.1-codex-mini" }),
+    {
+      input_per_mtok: 0.25,
+      cached_input_per_mtok: 0.025,
+      cache_creation_per_mtok: 0.25,
+      output_per_mtok: 2.0,
+    },
+  );
+  assert.deepEqual(
+    resolvePricingRates({ executor: "codex", resolved_model: "gpt-5" }),
+    {
+      input_per_mtok: 1.25,
+      cached_input_per_mtok: 0.125,
+      cache_creation_per_mtok: 1.25,
+      output_per_mtok: 10.0,
+    },
+  );
+  assert.deepEqual(
+    resolvePricingRates({ executor: "codex", resolved_model: "o3" }),
+    {
+      input_per_mtok: 2.0,
+      cached_input_per_mtok: 0.5,
+      cache_creation_per_mtok: 2.0,
+      output_per_mtok: 8.0,
+    },
+  );
+  assert.deepEqual(
+    resolvePricingRates({ executor: "codex", resolved_model: "openai/o4-mini" }),
+    {
+      input_per_mtok: 1.1,
+      cached_input_per_mtok: 0.275,
+      cache_creation_per_mtok: 1.1,
+      output_per_mtok: 4.4,
+    },
+  );
+
+  // GPT-5.3-codex cost check: 200k uncached ($0.35) + 800k cached ($0.14) + 100k output ($1.40) = $1.89
+  const codexCost = estimateJobCostUsd({
+    executor: "codex",
+    resolved_model: "gpt-5.3-codex",
+    telemetry: {
+      input_tokens: 1_000_000,
+      cached_input_tokens: 800_000,
+      cache_creation_tokens: 0,
+      output_tokens: 100_000,
+      total_tokens: 1_100_000,
+      cost_usd: null,
+    },
+  });
+  assert.equal(codexCost.source, "estimated");
+  assert.ok(Math.abs(codexCost.cost_usd - 1.89) < 1e-9);
+});

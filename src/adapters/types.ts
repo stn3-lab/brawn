@@ -240,6 +240,13 @@ export interface HostPathOptions {
   platform?: NodeJS.Platform | string;
 }
 
+export interface ResolveActiveConversationOptions {
+  hostDataDir?: string | null;
+  excludeIds?: Iterable<string> | ReadonlySet<string> | readonly string[] | null;
+  maxAgeSec?: number;
+  nowMs?: number;
+}
+
 export interface HostWakeVerifyOptions {
   conversationId: string;
   wakeToken: string;
@@ -520,6 +527,12 @@ export interface HostAdapter {
 
   /** Resolve the startup conversation id from host environment variables, or null. */
   resolveConversationId?(env?: Record<string, string | undefined>): string | null;
+
+  /** Resolve the freshest active host conversation/thread id for a workspace cwd, or null. */
+  resolveActiveConversationForCwd?(
+    cwd: string,
+    options?: ResolveActiveConversationOptions,
+  ): string | null;
 
   /** Resolve host sidecar web port, UI token, and preload path from env. */
   resolveSidecarConfig?(env?: Record<string, string | undefined>): HostSidecarConfig;
