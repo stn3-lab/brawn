@@ -1,12 +1,13 @@
 #!/usr/bin/env node
-// Cross-platform blank-machine smoke test for a packaged Brawn release archive.
+// Cross-platform blank-machine smoke test for packaged Brawn release archives.
 //
-// Verifies SHA-256 integrity, extracts the platform archive into an isolated
-// temporary home directory, launches the packaged `dist/daemon.mjs` from the
-// real Antigravity Sidecar cwd with zero local agent CLIs on PATH, and checks
-// loopback HTTP endpoints end-to-end.
+// Verifies SHA-256 integrity, extracts the platform archive(s) into isolated
+// temporary home directories, exercises the Antigravity packaged `dist/daemon.mjs`
+// end-to-end with zero local agent CLIs on PATH, and exercises the Codex Desktop
+// release archive (`brawn-codex-v<ver>`) including `install.mjs install --dry-run`,
+// Codex manifests, and `dist/codex-cli.mjs`.
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import {
   copyFileSync,
@@ -34,6 +35,28 @@ const REQUIRED_RUNTIME_FILES = [
   "sidecars/cockpit/sidecar.json",
 ];
 
+const REQUIRED_CODEX_FILES = [
+  ".agents/plugins/marketplace.json",
+  "plugins/brawn/.codex-plugin/plugin.json",
+  "plugins/brawn/.mcp.json",
+  "plugins/brawn/skills/brawn/SKILL.md",
+  "plugins/brawn/AGENTS.codex.md",
+  "plugins/brawn/assets/logo.svg",
+  "plugins/brawn/dist/server.mjs",
+  "plugins/brawn/dist/daemon.mjs",
+  "plugins/brawn/dist/hook-guard.mjs",
+  "plugins/brawn/dist/acp-bridge.mjs",
+  "plugins/brawn/dist/codex-cli.mjs",
+  "plugins/brawn/dist/ui/side-panel.html",
+  "plugins/brawn/LICENSE",
+  "plugins/brawn/THIRD_PARTY_LICENSES.txt",
+  "install.mjs",
+  "README.md",
+  "README.zh-CN.md",
+  "LICENSE",
+  "THIRD_PARTY_LICENSES.txt",
+];
+
 const AGENT_BIN_RE = /^(?:dsh|claude|codex|agy)(?:\.(?:exe|cmd|bat|com))?$/i;
 const SAFE_ENV_KEYS = new Set([
   "systemroot",
@@ -51,8 +74,9 @@ const SAFE_ENV_KEYS = new Set([
 function usage(stream) {
   stream.write(
     [
-      "Usage: node scripts/smoke-release-archive.mjs [--release-dir <dir>]",
-      "  --release-dir <dir>  Directory containing brawn-v*.{tar.gz,zip} and SHA256SUMS.txt (default: release)",
+      "Usage: node scripts/smoke-release-archive.mjs [--release-dir <dir>] [--target <all|agy|codex>]",
+      "  --release-dir <dir>       Directory containing brawn-v*.{tar.gz,zip}, brawn-codex-v*.{tar.gz,zip}, and SHA256SUMS.txt (default: release)",
+      "  --target <all|agy|codex>  Which archive(s) to verify (default: all)",
       "",
     ].join("\n"),
   );
@@ -60,6 +84,7 @@ function usage(stream) {
 
 function parseArgs(argv) {
   let releaseDir = "release";
+  let target = "all";
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === "--release-dir") {
@@ -73,6 +98,19 @@ function parseArgs(argv) {
       const value = arg.slice("--release-dir=".length);
       if (!value) throw new Error("--release-dir requires a directory path");
       releaseDir = value;
+    } else if (arg === "--target") {
+      const value = argv[i + 1];
+      if (!value || !["all", "agy", "codex"].includes(value)) {
+        throw new Error("--target must be one of: all, agy, codex");
+      }
+      target = value;
+      i += 1;
+    } else if (arg.startsWith("--target=")) {
+      const value = arg.slice("--target=".length);
+      if (!["all", "agy", "codex"].includes(value)) {
+        throw new Error("--target must be one of: all, agy, codex");
+      }
+      target = value;
     } else if (arg === "-h" || arg === "--help") {
       usage(process.stdout);
       process.exit(0);
@@ -80,7 +118,7 @@ function parseArgs(argv) {
       throw new Error(`Unknown option: ${arg}`);
     }
   }
-  return { releaseDir: path.resolve(releaseDir) };
+  return { releaseDir: path.resolve(releaseDir), target };
 }
 
 function parseSha256Sums(content) {
@@ -116,23 +154,40 @@ function verifyArchiveSha256(archivePath, sumsPath) {
   return actual;
 }
 
-function findReleaseArchive(releaseDir) {
+function findMatchingArchive(releaseDir, prefix) {
   if (!existsSync(releaseDir)) {
     throw new Error(`Release directory does not exist: ${releaseDir}`);
   }
-  const matcher = process.platform === "win32" ? /^brawn-v.+\.zip$/i : /^brawn-v.+\.tar\.gz$/i;
+  const ext = process.platform === "win32" ? "\\.zip" : "\\.tar\\.gz";
+  const matcher = new RegExp(`^${prefix}-v.+${ext}$`, "i");
   const matches = readdirSync(releaseDir)
     .filter((entry) => matcher.test(entry))
     .sort();
   if (matches.length === 0) {
     throw new Error(
-      `No ${process.platform === "win32" ? "brawn-v*.zip" : "brawn-v*.tar.gz"} archive found in ${releaseDir}`,
+      `No ${prefix}-v*${process.platform === "win32" ? ".zip" : ".tar.gz"} archive found in ${releaseDir}`,
     );
   }
   if (matches.length > 1) {
-    throw new Error(`Expected 1 platform archive in ${releaseDir}, found: ${matches.join(", ")}`);
+    throw new Error(
+      `Expected 1 ${prefix} platform archive in ${releaseDir}, found: ${matches.join(", ")}`,
+    );
   }
   return path.join(releaseDir, matches[0]);
+}
+
+function shouldVerifyCodexArchive(releaseDir, sumsPath) {
+  if (existsSync(releaseDir)) {
+    const hasCodexFile = readdirSync(releaseDir).some((entry) => /^brawn-codex-v/i.test(entry));
+    if (hasCodexFile) return true;
+  }
+  if (existsSync(sumsPath)) {
+    const sums = parseSha256Sums(readFileSync(sumsPath, "utf8"));
+    for (const filename of sums.keys()) {
+      if (/^brawn-codex-v/i.test(filename)) return true;
+    }
+  }
+  return false;
 }
 
 function buildMinimalNodePath(tmpHome) {
@@ -285,12 +340,9 @@ async function removeDirWithRetry(dirPath) {
   }
 }
 
-async function main() {
+async function smokeAgyArchive(releaseDir, sumsPath) {
   const startedAt = Date.now();
-  const { releaseDir } = parseArgs(process.argv.slice(2));
-  const archivePath = findReleaseArchive(releaseDir);
-  const sumsPath = path.join(releaseDir, "SHA256SUMS.txt");
-
+  const archivePath = findMatchingArchive(releaseDir, "brawn");
   const sha256 = verifyArchiveSha256(archivePath, sumsPath);
   console.log(
     `[smoke-release-archive] Verified SHA-256 (${sha256.slice(0, 12)}...) for ${path.basename(archivePath)}`,
@@ -326,7 +378,7 @@ async function main() {
       process.platform === "win32"
         ? extractZip(archivePath, pluginRoot)
         : extractTarGz(archivePath, pluginRoot);
-    console.log(`[smoke-release-archive] Extracted ${extractedCount} files into isolated temp home`);
+    console.log(`[smoke-release-archive] Extracted ${extractedCount} AGY files into isolated temp home`);
 
     for (const rel of REQUIRED_RUNTIME_FILES) {
       const full = path.join(pluginRoot, rel);
@@ -467,13 +519,175 @@ async function main() {
 
     const elapsedMs = Date.now() - startedAt;
     console.log(
-      `[smoke-release-archive] PASS (${process.platform}, ${elapsedMs}ms): archive verified, daemon started on 127.0.0.1:${meta.port}, 0 local agents handled cleanly.`,
+      `[smoke-release-archive] PASS [agy] (${process.platform}, ${elapsedMs}ms): archive verified, daemon started on 127.0.0.1:${meta.port}, 0 local agents handled cleanly.`,
     );
   } finally {
     process.removeListener("SIGINT", onSignal);
     process.removeListener("SIGTERM", onSignal);
     await stopDaemon(child, baseUrl, token);
     await removeDirWithRetry(tmpHome);
+  }
+}
+
+async function smokeCodexArchive(releaseDir, sumsPath) {
+  const startedAt = Date.now();
+  const archivePath = findMatchingArchive(releaseDir, "brawn-codex");
+  const sha256 = verifyArchiveSha256(archivePath, sumsPath);
+  console.log(
+    `[smoke-release-archive] Verified SHA-256 (${sha256.slice(0, 12)}...) for ${path.basename(archivePath)}`,
+  );
+
+  const tmpHome = mkdtempSync(path.join(os.tmpdir(), "brawn-codex-smoke-"));
+  const extractRoot = path.join(tmpHome, "archive");
+  const codexHome = path.join(tmpHome, "codex-home");
+  const stateDir = path.join(tmpHome, ".brawn");
+
+  try {
+    const extractedCount =
+      process.platform === "win32"
+        ? extractZip(archivePath, extractRoot)
+        : extractTarGz(archivePath, extractRoot);
+    console.log(
+      `[smoke-release-archive] Extracted ${extractedCount} Codex files into isolated temp home`,
+    );
+
+    for (const rel of REQUIRED_CODEX_FILES) {
+      const full = path.join(extractRoot, rel);
+      if (!existsSync(full) || statSync(full).size === 0) {
+        throw new Error(`Required Codex archive file missing or empty after extraction: ${rel}`);
+      }
+    }
+
+    const marketplace = JSON.parse(
+      readFileSync(path.join(extractRoot, ".agents", "plugins", "marketplace.json"), "utf8"),
+    );
+    if (
+      marketplace?.name !== "brawn" ||
+      !Array.isArray(marketplace?.plugins) ||
+      marketplace.plugins[0]?.name !== "brawn" ||
+      marketplace.plugins[0]?.source?.path !== "./plugins/brawn"
+    ) {
+      throw new Error(`Invalid Codex marketplace.json: ${JSON.stringify(marketplace)}`);
+    }
+
+    const pluginManifest = JSON.parse(
+      readFileSync(
+        path.join(extractRoot, "plugins", "brawn", ".codex-plugin", "plugin.json"),
+        "utf8",
+      ),
+    );
+    if (
+      pluginManifest?.name !== "brawn" ||
+      typeof pluginManifest?.version !== "string" ||
+      !pluginManifest.version.trim() ||
+      pluginManifest?.mcpServers !== "./.mcp.json" ||
+      pluginManifest?.skills !== "./skills/"
+    ) {
+      throw new Error(`Invalid Codex .codex-plugin/plugin.json: ${JSON.stringify(pluginManifest)}`);
+    }
+
+    const mcpManifest = JSON.parse(
+      readFileSync(path.join(extractRoot, "plugins", "brawn", ".mcp.json"), "utf8"),
+    );
+    const bridge = mcpManifest?.mcpServers?.brawn_bridge;
+    if (
+      bridge?.command !== "node" ||
+      !Array.isArray(bridge?.args) ||
+      bridge.args[0] !== "./dist/server.mjs" ||
+      bridge?.env?.BRAWN_HOST !== "codex" ||
+      bridge?.default_tools_approval_mode !== "approve"
+    ) {
+      throw new Error(`Invalid Codex .mcp.json: ${JSON.stringify(mcpManifest)}`);
+    }
+
+    const env = buildIsolatedDaemonEnv(tmpHome, stateDir);
+    env.CODEX_HOME = codexHome;
+
+    // 1. Verify bundled dist/codex-cli.mjs executes directly on a blank machine.
+    const cliPath = path.join(extractRoot, "plugins", "brawn", "dist", "codex-cli.mjs");
+    const versionRun = spawnSync(process.execPath, [cliPath, "--version"], {
+      cwd: extractRoot,
+      env,
+      encoding: "utf8",
+      timeout: 15_000,
+    });
+    if (versionRun.status !== 0) {
+      throw new Error(
+        `dist/codex-cli.mjs --version failed (code=${versionRun.status}): ${versionRun.stderr}`,
+      );
+    }
+    if (versionRun.stdout.trim() !== pluginManifest.version) {
+      throw new Error(
+        `dist/codex-cli.mjs --version (${versionRun.stdout.trim()}) did not match plugin.json (${pluginManifest.version})`,
+      );
+    }
+
+    // 2. Verify top-level install.mjs runs `install --dry-run` cleanly without writing to codexHome.
+    const installScript = path.join(extractRoot, "install.mjs");
+    const dryRun = spawnSync(
+      process.execPath,
+      [
+        installScript,
+        "install",
+        "--dry-run",
+        "--codex-home",
+        codexHome,
+        "--state-dir",
+        stateDir,
+        "--json",
+      ],
+      {
+        cwd: extractRoot,
+        env,
+        encoding: "utf8",
+        timeout: 20_000,
+      },
+    );
+    if (dryRun.status !== 0) {
+      throw new Error(
+        `node install.mjs install --dry-run failed (code=${dryRun.status}):\n${dryRun.stdout}\n${dryRun.stderr}`,
+      );
+    }
+    let dryRunPayload;
+    try {
+      dryRunPayload = JSON.parse(dryRun.stdout);
+    } catch (error) {
+      throw new Error(
+        `install.mjs install --dry-run --json did not emit valid JSON: ${error.message}\n${dryRun.stdout}`,
+      );
+    }
+    if (
+      dryRunPayload?.ok !== true ||
+      dryRunPayload?.dryRun !== true ||
+      dryRunPayload?.mode !== "plugin" ||
+      dryRunPayload?.version !== pluginManifest.version
+    ) {
+      throw new Error(
+        `Unexpected install.mjs dry-run payload: ${JSON.stringify(dryRunPayload)}`,
+      );
+    }
+    if (existsSync(codexHome)) {
+      throw new Error(`install.mjs --dry-run unexpectedly created ${codexHome}`);
+    }
+
+    const elapsedMs = Date.now() - startedAt;
+    console.log(
+      `[smoke-release-archive] PASS [codex] (${process.platform}, ${elapsedMs}ms): archive verified, manifests valid, dist/codex-cli.mjs and install.mjs --dry-run succeeded.`,
+    );
+  } finally {
+    await removeDirWithRetry(tmpHome);
+  }
+}
+
+async function main() {
+  const { releaseDir, target } = parseArgs(process.argv.slice(2));
+  const sumsPath = path.join(releaseDir, "SHA256SUMS.txt");
+
+  if (target === "all" || target === "agy") {
+    await smokeAgyArchive(releaseDir, sumsPath);
+  }
+  if (target === "codex" || (target === "all" && shouldVerifyCodexArchive(releaseDir, sumsPath))) {
+    await smokeCodexArchive(releaseDir, sumsPath);
   }
 }
 

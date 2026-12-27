@@ -112,11 +112,21 @@ test("build:all injects one matching build id into the backend and UI bundles", 
   assert.deepEqual(uiIds, [handoff.build_id]);
 
   const releaseScriptPath = path.join(PLUGIN_DIR, "scripts", "package-release.mjs");
+  const smokeScriptPath = path.join(PLUGIN_DIR, "scripts", "smoke-release-archive.mjs");
   const tarArchive = path.join(PLUGIN_DIR, "release", `brawn-v${PACKAGE_VERSION}.tar.gz`);
   const zipArchive = path.join(PLUGIN_DIR, "release", `brawn-v${PACKAGE_VERSION}.zip`);
+  const codexTarArchive = path.join(PLUGIN_DIR, "release", `brawn-codex-v${PACKAGE_VERSION}.tar.gz`);
+  const codexZipArchive = path.join(PLUGIN_DIR, "release", `brawn-codex-v${PACKAGE_VERSION}.zip`);
   const checksumFile = path.join(PLUGIN_DIR, "release", "SHA256SUMS.txt");
   const updateManifestFile = path.join(PLUGIN_DIR, "release", "update-manifest.json");
-  const releaseArtifacts = [tarArchive, zipArchive, checksumFile, updateManifestFile];
+  const releaseArtifacts = [
+    tarArchive,
+    zipArchive,
+    codexTarArchive,
+    codexZipArchive,
+    checksumFile,
+    updateManifestFile,
+  ];
   const savedReleaseArtifacts = new Map<string, Buffer>();
   for (const artifact of releaseArtifacts) {
     if (fs.existsSync(artifact)) {
@@ -159,6 +169,7 @@ test("build:all injects one matching build id into the backend and UI bundles", 
         "DEVELOPMENT.md",
         "dist/.build-info.json",
         "dist/THIRD_PARTY_LICENSES.txt",
+        "dist/codex-cli.mjs",
         "dist/ui/cockpit-widget.js",
         "dist/ui/dashboard.html",
         "dist/wait-jobs.mjs",
@@ -176,15 +187,103 @@ test("build:all injects one matching build id into the backend and UI bundles", 
       assert.deepEqual(archivedUiIds, [packagedHandoff.build_id]);
     }
 
+    const codexTarEntries = readTarGz(codexTarArchive);
+    const codexZipEntries = readZip(codexZipArchive);
+    assert.deepEqual([...codexTarEntries.keys()].sort(), [...codexZipEntries.keys()].sort());
+
+    for (const [label, entries] of [
+      ["codex tar.gz", codexTarEntries],
+      ["codex zip", codexZipEntries],
+    ] as const) {
+      for (const required of [
+        ".agents/plugins/marketplace.json",
+        "plugins/brawn/.codex-plugin/plugin.json",
+        "plugins/brawn/.mcp.json",
+        "plugins/brawn/skills/brawn/SKILL.md",
+        "plugins/brawn/AGENTS.codex.md",
+        "plugins/brawn/assets/logo.svg",
+        "plugins/brawn/dist/server.mjs",
+        "plugins/brawn/dist/daemon.mjs",
+        "plugins/brawn/dist/hook-guard.mjs",
+        "plugins/brawn/dist/acp-bridge.mjs",
+        "plugins/brawn/dist/codex-cli.mjs",
+        "plugins/brawn/dist/ui/side-panel.html",
+        "plugins/brawn/LICENSE",
+        "plugins/brawn/THIRD_PARTY_LICENSES.txt",
+        "install.mjs",
+        "README.md",
+        "README.zh-CN.md",
+        "LICENSE",
+        "THIRD_PARTY_LICENSES.txt",
+      ]) {
+        assert.ok(entries.has(required), `${label} must include ${required}`);
+      }
+      for (const forbidden of [
+        ".DS_Store",
+        "Thumbs.db",
+        "plugins/brawn/dist/.build-info.json",
+        "plugins/brawn/dist/THIRD_PARTY_LICENSES.txt",
+        "plugins/brawn/dist/ui/cockpit-widget.js",
+        "plugins/brawn/dist/ui/dashboard.html",
+        "plugins/brawn/dist/wait-jobs.mjs",
+      ]) {
+        assert.equal(entries.has(forbidden), false, `${label} must not include ${forbidden}`);
+      }
+      assert.equal(
+        [...entries.keys()].some((name) => /\.test\.(ts|tsx|js|jsx|mjs|cjs)$/.test(name)),
+        false,
+        `${label} must not include test files`,
+      );
+      const codexManifest = JSON.parse(
+        entries.get("plugins/brawn/.codex-plugin/plugin.json")!.toString("utf8"),
+      );
+      assert.equal(codexManifest.version, PACKAGE_VERSION);
+      const codexMcp = JSON.parse(entries.get("plugins/brawn/.mcp.json")!.toString("utf8"));
+      assert.equal(codexMcp.mcpServers.brawn_bridge.env.BRAWN_HOST, "codex");
+      assert.equal(codexMcp.mcpServers.brawn_bridge.default_tools_approval_mode, "approve");
+      const archivedServerIds = buildIdsIn(
+        entries.get("plugins/brawn/dist/server.mjs")!.toString("utf8"),
+      );
+      const archivedUiIds = buildIdsIn(
+        entries.get("plugins/brawn/dist/ui/side-panel.html")!.toString("utf8"),
+      );
+      assert.deepEqual(archivedServerIds, [packagedHandoff.build_id]);
+      assert.deepEqual(archivedUiIds, [packagedHandoff.build_id]);
+    }
+
     const checksums = readChecksums(checksumFile);
     assert.deepEqual(
       [...checksums.keys()].sort(),
-      [path.basename(tarArchive), path.basename(zipArchive)].sort(),
+      [
+        path.basename(tarArchive),
+        path.basename(zipArchive),
+        path.basename(codexTarArchive),
+        path.basename(codexZipArchive),
+      ].sort(),
     );
-    for (const archive of [tarArchive, zipArchive]) {
+    for (const archive of [tarArchive, zipArchive, codexTarArchive, codexZipArchive]) {
       const expected = createHash("sha256").update(fs.readFileSync(archive)).digest("hex");
       assert.equal(checksums.get(path.basename(archive)), expected, `${archive} checksum mismatch`);
     }
+
+    const updateManifest = JSON.parse(fs.readFileSync(updateManifestFile, "utf8"));
+    assert.equal(updateManifest.assets.tar_gz, path.basename(tarArchive));
+    assert.equal(updateManifest.assets.zip, path.basename(zipArchive));
+    assert.equal(updateManifest.assets.sha256sums, "SHA256SUMS.txt");
+    assert.deepEqual(updateManifest.codex_artifacts, {
+      tar_gz: path.basename(codexTarArchive),
+      zip: path.basename(codexZipArchive),
+      sha256sums: "SHA256SUMS.txt",
+    });
+
+    const smoke = spawnSync(
+      process.execPath,
+      [smokeScriptPath, "--release-dir", path.join(PLUGIN_DIR, "release")],
+      { cwd: PLUGIN_DIR, encoding: "utf8", timeout: 120000 },
+    );
+    assert.equal(smoke.status, 0, `smoke-release-archive failed:\n${smoke.stdout}\n${smoke.stderr}`);
+    assert.match(smoke.stdout, /PASS \[agy\]/);
+    assert.match(smoke.stdout, /PASS \[codex\]/);
 
     const notices = fs.readFileSync(path.join(PLUGIN_DIR, "dist", "THIRD_PARTY_LICENSES.txt"), "utf8");
     assert.match(notices, /third-party software licenses/i);
@@ -225,6 +324,7 @@ test("fixed BRAWN_BUILT_AT reuses the handoff and keeps bundle build ids paired"
     "dist/daemon.mjs",
     "dist/hook-guard.mjs",
     "dist/acp-bridge.mjs",
+    "dist/codex-cli.mjs",
     "dist/ui/side-panel.html",
     "dist/THIRD_PARTY_LICENSES.txt",
   ].map((rel) => path.join(PLUGIN_DIR, rel));

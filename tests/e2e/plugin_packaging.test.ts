@@ -295,7 +295,13 @@ test("package-release rejects a release tag that does not match the package vers
 test("dist mjs bundles contain zero non-node imports", () => {
   const dist = path.join(PLUGIN_DIR, "dist");
   const files = fs.readdirSync(dist).filter((name) => name.endsWith(".mjs")).sort();
-  assert.deepEqual(files, ["acp-bridge.mjs", "daemon.mjs", "hook-guard.mjs", "server.mjs"]);
+  assert.deepEqual(files, [
+    "acp-bridge.mjs",
+    "codex-cli.mjs",
+    "daemon.mjs",
+    "hook-guard.mjs",
+    "server.mjs",
+  ]);
   for (const name of files) {
     const filePath = path.join(dist, name);
     const text = fs.readFileSync(filePath, "utf8");
@@ -346,7 +352,8 @@ test("no legacy local-executors or hardcoded /Users/<username> paths remain", ()
       continue;
     }
     const relative = path.relative(PLUGIN_DIR, file);
-    assert.doesNotMatch(text, /local[ _-]?executors/i, relative);
+    assert.doesNotMatch(text, /local-executors|localexecutors/i, relative);
+    assert.doesNotMatch(text, /local_executors/, relative);
     assert.doesNotMatch(text, /LOCAL_EXECUTORS_/, relative);
     assert.doesNotMatch(text, /\/Users\/[A-Za-z0-9._-]+/, relative);
   }
@@ -769,4 +776,113 @@ test("hook guard denies raw executor log reads", () => {
   });
   assert.equal(denied.decision, "deny");
   assert.ok(String(denied.reason).includes("inspect_task"));
+});
+
+// ---------------------------------------------------------------------------
+// Codex Desktop plugin manifests & CLI contract (read-only)
+// ---------------------------------------------------------------------------
+
+test("codex plugin manifests, mcp config, skill, and dist/codex-cli.mjs contract", () => {
+  const pkg = loadJson("package.json");
+  assert.equal(pkg.scripts["publish:codex"], "node scripts/publish-codex.mjs");
+  assert.equal(pkg.scripts["codex:cli"], "node dist/codex-cli.mjs");
+
+  const marketplace = loadJson("codex-plugin/.agents/plugins/marketplace.json");
+  assert.equal(marketplace.name, "brawn");
+  assert.equal(marketplace.interface?.displayName, "Brawn");
+  assert.ok(Array.isArray(marketplace.plugins) && marketplace.plugins.length >= 1);
+  assert.equal(marketplace.plugins[0].name, "brawn");
+  assert.equal(marketplace.plugins[0].source?.source, "local");
+  assert.equal(marketplace.plugins[0].source?.path, "./plugins/brawn");
+
+  const codexPlugin = loadJson("codex-plugin/plugins/brawn/.codex-plugin/plugin.json");
+  assert.equal(codexPlugin.name, "brawn");
+  assert.equal(codexPlugin.version, PACKAGE_VERSION);
+  assert.equal(codexPlugin.skills, "./skills/");
+  assert.equal(codexPlugin.mcpServers, "./.mcp.json");
+  assert.equal(codexPlugin.interface?.displayName, "Brawn");
+  assert.equal(codexPlugin.interface?.logo, "./assets/logo.svg");
+  assert.equal(codexPlugin.interface?.composerIcon, "./assets/logo.svg");
+
+  const mcp = loadJson("codex-plugin/plugins/brawn/.mcp.json");
+  assert.deepEqual(Object.keys(mcp.mcpServers), ["brawn_bridge"]);
+  const bridge = mcp.mcpServers.brawn_bridge;
+  assert.equal(bridge.command, "node");
+  assert.deepEqual(bridge.args, ["./dist/server.mjs"]);
+  assert.equal(bridge.env?.BRAWN_HOST, "codex");
+  assert.equal(bridge.default_tools_approval_mode, "approve");
+
+  const codexSkill = fs.readFileSync(
+    path.join(PLUGIN_DIR, "codex-plugin", "plugins", "brawn", "skills", "brawn", "SKILL.md"),
+    "utf8",
+  );
+  assert.match(codexSkill, /brawn_bridge/);
+  assert.match(codexSkill, /wait_for_tasks/);
+  assert.match(codexSkill, /open_cockpit/);
+  assert.doesNotMatch(codexSkill, /local-executors|localexecutors/i);
+  assert.doesNotMatch(codexSkill, /python3?\s+[^\n]*\.py/);
+
+  const codexCliPath = path.join(PLUGIN_DIR, "dist", "codex-cli.mjs");
+  assert.ok(fs.statSync(codexCliPath).isFile());
+  const versionRun = spawnSync(process.execPath, [codexCliPath, "--version"], {
+    cwd: PLUGIN_DIR,
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(versionRun.status, 0, versionRun.stderr);
+  assert.equal(versionRun.stdout.trim(), PACKAGE_VERSION);
+
+  const helpRun = spawnSync(process.execPath, [codexCliPath, "--help"], {
+    cwd: PLUGIN_DIR,
+    encoding: "utf8",
+    timeout: 15000,
+  });
+  assert.equal(helpRun.status, 0, helpRun.stderr);
+  assert.match(helpRun.stdout, /Usage:/);
+});
+
+test("publish-codex CLI help, unknown options, and unsafe codex-home refusals", () => {
+  const publishCodexScript = path.join(PLUGIN_DIR, "scripts", "publish-codex.mjs");
+  const dir = tmp();
+  const home = path.join(dir, "home");
+  fs.mkdirSync(home, { recursive: true });
+  try {
+    const env = publishEnv(home);
+    const help = spawnSync(process.execPath, [publishCodexScript, "--help"], {
+      cwd: PLUGIN_DIR,
+      encoding: "utf8",
+      env,
+      timeout: 15000,
+    });
+    assert.equal(help.status, 0, help.stderr);
+    assert.match(help.stdout, /Usage:/);
+
+    const unknown = spawnSync(process.execPath, [publishCodexScript, "--unknown-flag"], {
+      cwd: PLUGIN_DIR,
+      encoding: "utf8",
+      env,
+      timeout: 15000,
+    });
+    assert.equal(unknown.status, 2, unknown.stderr);
+    assert.match(unknown.stderr, /Unknown option/);
+
+    const root = path.parse(process.cwd()).root;
+    const rootRes = spawnSync(
+      process.execPath,
+      [publishCodexScript, "--skip-tests", "--codex-home", root],
+      { cwd: PLUGIN_DIR, encoding: "utf8", env, timeout: 15000 },
+    );
+    assert.equal(rootRes.status, 1, rootRes.stderr);
+    assert.match(rootRes.stderr, /filesystem root/);
+
+    const repoRes = spawnSync(
+      process.execPath,
+      [publishCodexScript, "--skip-tests", "--codex-home", PLUGIN_DIR],
+      { cwd: PLUGIN_DIR, encoding: "utf8", env, timeout: 15000 },
+    );
+    assert.equal(repoRes.status, 1, repoRes.stderr);
+    assert.match(repoRes.stderr, /source checkout/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

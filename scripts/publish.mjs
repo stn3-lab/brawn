@@ -49,6 +49,8 @@ const STALE_UI_ARTIFACT_PATHS = new Set(
 );
 const STALE_RUNTIME_FILES = ["dist/wait-jobs.mjs"];
 const STALE_RUNTIME_FILE_PATHS = new Set(STALE_RUNTIME_FILES);
+// Codex-only CLI bundle is not shipped inside the Antigravity plugin payload.
+const AGY_EXCLUDED_RUNTIME_FILE_PATHS = new Set(["dist/codex-cli.mjs"]);
 // Build-time handoff only: the runtime reads its compile-time constants, so
 // this file must never reach the published plugin.
 const BUILD_HANDOFF_FILE = ".build-info.json";
@@ -205,6 +207,7 @@ function copyTree(source, destination) {
         name !== BUILD_HANDOFF_FILE &&
         !STALE_UI_ARTIFACT_PATHS.has(relative) &&
         !STALE_RUNTIME_FILE_PATHS.has(relative) &&
+        !AGY_EXCLUDED_RUNTIME_FILE_PATHS.has(relative) &&
         !TEST_ARTIFACT.test(name)
       );
     },

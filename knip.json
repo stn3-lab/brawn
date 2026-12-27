@@ -16,6 +16,7 @@
         "src/daemon/index.ts!",
         "src/guard/hook_guard.ts!",
         "src/jobs/executors/acp_bridge.ts!",
+        "src/codex_cli/index.ts!",
         "scripts/*.mjs",
         "src/**/*.test.ts",
         "shared/**/*.test.ts",

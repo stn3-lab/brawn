@@ -61,6 +61,7 @@ const ENTRYPOINTS = [
   ["src/guard/hook_guard.ts", "dist/hook-guard.mjs"],
   ["src/daemon/index.ts", "dist/daemon.mjs"],
   ["src/jobs/executors/acp_bridge.ts", "dist/acp-bridge.mjs"],
+  ["src/codex_cli/index.ts", "dist/codex-cli.mjs"],
 ];
 
 function chmodExecutable(filePath) {
