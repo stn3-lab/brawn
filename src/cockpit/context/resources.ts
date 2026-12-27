@@ -81,16 +81,16 @@ export function frontmatter(content: string): Record<string, string> {
 export class ResourcesMonitor {
   constructor(readonly state: ContextMonitorState) {}
 
-  scanMcp(): Dict[] {
-    const provider = this.state.hostAdapter.getContextProvider?.();
-    const root =
-      provider?.getMcpSchemasDir?.(this.state.antigravityDir) ?? null;
+  scanMcp(hostId?: string | null): Dict[] {
+    const { adapter, dataDir } = this.state.resolveAdapterForHost(hostId);
+    const provider = adapter.getContextProvider?.();
+    const root = provider?.getMcpSchemasDir?.(dataDir) ?? null;
     if (!root) {
-      this.state._mcp = { signature: null, data: [] };
+      if (!hostId) this.state._mcp = { signature: null, data: [] };
       return [];
     }
     const rootSignature = isDir(root) ? statSignature(root) : null;
-    const signature = `${root}|${rootSignature?.mtimeNs ?? 0n}`;
+    const signature = `${adapter.name}|${root}|${rootSignature?.mtimeNs ?? 0n}`;
     if (this.state._mcp.signature === signature) {
       return this.state._mcp.data;
     }
@@ -188,14 +188,15 @@ export class ResourcesMonitor {
     };
   }
 
-  skillPaths(): Array<[string, string]> {
-    const provider = this.state.hostAdapter.getContextProvider?.();
+  skillPaths(hostId?: string | null): Array<[string, string]> {
+    const { adapter, dataDir, pluginsDir } = this.state.resolveAdapterForHost(hostId);
+    const provider = adapter.getContextProvider?.();
     if (!provider?.listSkillPaths) return [];
-    return provider.listSkillPaths(this.state.antigravityDir, this.state.pluginsDir);
+    return provider.listSkillPaths(dataDir, pluginsDir);
   }
 
-  scanSkills(): Dict[] {
-    const entries = this.skillPaths();
+  scanSkills(hostId?: string | null): Dict[] {
+    const entries = this.skillPaths(hostId);
     const signature = entries
       .map(([target, source]) => {
         const stat = statSignature(target);
@@ -284,14 +285,11 @@ export class ResourcesMonitor {
     return tokens;
   }
 
-  memoryFiles(projectRoot: string | null): Dict[] {
-    const provider = this.state.hostAdapter.getContextProvider?.();
+  memoryFiles(projectRoot: string | null, hostId?: string | null): Dict[] {
+    const { adapter, dataDir, pluginsDir } = this.state.resolveAdapterForHost(hostId);
+    const provider = adapter.getContextProvider?.();
     if (!provider?.listMemoryPaths) return [];
-    const rawEntries = provider.listMemoryPaths(
-      this.state.antigravityDir,
-      this.state.pluginsDir,
-      projectRoot,
-    );
+    const rawEntries = provider.listMemoryPaths(dataDir, pluginsDir, projectRoot);
     const seen = new Set<string>();
     const results: Dict[] = [];
     for (const entry of rawEntries) {

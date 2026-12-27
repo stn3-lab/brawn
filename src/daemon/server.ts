@@ -424,6 +424,7 @@ export function createDaemonServer(
     cockpitStateBuilder: deps.cockpitStateBuilder,
     startedAt,
     proxyTimeoutMs: deps.proxyTimeoutMs,
+    openBrowser: deps.openBrowser,
     openPanelOnce,
     nativeOpenLauncher: deps.nativeOpenLauncher,
     updater: deps.updater,

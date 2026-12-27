@@ -65,6 +65,18 @@ export const HIGH_TRUST_ORCHESTRATOR_BRIEF = [
 export const PAUSED_ORCHESTRATOR_NOTICE =
   "[Brawn] Orchestration paused for this session. Work directly as native Antigravity until re-enabled.";
 
+/** Host-aware paused orchestration notice (defaults to Antigravity for backward compatibility). */
+export function buildPausedOrchestratorNotice(hostId?: string | null): string {
+  const normalized = typeof hostId === "string" ? hostId.trim().toLowerCase() : "";
+  if (!normalized || normalized === "agy" || normalized === "antigravity") {
+    return PAUSED_ORCHESTRATOR_NOTICE;
+  }
+  if (normalized === "codex" || normalized === "openai") {
+    return "[Brawn] Orchestration paused for this session. Work directly in Codex until re-enabled.";
+  }
+  return "[Brawn] Orchestration paused for this session. Work directly in your host agent until re-enabled.";
+}
+
 /** Read per-session orchestration state without acquiring a lock. */
 export function readSessionOrchestrationState(
   conversationId: string,
@@ -329,6 +341,7 @@ export function claimSessionOrchestrationBrief(
   conversationId: string,
   stateDir: string,
   env: Record<string, string | undefined> = process.env,
+  hostId?: string | null,
 ): string | null {
   const id = normalizeConversationId(conversationId);
   if (id === null) return null;
@@ -343,7 +356,11 @@ export function claimSessionOrchestrationBrief(
   if (preflight.brief_pending === "active" && !preflight.active) return null;
 
   let claimed: "active" | "paused" | null = null;
+  let storedHostId: string | null = null;
   const persisted = updateConversationState(id, stateDir, (state) => {
+    if (typeof state.host_id === "string" && state.host_id.trim()) {
+      storedHostId = state.host_id.trim();
+    }
     const pending =
       state.orchestration_brief_pending === "active" ||
       state.orchestration_brief_pending === "paused"
@@ -371,7 +388,7 @@ export function claimSessionOrchestrationBrief(
   if (!persisted) return null;
 
   if (claimed === "active") return HIGH_TRUST_ORCHESTRATOR_BRIEF;
-  if (claimed === "paused") return PAUSED_ORCHESTRATOR_NOTICE;
+  if (claimed === "paused") return buildPausedOrchestratorNotice(hostId ?? storedHostId);
   return null;
 }
 
@@ -385,6 +402,7 @@ export function buildPreInvocationInjection(options: {
   stateDir: string;
   daemonMode: string | null;
   env?: Record<string, string | undefined>;
+  hostId?: string | null;
   invocationNum?: number;
   userStepIndex?: number | null;
 }): PreInvocationHookInjection | null {
@@ -393,7 +411,7 @@ export function buildPreInvocationInjection(options: {
   if (id === null) return null;
 
   const injectSteps: PreInvocationInjectStep[] = [];
-  const brief = claimSessionOrchestrationBrief(id, options.stateDir, env);
+  const brief = claimSessionOrchestrationBrief(id, options.stateDir, env, options.hostId);
   if (brief !== null) {
     injectSteps.push({
       systemMessage: {

@@ -18,7 +18,13 @@ import { registerTools, type RegisterToolsOptions } from "./tools";
 export const BACKEND_BUILD_INFO = getBackendBuildInfo();
 
 export { DaemonClient } from "./daemon_client";
-export { TOOL_DEFINITIONS, TOOL_NAMES } from "./tools";
+export {
+  ALL_TOOL_NAMES,
+  EXTRA_TOOL_NAMES,
+  TOOL_DEFINITIONS,
+  TOOL_NAMES,
+  detectHostFromClientInfo,
+} from "./tools";
 
 export interface ShutdownServer {
   close(): Promise<void> | void;
@@ -226,7 +232,17 @@ export function attachMcpReadyNotifier(
     if (signaled || disposed || client.closed) return;
     signaled = true;
     clearFallback();
-    void client.notifyMcpReady({ pid: process.pid, source }).catch(() => undefined);
+    const clientInfo = server.server.getClientVersion() as
+      | { name?: string; version?: string }
+      | undefined;
+    void client
+      .notifyMcpReady({
+        pid: process.pid,
+        source,
+        ...(clientInfo?.name ? { client_name: clientInfo.name } : {}),
+        ...(clientInfo?.version ? { client_version: clientInfo.version } : {}),
+      })
+      .catch(() => undefined);
   };
 
   const previousOnInitialized = server.server.oninitialized;

@@ -15,7 +15,12 @@ import {
   sessionCookie,
 } from "../auth";
 import { handleActions, handleHookEvent, handleMcpReady, handleShutdown } from "./actions";
-import { handleBenchmark, handleCockpitState, handleDiagnostics } from "./cockpit";
+import {
+  handleBenchmark,
+  handleCockpitState,
+  handleDiagnostics,
+  handleOpenCockpit,
+} from "./cockpit";
 import { proxyToHandoff } from "./handoff";
 import { handleSettings } from "./settings";
 import {
@@ -28,7 +33,12 @@ import {
 } from "./shared";
 import { handleSidecarRoute } from "./sidecar";
 import { healthPayload, servePreload, serveStaticUi } from "./static";
-import { handleMergeBatch, handleTasks, handleTasksCollection } from "./tasks";
+import {
+  handleMergeBatch,
+  handleTasks,
+  handleTasksCollection,
+  handleWaitTasks,
+} from "./tasks";
 
 type RouteParams = Record<string, string>;
 type RouteHandler = (ctx: RouteContext, params: RouteParams) => void | Promise<void>;
@@ -139,7 +149,9 @@ const ROUTES: readonly RouteEntry[] = [
   },
   { methods: ["POST"], pattern: "/api/daemon/shutdown", handler: (ctx) => handleShutdown(ctx) },
   { methods: ["GET"], pattern: "/api/state/cockpit", handler: (ctx) => handleCockpitState(ctx) },
+  { methods: ["POST"], pattern: "/api/cockpit/open", handler: (ctx) => handleOpenCockpit(ctx) },
   { methods: ["GET", "POST"], pattern: "/api/tasks", handler: (ctx) => handleTasksCollection(ctx) },
+  { methods: ["POST"], pattern: "/api/tasks/wait", handler: (ctx) => handleWaitTasks(ctx) },
   { methods: ["POST"], pattern: "/api/tasks/merge-batch", handler: (ctx) => handleMergeBatch(ctx) },
   {
     methods: ["GET"],

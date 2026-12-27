@@ -53,12 +53,17 @@ interface MonitorConversationCandidate {
   project_root: string | null;
   project_name: string | null;
   turns_count: number;
+  host_id: string | null;
 }
 
 export function monitorConversationCandidate(value: unknown): MonitorConversationCandidate | null {
   if (!isDict(value)) return null;
   const conversationId = normalizeConversationId(value.id ?? value.conversation_id);
   if (!conversationId) return null;
+  const hostId =
+    typeof value.host_id === "string" && value.host_id.trim()
+      ? value.host_id.trim().toLowerCase()
+      : null;
   return {
     conversation_id: conversationId,
     title: typeof value.title === "string" && value.title.trim() ? value.title.trim() : null,
@@ -69,6 +74,7 @@ export function monitorConversationCandidate(value: unknown): MonitorConversatio
         ? value.project_name.trim()
         : null,
     turns_count: asInt(value.turns_count ?? value.turnsCount),
+    host_id: hostId,
   };
 }
 
@@ -81,6 +87,7 @@ interface RecentSessionCandidate {
   project_root: string | null;
   project_name: string | null;
   job_count: number;
+  host_id: string | null;
 }
 
 /**
@@ -124,6 +131,9 @@ export function recentSessionsFor(
     if (!existing.project_name && candidate.project_name) {
       existing.project_name = candidate.project_name;
     }
+    if (!existing.host_id && candidate.host_id) {
+      existing.host_id = candidate.host_id;
+    }
     existing.updated_at = Math.max(existing.updated_at, candidate.updated_at);
     existing.job_count = Math.max(existing.job_count, candidate.job_count);
   };
@@ -140,6 +150,7 @@ export function recentSessionsFor(
         entry.project_name ??
         (entry.project_root ? path.basename(entry.project_root) || null : null),
       job_count: jobCounts.get(entry.conversation_id) ?? 0,
+      host_id: entry.host_id,
     });
   }
 
@@ -152,6 +163,10 @@ export function recentSessionsFor(
       const root =
         typeof job.project_root === "string" && job.project_root.trim()
           ? job.project_root.trim()
+          : null;
+      const jobHostId =
+        typeof job.origin_host === "string" && job.origin_host.trim()
+          ? job.origin_host.trim().toLowerCase()
           : null;
       add({
         conversation_id: conversationId,
@@ -170,6 +185,7 @@ export function recentSessionsFor(
               ? path.basename(root) || null
               : null,
         job_count: jobCounts.get(conversationId) ?? 0,
+        host_id: jobHostId,
       });
     }
   }
@@ -184,6 +200,7 @@ export function recentSessionsFor(
       project_root: allProjects ? null : projectRoot,
       project_name: allProjects ? null : projectRoot ? path.basename(projectRoot) || null : null,
       job_count: jobCounts.get(resolvedId) ?? 0,
+      host_id: null,
     });
   }
 
@@ -198,6 +215,7 @@ export function recentSessionsFor(
       active: entry.conversation_id === resolvedId,
       project_root: entry.project_root,
       project_name: entry.project_name,
+      ...(entry.host_id ? { host_id: entry.host_id } : {}),
     }));
 }
 

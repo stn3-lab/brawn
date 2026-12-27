@@ -268,6 +268,8 @@ export interface CockpitRecentSessionWire {
   /** Project that owns this conversation, so the switcher can tag it. */
   project_root: string | null;
   project_name: string | null;
+  /** Host adapter id that owns this conversation (e.g. `"agy"`, `"codex"`). */
+  host_id?: string;
   running_count?: number;
   attention_count?: number;
 }
@@ -490,10 +492,22 @@ export interface CockpitSettingsWire {
   [key: string]: any;
 }
 
+export interface CockpitHostCapabilitiesWire {
+  readonly supportsSidecar: boolean;
+  readonly supportsNativeWake: boolean;
+  readonly supportsContextTelemetry: boolean;
+  readonly supportsSidebarTitle: boolean;
+  readonly supportsHookInjection: boolean;
+}
+
 export interface CockpitStateWire {
   generated_at: number;
+  /** Effective host id for the active conversation/session (e.g. `"agy"`, `"codex"`, `"generic"`). */
+  host_id?: string;
   /** Active host adapter id (e.g. `"agy"`, `"codex"`, `"generic"`). */
   host_adapter?: string;
+  /** Declarative host feature capabilities for the active host. */
+  host_capabilities?: CockpitHostCapabilitiesWire;
   project_root: string | null;
   project_name: string | null;
   /** Present on bundled backends; older/dev payloads may omit it. */

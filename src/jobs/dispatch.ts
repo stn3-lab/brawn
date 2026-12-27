@@ -24,7 +24,9 @@ import {
   applyPrivateFileMode,
   safeRealpath,
 } from "../shared/utils";
-import { getHostCapabilities, type OriginLs } from "../adapters/types";
+import { createHostAdapter } from "../adapters";
+import { getHostCapabilities, type HostAdapter, type OriginLs } from "../adapters/types";
+import { mergeConversationState } from "../shared/conversation_state";
 import { resolveGitCommonDirAsync } from "./executors/dsh_impl/bin";
 import { normalizeAllowedPaths } from "../telemetry/limits";
 import {
@@ -292,6 +294,8 @@ interface PreparedDispatch extends Omit<ParsedDispatchOptions, "executor" | "all
   effectiveReasoningEffort: string | null;
   baseCwd: string;
   jobId: string;
+  taskAdapter: HostAdapter;
+  originHost: string;
 }
 
 interface BuiltDispatch {
@@ -455,6 +459,54 @@ async function prepareDispatch(
       ? reviewerDefaultReasoningEffort
       : explicitReasoningEffort;
   const baseCwd = validateCwd(opts.cwd);
+  const requestedHostId = parsed.originHost ? parsed.originHost.trim().toLowerCase() : "";
+  const taskAdapter: HostAdapter = (() => {
+    if (requestedHostId) {
+      const fromRegistry = host.hostRegistry?.get(requestedHostId);
+      if (fromRegistry) return fromRegistry;
+      if (host.hostAdapter.name === requestedHostId) return host.hostAdapter;
+      if (
+        requestedHostId === "agy" ||
+        requestedHostId === "codex" ||
+        requestedHostId === "generic"
+      ) {
+        return createHostAdapter({
+          host: requestedHostId,
+          env: host.env,
+          stateDir: host.stateDir,
+        });
+      }
+    }
+    return host.hostAdapter;
+  })();
+  const originHost = requestedHostId || taskAdapter.name;
+
+  // For Codex dispatches without a real thread id (missing or `mcp-*` bridge
+  // fallback), auto-bind to the freshest active Codex thread for `baseCwd`,
+  // excluding all of Brawn's own codex worker session_ids so workers never
+  // hijack the parent Codex Desktop thread.
+  let effectiveOriginConversationId = parsed.originConversationId;
+  if (
+    taskAdapter.name === "codex" &&
+    taskAdapter.resolveActiveConversationForCwd &&
+    (!effectiveOriginConversationId || effectiveOriginConversationId.startsWith("mcp-"))
+  ) {
+    try {
+      const excludeIds = new Set<string>();
+      for (const existing of host.loadAllMetas()) {
+        const sid = typeof existing.session_id === "string" ? existing.session_id.trim() : "";
+        if (sid) excludeIds.add(sid);
+      }
+      const resolvedThread = taskAdapter.resolveActiveConversationForCwd(baseCwd, {
+        excludeIds,
+      });
+      if (resolvedThread) {
+        effectiveOriginConversationId = resolvedThread;
+      }
+    } catch {
+      // Best-effort Codex thread binding; keep original fallback id on failure.
+    }
+  }
   if (acpAdapter !== null) {
     if (host.usesDefaultCliBuilder && !acpAdapter.isAvailable(await host.capabilities())) {
       throw new Error(acpAdapter.missingMessage());
@@ -471,6 +523,7 @@ async function prepareDispatch(
 
   return {
     ...parsed,
+    originConversationId: effectiveOriginConversationId,
     timeoutSec,
     idleTimeoutSec,
     opts,
@@ -488,6 +541,8 @@ async function prepareDispatch(
     effectiveReasoningEffort,
     baseCwd,
     jobId,
+    taskAdapter,
+    originHost,
   };
 }
 
@@ -495,16 +550,21 @@ function captureHostOrigin(
   host: JobManagerHost,
   conversationId: string | null,
   projectRoot: string,
+  adapter: HostAdapter = host.hostAdapter,
 ): OriginLs | null {
+  const hostDataDir =
+    adapter === host.hostAdapter
+      ? host.appDataDir
+      : adapter.resolveDataDir?.({ env: host.env }) ?? "";
   return (
-    (host.hostAdapter.captureOriginContext?.({
+    (adapter.captureOriginContext?.({
       env: host.env,
       conversationId,
       projectRoot,
-      ...(host.appDataDir
+      ...(hostDataDir
         ? {
-            daemonDir: path.join(host.appDataDir, "daemon"),
-            hostDataDir: host.appDataDir,
+            daemonDir: path.join(hostDataDir, "daemon"),
+            hostDataDir,
           }
         : {}),
       now: () => host.clock(),
@@ -556,7 +616,7 @@ function buildDispatchCommandAndFiles(
   const originLs: OriginLs | null =
     opts.originLs ??
     opts.origin_ls ??
-    captureHostOrigin(host, originConversationId, resolvedRoot);
+    captureHostOrigin(host, originConversationId, resolvedRoot, prep.taskAdapter);
   const promptWithProfile =
     resolvedProfile !== null && !resumeSessionId
       ? formatProfilePrompt(resolvedProfile, prompt)
@@ -654,6 +714,8 @@ function commitAndSpawnDispatch(
     supersedes,
     baseCwd,
     jobId,
+    taskAdapter,
+    originHost,
   } = prep;
   const {
     jobDir,
@@ -667,10 +729,14 @@ function commitAndSpawnDispatch(
     stdinText,
   } = built;
 
+  const taskDataDir =
+    taskAdapter === host.hostAdapter
+      ? host.appDataDir
+      : taskAdapter.resolveDataDir?.({ env: host.env }) ?? "";
   const wakeAnchor = originConversationId
-    ? (host.hostAdapter.readWakeAnchor?.(originConversationId, {
+    ? (taskAdapter.readWakeAnchor?.(originConversationId, {
         nowSec: host.clock(),
-        ...(host.appDataDir ? { dataDir: host.appDataDir } : {}),
+        ...(taskDataDir ? { dataDir: taskDataDir } : {}),
       }) ?? null)
     : null;
 
@@ -701,6 +767,7 @@ function commitAndSpawnDispatch(
     max_turns: maxTurns,
     allowed_paths: allowedPaths,
     origin_conversation_id: originConversationId,
+    origin_host: originHost,
     origin_ls: originLs,
     workspace_baseline: workspaceBaseline,
     wake_anchor: wakeAnchor,
@@ -722,6 +789,16 @@ function commitAndSpawnDispatch(
   };
 
   host.saveMeta(meta);
+  if (originConversationId && !host.readOnly) {
+    try {
+      mergeConversationState(originConversationId, host.stateDir, {
+        conversation_id: originConversationId,
+        host_id: originHost,
+      });
+    } catch {
+      // Best-effort host tagging on conversation state; never block dispatch.
+    }
+  }
   let supersedeReport: SupersedeReport | null = null;
   if (supersedes.length > 0) {
     try {
@@ -761,11 +838,12 @@ function commitAndSpawnDispatch(
     acpAdapter,
   );
 
-  const supportsNativeWake = getHostCapabilities(host.hostAdapter).supportsNativeWake;
+  const supportsNativeWake = getHostCapabilities(taskAdapter).supportsNativeWake;
   const resp: Dict = {
     job_id: jobId,
     status: "running",
     origin_conversation_id: originConversationId,
+    origin_host: originHost,
     project_root: resolvedRoot,
     executor,
     executor_requested: executorRequested,
@@ -780,7 +858,9 @@ function commitAndSpawnDispatch(
     next_step: supportsNativeWake
       ? "End this turn now. Brawn wakes this conversation automatically when " +
         "the job reaches a terminal state; do not schedule, poll, or wait for progress."
-      : "Automatic host wake is unavailable on this host. Check progress with inspect_task or list_tasks instead of waiting for an automatic wake.",
+      : taskAdapter.name === "codex"
+        ? "Automatic host wake is unavailable on Codex. Call wait_for_tasks to block cleanly until completion, or check progress with inspect_task / list_tasks."
+        : "Automatic host wake is unavailable on this host. Check progress with inspect_task or list_tasks instead of waiting for an automatic wake.",
   };
   if (batchId) {
     resp.batch_id = batchId;
@@ -964,6 +1044,19 @@ function prepareResume(
   const requestedOrigin =
     opts.originConversationId ?? opts.origin_conversation_id ?? null;
   const resumeOrigin = parentOrigin || requestedOrigin || null;
+  const parentOriginHost =
+    typeof prev.origin_host === "string" && prev.origin_host.trim()
+      ? prev.origin_host.trim().toLowerCase()
+      : null;
+  const requestedOriginHost =
+    typeof (opts.originHost ?? opts.origin_host) === "string" &&
+    String(opts.originHost ?? opts.origin_host).trim()
+      ? String(opts.originHost ?? opts.origin_host).trim().toLowerCase()
+      : null;
+  const resumeOriginHost = parentOriginHost ?? requestedOriginHost;
+  const resumeAdapter =
+    (resumeOriginHost && host.hostRegistry?.get(resumeOriginHost)) ||
+    host.hostAdapter;
 
   const isAcpResume =
     prevExecutor === "acp" && typeof prev.profile === "string" && prev.profile.trim().length > 0;
@@ -990,10 +1083,11 @@ function prepareResume(
     allowedPaths,
     dependsOn,
     originConversationId: resumeOrigin,
+    ...(resumeOriginHost ? { originHost: resumeOriginHost } : {}),
     // A resume inherits the parent job's LS origin unless the caller supplied
     // an explicit conversation id for this follow-up.
     originLs:
-      captureHostOrigin(host, resumeOrigin, prev.project_root ?? effCwd) ??
+      captureHostOrigin(host, resumeOrigin, prev.project_root ?? effCwd, resumeAdapter) ??
       (prev.origin_ls as OriginLs | null) ??
       null,
     workspaceBaseline: inheritedBaseline,

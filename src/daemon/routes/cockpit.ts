@@ -1,13 +1,16 @@
 // Cockpit state and delegation benchmark read endpoints.
 
+import { getHostCapabilities } from "../../adapters/types";
 import { buildCockpitState } from "../../cockpit/bridge/state_builder";
 import { getDoctorSnapshotAsync } from "../../cockpit/doctor";
 import { probeEnvironmentCapabilities } from "../../jobs/capabilities";
 import { isTerminalFailureStatus } from "../../jobs/resolution";
 import { ALL_PROJECTS_ROOT } from "../../jobs/types";
 import { getBackendBuildInfo } from "../../shared/build_info";
+import { readConversationState } from "../../shared/conversation_state";
 import type { PanelConversationScope } from "../../shared/panel_session";
 import { isDict, readBoundedTail } from "../../shared/utils";
+import { browserOpenSuppressed, daemonPanelUrl, openBrowser } from "../browser";
 import {
   formatDiagnosticsBundle,
   logsDirPath,
@@ -19,8 +22,13 @@ import { maybeLazyReconcileConversationTitle } from "../sidebar_titles";
 import {
   asString,
   conversationIdFrom,
+  daemonPort,
+  hostIdFromRequest,
   numberFrom,
+  pickBody,
+  readJsonBody,
   requireMethod,
+  resolveRequestAdapter,
   sendJson,
   type Dict,
   type RouteContext,
@@ -36,10 +44,17 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
     ) ?? "";
   deps.eventBus?.recordHttpPresence(requested || null);
   const project = asString(url.searchParams.get("project_root"));
+  const requestedHost =
+    asString(url.searchParams.get("host") ?? url.searchParams.get("host_id")).toLowerCase() ||
+    (requested
+      ? asString(readConversationState(requested, deps.manager.stateDir).host_id).toLowerCase()
+      : "") ||
+    null;
+  const effectiveAdapter = resolveRequestAdapter(deps, requestedHost);
   const unbound =
     !requested && (url.searchParams.get("unbound") === "true" || !project);
-  if (!unbound && requested) {
-    maybeLazyReconcileConversationTitle(deps.manager, deps.adapter, requested);
+  if (!unbound && requested && getHostCapabilities(effectiveAdapter).supportsSidebarTitle) {
+    maybeLazyReconcileConversationTitle(deps.manager, effectiveAdapter, requested);
   }
   const conversationScope: PanelConversationScope = unbound
     ? { mode: "unbound" }
@@ -56,7 +71,8 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
       asString(url.searchParams.get("scope")) || (unbound ? "session" : null),
     limit: numberFrom(url.searchParams.get("limit"), 40),
     selectedJobId: asString(url.searchParams.get("selected_job_id")) || null,
-    hostAdapter: deps.adapter,
+    hostAdapter: effectiveAdapter,
+    hostRegistry: deps.registry,
     unbound,
   };
   if (!deps.cockpitStateBuilder) {
@@ -69,7 +85,7 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
               stateDir: deps.manager.stateDir,
               pluginRoot: deps.manager.pluginRoot,
               defaultExecutor: deps.manager.getDefaultExecutor?.() ?? "dsh",
-              hostAdapter: deps.adapter,
+              hostAdapter: effectiveAdapter,
               onProbe: deps.diagnosticsLog
                 ? (summary) => deps.diagnosticsLog?.log("capabilities", summary)
                 : undefined,
@@ -80,7 +96,7 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
   }
   if (!unbound && requested) {
     try {
-      const brain = await deps.adapter.getBrainState(requested);
+      const brain = await effectiveAdapter.getBrainState(requested);
       // Only an authoritative Language Server RPC verdict may override
       // fresher local signals (`brawn.db` / `transcript.jsonl`).
       options.rpcBrainActive =
@@ -109,6 +125,46 @@ export async function handleCockpitState(ctx: RouteContext): Promise<void> {
         }
       : state;
   sendJson(res, 200, { ...wireState, ok: true });
+}
+
+/** Build the authenticated browser Cockpit URL and optionally launch it. */
+export async function handleOpenCockpit(ctx: RouteContext): Promise<void> {
+  const { deps, req, res } = ctx;
+  requireMethod(ctx, "POST");
+  const body = await readJsonBody(req);
+  const conversationId = conversationIdFrom(
+    pickBody(body, "conversation_id", "conversationId", "session_id", "sessionId"),
+  );
+  const hostId = hostIdFromRequest(req, body) ?? deps.adapter.name;
+  const shouldOpen = body.open_browser !== false && body.openBrowser !== false;
+  const port = daemonPort(req);
+  const url =
+    port > 0
+      ? daemonPanelUrl(port, deps.token, {
+          conversationId,
+          host: hostId,
+        })
+      : "";
+  let opened = false;
+  if (shouldOpen && url) {
+    if (deps.openBrowser) {
+      try {
+        deps.openBrowser(url);
+        opened = true;
+      } catch {
+        opened = false;
+      }
+    } else if (!browserOpenSuppressed()) {
+      opened = openBrowser(url);
+    }
+  }
+  sendJson(res, 200, {
+    ok: true,
+    url,
+    opened,
+    conversation_id: conversationId,
+    host_id: hostId,
+  });
 }
 
 export function handleBenchmark(ctx: RouteContext): void {

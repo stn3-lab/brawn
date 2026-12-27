@@ -52,6 +52,7 @@ import {
   isOrchestrationPaused,
   normalizeTargetResolution,
   reportPendingCompletions,
+  resolveConversationWakeAdapter,
   resolveWakeAdapter,
   resolveWakeRuntime,
   resolveWakeTargetHub,
@@ -191,6 +192,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     dir: string;
     job: JobSnapshot;
     continuity: boolean;
+    jobAdapter: HostAdapter;
   }
 
   const snapshots: Array<{ dir: string; job: JobSnapshot }> = [];
@@ -285,12 +287,63 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
       result.skipped.push({ job_id: job.job_id, reason: "canceled task is silent" });
       continue;
     }
-    if (nativeWakeUnsupported) {
+    const resolvedConv = resolveConversationWakeAdapter({
+      conversationId: job.origin_conversation_id,
+      originHost: job.origin_host,
+      stateDir,
+      adapter: options.adapter,
+      registry: options.registry,
+      env: options.env,
+      appDataDir,
+      daemonDir,
+      presenceDir,
+    });
+    const jobAdapter = resolvedConv.adapter;
+    const jobSupportsNativeWake = getHostCapabilities(jobAdapter).supportsNativeWake;
+    if (resolvedConv.explicitHostId !== null && !jobSupportsNativeWake) {
+      const summary = readSummary(jobDir);
+      const message = buildNotification([{ ...job, summary }], {
+        maxChars: options.maxMessageChars,
+      });
+      addPendingCompletion(stateDir, {
+        id: job.job_id,
+        job_id: job.job_id,
+        conversation_id: job.origin_conversation_id,
+        batch_id: job.batch_id,
+        task_title: job.task_title,
+        status: job.status,
+        summary,
+        message,
+        created_at:
+          Number.isFinite(job.created_at) && (job.created_at ?? 0) > 0
+            ? (job.created_at as number)
+            : nowSec,
+        wake_deferred_at: nowSec,
+        wake_deferred_reason: "native_wake_unsupported",
+        confirmed_at: null,
+        confirmed_by: null,
+        hold_manual: true,
+        hold_reason: "manual_mode",
+        auto_return_at: null,
+      });
+      markWakeDeferred(jobDir, nowSec, "native_wake_unsupported");
+      markNotified(jobDir, nowSec);
+      result.skipped.push({ job_id: job.job_id, reason: "native_wake_unsupported" });
+      continue;
+    }
+    if (resolvedConv.explicitHostId === null && nativeWakeUnsupported) {
       result.skipped.push({ job_id: job.job_id, reason: "host does not support native wake" });
       continue;
     }
-    const transcript = usesAgyWakePipeline
-      ? (hostAdapter.getTranscriptPath?.(job.origin_conversation_id, appDataDir) ?? null)
+    const jobUsesAgyWake =
+      jobAdapter.name === "agy" ||
+      (resolvedConv.explicitHostId === null && usesAgyWakePipeline);
+    const jobDataDir =
+      jobAdapter.name === hostAdapter.name
+        ? appDataDir
+        : (jobAdapter.resolveDataDir?.({ env }) ?? appDataDir);
+    const transcript = jobUsesAgyWake
+      ? (jobAdapter.getTranscriptPath?.(job.origin_conversation_id, jobDataDir) ?? null)
       : null;
     if (transcript !== null && alreadyAcknowledged(transcript, job.job_id)) {
       markNotified(jobDir, nowSec);
@@ -334,9 +387,9 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     }
 
     let advanced = false;
-    if (usesAgyWakePipeline && transcript !== null) {
+    if (jobUsesAgyWake && transcript !== null) {
       const currentAnchor =
-        hostAdapter.readWakeAnchor?.(job.origin_conversation_id, { dataDir: appDataDir, nowSec }) ??
+        jobAdapter.readWakeAnchor?.(job.origin_conversation_id, { dataDir: jobDataDir, nowSec }) ??
         null;
       const baselineReliable = job.wake_anchor != null && job.wake_anchor.reliable !== false;
       if (baselineReliable && (currentAnchor === null || currentAnchor.reliable === false)) {
@@ -398,7 +451,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     }
 
     const bucket = byConversation.get(job.origin_conversation_id) ?? [];
-    bucket.push({ dir: jobDir, job, continuity: advanced });
+    bucket.push({ dir: jobDir, job, continuity: advanced, jobAdapter });
     byConversation.set(job.origin_conversation_id, bucket);
   }
 
@@ -409,6 +462,44 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     const sent: NotifierTickResult["sent"] = [];
     const skipped: NotifierTickResult["skipped"] = [];
     let entries = initialEntries;
+    const groupAdapter = initialEntries[0]?.jobAdapter ?? hostAdapter;
+    const groupDataDir =
+      groupAdapter.name === hostAdapter.name
+        ? appDataDir
+        : (groupAdapter.resolveDataDir?.({ env }) ?? appDataDir);
+    const groupDaemonDir =
+      groupAdapter.name === hostAdapter.name
+        ? daemonDir
+        : groupDataDir
+          ? `${groupDataDir}/daemon`
+          : daemonDir;
+    const groupPresenceDir =
+      groupAdapter.name === hostAdapter.name
+        ? presenceDir
+        : groupDataDir
+          ? `${groupDataDir}/presence`
+          : presenceDir;
+    const groupUsesAgy =
+      groupAdapter.name === "agy" ||
+      (options.deliver !== undefined && groupAdapter.name === hostAdapter.name && usesAgyWakePipeline);
+    const groupUsingAdapterWake =
+      options.deliver === undefined &&
+      !groupUsesAgy &&
+      getHostCapabilities(groupAdapter).supportsNativeWake;
+    const groupDeliver =
+      options.deliver ??
+      (groupUsingAdapterWake
+        ? async (convId: string, message: string): Promise<SendResult> => {
+            const delivered = await groupAdapter.sendWakeMessage({
+              conversationId: convId,
+              message,
+            });
+            return { ok: delivered.ok, detail: delivered.error ?? delivered.via };
+          }
+        : groupAdapter.sendWakeToHub
+          ? (convId: string, message: string, hub?: LsHubInfo | null) =>
+              groupAdapter.sendWakeToHub!(convId, message, { hub })
+          : deliver);
 
     // Re-check any prior unverified send's nonce before injecting a duplicate.
     const recovered: string[] = [];
@@ -416,12 +507,12 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     for (const entry of entries) {
       const nonce = entry.job.wake_delivery?.last_wake_nonce;
       const lateMarkerVerified =
-        nonce && entry.job.wake_delivery?.verified === false && hostAdapter.verifyWakeDelivery
+        nonce && entry.job.wake_delivery?.verified === false && groupAdapter.verifyWakeDelivery
           ? (
-              await hostAdapter.verifyWakeDelivery({
+              await groupAdapter.verifyWakeDelivery({
                 conversationId,
                 wakeToken: nonce,
-                dataDir: appDataDir,
+                dataDir: groupDataDir,
               })
             ).verified
           : false;
@@ -507,20 +598,20 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
     }
 
     let resolution: HubTargetResolution;
-    if (!usesAgyWakePipeline) {
+    if (!groupUsesAgy) {
       resolution = normalizeTargetResolution(null);
-      resolution.detail = `delivered by host adapter ${adapter?.name ?? "unknown"}`;
+      resolution.detail = `delivered by host adapter ${groupAdapter.name}`;
     } else {
       const origins = entries
         .map((item) => item.job.origin_ls)
         .filter((origin): origin is OriginLs => origin !== null);
       ({ resolution } = await resolveWakeTargetHub({
         conversationId,
-        daemonDir,
-        presenceDir,
+        daemonDir: groupDaemonDir,
+        presenceDir: groupPresenceDir,
         originLs: origins,
         jobs: entries.map((item) => item.job),
-        adapter: hostAdapter,
+        adapter: groupAdapter,
         resolveTarget: options.resolveTarget,
         env: options.env,
         isPidAlive: options.isPidAlive,
@@ -528,7 +619,7 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
         nowSec,
       }));
     }
-    if (!resolution.hub && !usingAdapterWake) {
+    if (!resolution.hub && !groupUsingAdapterWake) {
       const auditReason = resolution.lockedByLiveHub
         ? "owner_hub_missing"
         : resolution.reason === "ambiguous"
@@ -559,17 +650,17 @@ export async function runNotifierTick(options: NotifierOptions = {}): Promise<No
         continuity: claimed.some((item) => item.continuity),
       },
     );
-    const shouldVerifyViaAgy = usesAgyWakePipeline || options.verifyDelivery === true;
+    const shouldVerifyViaAgy = groupUsesAgy || options.verifyDelivery === true;
     const outcome = await deliverAndVerifyWake({
       stateDir,
-      appDataDir,
+      appDataDir: groupDataDir,
       conversationId,
       message,
       wakeToken,
       hub: resolution.hub,
-      deliver,
+      deliver: groupDeliver,
       nowSec,
-      adapter: hostAdapter,
+      adapter: groupAdapter,
       shouldVerify: shouldVerifyViaAgy,
       verifyDelivery: options.verifyDelivery,
       verifyTimeoutMs: options.verifyTimeoutMs,

@@ -74,6 +74,7 @@ export interface JobSnapshot {
   worktree_branch: string | null;
   batch_id: string | null;
   origin_conversation_id: string | null;
+  origin_host?: string | null;
   /** Dispatch timestamp (epoch seconds); absent on synthetic snapshots. */
   created_at?: number;
   notified_at: number | null;
@@ -98,7 +99,7 @@ function asNonNegInt(value: unknown, fallback = 0): number {
   return Number.isFinite(num) && num >= 0 ? Math.trunc(num) : fallback;
 }
 
-function deriveVerificationDigest(meta: Dict, jobDir: string): VerificationDigest | null {
+export function deriveVerificationDigest(meta: Dict, jobDir: string): VerificationDigest | null {
   if (String(meta.status ?? "").trim().toLowerCase() !== "completed") {
     return null;
   }
@@ -289,6 +290,10 @@ export function readJobSnapshot(jobDir: string): JobSnapshot | null {
     origin_conversation_id:
       typeof meta.origin_conversation_id === "string" && meta.origin_conversation_id
         ? meta.origin_conversation_id
+        : null,
+    origin_host:
+      typeof meta.origin_host === "string" && meta.origin_host.trim()
+        ? meta.origin_host.trim().toLowerCase()
         : null,
     created_at: typeof meta.created_at === "number" ? meta.created_at : 0,
     notified_at: notified,

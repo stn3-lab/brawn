@@ -3,6 +3,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { getDefaultHostAdapter, type HostAdapter } from "../../adapters";
+import type { HostContextProvider } from "../../adapters/types";
 import { roundHalfEven } from "../../shared/utils";
 import { Dict, FILE_URI_RE, Signature } from "./types";
 import {
@@ -133,8 +134,9 @@ export class TranscriptMonitor {
   parseTranscript(
     target: string,
     signature: { mtimeNs: bigint; size: number },
+    providerOverride?: HostContextProvider | null,
   ): Dict[] {
-    const provider = this.state.hostAdapter.getContextProvider?.();
+    const provider = providerOverride ?? this.state.hostAdapter.getContextProvider?.();
     if (!provider) return [];
     const steps = provider.parseTranscript(target);
     this.state._transcriptCache.set(target, { signature, steps });
@@ -142,11 +144,21 @@ export class TranscriptMonitor {
   }
 
   /** Invoke the injected parser, or the default file parser when absent. */
-  parseActive(target: string, signature: Signature): Dict[] {
+  parseActive(
+    target: string,
+    signature: Signature,
+    providerOverride?: HostContextProvider | null,
+  ): Dict[] {
+    if (
+      providerOverride &&
+      providerOverride !== this.state.hostAdapter.getContextProvider?.()
+    ) {
+      return this.parseTranscript(target, signature, providerOverride);
+    }
     return this.parse(target, signature);
   }
 
-  loadTranscript(target: string): Dict[] {
+  loadTranscript(target: string, providerOverride?: HostContextProvider | null): Dict[] {
     const signature = statSignature(target);
     if (!signature) {
       this.state._transcriptCache.delete(target);
@@ -156,13 +168,17 @@ export class TranscriptMonitor {
     if (cached && sameSignature(cached.signature, signature)) {
       return cached.steps;
     }
-    return this.parseActive(target, signature);
+    return this.parseActive(target, signature, providerOverride);
   }
 
-  annotationTitle(conversationId: string): string {
-    const provider = this.state.hostAdapter.getContextProvider?.();
-    if (!provider?.readAnnotationTitle || !this.state.antigravityDir) return "";
-    return provider.readAnnotationTitle(this.state.antigravityDir, conversationId);
+  annotationTitle(
+    conversationId: string,
+    options?: { provider?: HostContextProvider | null; dataDir?: string },
+  ): string {
+    const provider = options?.provider ?? this.state.hostAdapter.getContextProvider?.();
+    const dataDir = options?.dataDir ?? this.state.antigravityDir;
+    if (!provider?.readAnnotationTitle || !dataDir) return "";
+    return provider.readAnnotationTitle(dataDir, conversationId);
   }
 
   inferProject(
@@ -170,7 +186,9 @@ export class TranscriptMonitor {
     jobRoots: string[],
     conversationId?: string | null,
     jobs: Dict[] = [],
+    adapterOverride?: HostAdapter,
   ): string | null {
+    const effectiveAdapter = adapterOverride ?? this.state.hostAdapter;
     // Job metadata records the workspace a conversation actually dispatched
     // work into. It survives a repo rename even when the old file paths remain
     // in the transcript and the old directory no longer exists.
@@ -188,7 +206,7 @@ export class TranscriptMonitor {
       }
     }
 
-    const candidates = projectCandidates(steps, this.state.hostAdapter);
+    const candidates = projectCandidates(steps, effectiveAdapter);
     if (candidates.length === 0) {
       return null;
     }
@@ -236,12 +254,23 @@ export class TranscriptMonitor {
     steps: Dict[],
     jobRoots: string[],
     jobs: Dict[],
+    options?: { adapter?: HostAdapter; dataDir?: string },
   ): Dict | null {
+    const effectiveAdapter = options?.adapter ?? this.state.hostAdapter;
+    const provider = effectiveAdapter.getContextProvider?.() ?? null;
     const userInputs = steps.filter((step) => step.type === "USER_INPUT");
     const firstUser = userInputs.length > 0 ? userInputs[0] : null;
-    const annotation = this.annotationTitle(conversationId);
-    const projectRoot = this.inferProject(steps, jobRoots, conversationId, jobs);
-    const provider = this.state.hostAdapter.getContextProvider?.();
+    const annotation = this.annotationTitle(conversationId, {
+      provider,
+      dataDir: options?.dataDir,
+    });
+    const projectRoot = this.inferProject(
+      steps,
+      jobRoots,
+      conversationId,
+      jobs,
+      effectiveAdapter,
+    );
     let model = "";
     for (const step of steps) {
       if (isModelTurnStep(step, provider) && step.model) {
@@ -293,18 +322,30 @@ export class TranscriptMonitor {
       }
     }
 
-    const turns = this.buildTurns(steps);
+    const turns = this.buildTurns(steps, provider);
     const latestUsage = latestUsageStep(steps, provider);
     const latestTurn =
       [...turns].reverse().find((turn) => turn.kind === "turn" && turn.in_active_window) ?? null;
+    let contextWindow = asInt(latestUsage?.contextWindow ?? latestUsage?.context_window, 0);
+    if (contextWindow <= 0) {
+      for (let index = steps.length - 1; index >= 0; index -= 1) {
+        const candidate = asInt(steps[index].contextWindow ?? steps[index].context_window, 0);
+        if (candidate > 0) {
+          contextWindow = candidate;
+          break;
+        }
+      }
+    }
     return {
       id: conversationId,
+      host_id: effectiveAdapter.name,
       path: target,
       title,
       project_root: projectRoot,
       project_name: projectRoot ? path.basename(projectRoot) : "",
       model,
       model_tier: modelTier(model),
+      context_window: contextWindow > 0 ? contextWindow : null,
       steps,
       turns,
       latest_turn: latestTurn,
@@ -333,7 +374,7 @@ export class TranscriptMonitor {
     return roots;
   }
 
-  buildTurns(steps: Dict[]): Dict[] {
+  buildTurns(steps: Dict[], providerOverride?: HostContextProvider | null): Dict[] {
     let lastCheckpointPos = -1;
     steps.forEach((step, position) => {
       if (step.type === "CHECKPOINT") {
@@ -348,7 +389,7 @@ export class TranscriptMonitor {
     let lastUserText = "";
     let previousModelPos = -1;
 
-    const provider = this.state.hostAdapter.getContextProvider?.();
+    const provider = providerOverride ?? this.state.hostAdapter.getContextProvider?.();
     steps.forEach((step, position) => {
       if (step.type === "USER_INPUT") {
         lastUserPos = position;

@@ -36,6 +36,7 @@ const DISPATCH_ALIASES: Record<string, string> = {
   max_turns: "maxTurns",
   allowed_paths: "allowedPaths",
   origin_conversation_id: "originConversationId",
+  origin_host: "originHost",
   depends_on: "dependsOn",
   resume_session_id: "resumeSessionId",
   use_worktree: "useWorktree",
@@ -88,6 +89,7 @@ export const dispatchOptionsSchema = z.pipe(
     maxTurns: z.transform((v) => normalizeMaxTurns(v as number | null | undefined)),
     allowedPaths: z.unknown(),
     originConversationId: optStr,
+    originHost: optTrimmed,
     dependsOn: z.pipe(
       z.transform((v) => (v == null ? [] : v)),
       z.pipe(z.array(z.unknown()), z.transform((a) => a.map(String))),

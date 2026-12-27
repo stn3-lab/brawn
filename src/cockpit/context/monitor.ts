@@ -255,25 +255,37 @@ export class ContextMonitor {
     if (!this.supportsContextTelemetry) {
       return sessionUsageFromSteps([]);
     }
-    const provider = this.state.hostAdapter.getContextProvider?.() ?? null;
+    const sources = this.state.getContextScanAdapters();
     const id = typeof conversationId === "string" ? conversationId.trim() : "";
     if (id) {
-      const target =
+      for (const { adapter, provider, dataDir } of sources) {
+        const target = adapter.getTranscriptPath?.(id, dataDir || undefined) ?? null;
+        if (!target) continue;
+        const steps = this._transcript.loadTranscript(target, provider);
+        if (steps.length > 0) {
+          return sessionUsageFromSteps(steps, provider);
+        }
+      }
+      const fallbackProvider = this.state.hostAdapter.getContextProvider?.() ?? null;
+      const fallbackTarget =
         this.state.hostAdapter.getTranscriptPath?.(
           id,
           this.antigravityDir || undefined,
         ) ?? null;
-      if (!target) return sessionUsageFromSteps([], provider);
-      return sessionUsageFromSteps(this._loadTranscript(target), provider);
+      if (!fallbackTarget) return sessionUsageFromSteps([], fallbackProvider);
+      return sessionUsageFromSteps(this._loadTranscript(fallbackTarget), fallbackProvider);
     }
-    if (provider === null) {
+    if (sources.length === 0) {
       return sessionUsageFromSteps([]);
     }
     const now = this.state._clock();
     const jobs = this._scanJobs();
     const conversations = this._scanConversations(this._jobRoots(jobs), jobs);
     const active = this._selectActive(conversations, null, null, now);
-    return sessionUsageFromSteps(active ? active.steps : [], provider);
+    const activeProvider = active
+      ? this.state.resolveAdapterForHost(active.host_id).adapter.getContextProvider?.() ?? null
+      : sources[0].provider;
+    return sessionUsageFromSteps(active ? active.steps : [], activeProvider);
   }
 
   protected _conversationSummaries(
@@ -282,10 +294,16 @@ export class ContextMonitor {
     activeContext?: Dict | null,
   ): Dict[] {
     return conversations.slice(0, MAX_CONVERSATIONS).map((conversation) => {
-      const limit = windowLimitFor(
-        conversation.model,
-        INTERNAL_WINDOW_OVERRIDE,
+      const stepContextWindow = asInt(
+        conversation.latest_usage_step?.contextWindow ??
+          conversation.latest_usage_step?.context_window ??
+          conversation.context_window,
+        0,
       );
+      const limit =
+        stepContextWindow > 0
+          ? stepContextWindow
+          : windowLimitFor(conversation.model, INTERNAL_WINDOW_OVERRIDE);
       let total = conversation.total_used;
       if (activeContext && activeContext.conversation_id === conversation.id) {
         total = activeContext.total_used_tokens;
@@ -303,6 +321,9 @@ export class ContextMonitor {
       }
       return {
         id: conversation.id,
+        ...(typeof conversation.host_id === "string" && conversation.host_id
+          ? { host_id: conversation.host_id }
+          : {}),
         title: conversation.title,
         project_name: conversation.project_name,
         project_root: conversation.project_root,

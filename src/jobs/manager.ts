@@ -32,7 +32,7 @@ import {
 } from "../shared/utils";
 import { closeStateDb, listActiveJobIds } from "../shared/state_db";
 import { autoConfirmPendingForJob } from "../wake/pending_completions";
-import { getDefaultHostAdapter, type HostAdapter } from "../adapters";
+import { getDefaultHostAdapter, type HostAdapter, type HostAdapterRegistry } from "../adapters";
 import type { LsIdentity } from "../adapters/types";
 import {
   readConversationBinding,
@@ -111,6 +111,7 @@ export class JobManager implements JobManagerHost {
   readonly pluginRoot: string;
   readonly appDataDir: string;
   readonly hostAdapter: HostAdapter;
+  readonly hostRegistry: HostAdapterRegistry | null;
   readonly lsIdentityOverride: Partial<LsIdentity> | null;
   readonly hostConversationId: string | null;
   private readonly presenceLockInspector:
@@ -158,6 +159,7 @@ export class JobManager implements JobManagerHost {
     this.pluginRoot = options.pluginRoot ?? options.plugin_root ?? PLUGIN_ROOT;
     this.env = options.env ?? (process.env as Record<string, string | undefined>);
     this.hostAdapter = options.hostAdapter ?? getDefaultHostAdapter(this.env);
+    this.hostRegistry = options.hostRegistry ?? null;
     this.diagnosticsLog = options.diagnosticsLog ?? null;
     this.appDataDir =
       options.appDataDir ??

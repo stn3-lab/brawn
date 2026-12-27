@@ -59,7 +59,7 @@ function formatJobTitleAndMeta(job: JobSnapshot): { title: string; meta: string 
   return { title, meta };
 }
 
-function formatVerificationDigest(digest: VerificationDigest): string {
+export function formatVerificationDigest(digest: VerificationDigest): string {
   const parts = [
     `risk=${digest.risk_level}`,
     `files=${digest.files_changed} (+${digest.insertions}/-${digest.deletions})`,

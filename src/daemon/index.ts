@@ -4,7 +4,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { HostAdapterRegistry, createHostAdapter, getDefaultHostAdapter } from "../adapters";
+import {
+  HostAdapterRegistry,
+  createDefaultHostRegistry,
+  getDefaultHostAdapter,
+} from "../adapters";
 import {
   getHostCapabilities,
   type HostAdapter,
@@ -399,13 +403,11 @@ export async function startDaemon(
   const configuredToken = String(env[DAEMON_TOKEN_ENV] ?? "").trim();
   const token = options.token ?? (configuredToken || createDaemonToken());
   const ensuredStateDir = ensureStateDir(dataDir);
-  const registry = options.registry ?? new HostAdapterRegistry();
-  const adapter =
-    options.adapter ??
-    (registry.list().length > 0
-      ? registry.resolve()
-      : createHostAdapter({ env, stateDir: ensuredStateDir }));
-  if (registry.get(adapter.name) !== adapter) {
+  const registry =
+    options.registry ??
+    createDefaultHostRegistry({ env, stateDir: ensuredStateDir });
+  const adapter = options.adapter ?? registry.resolve();
+  if (options.adapter || registry.get(adapter.name) !== adapter) {
     registry.register(adapter, { active: true });
   }
   const hostDataDir = adapter.resolveDataDir?.({ env }) ?? null;
@@ -414,6 +416,7 @@ export async function startDaemon(
     new JobManager(ensuredStateDir, {
       env,
       hostAdapter: adapter,
+      hostRegistry: registry,
       ...(hostDataDir ? { appDataDir: hostDataDir } : {}),
     });
   const diagnosticsLog = openDiagnosticsLog({
@@ -427,17 +430,24 @@ export async function startDaemon(
     diagnosticsLog.log("sqlite", `${event.op}: ${event.message}`);
   });
   manager.setDiagnosticsLog(diagnosticsLog);
+  const anyContextTelemetry =
+    getHostCapabilities(adapter).supportsContextTelemetry ||
+    registry.list().some((item) => getHostCapabilities(item).supportsContextTelemetry);
   const monitor =
     options.monitor ??
     new ContextMonitor({
       stateDir: manager.stateDir,
       jobManager: manager,
       hostAdapter: adapter,
+      hostRegistry: registry,
       ...(hostDataDir && !options.manager ? { antigravityDir: hostDataDir } : {}),
-      supportsContextTelemetry: getHostCapabilities(adapter).supportsContextTelemetry,
+      supportsContextTelemetry: anyContextTelemetry,
     });
   manager.setCockpitStateBuilder((cockpitOptions) =>
-    buildCockpitState(manager, monitor, cockpitOptions),
+    buildCockpitState(manager, monitor, {
+      hostRegistry: registry,
+      ...cockpitOptions,
+    }),
   );
   const daemonStartedAtMs = options.startedAt ?? Date.now();
   const daemonStartedAtSec = daemonStartedAtMs / 1000;
@@ -580,6 +590,7 @@ export async function startDaemon(
         : (hostDataDir ?? manager.appDataDir);
       notifier = startNotifier({
         adapter,
+        registry,
         stateDir: dataDir,
         appDataDir: notifierDataDir,
         daemonDir: path.join(notifierDataDir, "daemon"),

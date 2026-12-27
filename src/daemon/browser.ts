@@ -98,7 +98,21 @@ export function openBrowser(
   }
 }
 
-/** Authenticated local cockpit URL. */
-export function daemonPanelUrl(port: number, token: string): string {
-  return `http://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`;
+/** Authenticated local cockpit URL with optional conversation & host deep-link params. */
+export function daemonPanelUrl(
+  port: number,
+  token: string,
+  options?: { conversationId?: string | null; host?: string | null },
+): string {
+  const params = [`token=${encodeURIComponent(token)}`];
+  const conversationId =
+    typeof options?.conversationId === "string" ? options.conversationId.trim() : "";
+  if (conversationId) {
+    params.push(`conversation_id=${encodeURIComponent(conversationId)}`);
+  }
+  const host = typeof options?.host === "string" ? options.host.trim() : "";
+  if (host) {
+    params.push(`host=${encodeURIComponent(host)}`);
+  }
+  return `http://127.0.0.1:${port}/?${params.join("&")}`;
 }

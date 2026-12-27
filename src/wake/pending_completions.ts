@@ -223,6 +223,7 @@ export interface ConversationJobMeta {
   conversation_id: string;
   /** Null for an unbatched dispatch (no batch lineage). */
   batch_id: string | null;
+  origin_host?: string | null;
   created_at: number;
   finished_at: number | null;
 }
@@ -244,6 +245,7 @@ export function readConversationJobs(
       job_id: asString(raw.job_id) || row.job_id,
       conversation_id: id,
       batch_id: asString(raw.batch_id).trim() || null,
+      origin_host: asString(raw.origin_host).trim().toLowerCase() || null,
       created_at: created,
       finished_at: posNumOrNull(raw.finished_at),
     });

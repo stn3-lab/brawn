@@ -3,10 +3,15 @@
 
 import * as path from "node:path";
 
-import { resolveContextualHostAdapter } from "../adapters";
+import {
+  createHostAdapter,
+  resolveContextualHostAdapter,
+  type HostAdapterRegistry,
+} from "../adapters";
 import {
   conversationHeadAdvanced,
   emptyConversationStepHead,
+  getHostCapabilities,
   normalizeHub,
   scrubGenericWakeDetail,
   type ConversationStepHead,
@@ -17,6 +22,7 @@ import {
   type OriginLs,
   type WakeSendResult,
 } from "../adapters/types";
+import { readConversationState } from "../shared/conversation_state";
 import {
   confirmPendingCompletions,
   listPendingCompletions,
@@ -62,6 +68,8 @@ export interface NotifierOptions {
   presenceDir?: string;
   /** Host adapter used for native wake delivery and capability gating. */
   adapter?: HostAdapter;
+  /** Optional multi-host adapter registry for per-conversation wake routing. */
+  registry?: HostAdapterRegistry;
   idleGraceSec?: number;
   idleDebounceSec?: number;
   idleDebounceMs?: number;
@@ -148,6 +156,64 @@ export function resolveWakeAdapter(options: {
       options.presenceDir ||
       null,
   });
+}
+
+/**
+ * Resolve the host adapter for one conversation/job group.
+ *
+ * Precedence:
+ * 1. Explicit `originHost` from the job's `meta.origin_host`
+ * 2. Persisted `host_id` in `conversation_states` for `conversationId`
+ * 3. Default wake adapter (`resolveWakeAdapter(options)`)
+ *
+ * Returns `{ adapter, explicitHostId }` where `explicitHostId` is non-null when
+ * the conversation/job explicitly declared its originating host.
+ */
+export function resolveConversationWakeAdapter(options: {
+  conversationId?: string | null;
+  originHost?: string | null;
+  stateDir?: string;
+  adapter?: HostAdapter;
+  registry?: HostAdapterRegistry;
+  env?: Record<string, string | undefined>;
+  appDataDir?: string | null;
+  daemonDir?: string | null;
+  presenceDir?: string | null;
+}): { adapter: HostAdapter; explicitHostId: string | null } {
+  const fromJob =
+    typeof options.originHost === "string" && options.originHost.trim()
+      ? options.originHost.trim().toLowerCase()
+      : null;
+  let fromState: string | null = null;
+  if (!fromJob && options.conversationId && options.stateDir) {
+    const state = readConversationState(options.conversationId, options.stateDir);
+    if (typeof state.host_id === "string" && state.host_id.trim()) {
+      fromState = state.host_id.trim().toLowerCase();
+    }
+  }
+  const explicitHostId = fromJob ?? fromState;
+  if (explicitHostId) {
+    const fromRegistry = options.registry?.get(explicitHostId);
+    if (fromRegistry) return { adapter: fromRegistry, explicitHostId };
+    if (options.adapter && options.adapter.name === explicitHostId) {
+      return { adapter: options.adapter, explicitHostId };
+    }
+    if (
+      explicitHostId === "agy" ||
+      explicitHostId === "codex" ||
+      explicitHostId === "generic"
+    ) {
+      return {
+        adapter: createHostAdapter({
+          host: explicitHostId,
+          env: options.env ?? process.env,
+          stateDir: options.stateDir,
+        }),
+        explicitHostId,
+      };
+    }
+  }
+  return { adapter: resolveWakeAdapter(options), explicitHostId: null };
 }
 
 /** Resolve the standard wake state/appData/daemon/presence paths and clock once. */
@@ -480,6 +546,7 @@ export async function reportPendingCompletions(options: {
   presenceDir?: string;
   env?: Record<string, string | undefined>;
   adapter?: HostAdapter;
+  registry?: HostAdapterRegistry;
   resolveTarget?: WakeTargetResolver;
   isPidAlive?: (pid: number) => boolean;
   lockOwnerResolver?: (lockFile: string) => number | number[] | null;
@@ -522,8 +589,27 @@ export async function reportPendingCompletions(options: {
   }
 
   let deliveredIds = items.map((item) => item.id);
-  const hostAdapter = resolveWakeAdapter(options);
-  const { appDataDir, daemonDir, presenceDir, env, nowSec } = resolveWakeRuntime(options);
+  const resolvedConv = resolveConversationWakeAdapter({
+    conversationId,
+    stateDir: options.stateDir,
+    adapter: options.adapter,
+    registry: options.registry,
+    env: options.env,
+    appDataDir: options.appDataDir,
+    daemonDir: options.daemonDir,
+    presenceDir: options.presenceDir,
+  });
+  const hostAdapter = resolvedConv.adapter;
+  if (
+    resolvedConv.explicitHostId !== null &&
+    !getHostCapabilities(hostAdapter).supportsNativeWake
+  ) {
+    return { ok: false, reported: [], detail: "native_wake_unsupported" };
+  }
+  const { appDataDir, daemonDir, presenceDir, env, nowSec } = resolveWakeRuntime({
+    ...options,
+    adapter: hostAdapter,
+  });
   const extraScrubSecrets = hostAdapter.resolveSecretEnvValues?.(env) ?? [];
   const originLs = options.resolveTarget
     ? []

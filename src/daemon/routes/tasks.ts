@@ -3,11 +3,16 @@
 import * as path from "node:path";
 import * as z from "zod/mini";
 
+import { getHostCapabilities } from "../../adapters/types";
 import { ALL_PROJECTS_ROOT, DISPATCH_LIMITS } from "../../jobs/types";
 import { DispatchAbortedError } from "../../jobs/dispatch";
 import { isTerminalFailureStatus } from "../../jobs/resolution";
-import { ACTIVE_TASK_STATUSES, statusText } from "../../jobs/status";
+import { ACTIVE_TASK_STATUSES, TERMINAL_JOB_STATUSES, statusText } from "../../jobs/status";
 import { connectedPanelClientCount } from "../../shared/panel_pill";
+import { formatVerificationDigest } from "../../wake/notification_builder";
+import { autoConfirmPendingForJob } from "../../wake/pending_completions";
+import { deriveVerificationDigest, readSummary } from "../../wake/snapshot";
+import { daemonPanelUrl } from "../browser";
 import { NativeOpenError, openTaskNative } from "../native_open";
 import { autoOpenPanelEnabled, panelPillMetadata } from "./static";
 import {
@@ -17,8 +22,10 @@ import {
   assertMutationScope,
   clampInt,
   conversationIdFrom,
+  daemonPort,
   delay,
   findTask,
+  hostIdFromRequest,
   isRecord,
   numberFrom,
   parseBody,
@@ -27,6 +34,7 @@ import {
   publishTask,
   readJsonBody,
   reconciledMeta,
+  resolveRequestAdapter,
   resyncSidebarTitle,
   rethrowTaskDomainError,
   sendJson,
@@ -228,6 +236,7 @@ export async function handleTasks(
     const parsed = parseBody(resumeBodySchema, body);
     const requestedConversation = assertMutationScope(meta, body);
     const parentConversation = asString(meta.origin_conversation_id) || null;
+    const originHost = hostIdFromRequest(req, body);
     const { signal, detach } = attachClientDisconnectAbort(res);
     let result: Dict;
     try {
@@ -235,6 +244,7 @@ export async function handleTasks(
         jobId: task.jobId,
         ...parsed,
         originConversationId: parentConversation ?? requestedConversation,
+        ...(originHost ? { originHost } : {}),
         signal,
       });
     } catch (error) {
@@ -473,13 +483,19 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
   if (req.method === "POST") {
     const { signal, detach } = attachClientDisconnectAbort(res);
     let parsed: z.infer<typeof dispatchBodySchema> | null = null;
+    let originHost: string | null = null;
     let result: Dict;
     try {
       if (signal.aborted) return;
       const body = await readJsonBody(req);
       if (signal.aborted) return;
+      originHost = hostIdFromRequest(req, body);
       parsed = parseBody(dispatchBodySchema, body);
-      result = await manager.dispatchTask({ ...parsed, signal });
+      result = await manager.dispatchTask({
+        ...parsed,
+        ...(originHost ? { originHost } : {}),
+        signal,
+      });
     } catch (error) {
       if (error instanceof DispatchAbortedError || signal.aborted) {
         return;
@@ -501,25 +517,339 @@ export async function handleTasksCollection(ctx: RouteContext): Promise<void> {
       }
     }
     const savedConversation = asString(saved?.origin_conversation_id) || asString(result.origin_conversation_id);
-    resyncSidebarTitle(deps, savedConversation || null);
+    const effectiveHostId =
+      asString(saved?.origin_host) || asString(result.origin_host) || originHost || deps.adapter.name;
+    const taskAdapter = resolveRequestAdapter(deps, effectiveHostId);
+    const taskCaps = getHostCapabilities(taskAdapter);
+    if (taskCaps.supportsSidebarTitle) {
+      resyncSidebarTitle(deps, savedConversation || null);
+    }
 
     const autoOpenPanel = autoOpenPanelEnabled(deps);
-    const dispatchedConversation = parsed.originConversationId ?? savedConversation;
+    const dispatchedConversation = savedConversation || parsed.originConversationId || "";
     const hasConnectedPanel =
       (deps.eventBus?.hasConnectedClients() ?? false) ||
       connectedPanelClientCount(deps.manager.stateDir) > 0;
     if (autoOpenPanel && deps.mode === "standalone" && deps.openPanelOnce !== undefined && !hasConnectedPanel) {
       deps.openPanelOnce(dispatchedConversation);
     }
+    const port = daemonPort(req);
+    const cockpitUrl =
+      !taskCaps.supportsSidecar && port > 0
+        ? daemonPanelUrl(port, deps.token, {
+            conversationId: dispatchedConversation || null,
+            host: taskAdapter.name,
+          })
+        : null;
     sendJson(res, 201, {
       ok: true,
       ...result,
       task: result,
       auto_open_panel: autoOpenPanel,
       panel_pill: panelPillMetadata(deps, dispatchedConversation),
+      ...(cockpitUrl ? { cockpit_url: cockpitUrl } : {}),
     });
     return;
   }
 
   throw new HttpError(405, "method not allowed");
+}
+
+const waitBodySchema = aliasSchema(
+  {
+    taskIds: ["task_ids", "taskIds"],
+    batchId: ["batch_id", "batchId"],
+    conversationId: ["conversation_id", "conversationId", "origin_conversation_id", "session_id"],
+    timeoutSec: ["timeout_sec", "timeoutSec"],
+  },
+  z.object({
+    taskIds: zStringList,
+    batchId: zTrimmed,
+    conversationId: zConversationId,
+    mode: z.pipe(
+      z.transform((v) => asString(v).toLowerCase() || "all"),
+      z.enum(["all", "any"], { error: 'mode must be "all" or "any"' }),
+    ),
+    timeoutSec: z.pipe(
+      z.transform((v) => {
+        if (v === undefined || v === null || v === "") return 600;
+        const parsed = typeof v === "number" ? v : Number(v);
+        if (!Number.isFinite(parsed)) return 600;
+        return Math.min(3600, Math.max(0.05, parsed));
+      }),
+      z.number(),
+    ),
+  }),
+);
+
+function buildWaitTaskReceipt(manager: RouteContext["deps"]["manager"], meta: Dict): Dict {
+  const jobId = asString(meta.job_id);
+  const jobDir = path.join(manager.jobsDir, jobId);
+  const status = statusText(meta.status) || "unknown";
+  const digest = deriveVerificationDigest(meta, jobDir);
+  const verifyLine = digest ? formatVerificationDigest(digest) : null;
+  const fastPath = Boolean(
+    digest &&
+      digest.fast_path_eligible !== false &&
+      digest.risk_level !== "high" &&
+      digest.commands_failed === 0 &&
+      digest.outside_allowed_paths === 0 &&
+      digest.commands_passed >= 1,
+  );
+  const finalDiff = isRecord(meta.final_diff_summary) ? meta.final_diff_summary : null;
+  const telemetry = isRecord(meta.telemetry) ? meta.telemetry : null;
+  const worktree = isRecord(meta.worktree) ? meta.worktree : null;
+  const costUsd =
+    typeof telemetry?.cost_usd === "number" && Number.isFinite(telemetry.cost_usd)
+      ? telemetry.cost_usd
+      : null;
+  const lastMessage = readSummary(jobDir) ?? (asString(meta.last_message) || null);
+  const diffStat =
+    typeof finalDiff?.diff_stat === "string" && finalDiff.diff_stat.trim()
+      ? finalDiff.diff_stat.trim()
+      : null;
+  const worktreeBranch =
+    typeof worktree?.branch === "string" && worktree.branch.trim()
+      ? worktree.branch.trim()
+      : typeof meta.worktree_branch === "string" && meta.worktree_branch.trim()
+        ? meta.worktree_branch.trim()
+        : null;
+  const failureReason =
+    asString(meta.failure_reason) ||
+    asString(meta.loop_warning_reason) ||
+    asString(meta.timeout_reason) ||
+    null;
+  return {
+    job_id: jobId,
+    task_title: asString(meta.task_title) || null,
+    status,
+    executor: asString(meta.executor) || null,
+    role: asString(meta.role) || null,
+    exit_code: typeof meta.exit_code === "number" ? meta.exit_code : null,
+    verify_line: verifyLine,
+    fast_path: fastPath,
+    risk_level: digest?.risk_level ?? null,
+    diff_stat: diffStat,
+    cost_usd: costUsd,
+    last_message: lastMessage,
+    worktree_branch: worktreeBranch,
+    ...(failureReason ? { failure_reason: failureReason } : {}),
+  };
+}
+
+function buildStillRunningEntry(meta: Dict, nowSec: number): Dict {
+  const started = numberFrom(meta.started_at ?? meta.created_at, 0);
+  const elapsedSec = started > 0 ? Math.max(0, Math.round(nowSec - started)) : 0;
+  return {
+    job_id: asString(meta.job_id),
+    task_title: asString(meta.task_title) || null,
+    status: statusText(meta.status) || "running",
+    executor: asString(meta.executor) || null,
+    role: asString(meta.role) || null,
+    elapsed_sec: elapsedSec,
+  };
+}
+
+const WAIT_SAFETY_POLL_MS = 500;
+
+/**
+ * Event-driven task waiter (`POST /api/tasks/wait`).
+ *
+ * Subscribes to `manager.doneEvents` and `deps.eventBus` (with a 500ms safety
+ * fallback, client disconnect AbortSignal, and explicit deadline) for <50ms
+ * wakeup on task completion without busy-spinning.
+ */
+export async function handleWaitTasks(ctx: RouteContext): Promise<void> {
+  const { deps, req, res } = ctx;
+  const { manager } = deps;
+  if (req.method !== "POST") throw new HttpError(405, "method not allowed");
+
+  const body = await readJsonBody(req);
+  const parsed = parseBody(waitBodySchema, body);
+  const explicitIds = (parsed.taskIds ?? []).map((id) => id.trim()).filter(Boolean);
+  if (explicitIds.length === 0 && !parsed.batchId && !parsed.conversationId) {
+    throw new HttpError(400, "Provide task_ids, batch_id, or conversation_id");
+  }
+
+  // Prevent Node's idle socket timeout from dropping long-lived waits.
+  req.socket?.setTimeout(0);
+
+  const loadAll = (): Dict[] =>
+    manager.loadAllMetas().map((meta) => reconciledMeta(manager, meta));
+
+  let targetIds: string[] = [];
+  if (explicitIds.length > 0) {
+    targetIds = [...new Set(explicitIds)];
+  } else {
+    const all = loadAll().sort(
+      (a, b) => numberFrom(b.created_at, 0) - numberFrom(a.created_at, 0),
+    );
+    if (parsed.batchId) {
+      targetIds = all
+        .filter((meta) => {
+          if (meta.batch_id !== parsed.batchId) return false;
+          if (
+            parsed.conversationId &&
+            meta.origin_conversation_id !== parsed.conversationId &&
+            meta.conversation_id !== parsed.conversationId
+          ) {
+            return false;
+          }
+          return true;
+        })
+        .map((meta) => asString(meta.job_id))
+        .filter(Boolean);
+    } else if (parsed.conversationId) {
+      const convJobs = all.filter(
+        (meta) =>
+          meta.origin_conversation_id === parsed.conversationId ||
+          meta.conversation_id === parsed.conversationId,
+      );
+      const active = convJobs.filter((meta) => ACTIVE_TASK_STATUSES.has(statusText(meta.status)));
+      if (active.length > 0) {
+        targetIds = active.map((meta) => asString(meta.job_id)).filter(Boolean);
+      } else if (convJobs.length > 0) {
+        const latestBatch = asString(convJobs[0]?.batch_id);
+        const recent = latestBatch
+          ? convJobs.filter((meta) => asString(meta.batch_id) === latestBatch)
+          : [convJobs[0]];
+        targetIds = recent.map((meta) => asString(meta.job_id)).filter(Boolean);
+      }
+    }
+  }
+
+  if (targetIds.length === 0) {
+    sendJson(res, 200, {
+      ok: true,
+      mode: parsed.mode,
+      timed_out: false,
+      completed: [],
+      still_running: [],
+    });
+    return;
+  }
+
+  const partition = (): {
+    completedMetas: Dict[];
+    runningMetas: Dict[];
+    satisfied: boolean;
+  } => {
+    const byId = new Map<string, Dict>();
+    for (const meta of loadAll()) {
+      const id = asString(meta.job_id);
+      if (id) byId.set(id, meta);
+    }
+    const completedMetas: Dict[] = [];
+    const runningMetas: Dict[] = [];
+    for (const id of targetIds) {
+      const meta = byId.get(id);
+      if (!meta) continue;
+      const st = statusText(meta.status);
+      if (TERMINAL_JOB_STATUSES.has(st)) {
+        completedMetas.push(meta);
+      } else {
+        runningMetas.push(meta);
+      }
+    }
+    const satisfied =
+      parsed.mode === "any"
+        ? completedMetas.length > 0 || runningMetas.length === 0
+        : runningMetas.length === 0;
+    return { completedMetas, runningMetas, satisfied };
+  };
+
+  const { signal, detach } = attachClientDisconnectAbort(res);
+  let timedOut = false;
+  let state = partition();
+
+  if (!state.satisfied && !signal.aborted) {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      let deadlineTimer: ReturnType<typeof setTimeout> | null = null;
+      let safetyTimer: ReturnType<typeof setInterval> | null = null;
+      let unsubBus: (() => void) | null = null;
+
+      const finish = (): void => {
+        if (settled) return;
+        settled = true;
+        if (deadlineTimer !== null) clearTimeout(deadlineTimer);
+        if (safetyTimer !== null) clearInterval(safetyTimer);
+        unsubBus?.();
+        signal.removeEventListener("abort", onAbort);
+        resolve();
+      };
+
+      const check = (): void => {
+        if (settled) return;
+        state = partition();
+        if (state.satisfied) finish();
+      };
+
+      const onAbort = (): void => {
+        finish();
+      };
+
+      signal.addEventListener("abort", onAbort, { once: true });
+
+      const doneEvents = manager.doneEvents;
+      if (doneEvents) {
+        for (const meta of state.runningMetas) {
+          const id = asString(meta.job_id);
+          const ev = id ? doneEvents.get(id) : undefined;
+          if (ev) {
+            void ev.promise.then(() => {
+              check();
+            });
+          }
+        }
+      }
+
+      if (deps.eventBus) {
+        unsubBus = deps.eventBus.subscribe((event) => {
+          if (event.type === "task") {
+            check();
+          }
+        });
+      }
+
+      safetyTimer = setInterval(check, WAIT_SAFETY_POLL_MS);
+      safetyTimer.unref?.();
+
+      deadlineTimer = setTimeout(() => {
+        state = partition();
+        if (!state.satisfied) {
+          timedOut = true;
+        }
+        finish();
+      }, Math.max(50, Math.round(parsed.timeoutSec * 1000)));
+      deadlineTimer.unref?.();
+
+      // Re-check once after attaching listeners to eliminate any race window.
+      check();
+    });
+  }
+  detach();
+  if (signal.aborted) return;
+
+  const nowSec = typeof manager.now === "function" ? manager.now() : Date.now() / 1000;
+  const completed = state.completedMetas.map((meta) => {
+    const jobId = asString(meta.job_id);
+    if (jobId) {
+      try {
+        autoConfirmPendingForJob(manager.stateDir, jobId);
+      } catch {
+        // Best-effort inbox hygiene.
+      }
+    }
+    return buildWaitTaskReceipt(manager, meta);
+  });
+  const stillRunning = state.runningMetas.map((meta) => buildStillRunningEntry(meta, nowSec));
+
+  sendJson(res, 200, {
+    ok: true,
+    mode: parsed.mode,
+    timed_out: timedOut,
+    completed,
+    still_running: stillRunning,
+  });
 }

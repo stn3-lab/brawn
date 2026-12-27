@@ -5,6 +5,7 @@
 // apart from the backend call options, which are not part of the wire payload.
 
 import type { HostAdapter } from "../../adapters/types";
+import type { HostAdapterRegistry } from "../../adapters/registry";
 import type { EnvironmentCapabilities } from "../../jobs/capability_types";
 import type { PanelConversationScope } from "../../shared/panel_session";
 
@@ -94,6 +95,8 @@ export interface BuildCockpitStateOptions {
   supportsContextTelemetry?: boolean;
   /** Optional host adapter override; defaults to `jobManager.hostAdapter`. */
   hostAdapter?: HostAdapter;
+  /** Optional multi-host registry used to resolve the active conversation's adapter. */
+  hostRegistry?: HostAdapterRegistry;
   /** Authoritative async verdict from `HostAdapter.getBrainState()`. */
   rpcBrainActive?: boolean | null;
   limit?: number;

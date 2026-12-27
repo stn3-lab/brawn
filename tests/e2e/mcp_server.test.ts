@@ -7,6 +7,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 
 import { AgyHostAdapter } from "../../src/adapters/agy_adapter";
+import { createDefaultHostRegistry } from "../../src/adapters";
 import type { ContextMonitor } from "../../src/cockpit/context/monitor";
 import { daemonVersion, writeDaemonMetadata } from "../../src/daemon/lifecycle";
 import { createDaemonServer } from "../../src/daemon/server";
@@ -22,26 +23,34 @@ const EXPECTED = [
   "resume_task",
 ];
 
+const EXPECTED_CODEX = [
+  ...EXPECTED,
+  "open_cockpit",
+  "wait_for_tasks",
+].sort();
+
 function parsedToolResult(result: Dict): Dict {
   assert.notEqual(result.isError, true, JSON.stringify(result.content));
   assert.ok(result.structuredContent, "expected structuredContent");
   return result.structuredContent as Dict;
 }
 
-test("bundled stdio bridge speaks the official MCP SDK contract", async () => {
+test("bundled stdio bridge speaks the official MCP SDK contract for AGY (6 lean tools) and Codex (8 tools)", async () => {
   const stateDir = tmp();
   const serverPath = real("dist", "server.mjs");
   assert.ok(fs.existsSync(serverPath), "build dist/server.mjs before running npm test");
-  const transport = new StdioClientTransport({
+
+  // 1. Explicit BRAWN_HOST=agy -> exact 6 lean tools with readOnlyHint annotations.
+  const agyTransport = new StdioClientTransport({
     command: process.execPath,
     args: [serverPath],
-    env: { ...process.env, PLUGIN_DATA: stateDir } as Record<string, string>,
+    env: { ...process.env, PLUGIN_DATA: stateDir, BRAWN_HOST: "agy" } as Record<string, string>,
     stderr: "pipe",
   });
-  const client = new Client({ name: "stdio-contract", version: "1.0.0" });
+  const agyClient = new Client({ name: "antigravity-client", version: "1.0.0" });
   try {
-    await client.connect(transport);
-    const listed = await client.listTools();
+    await agyClient.connect(agyTransport);
+    const listed = await agyClient.listTools();
     assert.deepEqual(
       listed.tools.map((tool) => tool.name).sort(),
       EXPECTED,
@@ -53,11 +62,192 @@ test("bundled stdio bridge speaks the official MCP SDK contract", async () => {
           !["wait_or_poll", "open_side_panel", "open_dashboard"].includes(tool.name),
       ),
     );
-    const pong = await client.ping();
+    assert.equal(
+      listed.tools.find((tool) => tool.name === "inspect_task")?.annotations?.readOnlyHint,
+      true,
+    );
+    assert.equal(
+      listed.tools.find((tool) => tool.name === "list_tasks")?.annotations?.readOnlyHint,
+      true,
+    );
+    const pong = await agyClient.ping();
     assert.deepEqual(pong, {});
   } finally {
-    await client.close();
+    await agyClient.close();
+  }
+
+  // 2. Explicit BRAWN_HOST=codex -> 8 tools (6 core + wait_for_tasks + open_cockpit).
+  const codexEnvTransport = new StdioClientTransport({
+    command: process.execPath,
+    args: [serverPath],
+    env: { ...process.env, PLUGIN_DATA: stateDir, BRAWN_HOST: "codex" } as Record<string, string>,
+    stderr: "pipe",
+  });
+  const codexEnvClient = new Client({ name: "codex-env-test", version: "1.0.0" });
+  try {
+    await codexEnvClient.connect(codexEnvTransport);
+    const listed = await codexEnvClient.listTools();
+    assert.deepEqual(
+      listed.tools.map((tool) => tool.name).sort(),
+      EXPECTED_CODEX,
+    );
+    for (const roName of ["inspect_task", "list_tasks", "wait_for_tasks", "open_cockpit"]) {
+      assert.equal(
+        listed.tools.find((tool) => tool.name === roName)?.annotations?.readOnlyHint,
+        true,
+        `${roName} must declare readOnlyHint: true`,
+      );
+    }
+  } finally {
+    await codexEnvClient.close();
     cleanup(stateDir);
+  }
+});
+
+test("codex-mcp-client clientInfo auto-upgrades tools and exercises event-driven wait_for_tasks and open_cockpit", async () => {
+  const root = tmp("brawn-e2e-codex-");
+  const stateDir = path.join(root, "state");
+  const repo = initRepo(root, "repo");
+  const serverPath = real("dist", "server.mjs");
+  assert.ok(fs.existsSync(serverPath), "build dist/server.mjs before running npm test");
+
+  const token = "e2e-codex-token";
+  const registry = createDefaultHostRegistry({ host: "agy", env: {}, stateDir });
+  const adapter = registry.resolve("agy");
+  const openedUrls: string[] = [];
+  const manager = new JobManager(stateDir, {
+    env: { ...process.env, BRAWN_NO_WAKE: "1" },
+    hostAdapter: adapter,
+    hostRegistry: registry,
+    probeCapabilities: () => ({
+      dsh: true,
+      claude: true,
+      codex: true,
+      agy: true,
+      agentapi: false,
+    }),
+    buildCliCommand: () => {
+      const script = [
+        'const fs = require("node:fs");',
+        'setTimeout(() => {',
+        '  fs.writeFileSync("app.txt", "v1\\ncodex-done\\n", "utf8");',
+        '  process.stdout.write(JSON.stringify({ type: "session", session_id: "sess-codex-e2e" }) + "\\n");',
+        '  process.stdout.write(JSON.stringify({ type: "final", text: "Codex E2E finished cleanly" }) + "\\n");',
+        '}, 80);',
+      ].join("");
+      return [[process.execPath, "-e", script], null];
+    },
+  });
+
+  const daemon = createDaemonServer({
+    manager,
+    monitor: {} as unknown as ContextMonitor,
+    adapter,
+    registry,
+    mode: "standalone",
+    token,
+    dataDir: stateDir,
+    openBrowser: (url) => {
+      openedUrls.push(url);
+    },
+  });
+  const bound = await daemon.start(0);
+  writeDaemonMetadata(stateDir, {
+    pid: process.pid,
+    port: bound.port,
+    token,
+    mode: "standalone",
+    version: daemonVersion(),
+    started_at: new Date().toISOString(),
+    host_adapter: "agy",
+  });
+
+  // Deliberately omit BRAWN_HOST so clientInfo (`codex-mcp-client`) drives the upgrade.
+  const childEnv: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined && k !== "BRAWN_HOST" && !k.startsWith("CODEX_")) {
+      childEnv[k] = v;
+    }
+  }
+  childEnv.PLUGIN_DATA = stateDir;
+
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [serverPath],
+    env: childEnv,
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "codex-mcp-client", version: "1.0.0" });
+  try {
+    await client.connect(transport);
+    const listed = await client.listTools();
+    assert.deepEqual(
+      listed.tools.map((tool) => tool.name).sort(),
+      EXPECTED_CODEX,
+    );
+
+    const dispatched = parsedToolResult(
+      await client.callTool({
+        name: "dispatch_task",
+        arguments: {
+          executor: "dsh",
+          prompt: "implement codex e2e change",
+          cwd: repo,
+          use_worktree: true,
+          task_title: "Codex E2E task",
+          conversation_id: "11111111-2222-4333-8444-555555555555",
+        },
+      }),
+    );
+    assert.equal(dispatched.end_your_turn, false);
+    assert.equal(dispatched.auto_wake_supported, false);
+    assert.match(String(dispatched.cockpit_url ?? ""), new RegExp(`http://127\\.0\\.0\\.1:${bound.port}/\\?token=${token}`));
+    assert.match(String(dispatched.cockpit_url ?? ""), /host=codex/);
+
+    const taskId = String(dispatched.job_id);
+    assert.equal(manager.loadMeta(taskId).origin_host, "codex");
+
+    const startedWait = Date.now();
+    const waited = parsedToolResult(
+      await client.callTool({
+        name: "wait_for_tasks",
+        arguments: {
+          task_ids: [taskId],
+          mode: "all",
+          timeout_sec: 10,
+        },
+      }),
+    );
+    assert.ok(Date.now() - startedWait < 5_000, "wait_for_tasks must wake promptly");
+    assert.equal(waited.ok, true);
+    assert.equal(waited.timed_out, false);
+    assert.equal(waited.still_running.length, 0);
+    assert.equal(waited.completed.length, 1);
+    assert.equal(waited.completed[0].job_id, taskId);
+    assert.equal(waited.completed[0].status, "completed");
+    assert.match(String(waited.completed[0].last_message ?? ""), /Codex E2E finished cleanly/);
+    assert.ok(waited.completed[0].worktree_branch, "receipt should include worktree_branch");
+
+    const cockpitRes = parsedToolResult(
+      await client.callTool({
+        name: "open_cockpit",
+        arguments: {
+          conversation_id: "11111111-2222-4333-8444-555555555555",
+          open_browser: true,
+        },
+      }),
+    );
+    assert.equal(cockpitRes.ok, true);
+    assert.equal(cockpitRes.opened, true);
+    assert.equal(cockpitRes.host_id, "codex");
+    assert.equal(cockpitRes.conversation_id, "11111111-2222-4333-8444-555555555555");
+    assert.match(String(cockpitRes.url), /host=codex/);
+    assert.match(String(cockpitRes.url), /conversation_id=11111111-2222-4333-8444-555555555555/);
+    assert.ok(openedUrls.includes(String(cockpitRes.url)));
+  } finally {
+    await client.close();
+    await daemon.stop();
+    cleanup(root);
   }
 });
 

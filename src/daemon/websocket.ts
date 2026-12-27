@@ -127,6 +127,7 @@ export function isAllowedWebSocketOrigin(
 export class DaemonEventBus {
   private readonly buffer: DaemonEvent[] = [];
   private readonly clients = new Map<WebSocket, ClientState>();
+  private readonly listeners = new Set<(event: DaemonEvent) => void>();
   private readonly httpPollers = new Map<string, number>();
   private readonly wss: WebSocketServer;
   private readonly capacity: number;
@@ -241,6 +242,14 @@ export class DaemonEventBus {
     return this.clients.size;
   }
 
+  /** Subscribe an in-process listener to published events; returns an unsubscribe callback. */
+  subscribe(listener: (event: DaemonEvent) => void): () => void {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
   /** Publish one event and fan it out to every matching WebSocket client. */
   publish(input: DaemonEventInput): DaemonEvent {
     const event: DaemonEvent = {
@@ -252,6 +261,13 @@ export class DaemonEventBus {
     this.buffer.push(event);
     if (this.buffer.length > this.capacity) {
       this.buffer.splice(0, this.buffer.length - this.capacity);
+    }
+    for (const listener of [...this.listeners]) {
+      try {
+        listener(event);
+      } catch {
+        // In-process listeners must never disrupt event publishing.
+      }
     }
     for (const [client, state] of [...this.clients]) {
       if (eventMatchesFilter(event, state.filter)) {
@@ -299,6 +315,7 @@ export class DaemonEventBus {
     }
     const clients = [...this.clients.keys()];
     this.clients.clear();
+    this.listeners.clear();
     this.httpPollers.clear();
     this.emitPresence(Date.now(), true);
     for (const client of clients) {

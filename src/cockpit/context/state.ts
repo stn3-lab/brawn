@@ -8,8 +8,14 @@ import { analyzeStdout } from "../../telemetry/telemetry";
 import { resolveStateDir } from "../../shared/constants";
 import { safeRealpath } from "../../shared/utils";
 import { Dict, Signature } from "./types";
-import { expandUser, firstNonEmpty, nowLocal } from "./helpers";
-import { resolveContextualHostAdapter, type HostAdapter } from "../../adapters";
+import { expandUser, firstNonEmpty, isDir, nowLocal } from "./helpers";
+import {
+  getHostCapabilities,
+  resolveContextualHostAdapter,
+  type HostAdapter,
+  type HostAdapterRegistry,
+} from "../../adapters";
+import type { HostContextProvider } from "../../adapters/types";
 import type { PanelConversationScope } from "../../shared/panel_session";
 
 /**
@@ -33,6 +39,8 @@ export interface ContextMonitorOptions {
   jobManager?: MonitorJobManagerLike;
   /** Host adapter providing data/transcript/artifact paths (defaults to active host). */
   hostAdapter?: HostAdapter;
+  /** Optional multi-host adapter registry; when provided, scans all context-capable hosts. */
+  hostRegistry?: HostAdapterRegistry | null;
   /** When false, never scan the host data root for transcripts/telemetry. */
   supportsContextTelemetry?: boolean;
   /** Injectable clock; defaults to local `new Date()`. */
@@ -106,12 +114,22 @@ export interface FileTokenCacheEntry {
  * shared across collaborators (the transcript cache feeds both transcript
  * parsing and incremental conversation scanning).
  */
+export interface ContextScanAdapterEntry {
+  adapter: HostAdapter;
+  provider: HostContextProvider;
+  dataDir: string;
+  pluginsDir: string;
+}
+
 export class ContextMonitorState {
   readonly antigravityDir: string;
   readonly pluginsDir: string;
   readonly stateDir: string;
   readonly supportsContextTelemetry: boolean;
   readonly hostAdapter: HostAdapter;
+  readonly hostRegistry: HostAdapterRegistry | null;
+  readonly env: Record<string, string | undefined>;
+  readonly homeDir: string;
   readonly jobManager: MonitorJobManagerLike | null;
 
   _clock: () => Date;
@@ -142,6 +160,9 @@ export class ContextMonitorState {
     }
     const home = os.homedir();
     const env = options.env ?? process.env;
+    this.env = env;
+    this.homeDir = home;
+    this.hostRegistry = options.hostRegistry ?? null;
     this.hostAdapter =
       options.hostAdapter ??
       resolveContextualHostAdapter({
@@ -203,5 +224,80 @@ export class ContextMonitorState {
       return new Date(Number.NaN);
     };
     this._analyzeStdout = options.analyzeStdout ?? analyzeStdout;
+  }
+
+  /** Return all context-capable host adapters to scan (multi-host when `hostRegistry` is set). */
+  getContextScanAdapters(): ContextScanAdapterEntry[] {
+    if (!this.supportsContextTelemetry) return [];
+    if (!this.hostRegistry) {
+      const provider = this.hostAdapter.getContextProvider?.() ?? null;
+      if (!provider || !this.antigravityDir) return [];
+      return [
+        {
+          adapter: this.hostAdapter,
+          provider,
+          dataDir: this.antigravityDir,
+          pluginsDir: this.pluginsDir,
+        },
+      ];
+    }
+
+    const entries: ContextScanAdapterEntry[] = [];
+    const seen = new Set<string>();
+    const candidates: HostAdapter[] = [this.hostAdapter, ...this.hostRegistry.list()];
+    for (const adapter of candidates) {
+      if (seen.has(adapter.name)) continue;
+      seen.add(adapter.name);
+      if (!getHostCapabilities(adapter).supportsContextTelemetry) continue;
+      const provider = adapter.getContextProvider?.() ?? null;
+      if (!provider) continue;
+      const isPrimary = adapter === this.hostAdapter || adapter.name === this.hostAdapter.name;
+      const rawDataDir =
+        (isPrimary && this.antigravityDir) ||
+        adapter.resolveDataDir?.({ homeDir: this.homeDir, env: this.env }) ||
+        "";
+      const dataDir = rawDataDir ? path.resolve(expandUser(rawDataDir)) : "";
+      if (!dataDir || !isDir(dataDir)) continue;
+      const rawPluginsDir =
+        (isPrimary && this.pluginsDir) ||
+        adapter.resolvePluginsDir?.({ homeDir: this.homeDir, env: this.env }) ||
+        "";
+      const pluginsDir = rawPluginsDir ? path.resolve(expandUser(rawPluginsDir)) : "";
+      entries.push({ adapter, provider, dataDir, pluginsDir });
+    }
+    return entries;
+  }
+
+  /** Resolve adapter + data/plugins directories for one conversation's `host_id`. */
+  resolveAdapterForHost(hostId?: string | null): {
+    adapter: HostAdapter;
+    dataDir: string;
+    pluginsDir: string;
+  } {
+    const id = typeof hostId === "string" ? hostId.trim().toLowerCase() : "";
+    if (id && this.hostRegistry) {
+      const found = this.hostRegistry.get(id);
+      if (found) {
+        const isPrimary = found === this.hostAdapter || found.name === this.hostAdapter.name;
+        const rawData =
+          (isPrimary && this.antigravityDir) ||
+          found.resolveDataDir?.({ homeDir: this.homeDir, env: this.env }) ||
+          "";
+        const rawPlugins =
+          (isPrimary && this.pluginsDir) ||
+          found.resolvePluginsDir?.({ homeDir: this.homeDir, env: this.env }) ||
+          "";
+        return {
+          adapter: found,
+          dataDir: rawData ? path.resolve(expandUser(rawData)) : "",
+          pluginsDir: rawPlugins ? path.resolve(expandUser(rawPlugins)) : "",
+        };
+      }
+    }
+    return {
+      adapter: this.hostAdapter,
+      dataDir: this.antigravityDir,
+      pluginsDir: this.pluginsDir,
+    };
   }
 }

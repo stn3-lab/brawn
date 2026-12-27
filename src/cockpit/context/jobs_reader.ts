@@ -74,13 +74,19 @@ export class JobTelemetryMonitor {
           ? extractDshProfileModel({ jobDir })
           : null) ||
       "";
+    const worktreeRoot =
+      isRecord(meta.worktree) ? text(meta.worktree.worktree_root) || null : null;
     return {
       job_id: text(meta.job_id) || fallbackId,
       executor,
       model: resolvedModel,
       project_root: text(meta.project_root) || null,
       project_name: text(meta.project_name),
+      effective_cwd: text(meta.effective_cwd) || null,
+      worktree_root: worktreeRoot,
+      session_id: text(meta.session_id) || null,
       origin_conversation_id: text(meta.origin_conversation_id) || null,
+      origin_host: text(meta.origin_host) || null,
       status: text(meta.status),
       start_epoch: startEpoch,
       telemetry: this.jobTelemetry(jobDir, meta, executor),

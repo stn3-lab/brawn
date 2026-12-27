@@ -188,20 +188,31 @@ export class ContextBuilderMonitor {
     let totalUsed = latestUsage
       ? latestUsage.input_tokens + latestUsage.cache_read_tokens
       : 0;
-    const limit = windowLimitFor(
-      conversation.model,
-      INTERNAL_WINDOW_OVERRIDE,
+    const stepContextWindow = asInt(
+      latestUsage?.contextWindow ??
+        latestUsage?.context_window ??
+        conversation.context_window,
+      0,
     );
+    const limit =
+      stepContextWindow > 0
+        ? stepContextWindow
+        : windowLimitFor(conversation.model, INTERNAL_WINDOW_OVERRIDE);
     const autocompactBuffer = roundHalfEven(limit * AUTOCOMPACT_RATIO);
 
-    const mcp = this.resources.mcpContext(this.resources.scanMcp(), activeSteps);
-    const skills = this.resources.skillsContext(this.resources.scanSkills(), activeSteps);
-    const memoryItems = this.resources.memoryFiles(conversation.project_root);
+    const convHostId =
+      typeof conversation.host_id === "string" && conversation.host_id.trim()
+        ? conversation.host_id.trim()
+        : null;
+    const { adapter: convAdapter } = this.resources.state.resolveAdapterForHost(convHostId);
+    const mcp = this.resources.mcpContext(this.resources.scanMcp(convHostId), activeSteps);
+    const skills = this.resources.skillsContext(this.resources.scanSkills(convHostId), activeSteps);
+    const memoryItems = this.resources.memoryFiles(conversation.project_root, convHostId);
     const memoryTotal = memoryItems.reduce((sum, item) => sum + item.tokens, 0);
     const skillsTotal = skills.index_tokens + skills.loaded_tokens;
     const mcpLoaded = mcp.loaded_tokens;
 
-    const provider = this.resources.state.hostAdapter.getContextProvider?.() ?? null;
+    const provider = convAdapter.getContextProvider?.() ?? null;
     const firstModel =
       steps.find(
         (step) =>
@@ -317,6 +328,7 @@ export class ContextBuilderMonitor {
 
     return {
       conversation_id: conversation.id,
+      ...(convHostId ? { host_id: convHostId } : {}),
       title: conversation.title,
       project_name: conversation.project_name,
       model: conversation.model,

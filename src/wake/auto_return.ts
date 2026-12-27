@@ -1,6 +1,7 @@
 // Plan A auto-return pass: drive deferred completions toward a quiet-idle
 // wake-up once the main brain has finished answering any user interjection.
 
+import { getHostCapabilities } from "../adapters/types";
 import {
   conversationTopicSwitched,
   latestConversationFinishedMs,
@@ -20,6 +21,7 @@ import { conversationQuietNow, transcriptActivityMs } from "./notification_build
 import {
   isOrchestrationPaused,
   reportPendingCompletions,
+  resolveConversationWakeAdapter,
   resolveWakeAdapter,
   resolveWakeRuntime,
   runBoundedConcurrency,
@@ -96,6 +98,34 @@ export async function runAutoReturnTick(
       return;
     }
 
+    const jobs = readConversationJobs(stateDir, conversationId);
+    const jobOriginHost =
+      jobs.find((job) => typeof job.origin_host === "string" && job.origin_host.trim())
+        ?.origin_host ?? null;
+    const resolvedConv = resolveConversationWakeAdapter({
+      conversationId,
+      originHost: typeof jobOriginHost === "string" ? jobOriginHost : null,
+      stateDir,
+      adapter: options.adapter,
+      registry: options.registry,
+      env: options.env,
+      appDataDir,
+      daemonDir: options.daemonDir,
+      presenceDir: options.presenceDir,
+    });
+    if (
+      resolvedConv.explicitHostId !== null &&
+      !getHostCapabilities(resolvedConv.adapter).supportsNativeWake
+    ) {
+      skip(items.map((item) => item.id), "native_wake_unsupported");
+      return;
+    }
+    const convAdapter = resolvedConv.adapter;
+    const convDataDir =
+      convAdapter.name === hostAdapter.name
+        ? appDataDir
+        : (convAdapter.resolveDataDir?.({ env }) ?? appDataDir);
+
     if (mode === "manual") {
       const converted = updateEach(items, (item) =>
         item.hold_manual === true && item.auto_return_at == null
@@ -114,7 +144,6 @@ export async function runAutoReturnTick(
       return;
     }
 
-    const jobs = readConversationJobs(stateDir, conversationId);
     const switchedIds = updateEach(items, (item) =>
       item.hold_manual === true || !conversationTopicSwitched(jobs, item)
         ? null
@@ -137,8 +166,8 @@ export async function runAutoReturnTick(
       return;
     }
 
-    const transcriptPath = hostAdapter.getTranscriptPath?.(conversationId, appDataDir) ?? null;
-    const anchor = hostAdapter.readWakeAnchor?.(conversationId, { dataDir: appDataDir, nowSec }) ?? null;
+    const transcriptPath = convAdapter.getTranscriptPath?.(conversationId, convDataDir) ?? null;
+    const anchor = convAdapter.readWakeAnchor?.(conversationId, { dataDir: convDataDir, nowSec }) ?? null;
     const spokeAgain = eligible.filter((item) => {
       if (!anchor || anchor.reliable === false) return false;
       if (typeof item.last_user_turn_count === "number" && anchor.user_turns > item.last_user_turn_count) {
@@ -279,11 +308,12 @@ export async function runAutoReturnTick(
       conversationId,
       ids,
       nowSec,
-      appDataDir,
+      appDataDir: convDataDir,
       daemonDir: options.daemonDir,
       presenceDir: options.presenceDir,
       env: options.env,
-      adapter: options.adapter,
+      adapter: convAdapter,
+      registry: options.registry,
       onlyUnheld: true,
       deliver: options.deliver,
       resolveTarget: options.resolveTarget,

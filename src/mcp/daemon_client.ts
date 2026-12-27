@@ -1,5 +1,6 @@
 // Loopback HTTP client for the single-instance Brawn Daemon.
 
+import { resolveHostKind } from "../adapters";
 import {
   ensureDaemonRunning,
   readDaemonMetadata,
@@ -23,6 +24,7 @@ export type FetchLike = (
 export interface DaemonClientOptions {
   dataDir?: string;
   env?: Record<string, string | undefined>;
+  hostId?: string;
   fetchImpl?: FetchLike;
   ensureDaemon?: (options: EnsureDaemonOptions) => Promise<DaemonMetadata>;
   requestTimeoutMs?: number;
@@ -167,15 +169,27 @@ export class DaemonClient {
   private readonly startupTimeoutMs: number;
   private readonly shutdownController = new AbortController();
   private metadata: DaemonMetadata | null = null;
+  private hostId: string;
 
   constructor(options: DaemonClientOptions = {}) {
     this.env = options.env ?? process.env;
     this.dataDir = options.dataDir ?? resolveStateDir(this.env);
+    const detectedHost = String(options.hostId ?? resolveHostKind(this.env)).trim().toLowerCase();
+    const explicitHost = String(options.hostId ?? this.env.BRAWN_HOST ?? "").trim().toLowerCase();
+    this.hostId = explicitHost || (detectedHost !== "generic" ? detectedHost : "");
     this.fetchImpl = options.fetchImpl ?? (fetch as unknown as FetchLike);
     this.usesDefaultEnsureDaemon = options.ensureDaemon === undefined;
     this.ensureDaemon = options.ensureDaemon ?? ensureDaemonRunning;
     this.requestTimeoutMs = options.requestTimeoutMs ?? 30_000;
     this.startupTimeoutMs = options.startupTimeoutMs ?? 8_000;
+  }
+
+  getHostId(): string {
+    return this.hostId;
+  }
+
+  setHostId(hostId: string | null): void {
+    this.hostId = String(hostId ?? "").trim().toLowerCase();
   }
 
   get closed(): boolean {
@@ -314,6 +328,7 @@ export class DaemonClient {
               method,
               headers: {
                 Authorization: `Bearer ${metadata.token}`,
+                ...(this.hostId ? { "X-Brawn-Host": this.hostId } : {}),
                 ...(body === undefined ? {} : { "Content-Type": "application/json" }),
               },
               ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -410,6 +425,7 @@ export class DaemonClient {
               method: "POST",
               headers: {
                 Authorization: `Bearer ${meta.token}`,
+                ...(this.hostId ? { "X-Brawn-Host": this.hostId } : {}),
                 "Content-Type": "application/json",
               },
               body: JSON.stringify(body),

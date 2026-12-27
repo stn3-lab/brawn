@@ -72,6 +72,7 @@ export interface DaemonServerDeps {
   onMcpReady?: (info: McpReadyInfo) => McpReadyResult | void;
   startedAt?: number;
   proxyTimeoutMs?: number;
+  openBrowser?: (url: string) => void;
   openPanelOnce?: (conversationId: string) => void;
   nativeOpenLauncher?: NativeLauncher;
   updater?: DaemonUpdaterHooks;
@@ -158,10 +159,41 @@ export function rethrowTaskDomainError(error: unknown): never {
 export { asString, isRecord };
 
 export function daemonOrigin(req: IncomingMessage): string {
+  const port = daemonPort(req);
+  return port > 0 ? `http://127.0.0.1:${port}` : "";
+}
+
+export function daemonPort(req: IncomingMessage): number {
   const socketPort = Number(req.socket?.localPort);
-  if (Number.isInteger(socketPort) && socketPort > 0) return `http://127.0.0.1:${socketPort}`;
+  if (Number.isInteger(socketPort) && socketPort > 0) return socketPort;
   const match = String(req.headers.host ?? "").match(/:(\d+)$/);
-  return match ? `http://127.0.0.1:${match[1]}` : "";
+  const parsed = match ? Number(match[1]) : 0;
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : 0;
+}
+
+/** Extract normalized origin host id from body or `X-Brawn-Host` header. */
+export function hostIdFromRequest(req: IncomingMessage, body?: Dict | null): string | null {
+  const fromBody = body
+    ? pickString(body, "origin_host", "originHost", "host_id", "hostId", "host")
+    : null;
+  if (fromBody) return fromBody.toLowerCase();
+  const rawHeader = req.headers["x-brawn-host"];
+  const headerVal = Array.isArray(rawHeader) ? rawHeader[0] : rawHeader;
+  const trimmed = asString(headerVal).toLowerCase();
+  return trimmed || null;
+}
+
+/** Resolve the adapter for a specific host id from `deps.registry`, falling back to `deps.adapter`. */
+export function resolveRequestAdapter(
+  deps: DaemonServerDeps,
+  hostId?: string | null,
+): HostAdapter {
+  const id = asString(hostId).toLowerCase();
+  if (id) {
+    const found = deps.registry?.get(id);
+    if (found) return found;
+  }
+  return deps.adapter;
 }
 
 /** Shared options builder for update-check, self-upgrade, dismiss, and migration. */

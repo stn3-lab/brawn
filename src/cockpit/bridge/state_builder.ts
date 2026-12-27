@@ -1,5 +1,7 @@
 // buildCockpitState aggregation (jobs, context monitor, scorecard, alerts,
 // settings, brain state and topology).
+import { createHostAdapter } from "../../adapters";
+import { getHostCapabilities } from "../../adapters/types";
 import {
   executorStatusesFromCapabilities,
   getCachedEnvironmentCapabilities,
@@ -21,6 +23,7 @@ import { getBackendBuildInfo } from "../../shared/build_info";
 import { SERVER_VERSION } from "../../shared/constants";
 import { getCachedDoctor } from "../doctor";
 import { normalizeConversationId } from "../../shared/conversation_id";
+import { readConversationState } from "../../shared/conversation_state";
 import {
   hasAnyHistoricalJobs,
   isOnboardingNeeded,
@@ -572,19 +575,80 @@ export function buildCockpitState(
   if (isDict(context.settings)) {
     context.settings = { ...context.settings, ...settings };
   }
-  const activeHostAdapter =
+  const fallbackHostAdapter =
     options.hostAdapter ??
     (jobManager.hostAdapter.name !== "generic"
       ? jobManager.hostAdapter
       : contextMonitor.state.hostAdapter);
+  const hostRegistry =
+    options.hostRegistry ??
+    jobManager.hostRegistry ??
+    contextMonitor.state.hostRegistry ??
+    null;
+
+  // Derive effective host_id: selected conversation's host_id >
+  // conversation_states.host_id > session jobs' origin_host > fallback adapter.
+  const selectedConvSummary = scopedConversationId
+    ? conversations.find((entry) => asString(entry.id) === scopedConversationId) ?? null
+    : null;
+  const fromContextHost =
+    asString(primaryContext.host_id).toLowerCase() ||
+    asString(selectedConvSummary?.host_id).toLowerCase() ||
+    "";
+  const fromStateHost = scopedConversationId
+    ? asString(readConversationState(scopedConversationId, jobManager.stateDir).host_id).toLowerCase()
+    : "";
+  let fromJobsHost = "";
+  if (scopedConversationId) {
+    let newestTs = -1;
+    for (const meta of preloadedMetas) {
+      if (normalizeConversationId(meta.origin_conversation_id) !== scopedConversationId) continue;
+      const h = asString(meta.origin_host).toLowerCase();
+      if (!h) continue;
+      const ts = asNumber(meta.finished_at ?? meta.created_at, 0);
+      if (ts >= newestTs) {
+        newestTs = ts;
+        fromJobsHost = h;
+      }
+    }
+  }
+  const effectiveHostId =
+    fromContextHost ||
+    fromStateHost ||
+    fromJobsHost ||
+    fallbackHostAdapter.name;
+  const effectiveAdapter = (() => {
+    const fromReg = hostRegistry?.get(effectiveHostId);
+    if (fromReg) return fromReg;
+    if (fallbackHostAdapter.name === effectiveHostId) return fallbackHostAdapter;
+    if (
+      effectiveHostId === "agy" ||
+      effectiveHostId === "codex" ||
+      effectiveHostId === "generic"
+    ) {
+      return createHostAdapter({
+        host: effectiveHostId,
+        env: jobManager.environment(),
+        stateDir: jobManager.stateDir,
+      });
+    }
+    return fallbackHostAdapter;
+  })();
+  const effectiveHostDataDir =
+    effectiveAdapter === contextMonitor.state.hostAdapter
+      ? contextMonitor.antigravityDir
+      : (effectiveAdapter.resolveDataDir?.({ env }) ?? undefined);
+  const effectiveHostCapabilities = getHostCapabilities(effectiveAdapter);
+
   const brainActivity: BrainActivityResult = supportsContextTelemetry
     ? detectBrainActivitySync({
         rpcResult: options.rpcBrainActive ?? null,
         stateDir: jobManager.stateDir,
         conversationId: scopedConversationId,
-        antigravityDir: contextMonitor.antigravityDir,
+        antigravityDir: effectiveHostDataDir ?? contextMonitor.antigravityDir,
+        hostDataDir: effectiveHostDataDir,
         env: jobManager.environment(),
-        adapter: activeHostAdapter,
+        adapter: effectiveAdapter,
         now: asNumber(dashboard.generated_at, jobManager.now()),
       })
     : {
@@ -602,7 +666,7 @@ export function buildCockpitState(
     ttl_risk: context.ttl_risk === true,
     ttl_warning_enabled: DEFAULT_TTL_WARNING_ENABLED,
     pending_completions_count: pending.length,
-    provider: activeHostAdapter.name,
+    provider: effectiveHostId,
   });
   const preserveNodeIds = new Set<string>();
   const selectedJobId = asString(options.selectedJobId ?? options.selected_job_id);
@@ -619,7 +683,7 @@ export function buildCockpitState(
     effectivePulse,
     attention,
     brain,
-    { dshTuiAvailable, preserveNodeIds, hostAdapter: activeHostAdapter.name },
+    { dshTuiAvailable, preserveNodeIds, hostAdapter: effectiveHostId },
   );
   const liveScorecard = sessionScorecardFor(
     allJobs,
@@ -686,7 +750,9 @@ export function buildCockpitState(
 
   return {
     generated_at: asNumber(dashboard.generated_at, jobManager.now()),
-    host_adapter: activeHostAdapter.name,
+    host_id: effectiveHostId,
+    host_adapter: effectiveAdapter.name,
+    host_capabilities: effectiveHostCapabilities,
     project_root: resolvedRoot,
     project_name: resolvedName,
     build_info: getBackendBuildInfo(),
@@ -694,8 +760,8 @@ export function buildCockpitState(
       stateDir: jobManager.stateDir,
       jobsDir: jobManager.jobsDir,
       worktreesDir: jobManager.worktreesDir,
-      appDataDir: jobManager.appDataDir,
-      hostAdapter: activeHostAdapter,
+      appDataDir: effectiveHostDataDir ?? jobManager.appDataDir,
+      hostAdapter: effectiveAdapter,
       env: jobManager.environment(),
       defaultExecutor,
     }),

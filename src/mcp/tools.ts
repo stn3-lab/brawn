@@ -8,7 +8,13 @@ import { isAbsolute } from "node:path";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 
-import { getDefaultHostAdapter } from "../adapters";
+import {
+  createHostAdapter,
+  getDefaultHostAdapter,
+  getHostCapabilities,
+  resolveHostKind,
+  type HostCapabilities,
+} from "../adapters";
 import {
   DISPATCH_LIMITS,
   VALID_EXECUTORS,
@@ -35,7 +41,19 @@ export const TOOL_NAMES = [
   "cancel_task",
 ] as const;
 
+export const EXTRA_TOOL_NAMES = [
+  "wait_for_tasks",
+  "open_cockpit",
+] as const;
+
+export const ALL_TOOL_NAMES = [
+  ...TOOL_NAMES,
+  ...EXTRA_TOOL_NAMES,
+] as const;
+
 export type ToolName = (typeof TOOL_NAMES)[number];
+export type ExtraToolName = (typeof EXTRA_TOOL_NAMES)[number];
+export type AnyToolName = (typeof ALL_TOOL_NAMES)[number];
 
 /** Stable per-bridge conversation id for hosts that do not inject one. */
 export const connectionSessionId = `mcp-${randomUUID()}`;
@@ -181,14 +199,45 @@ const cancelShape = {
     .describe("Why this failed task is being dismissed (max 500 chars; also recorded when canceling a live task)."),
 } as const;
 
-export interface ToolSpec {
-  name: ToolName;
+const waitForTasksShape = {
+  task_ids: z
+    .array(z.string().min(1))
+    .min(1)
+    .max(50)
+    .optional()
+    .describe("Specific task ids to wait for."),
+  batch_id: z.string().optional().describe("Wait for all (or any) tasks in this batch id."),
+  conversation_id: z.string().optional().describe(CONVERSATION_DESCRIPTION),
+  session_id: z.string().optional().describe("Host session id when conversation_id is omitted."),
+  mode: z
+    .enum(["all", "any"])
+    .default("all")
+    .describe('Wait mode: "all" waits until every target task finishes; "any" returns on the first completion.'),
+  timeout_sec: z
+    .number()
+    .positive()
+    .max(3600)
+    .default(600)
+    .describe("Maximum seconds to wait before returning still_running tasks (default 600, max 3600)."),
+} as const;
+
+const openCockpitShape = {
+  conversation_id: z.string().optional().describe(CONVERSATION_DESCRIPTION),
+  session_id: z.string().optional().describe("Host session id when conversation_id is omitted."),
+  open_browser: z
+    .boolean()
+    .default(true)
+    .describe("Open the authenticated local Cockpit URL in the default browser (default true)."),
+} as const;
+
+export interface ToolSpec<N extends AnyToolName = ToolName> {
+  name: N;
   description: string;
   shape: z.ZodRawShape;
 }
 
 /** Single source of truth for names, descriptions, and JSON schemas. */
-function spec(name: ToolName, description: string, shape: z.ZodRawShape): ToolSpec {
+function spec<N extends AnyToolName>(name: N, description: string, shape: z.ZodRawShape): ToolSpec<N> {
   return { name, description, shape };
 }
 
@@ -201,6 +250,31 @@ export const TOOL_SPECS: ToolSpec[] = [
   spec("cancel_task", "Cancel a running task, or dismiss an already-failed task with an optional reason; optionally remove its worktree.", cancelShape),
 ];
 
+export const EXTRA_TOOL_SPECS: Record<ExtraToolName, ToolSpec<ExtraToolName>> = {
+  wait_for_tasks: spec(
+    "wait_for_tasks",
+    "Event-driven wait for one or more Brawn tasks (by task_ids, batch_id, or conversation_id) to finish, returning structured verification receipts without polling.",
+    waitForTasksShape,
+  ),
+  open_cockpit: spec(
+    "open_cockpit",
+    "Return the authenticated local Brawn Cockpit URL and optionally open it in the browser.",
+    openCockpitShape,
+  ),
+};
+
+/** Detect a host id from MCP `initialize` `clientInfo` metadata. */
+export function detectHostFromClientInfo(
+  clientInfo?: { name?: string; title?: string; version?: string } | null,
+): string | null {
+  if (!clientInfo) return null;
+  const combined = `${clientInfo.name ?? ""} ${clientInfo.title ?? ""}`.trim();
+  if (!combined) return null;
+  if (/codex/i.test(combined)) return "codex";
+  if (/antigravity|\bagy\b/i.test(combined)) return "agy";
+  return null;
+}
+
 export const TOOL_DEFINITIONS = TOOL_SPECS.map((spec) => {
   const schema = z.toJSONSchema(z.object(spec.shape)) as Record<string, unknown>;
   delete schema.$schema;
@@ -212,8 +286,12 @@ export function resolveConversationId(
   args: { conversation_id?: string; session_id?: string },
   fallback: string = connectionSessionId,
   env: Record<string, string | undefined> = process.env,
+  hostId?: string | null,
 ): string {
-  const hostConversation = getDefaultHostAdapter(env).resolveConversationId?.(env);
+  const adapter = hostId
+    ? createHostAdapter({ host: hostId, env })
+    : getDefaultHostAdapter(env);
+  const hostConversation = adapter.resolveConversationId?.(env);
   for (const candidate of [
     args.conversation_id,
     args.session_id,
@@ -253,6 +331,7 @@ const TASK_LAUNCH_FIELDS = [
  */
 function shapeTaskLaunchResponse(
   raw: Record<string, unknown>,
+  hostCapabilities?: HostCapabilities,
 ): Record<string, unknown> {
   const nested = isRecord(raw.task) ? raw.task : null;
   const pick = (key: string): unknown =>
@@ -269,6 +348,12 @@ function shapeTaskLaunchResponse(
     const nextStep = pick("next_step");
     if (typeof nextStep === "string" && nextStep.trim()) {
       shaped.next_step = nextStep;
+    }
+  }
+  if (hostCapabilities && !hostCapabilities.supportsSidecar) {
+    const cockpitUrl = pick("cockpit_url");
+    if (typeof cockpitUrl === "string" && cockpitUrl.trim()) {
+      shaped.cockpit_url = cockpitUrl.trim();
     }
   }
   if (pick("executor_fallback") === true) {
@@ -416,9 +501,20 @@ function taskPath(taskId: string, action: string): string {
 export interface RegisterToolsOptions {
   sessionId?: string;
   env?: Record<string, string | undefined>;
+  host?: string;
+  /** Heartbeat interval for `wait_for_tasks` progress notifications (default 15_000ms). */
+  progressIntervalMs?: number;
 }
 
-/** Register the six model-facing tools on an MCP SDK server. */
+interface McpToolExtra {
+  signal?: AbortSignal;
+  _meta?: { progressToken?: string | number };
+  sendNotification?: (notification: any) => Promise<void>;
+}
+
+const DEFAULT_WAIT_PROGRESS_INTERVAL_MS = 15_000;
+
+/** Register the model-facing tools on an MCP SDK server with capability-gated host extras. */
 export function registerTools(
   server: McpServer,
   client: DaemonClient,
@@ -426,30 +522,151 @@ export function registerTools(
 ): void {
   const sessionId = options.sessionId ?? connectionSessionId;
   const env = options.env ?? process.env;
+  const progressIntervalMs = Math.max(
+    10,
+    options.progressIntervalMs ?? DEFAULT_WAIT_PROGRESS_INTERVAL_MS,
+  );
+  const explicitHost =
+    String(options.host ?? env.BRAWN_HOST ?? "").trim().toLowerCase() || null;
+  let currentHostId = resolveHostKind(env, options.host);
+  let hostIdentified = explicitHost !== null || currentHostId !== "generic";
+  client.setHostId(hostIdentified ? currentHostId : "");
+
+  const currentCapabilities = (): HostCapabilities =>
+    getHostCapabilities(createHostAdapter({ host: currentHostId, env }));
+
   const conversationFor = (args: { conversation_id?: string; session_id?: string }) =>
-    resolveConversationId(args, sessionId, env);
-  const register = (
-    name: ToolName,
-    spec: ToolSpec,
-    handler: (args: any, extra?: { signal?: AbortSignal }) => Promise<any>,
+    resolveConversationId(args, sessionId, env, currentHostId);
+
+  const register = <N extends AnyToolName>(
+    name: N,
+    toolSpec: ToolSpec<N>,
+    handler: (args: any, extra?: McpToolExtra) => Promise<any>,
     annotations?: { readOnlyHint?: boolean },
   ) =>
     server.registerTool(
       name,
-      { description: spec.description, inputSchema: spec.shape, annotations },
+      { description: toolSpec.description, inputSchema: toolSpec.shape, annotations },
       handler,
     );
 
+  const registeredExtras = new Set<ExtraToolName>();
+
+  const registerExtraToolsForHost = (hostId: string, identified: boolean): void => {
+    currentHostId = hostId;
+    hostIdentified = identified;
+    client.setHostId(identified ? hostId : "");
+    if (!identified) return;
+    const caps = currentCapabilities();
+    if (!caps.supportsNativeWake && !registeredExtras.has("wait_for_tasks")) {
+      registeredExtras.add("wait_for_tasks");
+      register(
+        "wait_for_tasks",
+        EXTRA_TOOL_SPECS.wait_for_tasks,
+        async (args, extra) => {
+          const timeoutSec =
+            typeof args.timeout_sec === "number" && Number.isFinite(args.timeout_sec)
+              ? Math.min(3600, Math.max(0.05, args.timeout_sec))
+              : 600;
+          const hasExplicitTargets =
+            (Array.isArray(args.task_ids) && args.task_ids.length > 0) ||
+            (typeof args.batch_id === "string" && args.batch_id.trim().length > 0);
+          const explicitConv =
+            normalizeConversationId(args.conversation_id) ??
+            normalizeConversationId(args.session_id);
+          const conversationId = explicitConv ?? (hasExplicitTargets ? undefined : conversationFor(args));
+          const progressToken = extra?._meta?.progressToken;
+          let progressTimer: ReturnType<typeof setInterval> | null = null;
+          let elapsedSec = 0;
+          if (progressToken !== undefined && typeof extra?.sendNotification === "function") {
+            const intervalSec = Math.max(1, Math.round(progressIntervalMs / 1000));
+            progressTimer = setInterval(() => {
+              elapsedSec += intervalSec;
+              void extra
+                .sendNotification?.({
+                  method: "notifications/progress",
+                  params: {
+                    progressToken,
+                    progress: Math.min(elapsedSec, timeoutSec),
+                    total: timeoutSec,
+                    message: "Waiting for Brawn tasks...",
+                  },
+                })
+                .catch(() => undefined);
+            }, progressIntervalMs);
+            progressTimer.unref?.();
+          }
+          try {
+            const payload = await client.post(
+              "/api/tasks/wait",
+              {
+                ...(Array.isArray(args.task_ids) && args.task_ids.length > 0
+                  ? { task_ids: args.task_ids }
+                  : {}),
+                ...(typeof args.batch_id === "string" && args.batch_id.trim()
+                  ? { batch_id: args.batch_id.trim() }
+                  : {}),
+                ...(conversationId ? { conversation_id: conversationId } : {}),
+                mode: args.mode === "any" ? "any" : "all",
+                timeout_sec: timeoutSec,
+              },
+              extra?.signal,
+              Math.ceil((timeoutSec + 30) * 1000),
+            );
+            return textResult(payload, true);
+          } catch (error) {
+            return errorResult(error);
+          } finally {
+            if (progressTimer !== null) {
+              clearInterval(progressTimer);
+            }
+          }
+        },
+        { readOnlyHint: true },
+      );
+    }
+    if (!caps.supportsSidecar && !registeredExtras.has("open_cockpit")) {
+      registeredExtras.add("open_cockpit");
+      register(
+        "open_cockpit",
+        EXTRA_TOOL_SPECS.open_cockpit,
+        async (args, extra) => {
+          try {
+            const payload = await client.post(
+              "/api/cockpit/open",
+              {
+                conversation_id: conversationFor(args),
+                open_browser: args.open_browser !== false,
+                host: currentHostId,
+              },
+              extra?.signal,
+            );
+            return textResult(payload, true);
+          } catch (error) {
+            return errorResult(error);
+          }
+        },
+        { readOnlyHint: true },
+      );
+    }
+  };
+
   register("dispatch_task", TOOL_SPECS[0], async (args, extra) => {
     try {
+      const caps = hostIdentified ? currentCapabilities() : undefined;
       return textResult(
         shapeTaskLaunchResponse(
           await client.post(
             "/api/tasks",
-            { ...args, conversation_id: conversationFor(args) },
+            {
+              ...args,
+              conversation_id: conversationFor(args),
+              ...(hostIdentified ? { origin_host: currentHostId } : {}),
+            },
             extra?.signal,
             DISPATCH_REQUEST_TIMEOUT_MS,
           ),
+          caps,
         ),
         true,
       );
@@ -459,14 +676,20 @@ export function registerTools(
   });
   register("resume_task", TOOL_SPECS[1], async (args, extra) => {
     try {
+      const caps = hostIdentified ? currentCapabilities() : undefined;
       return textResult(
         shapeTaskLaunchResponse(
           await client.post(
             taskPath(args.task_id, "resume"),
-            { ...args, conversation_id: conversationFor(args) },
+            {
+              ...args,
+              conversation_id: conversationFor(args),
+              ...(hostIdentified ? { origin_host: currentHostId } : {}),
+            },
             extra?.signal,
             DISPATCH_REQUEST_TIMEOUT_MS,
           ),
+          caps,
         ),
         true,
       );
@@ -557,4 +780,21 @@ export function registerTools(
       return errorResult(error);
     }
   });
+
+  // Register capability-gated extra tools immediately when host is known from env/options.
+  registerExtraToolsForHost(currentHostId, hostIdentified);
+
+  // Dynamically upgrade host identity & capability-gated tools from MCP `initialize` `clientInfo`.
+  const previousOnInitialized = server.server.oninitialized;
+  server.server.oninitialized = () => {
+    previousOnInitialized?.();
+    if (explicitHost !== null) return;
+    const clientInfo = server.server.getClientVersion() as
+      | { name?: string; title?: string; version?: string }
+      | undefined;
+    const detected = detectHostFromClientInfo(clientInfo);
+    if (detected && (detected !== currentHostId || !hostIdentified)) {
+      registerExtraToolsForHost(detected, true);
+    }
+  };
 }

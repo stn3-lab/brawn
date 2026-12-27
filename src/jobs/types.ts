@@ -12,6 +12,7 @@ import type {
   EnvironmentCapabilities,
 } from "./capability_types";
 import type { HostAdapter, LsIdentity, OriginLs } from "../adapters/types";
+import type { HostAdapterRegistry } from "../adapters/registry";
 import type { PanelConversationScope } from "../shared/panel_session";
 import type { UnifiedSettings } from "../shared/settings";
 import { TERMINAL_FAILURE_STATUSES } from "./status";
@@ -183,6 +184,8 @@ export interface JobManagerOptions {
   loopCheckIntervalSec?: number;
   /** Host adapter used for data dir, origin capture, presence locks, and wake anchors. */
   hostAdapter?: HostAdapter;
+  /** Optional multi-host adapter registry for per-task host resolution. */
+  hostRegistry?: HostAdapterRegistry;
   /** Optional structured diagnostics logger for abnormal job exits. */
   diagnosticsLog?: { log(category: string, message: string): void } | null;
 }
@@ -231,6 +234,9 @@ export interface DispatchTaskOptions {
   allowed_paths?: string[] | null;
   originConversationId?: string | null;
   origin_conversation_id?: string | null;
+  /** Host adapter id that originated this dispatch (e.g. `"agy"`, `"codex"`). */
+  originHost?: string | null;
+  origin_host?: string | null;
   /** Internal: explicit dispatch-time LS origin (resume preserves it). */
   originLs?: OriginLs | null;
   origin_ls?: OriginLs | null;
@@ -270,6 +276,9 @@ export interface ResumeTaskOptions {
   allowed_paths?: string[] | null;
   originConversationId?: string | null;
   origin_conversation_id?: string | null;
+  /** Host adapter id that originated this resume (inherits parent's origin_host if omitted). */
+  originHost?: string | null;
+  origin_host?: string | null;
   /** Optional abort signal from the HTTP/MCP caller. */
   signal?: AbortSignal;
 }
@@ -351,6 +360,7 @@ export interface JobManagerHost {
   readonly pluginRoot: string;
   readonly appDataDir: string;
   readonly hostAdapter: HostAdapter;
+  readonly hostRegistry?: HostAdapterRegistry | null;
 
   readonly clock: () => number;
   readonly cliBuilder: CliCommandBuilder;
