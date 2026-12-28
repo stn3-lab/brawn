@@ -139,6 +139,7 @@ Brawn uses a single host-agnostic Daemon and `HostAdapterRegistry`, and surfaces
 
 If you use both **Antigravity** and **Codex Desktop / CLI** on the same machine:
 
+- From a source checkout, install either or both hosts symmetrically with `npm run publish:agy` (Antigravity) and `npm run publish:codex` (Codex Desktop / CLI).
 - Both hosts use the single unified state directory `~/.brawn` and connect to the **same singleton local Daemon** on `127.0.0.1`, regardless of install order.
 - Existing Antigravity installs are automatically and losslessly migrated one time from `~/.gemini/antigravity/plugin_data/brawn` into `~/.brawn` (keeping the legacy folder intact as a backup).
 - Your jobs, worktrees, settings, and Cockpit views stay unified across both hosts, while wake routing automatically adapts per host (`supportsNativeWake`). You can override the state root anytime with `BRAWN_STATE_DIR` or `--state-dir`.

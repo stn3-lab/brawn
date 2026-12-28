@@ -102,7 +102,7 @@ Install the Brawn Antigravity plugin on this machine.
    ~/.gemini/config/plugins/brawn (%USERPROFILE%\.gemini\config\plugins\brawn on Windows).
 3. If no release is available or download fails, build from source:
    git clone https://github.com/stn3-lab/brawn.git && cd brawn
-   npm ci && npm --prefix ui ci && npm run publish:local
+   npm ci && npm --prefix ui ci && npm run publish:agy
 4. Output [Brawn](sidecar://brawn/cockpit/) so I can open the side panel directly.
    Only mention [Brawn](customization://brawn) as a fallback if the side panel does not open
    or after an in-place upgrade.
@@ -142,7 +142,7 @@ Expand-Archive -Path $Archive -DestinationPath $Target -Force
 
 ```bash
 git clone https://github.com/stn3-lab/brawn.git && cd brawn
-npm ci && npm --prefix ui ci && npm run publish:local
+npm ci && npm --prefix ui ci && npm run publish:agy
 ```
 
 **Uninstall**

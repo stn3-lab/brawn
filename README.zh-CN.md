@@ -99,7 +99,7 @@ Brawn 按固定优先级自动探测本机已安装的 CLI（`dsh` -> `claude` -
    校验 SHA-256 后干净解压到 ~/.gemini/config/plugins/brawn（Windows 为 %USERPROFILE%\.gemini\config\plugins\brawn）。
 3. 如果暂时没有发布包或下载失败，改为源码构建安装：
    git clone https://github.com/stn3-lab/brawn.git && cd brawn
-   npm ci && npm --prefix ui ci && npm run publish:local
+   npm ci && npm --prefix ui ci && npm run publish:agy
 4. 完成后直接输出 [Brawn](sidecar://brawn/cockpit/) 让我打开侧边栏；仅在侧边栏未打开或原地升级后才提示通过
    [Brawn](customization://brawn) 重新加载。
 ```
@@ -138,7 +138,7 @@ Expand-Archive -Path $Archive -DestinationPath $Target -Force
 
 ```bash
 git clone https://github.com/stn3-lab/brawn.git && cd brawn
-npm ci && npm --prefix ui ci && npm run publish:local
+npm ci && npm --prefix ui ci && npm run publish:agy
 ```
 
 **卸载**
