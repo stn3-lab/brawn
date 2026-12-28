@@ -22,10 +22,9 @@ export const SERVER_NAME = "brawn";
 export const SERVER_VERSION = "0.2.6-beta";
 
 const MIGRATION_MARKER_FILE = ".migrated-from-agy";
-const TARGET_INITIALIZED_MARKERS = ["config.json", "brawn.db", "daemon.json"] as const;
 const LEGACY_MIGRATION_TRIGGERS = ["config.json", "brawn.db", "jobs", "profiles"] as const;
-const LEGACY_MIGRATION_FILES = [
-  "config.json",
+const LEGACY_MIGRATION_FILES = ["config.json"] as const;
+const LEGACY_MIGRATION_DB_FILES = [
   "brawn.db",
   "brawn.db-wal",
   "brawn.db-shm",
@@ -78,6 +77,10 @@ export function legacyAntigravityStateDir(homeDir: string = os.homedir()): strin
 }
 
 export const DEFAULT_STATE_DIR = canonicalDefaultStateDir();
+
+// In-process memo of completed migration checks keyed by (targetDir, legacyDir)
+// so repeated openStateDb / readUnifiedSettings calls pay zero fs syscalls.
+const MIGRATION_CHECKED = new Set<string>();
 
 function normalizePathForCompare(pathname: string): string {
   const normalized = path.normalize(path.resolve(pathname));
@@ -190,8 +193,23 @@ export function migrateLegacyStateDirIfNeeded(
   const legacyDir = options.legacyDir
     ? path.resolve(expandHomePath(options.legacyDir, homeDir))
     : legacyAntigravityStateDir(homeDir);
+  const memoKey = `${normalizePathForCompare(targetDir)}\0${normalizePathForCompare(legacyDir)}\0${
+    options.legacyDir !== undefined ? "explicit" : "default"
+  }`;
+  if (MIGRATION_CHECKED.has(memoKey)) {
+    return { migrated: false, copied: [] };
+  }
+  MIGRATION_CHECKED.add(memoKey);
+  return migrateLegacyStateDirInternal(targetDir, legacyDir, homeDir, options.legacyDir !== undefined);
+}
 
-  if (!options.legacyDir && !pathsMatch(targetDir, canonicalDefaultStateDir(homeDir))) {
+function migrateLegacyStateDirInternal(
+  targetDir: string,
+  legacyDir: string,
+  homeDir: string,
+  explicitLegacyDir: boolean,
+): { migrated: boolean; copied: string[] } {
+  if (!explicitLegacyDir && !pathsMatch(targetDir, canonicalDefaultStateDir(homeDir))) {
     return { migrated: false, copied: [] };
   }
   if (pathsMatch(targetDir, legacyDir)) {
@@ -199,10 +217,13 @@ export function migrateLegacyStateDirIfNeeded(
   }
 
   const markerPath = path.join(targetDir, MIGRATION_MARKER_FILE);
-  if (
-    fs.existsSync(markerPath) ||
-    TARGET_INITIALIZED_MARKERS.some((marker) => fs.existsSync(path.join(targetDir, marker)))
-  ) {
+  if (fs.existsSync(markerPath)) {
+    return { migrated: false, copied: [] };
+  }
+  // An existing config.json means the user already configured ~/.brawn; never
+  // overwrite or touch it. Partial bootstrap artifacts like daemon.json or an
+  // empty brawn.db must not block healing missing files.
+  if (fs.existsSync(path.join(targetDir, "config.json"))) {
     return { migrated: false, copied: [] };
   }
 
@@ -231,6 +252,16 @@ export function migrateLegacyStateDirIfNeeded(
     if (!fs.existsSync(srcFile)) continue;
     if (copyFileFailOpen(srcFile, path.join(targetDir, fileName))) {
       copied.push(fileName);
+    }
+  }
+  // Never clobber a live brawn.db or copy WAL/SHM onto a different database.
+  if (!fs.existsSync(path.join(targetDir, "brawn.db"))) {
+    for (const fileName of LEGACY_MIGRATION_DB_FILES) {
+      const srcFile = path.join(legacyDir, fileName);
+      if (!fs.existsSync(srcFile)) continue;
+      if (copyFileFailOpen(srcFile, path.join(targetDir, fileName))) {
+        copied.push(fileName);
+      }
     }
   }
   for (const dirName of LEGACY_MIGRATION_DIRS) {

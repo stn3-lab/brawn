@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import {
   canonicalDefaultStateDir,
@@ -11,6 +12,8 @@ import {
   resolvePluginRoot,
   resolveStateDir,
 } from "./constants";
+import { readUnifiedSettings } from "./settings";
+import { closeStateDb, openStateDb } from "./state_db";
 
 const tempDirs: string[] = [];
 
@@ -18,6 +21,21 @@ function makeTmp(prefix = "brawn-constants-"): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+function withHome<T>(home: string, fn: () => T): T {
+  const previousHome = process.env.HOME;
+  const previousUserProfile = process.env.USERPROFILE;
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  try {
+    return fn();
+  } finally {
+    if (previousHome === undefined) delete process.env.HOME;
+    else process.env.HOME = previousHome;
+    if (previousUserProfile === undefined) delete process.env.USERPROFILE;
+    else process.env.USERPROFILE = previousUserProfile;
+  }
 }
 
 afterEach(() => {
@@ -212,20 +230,24 @@ describe("migrateLegacyStateDirIfNeeded", () => {
     );
   });
 
-  test("skips migration when target is already initialized, custom, or legacy is empty", () => {
-    // Already initialized (config.json / brawn.db / daemon.json).
-    for (const existingMarker of ["config.json", "brawn.db", "daemon.json"]) {
+  test("skips migration when target config exists, custom, or legacy is empty", () => {
+    // Existing config.json means the user already configured ~/.brawn: write nothing.
+    {
       const home = makeTmp();
       const legacy = legacyAntigravityStateDir(home);
       const target = canonicalDefaultStateDir(home);
       fs.mkdirSync(legacy, { recursive: true });
       fs.writeFileSync(path.join(legacy, "config.json"), '{"from":"legacy"}\n', "utf8");
       fs.mkdirSync(target, { recursive: true });
-      fs.writeFileSync(path.join(target, existingMarker), "existing", "utf8");
+      fs.writeFileSync(path.join(target, "config.json"), '{"from":"target"}\n', "utf8");
 
       const res = migrateLegacyStateDirIfNeeded(target, { homeDir: home });
       assert.deepEqual(res, { migrated: false, copied: [] });
       assert.equal(fs.existsSync(path.join(target, ".migrated-from-agy")), false);
+      assert.equal(
+        fs.readFileSync(path.join(target, "config.json"), "utf8"),
+        '{"from":"target"}\n',
+      );
     }
 
     // Custom non-default target directory is never auto-migrated unless legacyDir is explicit.
@@ -265,5 +287,87 @@ describe("migrateLegacyStateDirIfNeeded", () => {
       migrated: false,
       copied: [],
     });
+  });
+
+  test("openStateDb on a fresh ~/.brawn migrates legacy state before creating brawn.db", () => {
+    const home = makeTmp();
+    const legacy = legacyAntigravityStateDir(home);
+    const target = canonicalDefaultStateDir(home);
+    fs.mkdirSync(path.join(legacy, "jobs", "job-1"), { recursive: true });
+    fs.writeFileSync(path.join(legacy, "config.json"), '{"default_executor":"dsh"}\n', "utf8");
+    fs.writeFileSync(
+      path.join(legacy, "jobs", "job-1", "meta.json"),
+      '{"job_id":"job-1"}\n',
+      "utf8",
+    );
+    const legacyDb = new DatabaseSync(path.join(legacy, "brawn.db"));
+    legacyDb.exec(
+      "CREATE TABLE legacy_sentinel (id INTEGER PRIMARY KEY); INSERT INTO legacy_sentinel (id) VALUES (42);",
+    );
+    legacyDb.close();
+
+    // publish.mjs may create ~/.brawn/.package-id before any runtime starts.
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(path.join(target, ".package-id"), "com.stn3.brawn\n", "utf8");
+
+    withHome(home, () => {
+      const db = openStateDb(target);
+      assert.ok(db, "migrated legacy brawn.db must be opened instead of creating an empty DB");
+      const row = db.prepare("SELECT id FROM legacy_sentinel").get() as
+        | { id: number }
+        | undefined;
+      assert.equal(row?.id, 42);
+    });
+    closeStateDb(target);
+
+    assert.equal(
+      fs.readFileSync(path.join(target, "config.json"), "utf8"),
+      '{"default_executor":"dsh"}\n',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(target, "jobs", "job-1", "meta.json"), "utf8"),
+      '{"job_id":"job-1"}\n',
+    );
+    assert.equal(fs.existsSync(path.join(target, ".migrated-from-agy")), true);
+    assert.equal(fs.existsSync(path.join(target, "brawn.db")), true);
+  });
+
+  test("heals partially-bootstrapped ~/.brawn without clobbering an existing brawn.db", () => {
+    const home = makeTmp();
+    const legacy = legacyAntigravityStateDir(home);
+    const target = canonicalDefaultStateDir(home);
+    fs.mkdirSync(path.join(legacy, "jobs", "job-1"), { recursive: true });
+    fs.writeFileSync(path.join(legacy, "config.json"), '{"default_executor":"claude"}\n', "utf8");
+    fs.writeFileSync(path.join(legacy, "brawn.db"), "legacy-db-bytes", "utf8");
+    fs.writeFileSync(
+      path.join(legacy, "jobs", "job-1", "meta.json"),
+      '{"job_id":"job-1"}\n',
+      "utf8",
+    );
+
+    // Partial bootstrap from an earlier hook/server run: daemon.json plus an
+    // already-created empty brawn.db, but no config.json and no migration marker.
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(path.join(target, "daemon.json"), '{"port":1234}\n', "utf8");
+    fs.writeFileSync(path.join(target, "brawn.db"), "", "utf8");
+
+    withHome(home, () => {
+      const settings = readUnifiedSettings(target);
+      assert.equal(settings.default_executor, "claude");
+    });
+
+    assert.equal(
+      fs.readFileSync(path.join(target, "config.json"), "utf8"),
+      '{"default_executor":"claude"}\n',
+    );
+    assert.equal(
+      fs.readFileSync(path.join(target, "jobs", "job-1", "meta.json"), "utf8"),
+      '{"job_id":"job-1"}\n',
+    );
+    // Existing live DB and transient daemon metadata must not be clobbered.
+    assert.equal(fs.readFileSync(path.join(target, "brawn.db"), "utf8"), "");
+    assert.equal(fs.readFileSync(path.join(target, "daemon.json"), "utf8"), '{"port":1234}\n');
+    const marker = JSON.parse(fs.readFileSync(path.join(target, ".migrated-from-agy"), "utf8"));
+    assert.equal(typeof marker.migrated_at, "string");
   });
 });

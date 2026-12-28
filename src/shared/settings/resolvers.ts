@@ -1,6 +1,7 @@
 // Environment-override resolvers, lean zero-dep normalization/validation
 // (keeps `dist/hook-guard.mjs` fast and lightweight), and atomic read/update/reset.
 
+import { migrateLegacyStateDirIfNeeded } from "../constants";
 import { readConfig, reportWarning, withConfigLock, writeConfigAtomic } from "./io";
 import {
   DEFAULT_AUTO_OPEN_PANEL,
@@ -211,6 +212,11 @@ export function settingsEnvOverrides(env: Record<string, string | undefined> = p
 
 /** Read the lean unified settings; malformed or legacy fields fall back safely. */
 export function readUnifiedSettings(stateDir: string, options: SettingsReadOptions = {}): UnifiedSettings {
+  try {
+    migrateLegacyStateDirIfNeeded(stateDir);
+  } catch {
+    // Migration is best-effort; settings reads must always succeed.
+  }
   const persisted = parsePersistedConfig(readConfig(stateDir));
   const env = options.env ?? process.env;
   return {

@@ -15,6 +15,7 @@ import {
   renameWithRetry,
   safeRealpath,
 } from "./utils";
+import { migrateLegacyStateDirIfNeeded } from "./constants";
 
 type Dict = Record<string, any>;
 export interface JobMetaRow { job_id: string; status: string; updated_at: number; meta: Dict }
@@ -289,6 +290,11 @@ function getCachedEntry(stateDir: string, options: { create?: boolean; readOnly?
   if (existing) {
     if (entryMatchesFile(existing)) return existing;
     closeByKey(key);
+  }
+  try {
+    migrateLegacyStateDirIfNeeded(stateDir);
+  } catch {
+    // Legacy migration is best-effort and must never block DB access.
   }
   const dbExists = fs.existsSync(dbPath);
   if (!dbExists && (readOnly || !options.create)) return null;
