@@ -550,7 +550,8 @@ test("explicit state dir stays isolated", () => {
 
 test("publish package script delegates to the Node publisher", () => {
   const packageJson = loadJson("package.json");
-  assert.equal(packageJson.scripts["publish:local"], "node scripts/publish.mjs");
+  assert.equal(packageJson.scripts["publish:agy"], "node scripts/publish.mjs");
+  assert.equal(packageJson.scripts["publish:local"], undefined);
 
   const dir = tmp();
   const home = path.join(dir, "home");

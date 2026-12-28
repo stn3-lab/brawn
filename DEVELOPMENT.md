@@ -457,9 +457,9 @@ npm --prefix ui run analyze                # build, then print side-panel.html b
 npm test                                   # build dist/*.mjs, then run the complete Vitest suite
 npm run test:unit                          # run Vitest without rebuilding dist/
 npm run test:watch                         # Vitest watch mode
-npm run publish:local                      # typecheck, build, test, and sync to ~/.gemini/config/plugins/brawn
-npm run publish:local -- --skip-tests      # rebuild and sync without the typecheck/test gate
-npm run publish:local -- <target_dir>      # publish into an explicit directory
+npm run publish:agy                        # typecheck, build, test, and sync to ~/.gemini/config/plugins/brawn
+npm run publish:agy -- --skip-tests        # rebuild and sync without the typecheck/test gate
+npm run publish:agy -- <target_dir>        # publish into an explicit directory
 npm run package:release                    # verify, then pack .tar.gz, .zip, and SHA256SUMS.txt
 ```
 
@@ -570,7 +570,7 @@ release. Bypass the soak window only for urgent security, data-loss, or host-bre
 (marked with `urgency: critical` in the release manifest/notes).
 
 `dist/` and `release/` are build outputs and stay untracked by Git; run `npm run build:all` (or
-`npm run publish:local`) to regenerate them.
+`npm run publish:agy`) to regenerate them.
 
 Runtime, development, and build commands (including Knip) require **>=22.13.0** (with native `node:sqlite`). If `node` is not on
 `PATH`, use Antigravity's built-in Node. Each

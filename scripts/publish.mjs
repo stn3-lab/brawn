@@ -61,7 +61,6 @@ function usage(stream) {
   stream.write(
     [
       "Usage: npm run publish:agy -- [--skip-tests] [<target_dir>]",
-      "  (alias: npm run publish:local)",
       "  --skip-tests  Skip typecheck/tests (the bundles are still rebuilt).",
       "  <target_dir>  Override the plugin directory (also honours BRAWN_PLUGIN_DIR).",
       "",

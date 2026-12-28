@@ -21,7 +21,6 @@
     "verify:perception": "node scripts/verify-perception.mjs",
     "publish:agy": "node scripts/publish.mjs",
     "publish:codex": "node scripts/publish-codex.mjs",
-    "publish:local": "node scripts/publish.mjs",
     "codex:cli": "node dist/codex-cli.mjs",
     "package:release": "node scripts/package-release.mjs"
   },

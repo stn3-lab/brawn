@@ -25,7 +25,7 @@ npm run dev:ui
 To install your local build into `~/.gemini/config/plugins/brawn` for live testing:
 
 ```bash
-npm run publish:local
+npm run publish:agy
 ```
 
 ## Runtime & Packaging Policy

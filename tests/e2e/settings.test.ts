@@ -928,7 +928,7 @@ test("built side-panel bundle stays strictly under the 10 MiB platform limit", (
 
   // Two different ceilings: 1 MiB is our soft performance budget (warn only),
   // 10 MiB is the real Antigravity `ui://` resource hard limit (build fails).
-  // A legitimate 1-10 MiB bundle must never break `npm run publish:local`.
+  // A legitimate 1-10 MiB bundle must never break `npm run publish:agy`.
   const MIB = 1024 * 1024;
   const PLATFORM_HARD_LIMIT_BYTES = 10 * MIB;
   const size = fs.statSync(bundle).size;
