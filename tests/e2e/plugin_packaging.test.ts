@@ -375,13 +375,17 @@ test("state dir honours BRAWN_STATE_DIR", () => {
   }
 });
 
-test("PLUGIN_DATA wins over BRAWN_STATE_DIR", () => {
+test("BRAWN_STATE_DIR wins over PLUGIN_DATA", () => {
   const primary = tmp();
   const secondary = tmp();
   try {
     withEnv(
-      { PLUGIN_DATA: primary, BRAWN_STATE_DIR: secondary },
+      { PLUGIN_DATA: secondary, BRAWN_STATE_DIR: primary },
       () => assert.equal(resolveStateDir(), fs.realpathSync.native(primary)),
+    );
+    withEnv(
+      { PLUGIN_DATA: secondary, BRAWN_STATE_DIR: "" },
+      () => assert.equal(resolveStateDir(), fs.realpathSync.native(secondary)),
     );
   } finally {
     fs.rmSync(primary, { recursive: true, force: true });
@@ -435,6 +439,19 @@ test("context monitor default state dir", () => {
         pluginsDir: "/tmp/agy-brand-plugins",
       });
       assert.equal(fresh.stateDir, path.resolve("/tmp/agy-brand-test", "plugin_data", "brawn"));
+
+      const prodDefault = new ContextMonitor();
+      assert.equal(prodDefault.stateDir, path.resolve(os.homedir(), ".brawn"));
+    },
+  );
+  withEnv(
+    {
+      PLUGIN_DATA: path.resolve(os.homedir(), ".gemini", "antigravity", "plugin_data", "brawn"),
+      BRAWN_STATE_DIR: "",
+    },
+    () => {
+      const redirected = new ContextMonitor();
+      assert.equal(redirected.stateDir, path.resolve(os.homedir(), ".brawn"));
     },
   );
 });
@@ -631,30 +648,33 @@ test("publish refuses the source checkout, its ancestors, and its subdirectories
 test("publish refuses STATE_DIR and its neighbors without deleting state", () => {
   const dir = tmp();
   const home = path.join(dir, "home");
-  const stateDir = path.join(home, ".gemini", "antigravity", "plugin_data", "brawn");
+  const stateDir = path.join(home, ".brawn");
   const stateSentinel = path.join(stateDir, "jobs", "keep.json");
   fs.mkdirSync(path.dirname(stateSentinel), { recursive: true });
   fs.writeFileSync(stateSentinel, "{\"job_id\":\"keep\"}\n", "utf8");
   try {
     const env = publishEnv(home);
-    for (const target of [stateDir, path.join(stateDir, "jobs"), path.join(home, ".gemini", "antigravity")]) {
+    for (const target of [stateDir, path.join(stateDir, "jobs")]) {
       const result = runPublish(["--skip-tests", target], env);
       assert.equal(result.status, 1, `${target}\n${result.stderr}`);
       assert.match(result.stderr, /state directory/);
       assert.equal(fs.existsSync(stateSentinel), true, `${target} must not delete job state`);
     }
 
-    const customState = path.join(dir, "custom-state");
+    const customParent = path.join(dir, "custom-state-parent");
+    const customState = path.join(customParent, "nested-state");
     const customSentinel = path.join(customState, "jobs", "keep.json");
     fs.mkdirSync(path.dirname(customSentinel), { recursive: true });
     fs.writeFileSync(customSentinel, "{\"job_id\":\"custom\"}\n", "utf8");
-    const customResult = runPublish(
-      ["--skip-tests", customState],
-      publishEnv(home, { BRAWN_STATE_DIR: customState }),
-    );
-    assert.equal(customResult.status, 1, customResult.stderr);
-    assert.match(customResult.stderr, /state directory/);
-    assert.equal(fs.existsSync(customSentinel), true, "BRAWN_STATE_DIR must stay protected");
+    for (const target of [customState, customParent]) {
+      const customResult = runPublish(
+        ["--skip-tests", target],
+        publishEnv(home, { BRAWN_STATE_DIR: customState }),
+      );
+      assert.equal(customResult.status, 1, customResult.stderr);
+      assert.match(customResult.stderr, /state directory/);
+      assert.equal(fs.existsSync(customSentinel), true, "BRAWN_STATE_DIR must stay protected");
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

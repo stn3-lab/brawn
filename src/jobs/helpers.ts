@@ -14,6 +14,7 @@ import { modelProvider as parserModelProvider, vendor as parserVendor } from "..
 import {
   PLUGIN_ROOT,
   PACKAGE_ID,
+  migrateLegacyStateDirIfNeeded,
   resolveStateDir,
 } from "../shared/constants";
 import {
@@ -145,6 +146,11 @@ export function toReturnCode(code: number | null | undefined, signal: string | n
 
 /** Create the state dir and stamp its package id when it is writable. */
 export function ensureStateDir(stateDir: string): string {
+  try {
+    migrateLegacyStateDirIfNeeded(stateDir);
+  } catch {
+    // Migration is best-effort and must never abort startup.
+  }
   try {
     fs.mkdirSync(stateDir, { recursive: true, mode: PRIVATE_DIR_MODE });
     applyPrivateDirMode(stateDir);

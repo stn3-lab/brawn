@@ -146,7 +146,7 @@ npm ci && npm --prefix ui ci && npm run publish:local
 先在 Antigravity 的 Customizations 中关闭 Brawn，再删除插件与本地数据目录：
 
 ```bash
-rm -rf ~/.gemini/config/plugins/brawn ~/.gemini/antigravity/plugin_data/brawn
+rm -rf ~/.gemini/config/plugins/brawn ~/.brawn
 ```
 
 </details>
@@ -185,7 +185,7 @@ node dist/codex-cli.mjs cockpit
 
 - **100% 本地运行：** 守护进程仅绑定 `127.0.0.1` 回环地址，使用单进程随机 Bearer Token（独立浏览器模式使用 HttpOnly Cookie）鉴权；无外部服务器、无遥测、无使用分析。
 - **零 API Key 托管：** 直接调用你本机已登录的 CLI（`dsh`、`claude`、`codex`、`agy`），Brawn 从不收集、保存或上传任何凭据。
-- **本地状态一键清空：** 所有任务记录、worktree 与设置集中存放在 `~/.gemini/antigravity/plugin_data/brawn/`（与 Antigravity 共存时自动共享）或纯 Codex 机器上的 `~/.brawn/`（支持通过 `BRAWN_STATE_DIR` 自定义），一条命令即可彻底清理。
+- **本地状态一键清空：** 所有任务记录、worktree 与设置统一存放在 `~/.brawn/`（Antigravity、Codex 等全部宿主共享，旧版 `~/.gemini/antigravity/plugin_data/brawn/` 数据会自动一次性无损迁移，支持通过 `BRAWN_STATE_DIR` 自定义），一条命令即可彻底清理。
 
 完整的威胁模型、支持版本与私密漏洞披露流程见 [SECURITY.md](SECURITY.md)。
 

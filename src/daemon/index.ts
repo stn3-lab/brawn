@@ -22,6 +22,7 @@ import { clearWarmWorktreePool } from "../jobs/git_ops";
 import { ensureStateDir } from "../jobs/helpers";
 import { JobManager } from "../jobs/manager";
 import {
+  migrateLegacyStateDirIfNeeded,
   resolveStateDir,
   SERVER_VERSION,
 } from "../shared/constants";
@@ -372,6 +373,7 @@ export async function startDaemon(
   const env = options.env ?? process.env;
   const configuredDataDir = String(env[DAEMON_DATA_DIR_ENV] ?? "").trim();
   const dataDir = options.dataDir ?? (configuredDataDir || resolveStateDir(env));
+  migrateLegacyStateDirIfNeeded(dataDir);
   const probeAdapter =
     options.adapter ??
     (options.registry && options.registry.list().length > 0

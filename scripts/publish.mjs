@@ -125,20 +125,42 @@ function canonicalizePath(pathname) {
   }
 }
 
+function expandHome(value) {
+  if (value === "~") return HOME_DIR;
+  if (value.startsWith("~/") || value.startsWith("~\\")) {
+    return path.join(HOME_DIR, value.slice(2));
+  }
+  return value;
+}
+
 /** Mirror the runtime resolution order in `src/shared/constants.ts`. */
 function resolveStateDir(env = process.env) {
-  for (const key of ["PLUGIN_DATA", "BRAWN_STATE_DIR"]) {
-    const value = env[key];
-    if (value && !value.includes("${")) {
-      const expanded = value.startsWith("~")
-        ? path.join(HOME_DIR, value.slice(1).replace(/^[/\\]/, ""))
-        : value;
-      return canonicalizePath(path.resolve(expanded));
-    }
+  const defaultDir = canonicalizePath(path.join(HOME_DIR, ".brawn"));
+  const legacyDir = path.join(HOME_DIR, ".gemini", "antigravity", "plugin_data", "brawn");
+  const legacyKeys = new Set([
+    normalizeForCompare(legacyDir),
+    normalizeForCompare(canonicalizePath(legacyDir)),
+  ]);
+
+  const brawnStateDir = env.BRAWN_STATE_DIR?.trim();
+  if (brawnStateDir && !brawnStateDir.includes("${")) {
+    return canonicalizePath(path.resolve(expandHome(brawnStateDir)));
   }
-  return canonicalizePath(
-    path.join(HOME_DIR, ".gemini", "antigravity", "plugin_data", "brawn"),
-  );
+
+  const pluginData = env.PLUGIN_DATA?.trim();
+  if (pluginData && !pluginData.includes("${")) {
+    const expanded = path.resolve(expandHome(pluginData));
+    const resolved = canonicalizePath(expanded);
+    if (
+      legacyKeys.has(normalizeForCompare(expanded)) ||
+      legacyKeys.has(normalizeForCompare(resolved))
+    ) {
+      return defaultDir;
+    }
+    return resolved;
+  }
+
+  return defaultDir;
 }
 
 function normalizeForCompare(pathname) {

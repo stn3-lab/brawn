@@ -404,7 +404,7 @@ test("publish script syncs lean runtime and node server works", () => {
   const dir = tmp();
   const target = path.join(dir, "plugin");
   const home = path.join(dir, "home");
-  const pluginData = path.join(home, ".gemini", "antigravity", "plugin_data", "brawn");
+  const pluginData = path.join(home, ".brawn");
   try {
     const result = spawnSync(
       process.execPath,
@@ -509,7 +509,7 @@ test("publish creates a clean canonical state dir without importing old history"
   const target = path.join(dir, "plugin");
   const home = path.join(dir, "home");
   const oldState = path.join(home, ".gemini", "antigravity", "plugin_data", "old-install");
-  const stateDir = path.join(home, ".gemini", "antigravity", "plugin_data", "brawn");
+  const stateDir = path.join(home, ".brawn");
   try {
     fs.mkdirSync(path.join(oldState, "jobs", "old-job"), { recursive: true });
     fs.writeFileSync(path.join(oldState, "jobs", "old-job", "meta.json"), "{\"job_id\":\"old-job\"}\n");
@@ -768,7 +768,7 @@ test("publish defaults to the HOME plugin dir", () => {
   const dir = tmp();
   const home = path.join(dir, "home");
   const target = path.join(home, ".gemini", "config", "plugins", "brawn");
-  const stateDir = path.join(home, ".gemini", "antigravity", "plugin_data", "brawn");
+  const stateDir = path.join(home, ".brawn");
   fs.mkdirSync(home, { recursive: true });
   try {
     const env = publishEnv(home);

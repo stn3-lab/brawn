@@ -150,7 +150,7 @@ npm ci && npm --prefix ui ci && npm run publish:local
 Disable Brawn in Antigravity Customizations, then remove the plugin and local data directories:
 
 ```bash
-rm -rf ~/.gemini/config/plugins/brawn ~/.gemini/antigravity/plugin_data/brawn
+rm -rf ~/.gemini/config/plugins/brawn ~/.brawn
 ```
 
 </details>
@@ -189,7 +189,7 @@ Brawn starts in silent **Standby** in every new conversation so it never gets in
 
 - **100% local execution:** The Daemon binds strictly to `127.0.0.1` with a per-process bearer token (and HttpOnly session cookie for standalone browser access). No external servers, no telemetry, and no analytics.
 - **Zero API-key custody:** Brawn delegates to your existing local CLIs (`dsh`, `claude`, `codex`, `agy`) and never collects, stores, or transmits credentials.
-- **Clean local state:** All job history, worktrees, and settings live under `~/.gemini/antigravity/plugin_data/brawn/` (automatically shared when coexisting with Antigravity) or `~/.brawn/` on standalone Codex machines (`BRAWN_STATE_DIR` override supported) and can be removed in one command.
+- **Clean local state:** All job history, worktrees, and settings live in one unified `~/.brawn/` directory across all hosts (with automatic lossless one-time migration from legacy `~/.gemini/antigravity/plugin_data/brawn/`; `BRAWN_STATE_DIR` override supported) and can be removed in one command.
 
 See [SECURITY.md](SECURITY.md) for the full threat model, supported versions, and private vulnerability reporting instructions.
 

@@ -5,7 +5,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { analyzeStdout } from "../../telemetry/telemetry";
-import { resolveStateDir } from "../../shared/constants";
+import { isLegacyAntigravityStateDir, resolveStateDir } from "../../shared/constants";
 import { safeRealpath } from "../../shared/utils";
 import { Dict, Signature } from "./types";
 import { expandUser, firstNonEmpty, isDir, nowLocal } from "./helpers";
@@ -188,16 +188,29 @@ export class ContextMonitorState {
         this.hostAdapter.resolvePluginsDir?.({ homeDir: home, env }) ?? undefined,
       ) ?? "";
     this.pluginsDir = resolvedPluginsDir ? path.resolve(expandUser(resolvedPluginsDir)) : "";
-    const defaultStateDir = this.antigravityDir
-      ? path.join(this.antigravityDir, "plugin_data", "brawn")
-      : resolveStateDir(env);
+    const explicitAntigravityDir = firstNonEmpty(options.antigravityDir);
+    const rawBrawnStateDir =
+      env.BRAWN_STATE_DIR?.trim() && !env.BRAWN_STATE_DIR.includes("${")
+        ? env.BRAWN_STATE_DIR.trim()
+        : undefined;
+    const rawPluginData =
+      env.PLUGIN_DATA?.trim() && !env.PLUGIN_DATA.includes("${")
+        ? env.PLUGIN_DATA.trim()
+        : undefined;
+    const explicitPluginData =
+      rawPluginData && !isLegacyAntigravityStateDir(rawPluginData, home)
+        ? rawPluginData
+        : undefined;
+    const defaultStateDir = explicitAntigravityDir
+      ? path.join(path.resolve(expandUser(explicitAntigravityDir)), "plugin_data", "brawn")
+      : resolveStateDir(env, { homeDir: home });
     this.stateDir = path.resolve(
       expandUser(
         firstNonEmpty(
           options.stateDir,
           managerState,
-          env.PLUGIN_DATA,
-          env.BRAWN_STATE_DIR,
+          rawBrawnStateDir,
+          explicitPluginData,
           defaultStateDir,
         )!,
       ),

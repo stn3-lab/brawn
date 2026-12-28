@@ -28,11 +28,12 @@ All notable changes to Brawn are documented here. The format follows
 
 ### Changed
 
-- **Multi-Host Singleton Daemon & `HostAdapterRegistry`**: Refactored the Daemon, per-host wake
-  routing (`supportsNativeWake`), and `ContextMonitor` to run cleanly across Antigravity and Codex
-  hosts simultaneously; state directory resolution automatically shares
-  `~/.gemini/antigravity/plugin_data/brawn` when coexisting with Antigravity and defaults to
-  `~/.brawn` on pure Codex machines (`BRAWN_STATE_DIR` override supported).
+- **Multi-Host Singleton Daemon, `HostAdapterRegistry`, & Unified `~/.brawn` State**: Refactored
+  the Daemon, per-host wake routing (`supportsNativeWake`), and `ContextMonitor` to run cleanly
+  across Antigravity and Codex hosts simultaneously. Unified the canonical state directory to
+  `~/.brawn` across all hosts (redirecting Antigravity's implicit default `PLUGIN_DATA` while
+  preserving `BRAWN_STATE_DIR` and custom `PLUGIN_DATA` overrides) with automatic, lossless
+  one-time migration from `~/.gemini/antigravity/plugin_data/brawn`.
 - **Multi-Host Cockpit UI**: Updated the Cockpit UI to surface dynamic host identity, Codex thread
   context/cache/cost telemetry, and standalone browser Cockpit workflows alongside Antigravity's
   embedded Sidecar.

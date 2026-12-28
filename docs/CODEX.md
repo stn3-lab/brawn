@@ -133,12 +133,12 @@ Brawn uses a single host-agnostic Daemon and `HostAdapterRegistry`, and surfaces
 | **Context & cost telemetry** | Full (`transcript.jsonl`) | Full (`state_5.sqlite` + `sessions/**/rollout-*.jsonl`) |
 | **Cockpit UI** | Embedded Sidecar + Browser | Browser Cockpit (`open_cockpit` / `cockpit` CLI) |
 | **Sidebar thread badge mutation** | Full | Unsupported by host (`supportsSidebarTitle: false`) |
-| **State directory & Daemon sharing** | `~/.gemini/antigravity/plugin_data/brawn` | Auto-reuses `~/.gemini/antigravity/plugin_data/brawn` when coexisting with Antigravity (single global Daemon, unified Cockpit), or uses `~/.brawn` on pure Codex machines (`BRAWN_STATE_DIR` override supported) |
+| **State directory & Daemon sharing** | `~/.brawn` (automatic lossless migration from legacy `~/.gemini/antigravity/plugin_data/brawn`) | `~/.brawn` (same unified state directory, single global Daemon, unified Cockpit; `BRAWN_STATE_DIR` override supported) |
 
 ## Dual-Host Coexistence
 
 If you use both **Antigravity** and **Codex Desktop / CLI** on the same machine:
 
-- Both hosts automatically share `~/.gemini/antigravity/plugin_data/brawn` (when existing Antigravity Brawn state is present) and connect to the **same singleton local Daemon** on `127.0.0.1`.
-- Your jobs, worktrees, settings, and Cockpit views stay unified across both hosts, while wake routing automatically adapts per host (`supportsNativeWake`).
-- On machines without Antigravity Brawn state, Codex defaults cleanly to `~/.brawn` (or any path set via `BRAWN_STATE_DIR` / `--state-dir`).
+- Both hosts use the single unified state directory `~/.brawn` and connect to the **same singleton local Daemon** on `127.0.0.1`, regardless of install order.
+- Existing Antigravity installs are automatically and losslessly migrated one time from `~/.gemini/antigravity/plugin_data/brawn` into `~/.brawn` (keeping the legacy folder intact as a backup).
+- Your jobs, worktrees, settings, and Cockpit views stay unified across both hosts, while wake routing automatically adapts per host (`supportsNativeWake`). You can override the state root anytime with `BRAWN_STATE_DIR` or `--state-dir`.
