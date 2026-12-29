@@ -159,8 +159,9 @@ async function runGitBuffer(
   args: string[],
   input?: Buffer,
   timeout = 30_000,
+  env?: NodeJS.ProcessEnv,
 ): Promise<{ status: number; stdout: Buffer; stderr: string }> {
-  const res = await spawnGit(cwd, args, { timeout, quotePath: false, input, binary: true });
+  const res = await spawnGit(cwd, args, { timeout, env, quotePath: false, input, binary: true });
   return { status: res.returncode, stdout: res.stdout, stderr: res.stderr };
 }
 
@@ -302,8 +303,176 @@ interface CreateWorktreeResult {
   effective_cwd: string;
   branch: string;
   base_commit: string | null;
+  head_commit: string | null;
   source_had_uncommitted_changes: boolean;
+  dirty_snapshot_applied: boolean;
+  skipped_untracked_files: string[];
   warmup?: WorktreeWarmupReport;
+}
+
+const MAX_SNAPSHOT_UNTRACKED_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_SNAPSHOT_UNTRACKED_TOTAL_BYTES = 32 * 1024 * 1024;
+const SNAPSHOT_ADD_BATCH_FILES = 200;
+const SNAPSHOT_ADD_BATCH_CHARS = 16 * 1024;
+
+interface DirtySnapshotResult {
+  snapshotCommit: string | null;
+  skippedUntrackedFiles: string[];
+  failed: boolean;
+}
+
+/**
+ * Capture uncommitted tracked changes/deletions and bounded non-ignored untracked
+ * files into a dangling commit `S` using an isolated temporary `GIT_INDEX_FILE`
+ * (never mutating `.git/index`, `HEAD`, or working-tree files).
+ */
+async function captureDirtyWorkspaceSnapshot(
+  repoRoot: string,
+  headCommit: string,
+): Promise<DirtySnapshotResult> {
+  const skippedUntrackedFiles: string[] = [];
+  let tempDir: string;
+  try {
+    tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "brawn-snapshot-"));
+  } catch {
+    return { snapshotCommit: null, skippedUntrackedFiles, failed: true };
+  }
+  const snapshotEnv: NodeJS.ProcessEnv = {
+    GIT_INDEX_FILE: path.join(tempDir, "index"),
+    GIT_OPTIONAL_LOCKS: "0",
+  };
+  try {
+    const readTree = await runGit(repoRoot, ["read-tree", headCommit], 30_000, snapshotEnv);
+    if (readTree.returncode !== 0) {
+      return { snapshotCommit: null, skippedUntrackedFiles, failed: true };
+    }
+    const addTracked = await runGit(repoRoot, ["add", "-u"], 120_000, snapshotEnv);
+    if (addTracked.returncode !== 0) {
+      return { snapshotCommit: null, skippedUntrackedFiles, failed: true };
+    }
+
+    const untrackedRes = await runGit(
+      repoRoot,
+      ["ls-files", "--others", "--exclude-standard", "-z"],
+      30_000,
+      snapshotEnv,
+    );
+    if (untrackedRes.returncode !== 0) {
+      return { snapshotCommit: null, skippedUntrackedFiles, failed: true };
+    }
+
+    const toStage: string[] = [];
+    let totalBytes = 0;
+    for (const rawPath of untrackedRes.stdout.split("\0")) {
+      if (!rawPath) continue;
+      if (rawPath.endsWith("/")) {
+        skippedUntrackedFiles.push(rawPath.replace(/\/+$/, "") || rawPath);
+        continue;
+      }
+      const absPath = path.join(repoRoot, rawPath);
+      let lstat: fs.Stats;
+      try {
+        lstat = await fs.promises.lstat(absPath);
+      } catch {
+        skippedUntrackedFiles.push(rawPath);
+        continue;
+      }
+      if (lstat.isDirectory()) {
+        skippedUntrackedFiles.push(rawPath);
+        continue;
+      }
+      if (lstat.isSymbolicLink()) {
+        try {
+          await fs.promises.stat(absPath);
+        } catch {
+          skippedUntrackedFiles.push(rawPath);
+          continue;
+        }
+      } else if (!lstat.isFile()) {
+        skippedUntrackedFiles.push(rawPath);
+        continue;
+      }
+      if (
+        lstat.size > MAX_SNAPSHOT_UNTRACKED_FILE_BYTES ||
+        totalBytes + lstat.size > MAX_SNAPSHOT_UNTRACKED_TOTAL_BYTES
+      ) {
+        skippedUntrackedFiles.push(rawPath);
+        continue;
+      }
+      totalBytes += lstat.size;
+      toStage.push(rawPath);
+    }
+
+    if (toStage.length > 0) {
+      let batch: string[] = [];
+      let batchChars = 0;
+      const flushBatch = async (): Promise<boolean> => {
+        if (batch.length === 0) return true;
+        const addRes = await runGit(repoRoot, ["add", "--", ...batch], 120_000, snapshotEnv);
+        batch = [];
+        batchChars = 0;
+        return addRes.returncode === 0;
+      };
+      for (const filePath of toStage) {
+        if (
+          batch.length >= SNAPSHOT_ADD_BATCH_FILES ||
+          (batch.length > 0 && batchChars + filePath.length >= SNAPSHOT_ADD_BATCH_CHARS)
+        ) {
+          if (!(await flushBatch())) {
+            return { snapshotCommit: null, skippedUntrackedFiles, failed: true };
+          }
+        }
+        batch.push(filePath);
+        batchChars += filePath.length;
+      }
+      if (!(await flushBatch())) {
+        return { snapshotCommit: null, skippedUntrackedFiles, failed: true };
+      }
+    }
+
+    const [headTreeRes, writeTreeRes] = await Promise.all([
+      runGit(repoRoot, ["rev-parse", `${headCommit}^{tree}`], 30_000, snapshotEnv),
+      runGit(repoRoot, ["write-tree"], 30_000, snapshotEnv),
+    ]);
+    if (headTreeRes.returncode !== 0 || writeTreeRes.returncode !== 0) {
+      return { snapshotCommit: null, skippedUntrackedFiles, failed: true };
+    }
+    const headTree = headTreeRes.stdout.trim();
+    const snapTree = writeTreeRes.stdout.trim();
+    if (!isGitSha(snapTree)) {
+      return { snapshotCommit: null, skippedUntrackedFiles, failed: true };
+    }
+    if (snapTree === headTree) {
+      return { snapshotCommit: null, skippedUntrackedFiles, failed: false };
+    }
+
+    const commitRes = await runGit(
+      repoRoot,
+      [
+        "-c",
+        "user.name=Brawn",
+        "-c",
+        "user.email=brawn@local",
+        "-c",
+        "commit.gpgsign=false",
+        "commit-tree",
+        snapTree,
+        "-p",
+        headCommit,
+        "-m",
+        "brawn dirty workspace baseline",
+      ],
+      30_000,
+      snapshotEnv,
+    );
+    const snapshotCommit = commitRes.returncode === 0 ? normalizeBaseCommit(commitRes.stdout) : null;
+    if (!snapshotCommit) {
+      return { snapshotCommit: null, skippedUntrackedFiles, failed: true };
+    }
+    return { snapshotCommit, skippedUntrackedFiles, failed: false };
+  } finally {
+    await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
 }
 
 export const WARM_POOL_DIR_PREFIX = "brawn-warm-";
@@ -561,7 +730,7 @@ export async function clearWarmWorktreePool(
   }
 }
 
-/** Create an isolated Git worktree from HEAD, preserving any subdirectory offset. */
+/** Create an isolated Git worktree from HEAD (or a dirty-workspace snapshot), preserving any subdirectory offset. */
 export async function createWorktree(
   cwd: string,
   worktreeRoot: string,
@@ -579,14 +748,32 @@ export async function createWorktree(
         "Make an initial commit first, or dispatch with use_worktree: false.",
     );
   }
-  const baseCommit = normalizeBaseCommit(headRes.stdout);
+  const headCommit = normalizeBaseCommit(headRes.stdout);
+  const dirtyCheck = await runGit(repoRoot, ["status", "--porcelain"], 15_000, {
+    GIT_OPTIONAL_LOCKS: "0",
+  });
+  const sourceHadUncommittedChanges = dirtyCheck.stdout.trim().length > 0;
+
+  let baseCommit = headCommit;
+  let dirtySnapshotApplied = false;
+  let skippedUntrackedFiles: string[] = [];
+  if (sourceHadUncommittedChanges && headCommit !== null) {
+    const snap = await captureDirtyWorkspaceSnapshot(repoRoot, headCommit);
+    skippedUntrackedFiles = snap.skippedUntrackedFiles;
+    if (snap.snapshotCommit !== null) {
+      baseCommit = snap.snapshotCommit;
+      dirtySnapshotApplied = true;
+    }
+  }
+
+  const baseRef = baseCommit ?? "HEAD";
   const relSubpath = relativeInside(repoRoot, safeRealpath(cwd)) ?? ".";
   const parentDir = path.dirname(worktreeRoot);
   await fs.promises.mkdir(parentDir, { recursive: true, mode: PRIVATE_DIR_MODE });
 
-  const warmClaim = await claimWarmWorktree(repoRoot, worktreeRoot, branchName, baseCommit ?? "HEAD", env);
+  const warmClaim = await claimWarmWorktree(repoRoot, worktreeRoot, branchName, baseRef, env);
   if (warmClaim === null) {
-    const res = await runGit(repoRoot, ["worktree", "add", "-b", branchName, worktreeRoot, baseCommit ?? "HEAD"]);
+    const res = await runGit(repoRoot, ["worktree", "add", "-b", branchName, worktreeRoot, baseRef]);
     if (res.returncode !== 0) {
       throw new Error(`git worktree add failed: ${gitErr(res, "")}`);
     }
@@ -598,16 +785,10 @@ export async function createWorktree(
     relSubpath === "." ? resolvedWorktreeRoot : safeRealpath(path.join(resolvedWorktreeRoot, relSubpath));
   if (!fs.existsSync(effectiveCwd)) effectiveCwd = resolvedWorktreeRoot;
 
-  const [dirtyCheck, warmup] =
+  const warmup =
     warmClaim !== null
-      ? [
-          await runGit(repoRoot, ["status", "--porcelain"]),
-          warmClaim.warmup ?? (await warmupWorktree(repoRoot, resolvedWorktreeRoot, { env })),
-        ]
-      : await Promise.all([
-          runGit(repoRoot, ["status", "--porcelain"]),
-          warmupWorktree(repoRoot, resolvedWorktreeRoot, { env }),
-        ]);
+      ? warmClaim.warmup ?? (await warmupWorktree(repoRoot, resolvedWorktreeRoot, { env }))
+      : await warmupWorktree(repoRoot, resolvedWorktreeRoot, { env });
   scheduleWarmPoolReplenish(repoRoot, parentDir, env);
 
   return {
@@ -616,7 +797,10 @@ export async function createWorktree(
     effective_cwd: effectiveCwd,
     branch: branchName,
     base_commit: baseCommit,
-    source_had_uncommitted_changes: dirtyCheck.stdout.trim().length > 0,
+    head_commit: headCommit,
+    source_had_uncommitted_changes: sourceHadUncommittedChanges,
+    dirty_snapshot_applied: dirtySnapshotApplied,
+    skipped_untracked_files: skippedUntrackedFiles,
     warmup,
   };
 }
@@ -1106,6 +1290,398 @@ async function collectWorktreeDiff(worktreeRoot: string, baseCommit?: string | n
   }
 }
 
+type FileSnapshotKind = "missing" | "file" | "symlink" | "other";
+
+interface FileSnapshot {
+  kind: FileSnapshotKind;
+  content?: Buffer;
+  mode?: number;
+  executable?: boolean;
+}
+
+type PlannedMergeOp =
+  | { kind: "delete"; relPath: string }
+  | { kind: "write_file"; relPath: string; content: Buffer; mode?: number }
+  | { kind: "write_symlink"; relPath: string; target: string };
+
+interface MergeConflictEntry {
+  path: string;
+  reason: string;
+}
+
+const NO_OPTIONAL_LOCKS_ENV: NodeJS.ProcessEnv = { GIT_OPTIONAL_LOCKS: "0" };
+
+function isBinaryBuffer(buf: Buffer): boolean {
+  return buf.subarray(0, 8000).includes(0);
+}
+
+function snapshotsEqual(left: FileSnapshot, right: FileSnapshot): boolean {
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "missing") return true;
+  if (left.kind === "symlink") {
+    return Buffer.compare(left.content ?? Buffer.alloc(0), right.content ?? Buffer.alloc(0)) === 0;
+  }
+  if (left.kind === "file") {
+    if (Buffer.compare(left.content ?? Buffer.alloc(0), right.content ?? Buffer.alloc(0)) !== 0) {
+      return false;
+    }
+    return process.platform === "win32" || Boolean(left.executable) === Boolean(right.executable);
+  }
+  return false;
+}
+
+async function readDiskSnapshot(rootDir: string, relPath: string): Promise<FileSnapshot> {
+  const fullPath = path.join(rootDir, relPath);
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.lstat(fullPath);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ENOENT" || code === "ENOTDIR") return { kind: "missing" };
+    return { kind: "other" };
+  }
+  if (stat.isSymbolicLink()) {
+    try {
+      const target = await fs.promises.readlink(fullPath);
+      return { kind: "symlink", content: Buffer.from(target, "utf8") };
+    } catch {
+      return { kind: "other" };
+    }
+  }
+  if (stat.isFile()) {
+    try {
+      const content = await fs.promises.readFile(fullPath);
+      const mode = stat.mode & 0o777;
+      const executable = process.platform !== "win32" ? (stat.mode & 0o111) !== 0 : false;
+      return { kind: "file", content, mode, executable };
+    } catch {
+      return { kind: "other" };
+    }
+  }
+  return { kind: "other" };
+}
+
+async function readBaseTreeEntries(
+  repoRoot: string,
+  baseCommit: string,
+  relPaths: string[],
+): Promise<Map<string, { mode: string; type: string; sha: string }> | null> {
+  const entries = new Map<string, { mode: string; type: string; sha: string }>();
+  for (let i = 0; i < relPaths.length; i += SNAPSHOT_ADD_BATCH_FILES) {
+    const batch = relPaths.slice(i, i + SNAPSHOT_ADD_BATCH_FILES);
+    const res = await runGit(
+      repoRoot,
+      ["ls-tree", "-z", baseCommit, "--", ...batch],
+      30_000,
+      NO_OPTIONAL_LOCKS_ENV,
+    );
+    if (res.returncode !== 0) return null;
+    for (const record of res.stdout.split("\0")) {
+      if (!record) continue;
+      const tabIdx = record.indexOf("\t");
+      if (tabIdx < 0) continue;
+      const meta = record.slice(0, tabIdx).split(" ");
+      const entryPath = record.slice(tabIdx + 1);
+      if (meta.length >= 3 && entryPath) {
+        entries.set(entryPath, { mode: meta[0], type: meta[1], sha: meta[2] });
+      }
+    }
+  }
+  return entries;
+}
+
+async function readBaseSnapshot(
+  repoRoot: string,
+  entry: { mode: string; type: string; sha: string } | undefined,
+): Promise<FileSnapshot> {
+  if (!entry) return { kind: "missing" };
+  if (entry.type !== "blob") return { kind: "other" };
+  const blobRes = await runGitBuffer(
+    repoRoot,
+    ["cat-file", "blob", entry.sha],
+    undefined,
+    30_000,
+    NO_OPTIONAL_LOCKS_ENV,
+  );
+  if (blobRes.status !== 0) return { kind: "other" };
+  if (entry.mode === "120000") {
+    return { kind: "symlink", content: blobRes.stdout };
+  }
+  if (entry.mode === "100644" || entry.mode === "100755") {
+    const executable = entry.mode === "100755";
+    return {
+      kind: "file",
+      content: blobRes.stdout,
+      mode: executable ? 0o755 : 0o644,
+      executable,
+    };
+  }
+  return { kind: "other" };
+}
+
+async function removeEmptyParentDirs(repoRoot: string, startDir: string): Promise<void> {
+  const resolvedRoot = safeRealpath(repoRoot);
+  let current = startDir;
+  while (true) {
+    const resolvedCurrent = safeRealpath(current);
+    if (samePath(resolvedCurrent, resolvedRoot)) break;
+    if (relativeInside(resolvedRoot, resolvedCurrent) === null) break;
+    try {
+      await fs.promises.rmdir(current);
+    } catch {
+      break;
+    }
+    current = path.dirname(current);
+  }
+}
+
+async function writeFileAtomic(absPath: string, content: Buffer, mode?: number): Promise<void> {
+  const dir = path.dirname(absPath);
+  await fs.promises.mkdir(dir, { recursive: true });
+  const tmpPath = path.join(dir, `.brawn-merge-${process.pid}-${randomBytes(4).toString("hex")}`);
+  try {
+    await fs.promises.writeFile(tmpPath, content);
+    if (process.platform !== "win32" && mode !== undefined) {
+      await fs.promises.chmod(tmpPath, mode);
+    }
+    await fs.promises.rename(tmpPath, absPath);
+  } catch (error) {
+    await fs.promises.unlink(tmpPath).catch(() => {});
+    throw error;
+  }
+}
+
+/**
+ * Transactional, index-free 3-way fallback merge (`base` from `baseCommit`,
+ * `ours` from live `targetRepoRoot`, `theirs` from `worktreeRoot`).
+ * Commits files ONLY if every changed path resolves with 0 conflicts; otherwise
+ * leaves `targetRepoRoot` and `.git/index` 100% untouched.
+ */
+async function tryThreeWayMergeWorktree(
+  worktreeRoot: string,
+  targetRepoRoot: string,
+  baseCommit: string,
+): Promise<{ applied: boolean; conflicts: MergeConflictEntry[]; error?: string }> {
+  const [diffRes, untrackedRes] = await Promise.all([
+    runGit(
+      worktreeRoot,
+      ["diff", "--name-status", "--no-renames", "-z", baseCommit],
+      30_000,
+      NO_OPTIONAL_LOCKS_ENV,
+    ),
+    runGit(
+      worktreeRoot,
+      ["ls-files", "--others", "--exclude-standard", "-z"],
+      30_000,
+      NO_OPTIONAL_LOCKS_ENV,
+    ),
+  ]);
+  if (diffRes.returncode !== 0 || untrackedRes.returncode !== 0) {
+    return { applied: false, conflicts: [], error: "failed to enumerate worktree changes" };
+  }
+
+  const changedSet = new Set<string>();
+  for (const changedPath of parseNameStatusZ(diffRes.stdout)) changedSet.add(changedPath);
+  for (const untrackedPath of untrackedRes.stdout.split("\0")) {
+    if (untrackedPath) changedSet.add(untrackedPath);
+  }
+  const changedPaths = [...changedSet].sort();
+  if (changedPaths.length === 0) {
+    return { applied: false, conflicts: [], error: "no changed paths found for 3-way merge" };
+  }
+
+  const resolvedTargetRoot = safeRealpath(targetRepoRoot);
+  const conflicts: MergeConflictEntry[] = [];
+  for (const relPath of changedPaths) {
+    const absTarget = path.resolve(resolvedTargetRoot, relPath);
+    const inside = relativeInside(resolvedTargetRoot, absTarget);
+    if (inside === null || inside === "." || relPath === ".git" || relPath.startsWith(".git/")) {
+      conflicts.push({ path: relPath, reason: "unsafe path outside target repo" });
+    }
+  }
+  if (conflicts.length > 0) {
+    return { applied: false, conflicts };
+  }
+
+  const baseEntries = await readBaseTreeEntries(targetRepoRoot, baseCommit, changedPaths);
+  if (baseEntries === null) {
+    return { applied: false, conflicts: [], error: "failed to read base tree entries" };
+  }
+
+  const tempDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "brawn-3way-"));
+  const plannedOps: PlannedMergeOp[] = [];
+  try {
+    let mergeIndex = 0;
+    for (const relPath of changedPaths) {
+      const [base, ours, theirs] = await Promise.all([
+        readBaseSnapshot(targetRepoRoot, baseEntries.get(relPath)),
+        readDiskSnapshot(targetRepoRoot, relPath),
+        readDiskSnapshot(worktreeRoot, relPath),
+      ]);
+
+      if (base.kind === "other" || ours.kind === "other" || theirs.kind === "other") {
+        conflicts.push({ path: relPath, reason: "unsupported entry type (directory, submodule, or special file)" });
+        continue;
+      }
+      if (snapshotsEqual(theirs, base) || snapshotsEqual(ours, theirs)) {
+        continue;
+      }
+      if (snapshotsEqual(ours, base)) {
+        if (theirs.kind === "missing") {
+          plannedOps.push({ kind: "delete", relPath });
+        } else if (theirs.kind === "symlink") {
+          plannedOps.push({
+            kind: "write_symlink",
+            relPath,
+            target: (theirs.content ?? Buffer.alloc(0)).toString("utf8"),
+          });
+        } else {
+          plannedOps.push({
+            kind: "write_file",
+            relPath,
+            content: theirs.content ?? Buffer.alloc(0),
+            mode: theirs.mode,
+          });
+        }
+        continue;
+      }
+
+      // Both ours and theirs differ from base and from each other.
+      if (base.kind === "missing") {
+        conflicts.push({ path: relPath, reason: "add/add conflict" });
+        continue;
+      }
+      if (ours.kind === "missing" || theirs.kind === "missing") {
+        conflicts.push({ path: relPath, reason: "modify/delete conflict" });
+        continue;
+      }
+      if (base.kind !== "file" || ours.kind !== "file" || theirs.kind !== "file") {
+        conflicts.push({ path: relPath, reason: "file type or symlink conflict" });
+        continue;
+      }
+
+      const baseContent = base.content ?? Buffer.alloc(0);
+      const oursContent = ours.content ?? Buffer.alloc(0);
+      const theirsContent = theirs.content ?? Buffer.alloc(0);
+      if (isBinaryBuffer(baseContent) || isBinaryBuffer(oursContent) || isBinaryBuffer(theirsContent)) {
+        conflicts.push({ path: relPath, reason: "binary conflict" });
+        continue;
+      }
+
+      const oursMode = ours.mode ?? 0o644;
+      const theirsChangedExec =
+        process.platform !== "win32" && Boolean(theirs.executable) !== Boolean(base.executable);
+      const mergedMode = theirsChangedExec
+        ? theirs.executable
+          ? oursMode | ((oursMode & 0o444) >> 2) || 0o755
+          : oursMode & ~0o111
+        : oursMode;
+
+      let mergedContent: Buffer;
+      if (Buffer.compare(oursContent, baseContent) === 0) {
+        mergedContent = theirsContent;
+      } else if (Buffer.compare(theirsContent, baseContent) === 0) {
+        mergedContent = oursContent;
+      } else {
+        const fileDir = path.join(tempDir, `f-${mergeIndex++}`);
+        await fs.promises.mkdir(fileDir, { recursive: true });
+        const oursTmp = path.join(fileDir, "ours");
+        const baseTmp = path.join(fileDir, "base");
+        const theirsTmp = path.join(fileDir, "theirs");
+        await Promise.all([
+          fs.promises.writeFile(oursTmp, oursContent),
+          fs.promises.writeFile(baseTmp, baseContent),
+          fs.promises.writeFile(theirsTmp, theirsContent),
+        ]);
+        const mergeRes = await runGitBuffer(
+          fileDir,
+          ["merge-file", "-p", "--quiet", oursTmp, baseTmp, theirsTmp],
+          undefined,
+          30_000,
+          NO_OPTIONAL_LOCKS_ENV,
+        );
+        if (mergeRes.status !== 0) {
+          conflicts.push({ path: relPath, reason: "overlapping line conflict" });
+          continue;
+        }
+        mergedContent = mergeRes.stdout;
+      }
+
+      plannedOps.push({
+        kind: "write_file",
+        relPath,
+        content: mergedContent,
+        mode: mergedMode,
+      });
+    }
+
+    // Verify no file/directory ancestor collision before writing anything.
+    const deletedPaths = new Set(
+      plannedOps.filter((op) => op.kind === "delete").map((op) => op.relPath),
+    );
+    for (const op of plannedOps) {
+      if (op.kind === "delete") continue;
+      const parts = op.relPath.split("/");
+      for (let i = 1; i < parts.length; i += 1) {
+        const ancestor = parts.slice(0, i).join("/");
+        if (deletedPaths.has(ancestor)) continue;
+        try {
+          const st = await fs.promises.lstat(path.join(targetRepoRoot, ancestor));
+          if (!st.isDirectory()) {
+            conflicts.push({
+              path: op.relPath,
+              reason: `parent path '${ancestor}' is not a directory`,
+            });
+            break;
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
+            conflicts.push({
+              path: op.relPath,
+              reason: `cannot inspect parent path '${ancestor}'`,
+            });
+            break;
+          }
+        }
+      }
+    }
+
+    if (conflicts.length > 0) {
+      return { applied: false, conflicts };
+    }
+
+    // Transactional commit: all conflicts are 0; execute deletes before writes.
+    for (const op of plannedOps) {
+      if (op.kind !== "delete") continue;
+      const absPath = path.join(targetRepoRoot, op.relPath);
+      try {
+        await fs.promises.unlink(absPath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+      }
+      await removeEmptyParentDirs(targetRepoRoot, path.dirname(absPath));
+    }
+    for (const op of plannedOps) {
+      if (op.kind === "delete") continue;
+      const absPath = path.join(targetRepoRoot, op.relPath);
+      if (op.kind === "write_file") {
+        await writeFileAtomic(absPath, op.content, op.mode);
+      } else {
+        await fs.promises.mkdir(path.dirname(absPath), { recursive: true });
+        try {
+          await fs.promises.unlink(absPath);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") throw error;
+        }
+        await fs.promises.symlink(op.target, absPath);
+      }
+    }
+    return { applied: true, conflicts: [] };
+  } finally {
+    await fs.promises.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 /** Generate a binary patch from worktreeRoot (incl. worker commits & untracked files) and apply it. */
 export async function applyWorktreeToRepo(
   worktreeRoot: string,
@@ -1121,16 +1697,46 @@ export async function applyWorktreeToRepo(
   }
 
   const checkRes = await runGitBuffer(targetRepoRoot, ["apply", "--check", "-"], patchBytes);
-  if (checkRes.status !== 0) {
-    return {
-      applied: false,
-      error: "Patch conflict detected during git apply --check; target repo left untouched.",
-      details: checkRes.stderr.trim(),
-    };
-  }
-  const applyRes = await runGitBuffer(targetRepoRoot, ["apply", "-"], patchBytes);
-  if (applyRes.status !== 0) {
-    return { applied: false, error: `git apply failed: ${applyRes.stderr.trim()}` };
+  if (checkRes.status === 0) {
+    const applyRes = await runGitBuffer(targetRepoRoot, ["apply", "-"], patchBytes);
+    if (applyRes.status !== 0) {
+      return { applied: false, error: `git apply failed: ${applyRes.stderr.trim()}` };
+    }
+  } else {
+    const normalizedBase = normalizeBaseCommit(baseCommit);
+    const hasValidBase =
+      normalizedBase !== null &&
+      (
+        await runGit(
+          targetRepoRoot,
+          ["cat-file", "-e", `${normalizedBase}^{commit}`],
+          10_000,
+          NO_OPTIONAL_LOCKS_ENV,
+        )
+      ).returncode === 0;
+    if (!hasValidBase) {
+      return {
+        applied: false,
+        error: "Patch conflict detected during git apply --check; target repo left untouched.",
+        details: checkRes.stderr.trim(),
+      };
+    }
+
+    const fallback = await tryThreeWayMergeWorktree(worktreeRoot, targetRepoRoot, normalizedBase);
+    if (!fallback.applied) {
+      const conflictPaths = [...new Set(fallback.conflicts.map((entry) => entry.path))];
+      const conflictSummary =
+        conflictPaths.length > 0 ? ` Conflicting path(s): ${conflictPaths.join(", ")}` : "";
+      const fallbackDetails =
+        fallback.conflicts.length > 0
+          ? `3-way merge conflicts:\n${fallback.conflicts.map((entry) => `${entry.path}: ${entry.reason}`).join("\n")}`
+          : fallback.error ?? "";
+      return {
+        applied: false,
+        error: `Patch conflict detected during git apply --check; target repo left untouched.${conflictSummary}`,
+        details: [checkRes.stderr.trim(), fallbackDetails].filter(Boolean).join("\n\n"),
+      };
+    }
   }
 
   invalidateDiffCache(targetRepoRoot);

@@ -14,8 +14,10 @@ import {
   getIncrementalDiffSummary,
   getTreeRangeDiffSummary,
   invalidateDiffCache,
+  listWorktreeChangedPaths,
   removeWorktree,
   runGit,
+  waitForWarmPoolIdle,
 } from "./git_ops";
 import { JobManager } from "./manager";
 
@@ -828,6 +830,287 @@ test("mergeWorktree on resumed child job resolves ancestor worktree, cleans up, 
   } finally {
     await clearWarmWorktreePool();
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("createWorktree snapshots dirty tracked, deleted, staged, and untracked files in cold & warm worktrees without mutating primary index or HEAD", async () => {
+  const repo = initRepo();
+  const worktreeParent = tmpDir("brawn-wt-dirty-");
+  const coldPath = path.join(worktreeParent, "cold");
+  const warmSeedPath = path.join(worktreeParent, "warm-seed");
+  const warmClaimPath = path.join(worktreeParent, "warm-claim");
+  let coldWt: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  let warmSeedWt: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  let warmClaimWt: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  try {
+    // 1. Clean repo keeps fast HEAD baseline with zero extra snapshot commit.
+    const headBefore = git(repo, ["rev-parse", "HEAD"]);
+    warmSeedWt = await createWorktree(repo, warmSeedPath, "brawn/dirty-seed", {
+      BRAWN_WORKTREE_WARM_POOL: "1",
+      BRAWN_WORKTREE_WARMUP: "0",
+    });
+    assert.equal(warmSeedWt.source_had_uncommitted_changes, false);
+    assert.equal(warmSeedWt.dirty_snapshot_applied, false);
+    assert.equal(warmSeedWt.base_commit, headBefore);
+    assert.equal(warmSeedWt.head_commit, headBefore);
+    assert.deepEqual(warmSeedWt.skipped_untracked_files, []);
+    await waitForWarmPoolIdle(warmSeedWt.repo_root);
+
+    // 2. Make the primary repo dirty with unstaged edit, staged new file, deletion, and untracked file.
+    fs.writeFileSync(path.join(repo, "a.txt"), "one\ndirty-unstaged\n", "utf8");
+    fs.rmSync(path.join(repo, "sub", "inner.txt"));
+    fs.writeFileSync(path.join(repo, "staged_new.txt"), "staged-content\n", "utf8");
+    git(repo, ["add", "staged_new.txt"]);
+    fs.writeFileSync(path.join(repo, "untracked.txt"), "untracked-content\n", "utf8");
+
+    const indexBefore = fs.readFileSync(path.join(repo, ".git", "index"));
+    const statusBefore = git(repo, ["status", "--porcelain"]);
+
+    // 3. Cold worktree receives the dirty snapshot baseline S.
+    coldWt = await createWorktree(repo, coldPath, "brawn/dirty-cold", {
+      BRAWN_WORKTREE_WARM_POOL: "0",
+      BRAWN_WORKTREE_WARMUP: "0",
+    });
+    assert.equal(coldWt.source_had_uncommitted_changes, true);
+    assert.equal(coldWt.dirty_snapshot_applied, true);
+    assert.equal(coldWt.head_commit, headBefore);
+    assert.ok(coldWt.base_commit && coldWt.base_commit !== headBefore);
+    assert.deepEqual(coldWt.skipped_untracked_files, []);
+    assert.equal(fs.readFileSync(path.join(coldWt.worktree_root, "a.txt"), "utf8"), "one\ndirty-unstaged\n");
+    assert.equal(fs.existsSync(path.join(coldWt.worktree_root, "sub", "inner.txt")), false);
+    assert.equal(fs.readFileSync(path.join(coldWt.worktree_root, "staged_new.txt"), "utf8"), "staged-content\n");
+    assert.equal(fs.readFileSync(path.join(coldWt.worktree_root, "untracked.txt"), "utf8"), "untracked-content\n");
+    assert.equal(git(coldWt.worktree_root, ["status", "--porcelain"]), "");
+
+    // 4. Warm-pool claimed worktree also receives S cleanly.
+    warmClaimWt = await createWorktree(repo, warmClaimPath, "brawn/dirty-warm", {
+      BRAWN_WORKTREE_WARM_POOL: "1",
+      BRAWN_WORKTREE_WARMUP: "0",
+    });
+    assert.equal(warmClaimWt.source_had_uncommitted_changes, true);
+    assert.equal(warmClaimWt.dirty_snapshot_applied, true);
+    assert.equal(warmClaimWt.head_commit, headBefore);
+    assert.ok(warmClaimWt.base_commit && warmClaimWt.base_commit !== headBefore);
+    assert.equal(fs.readFileSync(path.join(warmClaimWt.worktree_root, "a.txt"), "utf8"), "one\ndirty-unstaged\n");
+    assert.equal(fs.existsSync(path.join(warmClaimWt.worktree_root, "sub", "inner.txt")), false);
+    assert.equal(fs.readFileSync(path.join(warmClaimWt.worktree_root, "staged_new.txt"), "utf8"), "staged-content\n");
+    assert.equal(fs.readFileSync(path.join(warmClaimWt.worktree_root, "untracked.txt"), "utf8"), "untracked-content\n");
+    assert.equal(git(warmClaimWt.worktree_root, ["status", "--porcelain"]), "");
+
+    // 5. Primary repo HEAD, .git/index, and working-tree status are untouched.
+    assert.equal(git(repo, ["rev-parse", "HEAD"]), headBefore);
+    assert.deepEqual(fs.readFileSync(path.join(repo, ".git", "index")), indexBefore);
+    assert.equal(git(repo, ["status", "--porcelain"]), statusBefore);
+  } finally {
+    await clearWarmWorktreePool();
+    if (warmClaimWt) await removeWorktree(warmClaimWt.repo_root, warmClaimWt.worktree_root, warmClaimWt.branch);
+    if (warmSeedWt) await removeWorktree(warmSeedWt.repo_root, warmSeedWt.worktree_root, warmSeedWt.branch);
+    if (coldWt) await removeWorktree(coldWt.repo_root, coldWt.worktree_root, coldWt.branch);
+    cleanup(repo, worktreeParent);
+  }
+});
+
+test("dirty snapshot baseline keeps listWorktreeChangedPaths and getDiffSummary scoped to net worker changes", async () => {
+  const repo = initRepo();
+  const worktreeParent = tmpDir("brawn-wt-netonly-");
+  const worktreePath = path.join(worktreeParent, "wt");
+  let created: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  try {
+    // Pre-existing dirty tracked + untracked files in primary repo.
+    fs.writeFileSync(path.join(repo, "a.txt"), "one\npreexisting-dirty\n", "utf8");
+    fs.writeFileSync(path.join(repo, "pre_untracked.txt"), "pre-untracked\n", "utf8");
+
+    created = await createWorktree(repo, worktreePath, "brawn/net-only");
+    assert.equal(created.dirty_snapshot_applied, true);
+
+    // Before worker makes any edits, changed paths and diff summary must be empty.
+    assert.deepEqual(await listWorktreeChangedPaths(created.worktree_root, created.base_commit), []);
+    const emptySummary = await getDiffSummary(created.worktree_root, true, 250, 0, created.base_commit);
+    assert.equal(emptySummary.changed_files_total, 0);
+    assert.equal((emptySummary.diff ?? "").trim(), "");
+
+    // Worker edits only sub/inner.txt and creates worker_only.txt.
+    fs.writeFileSync(path.join(created.worktree_root, "sub", "inner.txt"), "inner\nworker-edit\n", "utf8");
+    fs.writeFileSync(path.join(created.worktree_root, "worker_only.txt"), "new-worker-file\n", "utf8");
+
+    const changedPaths = await listWorktreeChangedPaths(created.worktree_root, created.base_commit);
+    assert.deepEqual(changedPaths, ["sub/inner.txt", "worker_only.txt"]);
+
+    const summary = await getDiffSummary(created.worktree_root, true, 250, 0, created.base_commit);
+    assert.deepEqual(summary.changed_files.sort(), ["sub/inner.txt", "worker_only.txt"]);
+    assert.equal(summary.changed_files.includes("a.txt"), false);
+    assert.equal(summary.changed_files.includes("pre_untracked.txt"), false);
+    assert.match(summary.diff ?? "", /\+worker-edit/);
+    assert.doesNotMatch(summary.diff ?? "", /preexisting-dirty/);
+  } finally {
+    if (created) await removeWorktree(created.repo_root, created.worktree_root, created.branch);
+    cleanup(repo, worktreeParent);
+  }
+});
+
+test("applyWorktreeToRepo merges concurrent non-overlapping edits on the same unstaged dirty file via 3-way fallback", async () => {
+  const repo = initRepo();
+  const worktreeParent = tmpDir("brawn-wt-3way-ok-");
+  const worktreePath = path.join(worktreeParent, "wt");
+  let created: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  try {
+    const initialLines = Array.from({ length: 10 }, (_, idx) => `line-${idx + 1}`).join("\n") + "\n";
+    fs.writeFileSync(path.join(repo, "shared.txt"), initialLines, "utf8");
+    git(repo, ["add", "shared.txt"]);
+    git(repo, ["commit", "-q", "-m", "add shared.txt"]);
+
+    // Pre-existing unstaged dirty edit on line 1 before worktree creation.
+    const dirtyBase = initialLines.replace("line-1", "line-1-preexisting-dirty");
+    fs.writeFileSync(path.join(repo, "shared.txt"), dirtyBase, "utf8");
+
+    created = await createWorktree(repo, worktreePath, "brawn/3way-clean");
+    assert.equal(created.dirty_snapshot_applied, true);
+
+    // Worker edits line 8, adds a new file, and deletes sub/inner.txt.
+    const workerVersion = dirtyBase.replace("line-8", "line-8-worker");
+    fs.writeFileSync(path.join(created.worktree_root, "shared.txt"), workerVersion, "utf8");
+    fs.writeFileSync(path.join(created.worktree_root, "added.txt"), "added-by-worker\n", "utf8");
+    fs.rmSync(path.join(created.worktree_root, "sub", "inner.txt"));
+
+    // User makes a concurrent unstaged edit on line 6 (within 3-line patch context of line 8,
+    // so `git apply --check` fails and the index-free 3-way fallback must merge it).
+    const concurrentUserVersion = dirtyBase.replace("line-6", "line-6-user-concurrent");
+    fs.writeFileSync(path.join(repo, "shared.txt"), concurrentUserVersion, "utf8");
+    const indexBefore = fs.readFileSync(path.join(repo, ".git", "index"));
+
+    const applied = await applyWorktreeToRepo(created.worktree_root, repo, created.base_commit);
+    assert.equal(applied.applied, true, JSON.stringify(applied));
+
+    const merged = fs.readFileSync(path.join(repo, "shared.txt"), "utf8");
+    assert.ok(merged.includes("line-1-preexisting-dirty"));
+    assert.ok(merged.includes("line-6-user-concurrent"));
+    assert.ok(merged.includes("line-8-worker"));
+    assert.equal(merged.includes("<<<<<<<"), false);
+    assert.equal(fs.readFileSync(path.join(repo, "added.txt"), "utf8"), "added-by-worker\n");
+    assert.equal(fs.existsSync(path.join(repo, "sub", "inner.txt")), false);
+    assert.deepEqual(fs.readFileSync(path.join(repo, ".git", "index")), indexBefore);
+  } finally {
+    if (created) await removeWorktree(created.repo_root, created.worktree_root, created.branch);
+    cleanup(repo, worktreeParent);
+  }
+});
+
+test("applyWorktreeToRepo fails closed on overlapping 3-way or modify/delete conflicts with zero markers or partial writes", async () => {
+  const repo = initRepo();
+  const worktreeParent = tmpDir("brawn-wt-3way-conflict-");
+  const wtOverlapPath = path.join(worktreeParent, "wt-overlap");
+  const wtModDelPath = path.join(worktreeParent, "wt-moddel");
+  let wtOverlap: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  let wtModDel: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  try {
+    const initialLines = Array.from({ length: 8 }, (_, idx) => `row-${idx + 1}`).join("\n") + "\n";
+    fs.writeFileSync(path.join(repo, "shared.txt"), initialLines, "utf8");
+    git(repo, ["add", "shared.txt"]);
+    git(repo, ["commit", "-q", "-m", "add shared.txt"]);
+
+    // 1. Overlapping same-line concurrent edit on unstaged dirty file.
+    const dirtyBase = initialLines.replace("row-1", "row-1-dirty");
+    fs.writeFileSync(path.join(repo, "shared.txt"), dirtyBase, "utf8");
+    wtOverlap = await createWorktree(repo, wtOverlapPath, "brawn/3way-overlap");
+
+    fs.writeFileSync(
+      path.join(wtOverlap.worktree_root, "shared.txt"),
+      dirtyBase.replace("row-5", "row-5-worker"),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(wtOverlap.worktree_root, "collateral.txt"), "must-not-write\n", "utf8");
+
+    const userContent = dirtyBase.replace("row-5", "row-5-user-wins");
+    fs.writeFileSync(path.join(repo, "shared.txt"), userContent, "utf8");
+    const indexBefore = fs.readFileSync(path.join(repo, ".git", "index"));
+
+    const overlapRes = await applyWorktreeToRepo(wtOverlap.worktree_root, repo, wtOverlap.base_commit);
+    assert.equal(overlapRes.applied, false);
+    assert.match(String(overlapRes.error), /shared\.txt/);
+    assert.match(String(overlapRes.details), /shared\.txt/);
+    assert.equal(fs.readFileSync(path.join(repo, "shared.txt"), "utf8"), userContent);
+    assert.equal(fs.readFileSync(path.join(repo, "shared.txt"), "utf8").includes("<<<<<<<"), false);
+    assert.equal(fs.existsSync(path.join(repo, "collateral.txt")), false);
+    assert.deepEqual(fs.readFileSync(path.join(repo, ".git", "index")), indexBefore);
+
+    // 2. Modify/delete conflict also fails closed without partial writes.
+    wtModDel = await createWorktree(repo, wtModDelPath, "brawn/3way-moddel");
+    fs.rmSync(path.join(wtModDel.worktree_root, "a.txt"));
+    fs.writeFileSync(path.join(wtModDel.worktree_root, "collateral2.txt"), "must-not-write\n", "utf8");
+    fs.writeFileSync(path.join(repo, "a.txt"), "user-modified-while-worker-deleted\n", "utf8");
+
+    const modDelRes = await applyWorktreeToRepo(wtModDel.worktree_root, repo, wtModDel.base_commit);
+    assert.equal(modDelRes.applied, false);
+    assert.match(String(modDelRes.error), /a\.txt/);
+    assert.equal(fs.readFileSync(path.join(repo, "a.txt"), "utf8"), "user-modified-while-worker-deleted\n");
+    assert.equal(fs.existsSync(path.join(repo, "collateral2.txt")), false);
+    assert.deepEqual(fs.readFileSync(path.join(repo, ".git", "index")), indexBefore);
+  } finally {
+    if (wtModDel) await removeWorktree(wtModDel.repo_root, wtModDel.worktree_root, wtModDel.branch);
+    if (wtOverlap) await removeWorktree(wtOverlap.repo_root, wtOverlap.worktree_root, wtOverlap.branch);
+    cleanup(repo, worktreeParent);
+  }
+});
+
+test("createWorktree skips oversized untracked files and broken symlinks safely, and dispatchTask warns only when needed", async () => {
+  const root = tmpDir("brawn-wt-oversized-");
+  const repo = path.join(root, "repo");
+  const stateDir = path.join(root, "state");
+  const wtDirectPath = path.join(root, "wt-direct");
+  let directWt: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  try {
+    fs.mkdirSync(repo, { recursive: true });
+    git(repo, ["init", "-q"]);
+    git(repo, ["config", "user.email", "tests@brawn.local"]);
+    git(repo, ["config", "user.name", "Brawn Tests"]);
+    git(repo, ["config", "core.autocrlf", "false"]);
+    fs.writeFileSync(path.join(repo, "a.txt"), "base\n", "utf8");
+    git(repo, ["add", "a.txt"]);
+    git(repo, ["commit", "-q", "-m", "init"]);
+
+    // 1. Normal dirty edit: dispatchTask succeeds with NO false HEAD warning.
+    fs.writeFileSync(path.join(repo, "a.txt"), "base\nlocal-dirty\n", "utf8");
+    const manager = new JobManager(stateDir, {
+      env: { PATH: process.env.PATH, BRAWN_WORKTREE_WARM_POOL: "0", BRAWN_WORKTREE_WARMUP: "0" },
+      buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
+    });
+    const cleanWarnJob = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "noop",
+      cwd: repo,
+      useWorktree: true,
+    });
+    assert.equal(cleanWarnJob.warning, undefined);
+    await manager.waitOrPoll([String(cleanWarnJob.job_id)], 10);
+    await manager.manageJob("cleanup_worktree", String(cleanWarnJob.job_id));
+
+    // 2. Oversized (> 2 MiB) untracked file and broken symlink are skipped safely and reported.
+    fs.writeFileSync(path.join(repo, "huge.bin"), Buffer.alloc(2 * 1024 * 1024 + 1, 0x61));
+    fs.symlinkSync("does-not-exist-target", path.join(repo, "broken.link"));
+
+    directWt = await createWorktree(repo, wtDirectPath, "brawn/oversized-skip");
+    assert.equal(directWt.source_had_uncommitted_changes, true);
+    assert.equal(directWt.dirty_snapshot_applied, true);
+    assert.ok(directWt.skipped_untracked_files.includes("huge.bin"));
+    assert.ok(directWt.skipped_untracked_files.includes("broken.link"));
+    assert.equal(fs.existsSync(path.join(directWt.worktree_root, "huge.bin")), false);
+    assert.equal(fs.existsSync(path.join(directWt.worktree_root, "broken.link")), false);
+    assert.equal(fs.readFileSync(path.join(directWt.worktree_root, "a.txt"), "utf8"), "base\nlocal-dirty\n");
+
+    const skippedWarnJob = await manager.dispatchTask({
+      executor: "codex",
+      prompt: "noop",
+      cwd: repo,
+      useWorktree: true,
+    });
+    assert.match(String(skippedWarnJob.warning), /Skipped 2 untracked file\(s\)/);
+    assert.match(String(skippedWarnJob.warning), /huge\.bin/);
+    assert.doesNotMatch(String(skippedWarnJob.warning), /without those uncommitted edits/);
+    await manager.waitOrPoll([String(skippedWarnJob.job_id)], 10);
+    await manager.manageJob("cleanup_worktree", String(skippedWarnJob.job_id));
+  } finally {
+    if (directWt) await removeWorktree(directWt.repo_root, directWt.worktree_root, directWt.branch);
+    cleanup(root);
   }
 });
 })();

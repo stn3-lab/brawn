@@ -874,9 +874,27 @@ function commitAndSpawnDispatch(
   if (worktreeInfo) {
     resp.worktree_root = worktreeInfo.worktree_root;
     resp.worktree_branch = worktreeInfo.branch;
-    if (worktreeInfo.source_had_uncommitted_changes) {
-      resp.warning =
-        "Source repo has uncommitted changes; worktree started from HEAD without those uncommitted edits.";
+    const skippedUntracked = Array.isArray(worktreeInfo.skipped_untracked_files)
+      ? worktreeInfo.skipped_untracked_files.map((item) => String(item)).filter(Boolean)
+      : [];
+    const warningParts: string[] = [];
+    if (skippedUntracked.length > 0) {
+      const sample = skippedUntracked.slice(0, 5).join(", ");
+      const extra =
+        skippedUntracked.length > 5 ? ` (+${skippedUntracked.length - 5} more)` : "";
+      warningParts.push(
+        `Skipped ${skippedUntracked.length} untracked file(s) from worktree snapshot (${sample}${extra}).`,
+      );
+    }
+    if (worktreeInfo.source_had_uncommitted_changes && !worktreeInfo.dirty_snapshot_applied) {
+      warningParts.push(
+        skippedUntracked.length > 0
+          ? "Worktree started from HEAD."
+          : "Source repo has uncommitted changes; dirty workspace snapshot fell back to HEAD.",
+      );
+    }
+    if (warningParts.length > 0) {
+      resp.warning = warningParts.join(" ");
     }
   }
   resp.worktree_status = meta.worktree_status;

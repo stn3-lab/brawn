@@ -84,8 +84,6 @@ describe("worktree_warmup", () => {
       initTestRepo(repo);
 
       fs.writeFileSync(path.join(repo, ".env"), "SECRET=1\n");
-      // Not gitignored: must never be copied even if listed.
-      fs.writeFileSync(path.join(repo, ".env.unignored"), "NOPE=1\n");
 
       const created = await createWorktree(repo, wt, "brawn/warmup-2", {
         BRAWN_WORKTREE_WARMUP: "0",
@@ -97,6 +95,8 @@ describe("worktree_warmup", () => {
       assert.equal(disabled.enabled, false);
       assert.deepEqual(disabled.copied_env_files, []);
 
+      // Not gitignored: warmupWorktree must never copy it even if explicitly listed.
+      fs.writeFileSync(path.join(repo, ".env.unignored"), "NOPE=1\n");
       const unignored = await warmupWorktree(repo, created.worktree_root, {
         env: {},
         envFiles: [".env.unignored"],
@@ -388,6 +388,12 @@ describe("worktree_warmup", () => {
       fs.appendFileSync(path.join(repo, "index.ts"), "// source dirty is fine\n");
       created2 = await createWorktree(repo, wt2, "brawn/pool-2", env);
       assert.equal(created2.source_had_uncommitted_changes, true);
+      assert.equal(created2.dirty_snapshot_applied, true);
+      assert.ok(created2.base_commit && created2.base_commit !== created2.head_commit);
+      assert.match(
+        fs.readFileSync(path.join(created2.worktree_root, "index.ts"), "utf8"),
+        /\/\/ source dirty is fine/,
+      );
       assert.equal(fs.existsSync(warmDir), false);
       assert.equal(fs.readFileSync(path.join(created2.effective_cwd, ".env"), "utf8"), "POOL=1\n");
       assert.equal(
