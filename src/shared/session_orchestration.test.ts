@@ -68,6 +68,11 @@ test("defaults to standby (opt_in) until explicitly enabled per session or alway
     assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /task_ids/);
     assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /resume_task/);
     assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /omit `reasoning_effort` on `reviewer` jobs/i);
+    assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /native voice/i);
+    assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /execution noise/i);
+    assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /intent anchors/i);
+    assert.match(HIGH_TRUST_ORCHESTRATOR_BRIEF, /lightweight intent check/i);
+    assert.doesNotMatch(HIGH_TRUST_ORCHESTRATOR_BRIEF, /Contract Manager|Reply in product language/);
     assert.equal(
       buildPreInvocationInjection({
         conversationId: cid,

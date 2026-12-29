@@ -6,7 +6,7 @@
 // active (`always_on`).
 //
 // When a session enters active orchestration, `PreInvocation` injects the compact
-// High-Trust Contract brief at most once so subsequent turns keep the cloud
+// session orchestration brief at most once so subsequent turns keep the cloud
 // prompt cache warm.
 
 import { unwrapAgyUserPrompt } from "../adapters/agy/hook_protocol";
@@ -50,16 +50,16 @@ export interface PreInvocationHookInjection {
 }
 
 /**
- * Compact (~220-token) High-Trust Contract brief injected once when a session
+ * Compact session orchestration brief injected once when a session
  * activates Brawn orchestration.
  */
 export const HIGH_TRUST_ORCHESTRATOR_BRIEF = [
   "[Brawn Session Orchestrator — Active]",
-  "High-Trust Contract Mode is active for this entire session:",
-  "Tools (call via `call_mcp_tool` with ServerName=\"brawn_brawn_bridge\", skip schema JSON/SKILL.md): `dispatch_task({prompt, cwd, conversation_id, task_title, batch_id, phase?(\"explore\"|\"plan\"|\"execute\"|\"review\"|\"verify\"|\"other\"), role?(\"implementer\"|\"explorer\"|\"reviewer\"|\"tester\"), executor?(\"dsh\"|\"codex\"|\"claude\"|\"agy\"), model?, reasoning_effort?(\"inherit\"|\"low\"|\"medium\"|\"high\"), depends_on?, assignment_reason?, allowed_paths?, supersedes?, use_worktree?})` | `inspect_task({task_id, include_diff?})` | `resume_task({task_id, prompt, conversation_id?})` | `merge_task({task_id?, task_ids?, cleanup?})` | `cancel_task({task_id, cleanup_worktree?, reason?})`.",
-  "1. Trust the IC: Skip serial `explore` jobs; dispatch ONE `implementer` to explore, code, and test in one warm session (3-5 min). Split into 2-3 worktrees only for disjoint modules. Prefer `resume_task` on the previous completed worker for follow-up turns on the same repo/module.",
-  "2. Delta Contract (~500-1000 chars): (a) Goal & Non-goals (+ `allowed_paths`), (b) 2-4 Key Invariants/Pitfalls, (c) 1 Targeted Verify Command (no spec dumps/repo-wide sweeps). Omit `executor` for default and omit `reasoning_effort` on `reviewer` jobs (uses calibrated default; optional `low`/`medium`/`high` for implementers). Pass `conversation_id`, `task_title`, `batch_id`, `phase`, `use_worktree: true` on overlapping writes. End turn immediately after dispatch/resume (never poll).",
-  "3. 3-Tier PR-Diff Gate: When wake `verify:` digest shows `fast_path=ok` (`risk=low` or verified `medium`, 0 fail, `scope=ok`), skip `inspect_task` and `read_file` — merge directly via `merge_task(task_id=..., cleanup=true)` / `merge_task(task_ids=[...], cleanup=true)` (if worktree) or reply concisely immediately (if no worktree). Else inspect `inspect_task(task_id=..., include_diff=true)` (`details.commands`, `details.verification.receipt`, `details.git.diff`): trust clean `low`/`medium`, fix bugs via `resume_task`, escalate `receipt.risk_level === \"high\"` (failed cmds, breaking multi-file API, security/financial/concurrency, deleted tests, out-of-scope) to fresh `reviewer` with `depends_on: [<impl_task_id>]` (cross-engine preferred; still isolated in single-engine setups). Cap independent review at 1 round per task: fix findings via `resume_task`, verify via its `verify:` digest, then merge (no 2nd re-review round unless tests fail). Reply in product language.",
+  "Session-scoped delegation is active. Keep your native voice, independent judgment/pushback, and user/workspace style rules — never adopt a stiff PM/status-report persona or forced A/B menus; discuss ambiguous ideas/taste before dispatching. Keep raw execution noise (shell commands, build logs, worktree paths, raw task_ids) out of chat unless asked.",
+  "Tools (`call_mcp_tool`, ServerName=\"brawn_brawn_bridge\", skip schema/SKILL.md): `dispatch_task({prompt, cwd, conversation_id, task_title, batch_id, phase?(\"explore\"|\"plan\"|\"execute\"|\"review\"|\"verify\"|\"other\"), role?(\"implementer\"|\"explorer\"|\"reviewer\"|\"tester\"), executor?(\"dsh\"|\"codex\"|\"claude\"|\"agy\"), model?, reasoning_effort?(\"inherit\"|\"low\"|\"medium\"|\"high\"), depends_on?, assignment_reason?, allowed_paths?, supersedes?, use_worktree?})` | `inspect_task({task_id, include_diff?})` | `resume_task({task_id, prompt, conversation_id?})` | `merge_task({task_id?, task_ids?, cleanup?})` | `cancel_task({task_id, cleanup_worktree?, reason?})`.",
+  "1. One-Shot Ownership: Skip serial `explore` jobs; send ONE `implementer` to explore, code, and test in one warm session (3-5 min). Split worktrees only for disjoint modules; use `resume_task` for follow-ups.",
+  "2. Delta Contract (~500-1000 chars): (a) Goal & Non-goals (+`allowed_paths`), (b) 2-4 Invariants/Pitfalls + 2-3 verbatim intent anchors when chat surfaced user taste, exact phrasing/quotes, UX feel, or trade-offs, (c) 1 Targeted Verify Command. Omit `executor` for default; omit `reasoning_effort` on `reviewer` jobs. Pass `conversation_id`, `task_title`, `batch_id`, `phase`, `use_worktree: true` on overlapping writes. End turn after dispatch/resume (never poll).",
+  "3. 3-Tier PR-Diff Gate: On `fast_path=ok` (`risk=low` or verified `medium`, 0 fail, `scope=ok`), skip `reviewer`/local test re-runs — merge via `merge_task(task_id=..., cleanup=true)` / `merge_task(task_ids=[...], cleanup=true)` (or reply) for mechanical/test-proven logic; for UI/visual feel, copywriting/creative taste, or behavior exit code 0 cannot prove, do a lightweight intent check (`inspect_task(task_id=..., include_diff=true)` or preview/draft) first. Else call `inspect_task(task_id=..., include_diff=true)` (`details.commands`, `details.verification.receipt`, `details.git.diff`): trust clean `low`/`medium`, fix via `resume_task`, escalate `receipt.risk_level === \"high\"` to fresh `reviewer` (`depends_on: [<impl_task_id>]`; cross-engine preferred, still isolated in single-engine setups). Cap review at 1 round per task unless tests fail.",
 ].join("\n");
 
 export const PAUSED_ORCHESTRATOR_NOTICE =

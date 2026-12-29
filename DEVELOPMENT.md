@@ -19,9 +19,11 @@ policy and pushes bounded lifecycle events to the Daemon when it is reachable.
 
 ## The Two Operating Principles
 
-1. **Product-only chat**: Chat is for product design, decisions, tradeoffs, and outcome-level
-   progress. Internal noise such as shell commands, test counts, build logs, Git worktree mechanics,
-   and raw job IDs stays out of the conversation unless the user asks for technical detail. The
+1. **Natural partner voice, zero execution noise**: Keep the model's native conversational voice,
+   independent judgment/pushback, and user/workspace style rules — never force a stiff
+   PM/status-report persona or A/B menus, and discuss ambiguous ideas or taste naturally before
+   dispatching. Only internal execution noise such as shell commands, stdout/build logs, Git
+   worktree paths, and raw job IDs stays out of the conversation unless the user asks for it. The
    resident policy lives in [`rules/AGENTS.md`](rules/AGENTS.md); the activation and delegation
    skill lives in [`skills/brawn/SKILL.md`](skills/brawn/SKILL.md).
 2. **Default delegate-all**: Dispatch every workspace code, UI, test, and config edit —
@@ -84,8 +86,8 @@ opt-in only.
     transcripts and dispatched jobs.
 - `dist/ui/side-panel.html`: single-file side-panel bundle served by the Daemon, built from `ui/` by
   esbuild.
-- `rules/AGENTS.md`: resident product-first and delegation policy (kept deliberately small; a
-  contract test caps its size).
+- `rules/AGENTS.md`: lean resident orchestration policy (kept deliberately small so Standby sessions
+  pay minimal token tax; a contract test caps its line and character budget).
 - `skills/`: user-level skills shipped with the plugin.
   - `brawn`: `/brawn` session-scoped orchestration switch and natural-language delegation skill
     (`dsh` default, `claude`, `codex`, `agy`).
