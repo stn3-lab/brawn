@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { getHostCapabilities } from "../../adapters/types";
+import { getBackendBuildInfo } from "../../shared/build_info";
 import { PLUGIN_ROOT } from "../../shared/constants";
 import {
   hasActiveJobForConversation,
@@ -137,10 +138,12 @@ export function panelPillMetadata(deps: DaemonServerDeps, conversationId: string
 }
 
 export function healthPayload(deps: DaemonServerDeps): Dict {
+  const buildInfo = getBackendBuildInfo();
   return {
     ok: true,
     pid: process.pid,
     version: deps.version ?? DAEMON_VERSION_FALLBACK,
+    ...(buildInfo.build_id ? { build_id: buildInfo.build_id } : {}),
     mode: deps.mode,
     host_adapter: deps.adapter.name,
     host_capabilities: getHostCapabilities(deps.adapter),

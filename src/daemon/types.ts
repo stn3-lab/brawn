@@ -10,6 +10,7 @@ export interface DaemonMetadata {
   version: string;
   started_at: string;
   host_adapter: string;
+  build_id?: string;
 }
 
 export type DaemonEventType =

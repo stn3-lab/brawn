@@ -13,6 +13,7 @@ import type { HostAdapter, HostHookEvent } from "../adapters/types";
 import type { ContextMonitor } from "../cockpit/context/monitor";
 import { JobManager } from "../jobs/manager";
 import { startDaemon } from "./index";
+import { readDaemonMetadata } from "./lifecycle";
 import { createDaemonServer, type DaemonServer } from "./server";
 import * as z from "zod/mini";
 import { aliasSchema, assertMutationScope, pickBody, pickString, zStringList, zTrimmed } from "./routes/shared";
@@ -2366,4 +2367,51 @@ test("pickBody and pickString fall through on explicit null like ??", () => {
       ),
     /different project/,
   );
+});
+
+test("startDaemon stamps build_id into daemon.json and /api/health when embedded build info is present", async () => {
+  const dir = tmp("brawn-build-id-");
+  const globalStore = globalThis as Record<string, unknown>;
+  const previousBuildInfo = globalStore.__BRAWN_BUILD_INFO__;
+  const testBuildId = "0.5.3+abc1234.1700000555";
+  globalStore.__BRAWN_BUILD_INFO__ = {
+    version: "0.5.3",
+    git_sha: "abc1234",
+    built_at: "2026-12-30T00:00:00.000Z",
+    build_id: testBuildId,
+  };
+  let started: Awaited<ReturnType<typeof startDaemon>> | null = null;
+  try {
+    started = await startDaemon({
+      dataDir: dir,
+      port: 0,
+      mode: "standalone",
+      adapter: new GenericHostAdapter(),
+      uiDir: fixture.uiDir,
+      env: { BRAWN_NOTIFIER_DISABLE: "1" },
+    });
+    assert.equal(started.status, "started");
+    assert.equal(started.daemon.meta?.build_id, testBuildId);
+
+    const onDisk = readDaemonMetadata(dir);
+    assert.equal(onDisk?.build_id, testBuildId);
+
+    const bound = started.daemon.server.address();
+    assert.ok(bound !== null);
+    const healthRes = await fetch(`${bound.url}/api/health`);
+    assert.equal(healthRes.status, 200);
+    const healthBody = await json(healthRes);
+    assert.equal(healthBody.ok, true);
+    assert.equal(healthBody.build_id, testBuildId);
+  } finally {
+    if (started && "daemon" in started) {
+      await started.daemon.close();
+    }
+    if (previousBuildInfo === undefined) {
+      delete globalStore.__BRAWN_BUILD_INFO__;
+    } else {
+      globalStore.__BRAWN_BUILD_INFO__ = previousBuildInfo;
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

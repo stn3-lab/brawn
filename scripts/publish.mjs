@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readBuildInfoHandoff } from "./build-info.mjs";
 import { spawnNpmSync } from "./npm-runner.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -400,6 +401,62 @@ function prepareStateDir() {
   fs.writeFileSync(path.join(STATE_DIR, ".package-id"), `${PACKAGE_ID}\n`);
 }
 
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+async function cycleIdleDaemonIfStale() {
+  const newBuildId = readBuildInfoHandoff(path.join(REPO_ROOT, "dist"))?.build_id || "";
+  if (!newBuildId) return;
+
+  const metaPath = path.join(STATE_DIR, "daemon.json");
+  let meta;
+  try {
+    meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  } catch {
+    return;
+  }
+  const pid = Number(meta?.pid);
+  const port = Number(meta?.port);
+  const token = typeof meta?.token === "string" ? meta.token.trim() : "";
+  if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(port) || port <= 0 || !token) {
+    return;
+  }
+  if (!isPidAlive(pid)) return;
+
+  const currentBuildId = typeof meta?.build_id === "string" ? meta.build_id.trim() : "";
+  if (currentBuildId === newBuildId) return;
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/api/daemon/shutdown`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ force: false }),
+      signal: AbortSignal.timeout(2000),
+    });
+    if (response.ok) {
+      console.log(
+        `[publish] Cycled idle Brawn Daemon (pid ${pid}, build ${currentBuildId || "unknown"} -> ${newBuildId}).`,
+      );
+    } else if (response.status === 409) {
+      console.log(
+        `[publish] Deferred Brawn Daemon restart (pid ${pid}) because active jobs are running; it will upgrade once idle.`,
+      );
+    }
+  } catch {
+    // Daemon may have exited or be unreachable; never fail publish.
+  }
+}
+
 async function refreshMcpServers() {
   if (!process.env.ANTIGRAVITY_CSRF_TOKEN) return;
   const address = process.env.ANTIGRAVITY_LS_ADDRESS || "localhost:5387";
@@ -410,7 +467,9 @@ async function refreshMcpServers() {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
+          "Connect-Protocol-Version": "1",
           "x-codeium-csrf-token": process.env.ANTIGRAVITY_CSRF_TOKEN,
+          "x-antigravity-csrf-token": process.env.ANTIGRAVITY_CSRF_TOKEN,
         },
         body: JSON.stringify({ serverName: "brawn_brawn_bridge" }),
         signal: AbortSignal.timeout(3000),
@@ -427,6 +486,10 @@ async function refreshMcpServers() {
 async function main() {
   const { skipTests, targetArg } = parseArgs(process.argv.slice(2));
   const target = resolveTarget(targetArg);
+  const isDefaultLiveTarget =
+    targetArg === undefined &&
+    !process.env.BRAWN_PLUGIN_DIR?.trim() &&
+    normalizeForCompare(target) === normalizeForCompare(canonicalizePath(DEFAULT_TARGET_DIR));
 
   // Stale build artifacts are removed before the build so the published
   // payload never carries them.
@@ -445,6 +508,9 @@ async function main() {
   syncPayload(target);
   summarize(target);
   prepareStateDir();
+  if (isDefaultLiveTarget) {
+    await cycleIdleDaemonIfStale();
+  }
   await refreshMcpServers();
 
   console.log(

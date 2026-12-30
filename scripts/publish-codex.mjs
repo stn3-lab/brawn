@@ -5,12 +5,14 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { readBuildInfoHandoff } from "./build-info.mjs";
 import { spawnNpmSync } from "./npm-runner.mjs";
 
 const SCRIPT_DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = canonicalizePath(path.resolve(SCRIPT_DIR, ".."));
 const HOME_DIR = canonicalizePath(path.resolve(os.homedir()));
 const CLI_BUNDLE_PATH = path.join(REPO_ROOT, "dist", "codex-cli.mjs");
+const STATE_DIR = resolveStateDir();
 
 const STALE_UI_ARTIFACTS = ["dashboard.html", "cockpit-widget.js"];
 const STALE_RUNTIME_FILES = ["dist/wait-jobs.mjs"];
@@ -111,6 +113,93 @@ function expandHome(rawPath) {
   return rawPath;
 }
 
+function resolveStateDir(env = process.env) {
+  const defaultDir = canonicalizePath(path.join(HOME_DIR, ".brawn"));
+  const legacyDir = path.join(HOME_DIR, ".gemini", "antigravity", "plugin_data", "brawn");
+  const legacyKeys = new Set([
+    normalizeForCompare(legacyDir),
+    normalizeForCompare(canonicalizePath(legacyDir)),
+  ]);
+
+  const brawnStateDir = env.BRAWN_STATE_DIR?.trim();
+  if (brawnStateDir && !brawnStateDir.includes("${")) {
+    return canonicalizePath(path.resolve(expandHome(brawnStateDir)));
+  }
+
+  const pluginData = env.PLUGIN_DATA?.trim();
+  if (pluginData && !pluginData.includes("${")) {
+    const expanded = path.resolve(expandHome(pluginData));
+    const resolved = canonicalizePath(expanded);
+    if (
+      legacyKeys.has(normalizeForCompare(expanded)) ||
+      legacyKeys.has(normalizeForCompare(resolved))
+    ) {
+      return defaultDir;
+    }
+    return resolved;
+  }
+
+  return defaultDir;
+}
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+async function cycleIdleDaemonIfStale(json) {
+  const newBuildId = readBuildInfoHandoff(path.join(REPO_ROOT, "dist"))?.build_id || "";
+  if (!newBuildId) return;
+
+  const metaPath = path.join(STATE_DIR, "daemon.json");
+  let meta;
+  try {
+    meta = JSON.parse(fs.readFileSync(metaPath, "utf8"));
+  } catch {
+    return;
+  }
+  const pid = Number(meta?.pid);
+  const port = Number(meta?.port);
+  const token = typeof meta?.token === "string" ? meta.token.trim() : "";
+  if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(port) || port <= 0 || !token) {
+    return;
+  }
+  if (!isPidAlive(pid)) return;
+
+  const currentBuildId = typeof meta?.build_id === "string" ? meta.build_id.trim() : "";
+  if (currentBuildId === newBuildId) return;
+
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/api/daemon/shutdown`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ force: false }),
+      signal: AbortSignal.timeout(2000),
+    });
+    if (response.ok) {
+      logInfo(
+        `[publish-codex] Cycled idle Brawn Daemon (pid ${pid}, build ${currentBuildId || "unknown"} -> ${newBuildId}).`,
+        json,
+      );
+    } else if (response.status === 409) {
+      logInfo(
+        `[publish-codex] Deferred Brawn Daemon restart (pid ${pid}) because active jobs are running; it will upgrade once idle.`,
+        json,
+      );
+    }
+  } catch {
+    // Daemon may have exited or be unreachable; never fail publish.
+  }
+}
+
 function assertSafeCodexHome(codexHomeArg) {
   const raw = (codexHomeArg ?? process.env.CODEX_HOME ?? "").trim();
   const resolvedRaw = raw ? expandHome(raw) : path.join(HOME_DIR, ".codex");
@@ -135,6 +224,7 @@ function parseArgs(argv) {
   let json = false;
   let version = false;
   let codexHome;
+  let stateDir;
   const forwarded = [];
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -166,6 +256,7 @@ function parseArgs(argv) {
         process.exit(2);
       }
       if (arg === "--codex-home") codexHome = value;
+      if (arg === "--state-dir") stateDir = value;
       if (arg === "--mode" && value !== "plugin" && value !== "mcp") {
         console.error(`[publish-codex] Invalid --mode "${value}" (expected "plugin" or "mcp")`);
         process.exit(2);
@@ -184,6 +275,7 @@ function parseArgs(argv) {
         process.exit(2);
       }
       if (flag === "--codex-home") codexHome = value;
+      if (flag === "--state-dir") stateDir = value;
       if (flag === "--mode" && value !== "plugin" && value !== "mcp") {
         console.error(`[publish-codex] Invalid --mode "${value}" (expected "plugin" or "mcp")`);
         process.exit(2);
@@ -217,6 +309,7 @@ function parseArgs(argv) {
     json,
     version,
     codexHome,
+    stateDir,
     forwarded,
   };
 }
@@ -261,7 +354,7 @@ function runNpm(args, json) {
 }
 
 async function main() {
-  const { command, skipTests, dryRun, json, version, codexHome, forwarded } = parseArgs(
+  const { command, skipTests, dryRun, json, version, codexHome, stateDir, forwarded } = parseArgs(
     process.argv.slice(2),
   );
 
@@ -307,6 +400,16 @@ async function main() {
 
   if (exitCode !== 0) {
     process.exit(exitCode);
+  }
+
+  if (
+    command === "install" &&
+    !dryRun &&
+    !codexHome &&
+    !process.env.CODEX_HOME?.trim() &&
+    !stateDir
+  ) {
+    await cycleIdleDaemonIfStale(json);
   }
 
   if (!version && !dryRun && !json && (command === "install" || command === "upgrade")) {

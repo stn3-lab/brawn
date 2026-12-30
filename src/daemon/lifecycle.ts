@@ -5,6 +5,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
+import { getBackendBuildInfo } from "../shared/build_info";
 import { PLUGIN_ROOT, SERVER_VERSION } from "../shared/constants";
 import { applyPrivateDirMode, applyPrivateFileMode, atomicWriteJson, isPidAlive } from "../shared/utils";
 import type { DaemonMetadata, DaemonMode } from "./types";
@@ -36,6 +37,7 @@ export interface AcquireSingletonOptions {
   dataDir: string;
   mode: DaemonMode;
   version?: string;
+  buildId?: string;
   hostAdapter?: string;
   fetchImpl?: LifecycleFetch;
   isPidAlive?: (pid: number) => boolean;
@@ -58,7 +60,9 @@ export interface EnsureDaemonOptions {
   env?: Record<string, string | undefined>;
   token?: string;
   daemonEntry?: string;
+  expectedBuildId?: string;
   startupTimeoutMs?: number;
+  handoffTimeoutMs?: number;
   pollIntervalMs?: number;
   spawnImpl?: typeof spawn;
   fetchImpl?: LifecycleFetch;
@@ -96,6 +100,7 @@ function metadataFrom(value: unknown): DaemonMetadata | null {
   const startedAt = typeof raw.started_at === "string" ? raw.started_at : "";
   const hostAdapter =
     typeof raw.host_adapter === "string" ? raw.host_adapter : "generic";
+  const buildId = typeof raw.build_id === "string" ? raw.build_id.trim() : "";
   if (pid === null || port === null || !token || mode === null) return null;
   return {
     pid,
@@ -105,6 +110,7 @@ function metadataFrom(value: unknown): DaemonMetadata | null {
     version,
     started_at: startedAt,
     host_adapter: hostAdapter,
+    ...(buildId ? { build_id: buildId } : {}),
   };
 }
 
@@ -365,11 +371,139 @@ async function waitForSingletonRelease(
   return false;
 }
 
+function parseSemverPrefix(value: string): [number, number, number] | null {
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:$|[+-])/.exec(value.trim());
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2]), Number(match[3])];
+}
+
+function compareSemver(
+  a: [number, number, number],
+  b: [number, number, number],
+): number {
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i]! !== b[i]!) return a[i]! > b[i]! ? 1 : -1;
+  }
+  return 0;
+}
+
+function parseBuildIdEpoch(value: string): number | null {
+  const match = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?\+[^+\s.]+\.(\d+)$/.exec(
+    value.trim(),
+  );
+  if (!match) return null;
+  const epoch = Number(match[1]);
+  return Number.isSafeInteger(epoch) ? epoch : null;
+}
+
+function isBuildIdStrictlyNewer(candidate: string, current: string): boolean {
+  const cand = candidate.trim();
+  const curr = current.trim();
+  if (!cand || !curr) return false;
+  if (cand === curr) return false;
+
+  const candSemver = parseSemverPrefix(cand);
+  const currSemver = parseSemverPrefix(curr);
+  if (candSemver !== null && currSemver !== null) {
+    const cmp = compareSemver(candSemver, currSemver);
+    if (cmp > 0) return true;
+    if (cmp < 0) return false;
+  }
+
+  const candEpoch = parseBuildIdEpoch(cand);
+  const currEpoch = parseBuildIdEpoch(curr);
+  if (candEpoch !== null && currEpoch !== null) {
+    return candEpoch > currEpoch;
+  }
+  if (candEpoch === null) {
+    return true;
+  }
+  return false;
+}
+
+function isDaemonEntryNewerThanStartedAt(
+  daemonEntryPath: string,
+  startedAt: string,
+): boolean {
+  const startedMs = Date.parse(startedAt);
+  if (!Number.isFinite(startedMs)) return false;
+  try {
+    return fs.statSync(daemonEntryPath).mtimeMs > startedMs + 1_000;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Strictly monotonic check for whether a live healthy Daemon should be asked
+ * to hand off to a newer bundle. Never downgrades or loops against a newer Daemon.
+ */
+export function shouldUpgradeRunningDaemon(
+  existing: DaemonMetadata,
+  expectedBuildId?: string,
+  daemonEntryPath?: string,
+): boolean {
+  const candidate = typeof expectedBuildId === "string" ? expectedBuildId.trim() : "";
+  const current = typeof existing.build_id === "string" ? existing.build_id.trim() : "";
+
+  if (candidate && isBuildIdStrictlyNewer(candidate, current)) {
+    return true;
+  }
+
+  if (daemonEntryPath && !(candidate && current && candidate === current)) {
+    if (isDaemonEntryNewerThanStartedAt(daemonEntryPath, existing.started_at)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+async function performGracefulHandoff(
+  dataDir: string,
+  existing: DaemonMetadata,
+  fetchImpl: LifecycleFetch,
+  alive: (pid: number) => boolean,
+  handoffTimeoutMs: number,
+  pollIntervalMs: number,
+): Promise<boolean> {
+  const shutdown = await requestGracefulShutdown(existing, fetchImpl);
+  if (shutdown === null || !shutdown.ok) {
+    return false;
+  }
+  const deadline = Date.now() + Math.max(1, handoffTimeoutMs);
+  let stopped = false;
+  while (Date.now() < deadline) {
+    if (await probeDaemonHealth(existing, 300, fetchImpl)) {
+      await sleep(pollIntervalMs);
+      continue;
+    }
+    stopped = true;
+    break;
+  }
+  if (!stopped) {
+    return false;
+  }
+  const released = await waitForSingletonRelease(
+    dataDir,
+    existing.pid,
+    alive,
+    Date.now() + Math.max(1, handoffTimeoutMs),
+    pollIntervalMs,
+  );
+  if (!released) {
+    removeDaemonMetadata(dataDir, existing.pid);
+    releaseDaemonLock(dataDir, existing.pid);
+  }
+  return true;
+}
+
 /**
  * Decide whether this process may bind the Daemon.
  *
- * Standalone never disturbs a live Daemon. Sidecar asks a live standalone
- * Daemon to hand off, and defers instead when it still has active jobs.
+ * Standalone never disturbs a live Daemon unless upgrading to a strictly newer
+ * build. Sidecar asks a live standalone Daemon (or older build) to hand off,
+ * and defers instead when it still has active jobs.
  */
 export async function acquireSingletonDaemon(
   options: AcquireSingletonOptions,
@@ -382,57 +516,27 @@ export async function acquireSingletonDaemon(
     pollIntervalMs = 100,
     handoffTimeoutMs = 3_000,
   } = options;
+  const effectiveBuildId =
+    options.buildId !== undefined ? options.buildId.trim() : getBackendBuildInfo().build_id;
   fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   const existing = readDaemonMetadata(dataDir);
   if (existing !== null) {
     const live = alive(existing.pid);
     if (live && (await probeDaemonHealth(existing, 1_000, fetchImpl))) {
-      if (mode === "standalone" || existing.mode !== "standalone") {
+      const sidecarTakesOverStandalone = mode === "sidecar" && existing.mode === "standalone";
+      const buildUpgrade = shouldUpgradeRunningDaemon(existing, effectiveBuildId);
+      if (!sidecarTakesOverStandalone && !buildUpgrade) {
         return { acquired: false, alreadyRunning: true, meta: existing };
       }
-      const shutdown = await requestGracefulShutdown(existing, fetchImpl);
-      if (shutdown === null || (!shutdown.ok && shutdown.status !== 409)) {
-        return {
-          acquired: false,
-          handoffDeferred: true,
-          existingMeta: existing,
-          meta: existing,
-        };
-      }
-      if (shutdown.status === 409) {
-        return {
-          acquired: false,
-          handoffDeferred: true,
-          existingMeta: existing,
-          meta: existing,
-        };
-      }
-      const deadline = Date.now() + Math.max(1, handoffTimeoutMs);
-      let stopped = false;
-      while (Date.now() < deadline) {
-        if (await probeDaemonHealth(existing, 300, fetchImpl)) {
-          await sleep(pollIntervalMs);
-          continue;
-        }
-        stopped = true;
-        break;
-      }
-      if (!stopped) {
-        return {
-          acquired: false,
-          handoffDeferred: true,
-          existingMeta: existing,
-          meta: existing,
-        };
-      }
-      const released = await waitForSingletonRelease(
+      const handedOff = await performGracefulHandoff(
         dataDir,
-        existing.pid,
+        existing,
+        fetchImpl,
         alive,
-        Date.now() + Math.max(1, handoffTimeoutMs),
+        handoffTimeoutMs,
         pollIntervalMs,
       );
-      if (!released) {
+      if (!handedOff) {
         return {
           acquired: false,
           handoffDeferred: true,
@@ -473,29 +577,55 @@ export async function ensureDaemonRunning(
     mode = "standalone",
     env = process.env,
     startupTimeoutMs = 8_000,
+    handoffTimeoutMs = 3_000,
     pollIntervalMs = 100,
     spawnImpl = spawn,
     fetchImpl = defaultFetch(),
     isPidAlive: alive = isPidAlive,
   } = options;
+  const entry = options.daemonEntry ?? env[DAEMON_ENTRY_ENV] ?? defaultDaemonEntry();
+  const explicitExpectedBuildId =
+    options.expectedBuildId !== undefined ? options.expectedBuildId.trim() : undefined;
+  const expectedBuildId = explicitExpectedBuildId ?? getBackendBuildInfo().build_id;
   const existing = readDaemonMetadata(dataDir);
   if (existing !== null && alive(existing.pid)) {
     const deadline = Date.now() + Math.max(1, startupTimeoutMs);
+    let healthy = false;
     while (Date.now() < deadline) {
       if (await probeDaemonHealth(existing, 1_000, fetchImpl)) {
-        return existing;
+        healthy = true;
+        break;
       }
       await sleep(pollIntervalMs);
     }
-    throw new Error(
-      `daemon pid ${existing.pid} is live but did not become healthy within ` +
-        `${startupTimeoutMs}ms; refusing to replace a live process`,
+    if (!healthy) {
+      throw new Error(
+        `daemon pid ${existing.pid} is live but did not become healthy within ` +
+          `${startupTimeoutMs}ms; refusing to replace a live process`,
+      );
+    }
+    const needsUpgrade =
+      shouldUpgradeRunningDaemon(existing, expectedBuildId, entry) ||
+      (explicitExpectedBuildId === undefined &&
+        isDaemonEntryNewerThanStartedAt(entry, existing.started_at));
+    if (!needsUpgrade) {
+      return existing;
+    }
+    const handedOff = await performGracefulHandoff(
+      dataDir,
+      existing,
+      fetchImpl,
+      alive,
+      handoffTimeoutMs,
+      pollIntervalMs,
     );
+    if (!handedOff) {
+      return existing;
+    }
   }
   cleanStaleDaemonState(dataDir, alive);
 
   const token = options.token ?? createDaemonToken();
-  const entry = options.daemonEntry ?? env[DAEMON_ENTRY_ENV] ?? defaultDaemonEntry();
   const child: ChildProcess = spawnImpl(process.execPath, [entry], {
     detached: true,
     stdio: ["ignore", "ignore", "pipe"],

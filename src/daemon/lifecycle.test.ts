@@ -18,6 +18,7 @@ import {
   readDaemonMetadata,
   releaseDaemonLock,
   removeDaemonMetadata,
+  shouldUpgradeRunningDaemon,
   writeDaemonMetadata,
   type LifecycleFetch,
 } from "./lifecycle";
@@ -418,6 +419,458 @@ test("acquireDaemonLock recovers stale locks exclusively without racing live con
       contenders[1],
     );
     assert.equal(fs.existsSync(guardPath), false);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("daemon metadata round-trips non-empty build_id and omits blank build_id", () => {
+  const dir = tmp();
+  try {
+    const withBuild = metadata({ build_id: "0.5.3+abc1234.1700000100" });
+    writeDaemonMetadata(dir, withBuild);
+    assert.deepEqual(readDaemonMetadata(dir), withBuild);
+    assert.equal(readDaemonMetadata(dir)?.build_id, "0.5.3+abc1234.1700000100");
+
+    const blankBuild = metadata({ build_id: "   " });
+    writeDaemonMetadata(dir, blankBuild);
+    const readBack = readDaemonMetadata(dir);
+    assert.ok(readBack !== null);
+    assert.equal("build_id" in readBack, false);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("shouldUpgradeRunningDaemon is strictly monotonic and never downgrades or loops", () => {
+  const dir = tmp();
+  try {
+    const entry = path.join(dir, "daemon.mjs");
+    fs.writeFileSync(entry, "// stub\n", "utf8");
+    const entryTimeMs = Date.now() - 10_000;
+    fs.utimesSync(entry, entryTimeMs / 1000, entryTimeMs / 1000);
+
+    const noBuild = metadata({ started_at: new Date(entryTimeMs + 2_000).toISOString() });
+    const blankBuild = metadata({
+      build_id: "   ",
+      started_at: new Date(entryTimeMs + 2_000).toISOString(),
+    });
+    const oldBuild = metadata({
+      build_id: "0.5.3+aaa1111.1700000100",
+      started_at: new Date(entryTimeMs + 2_000).toISOString(),
+    });
+    const newBuild = metadata({
+      build_id: "0.5.3+bbb2222.1700000200",
+      started_at: new Date(entryTimeMs + 2_000).toISOString(),
+    });
+
+    // Missing/empty build_id (unbundled dev/in-process Daemon) -> preserved unless entry on disk is newer
+    assert.equal(shouldUpgradeRunningDaemon(noBuild, "0.5.3+aaa1111.1700000100"), false);
+    assert.equal(shouldUpgradeRunningDaemon(noBuild, "0.5.3+aaa1111.1700000100", entry), false);
+    assert.equal(shouldUpgradeRunningDaemon(noBuild, "", entry), false);
+    assert.equal(shouldUpgradeRunningDaemon(blankBuild, "0.5.3+aaa1111.1700000100", entry), false);
+
+    // Higher epoch or higher semver -> upgrades
+    assert.equal(shouldUpgradeRunningDaemon(oldBuild, "0.5.3+bbb2222.1700000200", entry), true);
+    assert.equal(shouldUpgradeRunningDaemon(oldBuild, "0.5.4+ccc3333.1700000001", entry), true);
+
+    // Custom non-epoch without lower semver -> upgrades; lower semver -> never downgrades
+    assert.equal(shouldUpgradeRunningDaemon(oldBuild, "custom-build-2", entry), true);
+    assert.equal(shouldUpgradeRunningDaemon(oldBuild, "0.5.2-custom", entry), false);
+
+    // Anti-loop / anti-downgrade: older or equal build_id never replaces newer Daemon
+    assert.equal(shouldUpgradeRunningDaemon(newBuild, "0.5.3+aaa1111.1700000100", entry), false);
+    assert.equal(shouldUpgradeRunningDaemon(newBuild, "0.5.2+zzz9999.1700000999", entry), false);
+    assert.equal(shouldUpgradeRunningDaemon(newBuild, "0.5.3+bbb2222.1700000200", entry), false);
+    assert.equal(shouldUpgradeRunningDaemon(newBuild, "0.5.3+ccc3333.1700000200", entry), false);
+
+    // Deferred publish: entry mtimeMs > started_at + 1000 triggers upgrade (including unbundled), stops once restarted
+    const newerEntryMs = Date.parse(oldBuild.started_at) + 5_000;
+    fs.utimesSync(entry, newerEntryMs / 1000, newerEntryMs / 1000);
+    assert.equal(shouldUpgradeRunningDaemon(oldBuild, "", entry), true);
+    assert.equal(shouldUpgradeRunningDaemon(noBuild, "0.5.3+aaa1111.1700000100", entry), true);
+    assert.equal(shouldUpgradeRunningDaemon(noBuild, "", entry), true);
+
+    const restarted = metadata({
+      build_id: "0.5.3+bbb2222.1700000200",
+      started_at: new Date(newerEntryMs + 500).toISOString(),
+    });
+    assert.equal(shouldUpgradeRunningDaemon(restarted, "0.5.3+aaa1111.1700000100", entry), false);
+    assert.equal(shouldUpgradeRunningDaemon(restarted, "", entry), false);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("acquireSingletonDaemon upgrades idle older Daemon, preserves unbundled no-build_id Daemon, defers on 409, and never downgrades", async () => {
+  const dir = tmp();
+  try {
+    // 1. Idle Daemon with older build_id hands off cleanly in standalone mode
+    const oldMeta = metadata({
+      port: 47831,
+      mode: "standalone",
+      build_id: "0.5.3+aaa1111.1700000100",
+    });
+    writeDaemonMetadata(dir, oldMeta);
+    let healthy = true;
+    let ownerAlive = true;
+    let shutdownCalls = 0;
+    const upgraded = await acquireSingletonDaemon({
+      dataDir: dir,
+      mode: "standalone",
+      buildId: "0.5.3+bbb2222.1700000200",
+      pollIntervalMs: 1,
+      isPidAlive: () => ownerAlive,
+      fetchImpl: async (input, init) => {
+        if (input.endsWith("/api/daemon/shutdown")) {
+          shutdownCalls += 1;
+          assert.equal(init?.body, JSON.stringify({ force: false }));
+          healthy = false;
+          ownerAlive = false;
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        return healthResponse(healthy);
+      },
+    });
+    assert.equal(upgraded.acquired, true);
+    assert.equal(shutdownCalls, 1);
+    assert.equal(readDaemonMetadata(dir), null);
+    releaseDaemonLock(dir, process.pid);
+
+    // 2. Unbundled/in-process Daemon missing build_id is preserved without forced handoff
+    const noBuildMeta = metadata({ port: 47832, mode: "sidecar" });
+    writeDaemonMetadata(dir, noBuildMeta);
+    shutdownCalls = 0;
+    const preservedUnbundled = await acquireSingletonDaemon({
+      dataDir: dir,
+      mode: "sidecar",
+      buildId: "0.5.3+bbb2222.1700000200",
+      pollIntervalMs: 1,
+      isPidAlive: () => true,
+      fetchImpl: async (input) => {
+        if (input.endsWith("/api/daemon/shutdown")) {
+          shutdownCalls += 1;
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        return healthResponse(true);
+      },
+    });
+    assert.equal(preservedUnbundled.acquired, false);
+    assert.equal(preservedUnbundled.alreadyRunning, true);
+    assert.deepEqual(preservedUnbundled.meta, noBuildMeta);
+    assert.equal(shutdownCalls, 0);
+
+    // 3. Busy Daemon returning 409 is preserved and handoff is deferred cleanly
+    writeDaemonMetadata(dir, oldMeta);
+    const deferred = await acquireSingletonDaemon({
+      dataDir: dir,
+      mode: "standalone",
+      buildId: "0.5.3+bbb2222.1700000200",
+      pollIntervalMs: 1,
+      fetchImpl: async (input) => {
+        if (input.endsWith("/api/daemon/shutdown")) {
+          return { ok: false, status: 409, json: async () => ({ ok: false }) };
+        }
+        return healthResponse(true);
+      },
+    });
+    assert.equal(deferred.acquired, false);
+    assert.equal(deferred.handoffDeferred, true);
+    assert.deepEqual(deferred.existingMeta, oldMeta);
+    assert.deepEqual(deferred.meta, oldMeta);
+    assert.deepEqual(readDaemonMetadata(dir), oldMeta);
+
+    // 4. Newer running Daemon is never downgraded by an older candidate
+    const newerMeta = metadata({
+      port: 47833,
+      mode: "standalone",
+      build_id: "0.5.3+bbb2222.1700000200",
+    });
+    writeDaemonMetadata(dir, newerMeta);
+    let downgradeShutdowns = 0;
+    const reused = await acquireSingletonDaemon({
+      dataDir: dir,
+      mode: "standalone",
+      buildId: "0.5.3+aaa1111.1700000100",
+      fetchImpl: async (input) => {
+        if (input.endsWith("/api/daemon/shutdown")) {
+          downgradeShutdowns += 1;
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        return healthResponse(true);
+      },
+    });
+    assert.equal(reused.acquired, false);
+    assert.equal(reused.alreadyRunning, true);
+    assert.deepEqual(reused.meta, newerMeta);
+    assert.equal(downgradeShutdowns, 0);
+  } finally {
+    cleanup(dir);
+  }
+});
+
+test("ensureDaemonRunning upgrades idle stale Daemon, defers on 409, resists downgrade, and handles deferred publish mtime", async () => {
+  const dir = tmp();
+  try {
+    const { EventEmitter } = await import("node:events");
+    const makeFakeChild = () => {
+      const child = new EventEmitter() as unknown as {
+        stderr: InstanceType<typeof EventEmitter> & {
+          setEncoding?: () => void;
+          destroy?: () => void;
+        };
+        stdout: { destroy: () => void };
+        unref: () => void;
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+      };
+      child.stderr = new EventEmitter();
+      child.stderr.setEncoding = () => {};
+      child.stderr.destroy = () => {};
+      child.stdout = { destroy: () => {} };
+      child.unref = () => {};
+      child.exitCode = null;
+      child.signalCode = null;
+      return child;
+    };
+
+    const entry = path.join(dir, "daemon.mjs");
+    fs.writeFileSync(entry, "// fake daemon\n", "utf8");
+    const oldStartMs = Date.now() - 10_000;
+    fs.utimesSync(entry, (oldStartMs - 2_000) / 1000, (oldStartMs - 2_000) / 1000);
+
+    // 1. Upgrades idle older Daemon via graceful shutdown and spawns fresh Daemon
+    const oldMeta = metadata({
+      pid: 41_001,
+      port: 47841,
+      build_id: "0.5.3+aaa1111.1700000100",
+      started_at: new Date(oldStartMs).toISOString(),
+    });
+    const freshMeta = metadata({
+      pid: 41_002,
+      port: 47842,
+      build_id: "0.5.3+bbb2222.1700000200",
+      started_at: new Date().toISOString(),
+    });
+    writeDaemonMetadata(dir, oldMeta);
+    let oldAlive = true;
+    let oldHealthy = true;
+    let freshHealthy = false;
+    let shutdowns = 0;
+    let spawns = 0;
+
+    const upgraded = await ensureDaemonRunning({
+      dataDir: dir,
+      daemonEntry: entry,
+      expectedBuildId: freshMeta.build_id,
+      pollIntervalMs: 1,
+      startupTimeoutMs: 500,
+      handoffTimeoutMs: 500,
+      isPidAlive: (pid) => (pid === oldMeta.pid ? oldAlive : true),
+      fetchImpl: async (input, init) => {
+        if (input.includes(`:${oldMeta.port}/api/daemon/shutdown`)) {
+          shutdowns += 1;
+          assert.equal(init?.body, JSON.stringify({ force: false }));
+          oldHealthy = false;
+          oldAlive = false;
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        if (input.includes(`:${oldMeta.port}/api/health`)) {
+          return healthResponse(oldHealthy);
+        }
+        if (input.includes(`:${freshMeta.port}/api/health`)) {
+          return healthResponse(freshHealthy);
+        }
+        return healthResponse(false);
+      },
+      spawnImpl: (() => {
+        spawns += 1;
+        writeDaemonMetadata(dir, freshMeta);
+        freshHealthy = true;
+        return makeFakeChild();
+      }) as unknown as typeof spawn,
+    });
+    assert.deepEqual(upgraded, freshMeta);
+    assert.equal(shutdowns, 1);
+    assert.equal(spawns, 1);
+
+    // 2. Preserves busy Daemon returning 409 without killing or spawning
+    writeDaemonMetadata(dir, oldMeta);
+    let busyShutdowns = 0;
+    let busySpawns = 0;
+    const preserved = await ensureDaemonRunning({
+      dataDir: dir,
+      daemonEntry: entry,
+      expectedBuildId: freshMeta.build_id,
+      pollIntervalMs: 1,
+      isPidAlive: () => true,
+      fetchImpl: async (input) => {
+        if (input.endsWith("/api/daemon/shutdown")) {
+          busyShutdowns += 1;
+          return { ok: false, status: 409, json: async () => ({ ok: false }) };
+        }
+        return healthResponse(true);
+      },
+      spawnImpl: (() => {
+        busySpawns += 1;
+        throw new Error("must not spawn when daemon is busy");
+      }) as unknown as typeof spawn,
+    });
+    assert.deepEqual(preserved, oldMeta);
+    assert.equal(busyShutdowns, 1);
+    assert.equal(busySpawns, 0);
+
+    // 3. Never downgrades or loops when running Daemon has a newer build_id (T_new > T_old)
+    writeDaemonMetadata(dir, freshMeta);
+    let downgradeShutdowns = 0;
+    let downgradeSpawns = 0;
+    const noDowngrade = await ensureDaemonRunning({
+      dataDir: dir,
+      daemonEntry: entry,
+      expectedBuildId: oldMeta.build_id,
+      pollIntervalMs: 1,
+      isPidAlive: () => true,
+      fetchImpl: async (input) => {
+        if (input.endsWith("/api/daemon/shutdown")) {
+          downgradeShutdowns += 1;
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        return healthResponse(true);
+      },
+      spawnImpl: (() => {
+        downgradeSpawns += 1;
+        throw new Error("must not spawn on downgrade");
+      }) as unknown as typeof spawn,
+    });
+    assert.deepEqual(noDowngrade, freshMeta);
+    assert.equal(downgradeShutdowns, 0);
+    assert.equal(downgradeSpawns, 0);
+
+    // 4. Deferred publish: entry mtimeMs > started_at + 1000 upgrades idle Daemon, then stops cycling once restarted
+    writeDaemonMetadata(dir, oldMeta);
+    const republishedAtMs = oldStartMs + 5_000;
+    fs.utimesSync(entry, republishedAtMs / 1000, republishedAtMs / 1000);
+    const restartedMeta = metadata({
+      pid: 41_003,
+      port: 47843,
+      build_id: "0.5.3+ccc3333.1700000300",
+      started_at: new Date(republishedAtMs + 1_000).toISOString(),
+    });
+    oldAlive = true;
+    oldHealthy = true;
+    let restartedHealthy = false;
+    let mtimeShutdowns = 0;
+    let mtimeSpawns = 0;
+
+    const mtimeUpgraded = await ensureDaemonRunning({
+      dataDir: dir,
+      daemonEntry: entry,
+      pollIntervalMs: 1,
+      startupTimeoutMs: 500,
+      handoffTimeoutMs: 500,
+      isPidAlive: (pid) => (pid === oldMeta.pid ? oldAlive : true),
+      fetchImpl: async (input) => {
+        if (input.includes(`:${oldMeta.port}/api/daemon/shutdown`)) {
+          mtimeShutdowns += 1;
+          oldHealthy = false;
+          oldAlive = false;
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        if (input.includes(`:${oldMeta.port}/api/health`)) {
+          return healthResponse(oldHealthy);
+        }
+        if (input.includes(`:${restartedMeta.port}/api/health`)) {
+          return healthResponse(restartedHealthy);
+        }
+        return healthResponse(false);
+      },
+      spawnImpl: (() => {
+        mtimeSpawns += 1;
+        writeDaemonMetadata(dir, restartedMeta);
+        restartedHealthy = true;
+        return makeFakeChild();
+      }) as unknown as typeof spawn,
+    });
+    assert.deepEqual(mtimeUpgraded, restartedMeta);
+    assert.equal(mtimeShutdowns, 1);
+    assert.equal(mtimeSpawns, 1);
+
+    // Subsequent call after restart (even from an older in-memory server.mjs) must NOT cycle again
+    const settled = await ensureDaemonRunning({
+      dataDir: dir,
+      daemonEntry: entry,
+      expectedBuildId: oldMeta.build_id,
+      pollIntervalMs: 1,
+      isPidAlive: () => true,
+      fetchImpl: async (input) => {
+        if (input.endsWith("/api/daemon/shutdown")) {
+          mtimeShutdowns += 1;
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        return healthResponse(true);
+      },
+      spawnImpl: (() => {
+        mtimeSpawns += 1;
+        throw new Error("must not cycle again after restart");
+      }) as unknown as typeof spawn,
+    });
+    assert.deepEqual(settled, restartedMeta);
+    assert.equal(mtimeShutdowns, 1);
+    assert.equal(mtimeSpawns, 1);
+
+    // 5. After 200 OK shutdown and health drop (closed socket), never return the dead port even if host PID stays alive
+    const embeddedMeta = metadata({
+      pid: 41_004,
+      port: 47844,
+      build_id: "0.5.3+aaa1111.1700000100",
+      started_at: new Date(oldStartMs).toISOString(),
+    });
+    const replacementMeta = metadata({
+      pid: 41_005,
+      port: 47845,
+      build_id: "0.5.3+ddd4444.1700000400",
+      started_at: new Date().toISOString(),
+    });
+    writeDaemonMetadata(dir, embeddedMeta);
+    fs.writeFileSync(
+      daemonLockPath(dir),
+      `${JSON.stringify({ pid: embeddedMeta.pid, at: Date.now() })}\n`,
+    );
+    let embeddedHealthy = true;
+    let replacementHealthy = false;
+    let replacementSpawns = 0;
+    const replaced = await ensureDaemonRunning({
+      dataDir: dir,
+      daemonEntry: entry,
+      expectedBuildId: replacementMeta.build_id,
+      pollIntervalMs: 1,
+      startupTimeoutMs: 500,
+      handoffTimeoutMs: 15,
+      isPidAlive: () => true,
+      fetchImpl: async (input) => {
+        if (input.includes(`:${embeddedMeta.port}/api/daemon/shutdown`)) {
+          embeddedHealthy = false;
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        if (input.includes(`:${embeddedMeta.port}/api/health`)) {
+          return healthResponse(embeddedHealthy);
+        }
+        if (input.includes(`:${replacementMeta.port}/api/health`)) {
+          return healthResponse(replacementHealthy);
+        }
+        return healthResponse(false);
+      },
+      spawnImpl: (() => {
+        replacementSpawns += 1;
+        assert.equal(readDaemonMetadata(dir), null, "closed server metadata must be cleaned before spawn");
+        assert.equal(fs.existsSync(daemonLockPath(dir)), false, "closed server lock must be released before spawn");
+        writeDaemonMetadata(dir, replacementMeta);
+        replacementHealthy = true;
+        return makeFakeChild();
+      }) as unknown as typeof spawn,
+    });
+    assert.deepEqual(replaced, replacementMeta);
+    assert.equal(replacementSpawns, 1);
   } finally {
     cleanup(dir);
   }

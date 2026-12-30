@@ -21,6 +21,7 @@ import { ContextMonitor } from "../cockpit/context/monitor";
 import { clearWarmWorktreePool } from "../jobs/git_ops";
 import { ensureStateDir } from "../jobs/helpers";
 import { JobManager } from "../jobs/manager";
+import { getBackendBuildInfo } from "../shared/build_info";
 import {
   migrateLegacyStateDirIfNeeded,
   resolveStateDir,
@@ -381,10 +382,12 @@ export async function startDaemon(
       : getDefaultHostAdapter(env));
   const mode = options.mode ?? resolveMode(env, probeAdapter);
   const port = options.port ?? resolvePort(env, mode, probeAdapter);
+  const buildInfo = getBackendBuildInfo();
   const acquired = await acquireSingletonDaemon({
     dataDir,
     mode,
     version: SERVER_VERSION,
+    ...(buildInfo.build_id ? { buildId: buildInfo.build_id } : {}),
   });
   if (acquired.alreadyRunning === true && acquired.meta) {
     return { status: "already-running", meta: acquired.meta };
@@ -666,6 +669,7 @@ export async function startDaemon(
         version: SERVER_VERSION,
         started_at: new Date().toISOString(),
         host_adapter: adapter.name,
+        ...(buildInfo.build_id ? { build_id: buildInfo.build_id } : {}),
       };
       writeDaemonMetadata(dataDir, meta);
     }
