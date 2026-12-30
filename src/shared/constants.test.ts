@@ -17,6 +17,7 @@ import {
 } from "./constants";
 import { readUnifiedSettings } from "./settings";
 import { closeStateDb, openStateDb } from "./state_db";
+import { safeRealpath } from "./utils";
 
 const tempDirs: string[] = [];
 
@@ -110,7 +111,7 @@ describe("resolveStateDir", () => {
     assert.equal(resolveStateDir({ PLUGIN_DATA: legacy }, { homeDir: home }), expectedDefault);
     fs.mkdirSync(legacy, { recursive: true });
     assert.equal(
-      resolveStateDir({ PLUGIN_DATA: fs.realpathSync(legacy) }, { homeDir: home }),
+      resolveStateDir({ PLUGIN_DATA: safeRealpath(legacy) }, { homeDir: home }),
       expectedDefault,
     );
     assert.equal(
@@ -135,7 +136,7 @@ describe("resolveStateDir", () => {
         { PLUGIN_DATA: customPluginData, CODEX_THREAD_ID: "t1" },
         { homeDir: home },
       ),
-      fs.realpathSync(customPluginData),
+      safeRealpath(customPluginData),
     );
   });
 
@@ -151,14 +152,14 @@ describe("resolveStateDir", () => {
         { BRAWN_STATE_DIR: brawnOverride, PLUGIN_DATA: pluginOverride },
         { homeDir: root },
       ),
-      fs.realpathSync(brawnOverride),
+      safeRealpath(brawnOverride),
     );
     assert.equal(
       resolveStateDir(
         { PLUGIN_DATA: "${PLUGIN_DATA}", BRAWN_STATE_DIR: brawnOverride },
         { homeDir: root },
       ),
-      fs.realpathSync(brawnOverride),
+      safeRealpath(brawnOverride),
     );
   });
 });

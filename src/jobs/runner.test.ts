@@ -39,6 +39,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { JobManager } from "./manager";
 import { closeStateDbsUnder } from "../shared/state_db";
+import { rmWithRetry } from "../shared/utils";
 import { buildNotification } from "../wake/notification_builder";
 import { readJobSnapshot } from "../wake/snapshot";
 import { applyAgyResumeTelemetryDelta, newestStdoutEvent } from "./runner";
@@ -193,6 +194,7 @@ test("agy resume telemetry subtracts each immediate parent across a three-hop ch
 
 test("runner fast-fails a dsh worker whose stdout ends on a top-level fatal error", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-fatal-stream-"));
+  let manager: JobManager | undefined;
   try {
     const stateDir = path.join(root, "state");
     const projectDir = path.join(root, "project");
@@ -202,7 +204,7 @@ test("runner fast-fails a dsh worker whose stdout ends on a top-level fatal erro
       'console.log(JSON.stringify({ type: "error", message: "provider unreachable" }));',
       "setTimeout(() => {}, 60000);",
     ].join("\n");
-    const manager = new JobManager(stateDir, {
+    manager = new JobManager(stateDir, {
       env: { ...process.env, BRAWN_FATAL_ERROR_GRACE_SEC: "0.3" },
       buildCliCommand: () => [[process.execPath, "-e", script], null],
     });
@@ -223,13 +225,15 @@ test("runner fast-fails a dsh worker whose stdout ends on a top-level fatal erro
     assert.match(String(meta.failure_reason), /provider unreachable/);
     assert.ok(Date.now() - startedAt < 5_000);
   } finally {
+    manager?.dispose();
     closeStateDbsUnder(root);
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
 test("runner does not fast-fail transient tool_result error statuses", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-tool-error-"));
+  let manager: JobManager | undefined;
   try {
     const stateDir = path.join(root, "state");
     const projectDir = path.join(root, "project");
@@ -240,7 +244,7 @@ test("runner does not fast-fail transient tool_result error statuses", async () 
       '  console.log(JSON.stringify({ type: "final", reason: { kind: "completed" }, text: "ok" }));',
       "}, 700);",
     ].join("\n");
-    const manager = new JobManager(stateDir, {
+    manager = new JobManager(stateDir, {
       env: { ...process.env, BRAWN_FATAL_ERROR_GRACE_SEC: "0.1" },
       buildCliCommand: () => [[process.execPath, "-e", script], null],
     });
@@ -258,13 +262,15 @@ test("runner does not fast-fail transient tool_result error statuses", async () 
     assert.equal(meta.status, "completed");
     assert.equal(meta.timeout_reason, null);
   } finally {
+    manager?.dispose();
     closeStateDbsUnder(root);
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
 test("runner finalize reads stdout once for codex result, model, and telemetry", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-finalize-"));
+  let manager: JobManager | undefined;
   try {
     const stateDir = path.join(root, "state");
     const projectDir = path.join(root, "project");
@@ -280,7 +286,7 @@ test("runner finalize reads stdout once for codex result, model, and telemetry",
       "];",
       "for (const line of lines) console.log(JSON.stringify(line));",
     ].join("\n");
-    const manager = new JobManager(stateDir, {
+    manager = new JobManager(stateDir, {
       env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir },
       buildCliCommand: () => [[process.execPath, "-e", script], null],
     });
@@ -312,8 +318,9 @@ test("runner finalize reads stdout once for codex result, model, and telemetry",
       }),
     );
   } finally {
+    manager?.dispose();
     closeStateDbsUnder(root);
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
@@ -384,17 +391,18 @@ test("runner stores agy cumulative telemetry and finalizes three resumed hops as
     }
   } finally {
     closeStateDbsUnder(root);
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
 test("runner does not run a redundant monitor iteration on job start", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-wake-"));
+  let manager: JobManager | undefined;
   try {
     const stateDir = path.join(root, "state");
     const projectDir = path.join(root, "project");
     fs.mkdirSync(projectDir, { recursive: true });
-    const manager = new JobManager(stateDir, {
+    manager = new JobManager(stateDir, {
       env: { ...process.env },
       buildCliCommand: () => [[process.execPath, "-e", "setTimeout(() => {}, 300)"], null],
     });
@@ -416,19 +424,21 @@ test("runner does not run a redundant monitor iteration on job start", async () 
       "one monitor iteration should stat stdout once and stderr once before waiting",
     );
   } finally {
+    manager?.dispose();
     closeStateDbsUnder(root);
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
 test("runner captures the spawn identity token with bypassCache to avoid PID-reuse inheritance", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-identity-"));
+  let manager: JobManager | undefined;
   try {
     const stateDir = path.join(root, "state");
     const projectDir = path.join(root, "project");
     fs.mkdirSync(projectDir, { recursive: true });
     identityProbes.length = 0;
-    const manager = new JobManager(stateDir, {
+    manager = new JobManager(stateDir, {
       env: { ...process.env },
       buildCliCommand: () => [[process.execPath, "-e", "setTimeout(() => {}, 50)"], null],
     });
@@ -454,18 +464,20 @@ test("runner captures the spawn identity token with bypassCache to avoid PID-reu
       assert.equal(typeof meta.pid_started_at, "string");
     }
   } finally {
+    manager?.dispose();
     closeStateDbsUnder(root);
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
 test("runner fallback timer honors sub-2s wall timeout", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-timeout-"));
+  let manager: JobManager | undefined;
   try {
     const stateDir = path.join(root, "state");
     const projectDir = path.join(root, "project");
     fs.mkdirSync(projectDir, { recursive: true });
-    const manager = new JobManager(stateDir, { env: { ...process.env } });
+    manager = new JobManager(stateDir, { env: { ...process.env } });
     const jobId = "codex-fast-timeout";
     const jobDir = path.join(manager.jobsDir, jobId);
     fs.mkdirSync(jobDir, { recursive: true });
@@ -511,13 +523,15 @@ test("runner fallback timer honors sub-2s wall timeout", async () => {
     assert.equal(meta.timeout_reason, "wall_clock");
     assert.ok(elapsedMs < 1_500, `sub-2s wall timeout took ${elapsedMs}ms`);
   } finally {
+    manager?.dispose();
     closeStateDbsUnder(root);
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
 test("runner fallback timer honors sub-2s loop check intervals", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-loop-"));
+  let manager: JobManager | undefined;
   try {
     const stateDir = path.join(root, "state");
     const projectDir = path.join(root, "project");
@@ -526,7 +540,7 @@ test("runner fallback timer honors sub-2s loop check intervals", async () => {
       'console.log(JSON.stringify({ type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } }));',
       "setTimeout(() => {}, 30000);",
     ].join("\n");
-    const manager = new JobManager(stateDir, {
+    manager = new JobManager(stateDir, {
       env: { ...process.env },
       buildCliCommand: () => [[process.execPath, "-e", script], null],
       loopCheckIntervalSec: 0.6,
@@ -547,13 +561,15 @@ test("runner fallback timer honors sub-2s loop check intervals", async () => {
     assert.equal(meta.timeout_reason, "loop_guard");
     assert.ok(elapsedMs < 1_500, `sub-2s loop check took ${elapsedMs}ms`);
   } finally {
+    manager?.dispose();
     closeStateDbsUnder(root);
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
 test("runner uses single-pass stdoutSnapshot for dsh and logs sanitized abnormal-exit records to diagnosticsLog", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-dsh-diag-"));
+  const managers: JobManager[] = [];
   try {
     const stateDir = path.join(root, "state");
     const projectDir = path.join(root, "project");
@@ -571,6 +587,7 @@ test("runner uses single-pass stdoutSnapshot for dsh and logs sanitized abnormal
       buildCliCommand: () => [[process.execPath, "-e", okScript], null],
       diagnosticsLog: { log: (category, message) => diagEntries.push({ category, message }) },
     });
+    managers.push(manager);
     const okJob = await manager.dispatchTask({
       executor: "dsh",
       prompt: "run ok",
@@ -597,6 +614,7 @@ test("runner uses single-pass stdoutSnapshot for dsh and logs sanitized abnormal
       buildCliCommand: () => [[process.execPath, "-e", failScript], null],
       diagnosticsLog: { log: (category, message) => diagEntries.push({ category, message }) },
     });
+    managers.push(failManager);
     const failJob = await failManager.dispatchTask({
       executor: "dsh",
       prompt: "run fail",
@@ -624,6 +642,7 @@ test("runner uses single-pass stdoutSnapshot for dsh and logs sanitized abnormal
       buildCliCommand: () => [[process.execPath, "-e", "process.exit(3)"], null],
       diagnosticsLog: { log: () => { throw new Error("disk full"); } },
     });
+    managers.push(throwingManager);
     const safeJob = await throwingManager.dispatchTask({
       executor: "dsh",
       prompt: "run throwing diag",
@@ -636,8 +655,9 @@ test("runner uses single-pass stdoutSnapshot for dsh and logs sanitized abnormal
     assert.equal(safeMeta.status, "failed");
     assert.equal(safeMeta.exit_code, 3);
   } finally {
+    for (const m of managers) m.dispose();
     closeStateDbsUnder(root);
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
@@ -717,6 +737,6 @@ test("runner materializes worktree final_diff_summary and verification receipt b
     }
   } finally {
     closeStateDbsUnder(root);
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });

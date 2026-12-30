@@ -99,8 +99,16 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
   it("defaults codex reviewer reasoning effort to low only when the caller omitted it", async () => {
     const stateDir = makeTempDir("brawn-reviewer-effort-state-");
     const repoDir = makeTempDir("brawn-reviewer-effort-repo-");
+    const emptyHome = makeTempDir("brawn-reviewer-effort-home-");
     const captured: Array<string | undefined> = [];
     const manager = new JobManager(stateDir, {
+      env: {
+        HOME: emptyHome,
+        USERPROFILE: emptyHome,
+        APPDATA: emptyHome,
+        LOCALAPPDATA: emptyHome,
+        XDG_CONFIG_HOME: emptyHome,
+      },
       probeCapabilities: async () => fakeCapabilities(),
       buildCliCommand: (_executor, _prompt, _cwd, _mode, _last, _model, _session, _git, _wt, _env, extras) => {
         captured.push(extras?.reasoningEffort);
@@ -141,15 +149,29 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
       await manager.doneEvents.get(String(explicit.job_id))?.promise;
       expect(captured.at(-1)).toBe("high");
 
-      const dsh = await manager.dispatchTask({
+      // Without local dsh profile config or an explicit provider::model, dsh falls back to inherit.
+      const dshUnconfigured = await manager.dispatchTask({
         executor: "dsh",
         prompt: "review the diff",
         cwd: repoDir,
         mode: "read_only",
         role: "reviewer",
       });
-      await manager.doneEvents.get(String(dsh.job_id))?.promise;
+      await manager.doneEvents.get(String(dshUnconfigured.job_id))?.promise;
+      expect(captured.at(-1)).toBe("inherit");
+
+      // With an explicit provider::model, dsh resolves the calibrated reviewer effort deterministically.
+      const dshWithModel = await manager.dispatchTask({
+        executor: "dsh",
+        prompt: "review the diff",
+        cwd: repoDir,
+        mode: "read_only",
+        role: "reviewer",
+        model: "deepseek::deepseek-reasoner",
+      });
+      await manager.doneEvents.get(String(dshWithModel.job_id))?.promise;
       expect(captured.at(-1)).toMatch(/^(?:low|medium)$/);
+      expect(manager.loadMeta(String(dshWithModel.job_id)).reasoning_effort).toBe("medium");
     } finally {
       manager.dispose();
     }
