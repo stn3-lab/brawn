@@ -20,6 +20,8 @@ import { aliasSchema, assertMutationScope, pickBody, pickString, zStringList, zT
 import type { DaemonEventType } from "./types";
 import {
   addPendingCompletion,
+  confirmPendingCompletions,
+  holdPendingCompletions,
   readPendingCompletions,
 } from "../wake/pending_completions";
 import { readOnboardingState } from "../shared/onboarding";
@@ -2412,6 +2414,238 @@ test("startDaemon stamps build_id into daemon.json and /api/health when embedded
     } else {
       globalStore.__BRAWN_BUILD_INFO__ = previousBuildInfo;
     }
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("POST /api/daemon/shutdown with drain_when_idle waits for active jobs, resets on new jobs during settle, respects un-held wakes, and invokes onShutdown", async () => {
+  const dir = tmp("brawn-self-drain-");
+  const tasks: Dict[] = [
+    {
+      job_id: "drain-job-1",
+      status: "running",
+      origin_conversation_id: "conv-drain",
+      project_root: "/tmp/project",
+      created_at: 100,
+    },
+  ];
+  const manager = {
+    stateDir: dir,
+    pluginRoot: dir,
+    now: () => 1_700_000_000,
+    loadAllMetas: () => tasks.map((task) => ({ ...task })),
+    loadMeta: (jobId: string) => tasks.find((task) => task.job_id === jobId) ?? {},
+    getSettings: () => ({}),
+    updateSettings: (patch: Dict) => patch,
+    appJobAction: () => ({ ok: true }),
+    environment: () => ({}),
+  } as unknown as JobManager;
+
+  let shutdownCalls = 0;
+  const local = createDaemonServer({
+    manager,
+    monitor: fixture.monitor,
+    adapter: fixture.adapter,
+    mode: "standalone",
+    token: "drain-secret",
+    uiDir: fixture.uiDir,
+    drainPollMs: 15,
+    drainIdleSettleMs: 70,
+    drainMaxWakeWaitMs: 600,
+    onShutdown: () => {
+      shutdownCalls += 1;
+    },
+  });
+  const bound = await local.start(0);
+  const headers = {
+    Authorization: "Bearer drain-secret",
+    "Content-Type": "application/json",
+  };
+  try {
+    const initialHealth = await json(await fetch(`${bound.url}/api/health`));
+    assert.equal(initialHealth.draining, undefined);
+
+    // Without drain_when_idle, 409 does not arm draining.
+    const rawBlocked = await fetch(`${bound.url}/api/daemon/shutdown`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ force: false }),
+    });
+    assert.equal(rawBlocked.status, 409);
+    const rawBody = await json(rawBlocked);
+    assert.equal(rawBody.active_jobs, 1);
+    assert.equal(rawBody.draining, undefined);
+    assert.equal((await json(await fetch(`${bound.url}/api/health`))).draining, undefined);
+
+    // Arm self-drain while active job is running.
+    const armed = await fetch(`${bound.url}/api/daemon/shutdown`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ force: false, drain_when_idle: true }),
+    });
+    assert.equal(armed.status, 409);
+    assert.deepEqual(await json(armed), {
+      ok: false,
+      error: "active jobs are still running",
+      active_jobs: 1,
+      draining: true,
+    });
+    const drainingHealth = await json(await fetch(`${bound.url}/api/health`));
+    assert.equal(drainingHealth.draining, true);
+
+    // Stays alive while active job runs.
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    assert.equal(shutdownCalls, 0);
+    assert.notEqual(local.address(), null);
+
+    // Complete job 1, then start job 2 mid-settle: settle timer must reset and never kill job 2.
+    tasks[0]!.status = "completed";
+    await new Promise((resolve) => setTimeout(resolve, 35));
+    tasks.push({
+      job_id: "drain-job-2",
+      status: "running",
+      origin_conversation_id: "conv-drain",
+      project_root: "/tmp/project",
+      created_at: 200,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(shutdownCalls, 0, "new job arriving during settle must cancel pending shutdown");
+    assert.notEqual(local.address(), null);
+
+    // Queue an un-held pending completion (wake in progress) and a manually held one; finish job 2.
+    addPendingCompletion(dir, {
+      id: "drain-job-2",
+      job_id: "drain-job-2",
+      conversation_id: "conv-drain",
+      batch_id: null,
+      task_title: "Second",
+      status: "completed",
+      summary: "done",
+      message: "wake pending",
+      created_at: 200,
+      wake_deferred_at: 200,
+      wake_deferred_reason: "grace",
+      confirmed_at: null,
+      confirmed_by: null,
+      hold_manual: false,
+    });
+    addPendingCompletion(dir, {
+      id: "drain-job-held",
+      job_id: "drain-job-held",
+      conversation_id: "conv-drain",
+      batch_id: null,
+      task_title: "Held",
+      status: "completed",
+      summary: "held",
+      message: "held manually",
+      created_at: 150,
+      wake_deferred_at: 150,
+      wake_deferred_reason: "user_held",
+      confirmed_at: null,
+      confirmed_by: null,
+      hold_manual: true,
+      hold_reason: "user_held",
+    });
+    tasks[1]!.status = "completed";
+
+    // Must wait past drainIdleSettleMs while un-held wake is still pending.
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(shutdownCalls, 0, "un-held pending wake must delay self-drain");
+    assert.notEqual(local.address(), null);
+
+    // Confirming the un-held wake (while leaving the manually held item) lets self-drain settle and fire.
+    confirmPendingCompletions(dir, {
+      conversationId: "conv-drain",
+      id: "drain-job-2",
+      confirmedBy: "reported",
+    });
+    const deadline = Date.now() + 1_500;
+    while ((shutdownCalls === 0 || local.address() !== null) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+    }
+    assert.equal(shutdownCalls, 1);
+    assert.equal(local.address(), null);
+  } finally {
+    await local.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("server.stop() clears an armed idle drain timer so stopped servers never fire late onShutdown", async () => {
+  const dir = tmp("brawn-drain-stop-");
+  const tasks: Dict[] = [
+    {
+      job_id: "drain-stop-job",
+      status: "running",
+      origin_conversation_id: "conv-stop",
+      project_root: "/tmp/project",
+      created_at: 100,
+    },
+  ];
+  const manager = {
+    stateDir: dir,
+    pluginRoot: dir,
+    now: () => 1_700_000_000,
+    loadAllMetas: () => tasks.map((task) => ({ ...task })),
+    loadMeta: (jobId: string) => tasks.find((task) => task.job_id === jobId) ?? {},
+    getSettings: () => ({}),
+    updateSettings: (patch: Dict) => patch,
+    appJobAction: () => ({ ok: true }),
+    environment: () => ({}),
+  } as unknown as JobManager;
+
+  let shutdownCalls = 0;
+  const local = createDaemonServer({
+    manager,
+    monitor: fixture.monitor,
+    adapter: fixture.adapter,
+    mode: "standalone",
+    token: "drain-stop-secret",
+    uiDir: fixture.uiDir,
+    drainPollMs: 15,
+    drainIdleSettleMs: 30,
+    drainMaxWakeWaitMs: 200,
+    onShutdown: () => {
+      shutdownCalls += 1;
+    },
+  });
+  const bound = await local.start(0);
+  try {
+    const armed = await fetch(`${bound.url}/api/daemon/shutdown`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer drain-stop-secret",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ force: false, drain_when_idle: true }),
+    });
+    assert.equal(armed.status, 409);
+    assert.equal((await json(armed)).draining, true);
+
+    // Ensure holding a pending completion works cleanly when server stops before drain completes.
+    addPendingCompletion(dir, {
+      id: "drain-stop-pending",
+      job_id: "drain-stop-pending",
+      conversation_id: "conv-stop",
+      batch_id: null,
+      task_title: "Stop",
+      status: "completed",
+      summary: "done",
+      message: "msg",
+      created_at: 100,
+      wake_deferred_at: 100,
+      wake_deferred_reason: "grace",
+      confirmed_at: null,
+      confirmed_by: null,
+    });
+    holdPendingCompletions(dir, { conversationId: "conv-stop", id: "drain-stop-pending" });
+
+    await local.stop();
+    tasks[0]!.status = "completed";
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(shutdownCalls, 0);
+  } finally {
+    await local.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

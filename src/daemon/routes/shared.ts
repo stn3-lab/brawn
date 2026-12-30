@@ -69,6 +69,8 @@ export interface DaemonServerDeps {
   eventBus?: DaemonEventBus;
   cockpitStateBuilder?: CockpitStateBuilder;
   onShutdown?: () => void;
+  requestIdleDrain?: () => void;
+  isDraining?: () => boolean;
   onMcpReady?: (info: McpReadyInfo) => McpReadyResult | void;
   startedAt?: number;
   proxyTimeoutMs?: number;

@@ -524,7 +524,7 @@ test("acquireSingletonDaemon upgrades idle older Daemon, preserves unbundled no-
       fetchImpl: async (input, init) => {
         if (input.endsWith("/api/daemon/shutdown")) {
           shutdownCalls += 1;
-          assert.equal(init?.body, JSON.stringify({ force: false }));
+          assert.equal(init?.body, JSON.stringify({ force: false, drain_when_idle: true }));
           healthy = false;
           ownerAlive = false;
           return { ok: true, status: 200, json: async () => ({ ok: true }) };
@@ -670,7 +670,7 @@ test("ensureDaemonRunning upgrades idle stale Daemon, defers on 409, resists dow
       fetchImpl: async (input, init) => {
         if (input.includes(`:${oldMeta.port}/api/daemon/shutdown`)) {
           shutdowns += 1;
-          assert.equal(init?.body, JSON.stringify({ force: false }));
+          assert.equal(init?.body, JSON.stringify({ force: false, drain_when_idle: true }));
           oldHealthy = false;
           oldAlive = false;
           return { ok: true, status: 200, json: async () => ({ ok: true }) };

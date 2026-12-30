@@ -113,7 +113,10 @@ const hookEventSchema = aliasSchema(
     payload: z.catch(z.record(z.string(), z.unknown()), {}),
   }),
 );
-const shutdownSchema = z.object({ force: zFlag });
+const shutdownSchema = z.object({
+  force: zFlag,
+  drain_when_idle: z.optional(z.boolean()),
+});
 const mcpReadySchema = aliasSchema(
   {
     client_name: ["client_name", "clientName"],
@@ -417,9 +420,19 @@ export async function handleMcpReady(ctx: RouteContext): Promise<void> {
 export async function handleShutdown(ctx: RouteContext): Promise<void> {
   const { deps, req, res } = ctx;
   requireMethod(ctx, "POST");
-  const { force } = parseBody(shutdownSchema, await readJsonBody(req));
+  const { force, drain_when_idle: drainWhenIdle } = parseBody(shutdownSchema, await readJsonBody(req));
   const activeJobs = reconciledActiveJobs(deps.manager);
   if (activeJobs.length > 0 && !force) {
+    if (drainWhenIdle === true) {
+      deps.requestIdleDrain?.();
+      sendJson(res, 409, {
+        ok: false,
+        error: "active jobs are still running",
+        active_jobs: activeJobs.length,
+        draining: true,
+      });
+      return;
+    }
     sendJson(res, 409, { ok: false, error: "active jobs are still running", active_jobs: activeJobs.length });
     return;
   }

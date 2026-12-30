@@ -440,7 +440,7 @@ async function cycleIdleDaemonIfStale() {
         "Content-Type": "application/json",
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ force: false }),
+      body: JSON.stringify({ force: false, drain_when_idle: true }),
       signal: AbortSignal.timeout(2000),
     });
     if (response.ok) {

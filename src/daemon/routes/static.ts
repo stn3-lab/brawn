@@ -149,6 +149,7 @@ export function healthPayload(deps: DaemonServerDeps): Dict {
     host_capabilities: getHostCapabilities(deps.adapter),
     uptime_ms: Math.max(0, Date.now() - (deps.startedAt ?? Date.now())),
     active_jobs: activeJobCount(deps.manager),
+    ...(deps.isDraining?.() ? { draining: true } : {}),
   };
 }
 

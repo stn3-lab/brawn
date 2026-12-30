@@ -19,7 +19,11 @@ import { recordBrainIdle, recordBrainRunning } from "../cockpit/brain_state";
 import { deleteBrainStateRow, deleteJobMetas, stateDbPath, upsertJobMeta } from "../shared/state_db";
 import { startDaemon } from "./index";
 import { JobManager } from "../jobs/manager";
-import { readDaemonMetadata } from "./lifecycle";
+import { daemonLockPath, readDaemonMetadata } from "./lifecycle";
+import {
+  addPendingCompletion,
+  confirmPendingCompletions,
+} from "../wake/pending_completions";
 import type { HubTargetResolution } from "../adapters/agy/ls_hub";
 
 function tmp(prefix = "brawn-daemon-index-"): string {
@@ -810,6 +814,118 @@ test("cold-start wake gate unlocks via authenticated POST /api/v1/host/mcp-ready
     }
     assert.equal(delivered.length, 1);
     assert.equal(delivered[0]?.conversationId, "ffffffff-1111-4111-8111-ffffffffffff");
+  } finally {
+    await daemon.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("startDaemon self-drains and cleans up daemon.json and daemon.lock once active jobs and immediate wakes finish", async () => {
+  const dir = tmp("brawn-daemon-drain-");
+  const started = await startDaemon({
+    dataDir: dir,
+    mode: "standalone",
+    port: 0,
+    token: "self-drain-index-token",
+    env: { BRAWN_NOTIFIER_DISABLE: "1" },
+    adapter: new GenericHostAdapter(),
+    drainPollMs: 15,
+    drainIdleSettleMs: 60,
+    drainMaxWakeWaitMs: 500,
+  });
+  assert.equal(started.status, "started");
+  if (started.status !== "started") return;
+  const daemon = started.daemon;
+  try {
+    const meta = readDaemonMetadata(dir);
+    assert.ok(meta);
+    assert.equal(fs.existsSync(daemonLockPath(dir)), true);
+
+    const now = Math.floor(Date.now() / 1000);
+    daemon.manager.saveMeta({
+      job_id: "index-drain-job-1",
+      executor: "codex",
+      role: "implementer",
+      status: "running",
+      effective_cwd: dir,
+      project_root: dir,
+      origin_conversation_id: "conv-index-drain",
+      created_at: now,
+    });
+
+    const shutdownRes = await fetch(`http://127.0.0.1:${meta.port}/api/daemon/shutdown`, {
+      method: "POST",
+      headers: {
+        Authorization: "Bearer self-drain-index-token",
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ force: false, drain_when_idle: true }),
+    });
+    assert.equal(shutdownRes.status, 409);
+    const shutdownBody = (await shutdownRes.json()) as Record<string, unknown>;
+    assert.equal(shutdownBody.ok, false);
+    assert.equal(shutdownBody.active_jobs, 1);
+    assert.equal(shutdownBody.draining, true);
+
+    const health = (await (
+      await fetch(`http://127.0.0.1:${meta.port}/api/health`)
+    ).json()) as Record<string, unknown>;
+    assert.equal(health.draining, true);
+
+    // Seed an un-held pending completion, then complete the active job.
+    addPendingCompletion(dir, {
+      id: "index-drain-job-1",
+      job_id: "index-drain-job-1",
+      conversation_id: "conv-index-drain",
+      batch_id: null,
+      task_title: "Drain test",
+      status: "completed",
+      summary: "done",
+      message: "wake",
+      created_at: now,
+      wake_deferred_at: now,
+      wake_deferred_reason: "grace",
+      confirmed_at: null,
+      confirmed_by: null,
+      hold_manual: false,
+    });
+    daemon.manager.saveMeta({
+      job_id: "index-drain-job-1",
+      executor: "codex",
+      role: "implementer",
+      status: "completed",
+      exit_code: 0,
+      effective_cwd: dir,
+      project_root: dir,
+      origin_conversation_id: "conv-index-drain",
+      created_at: now,
+      finished_at: now + 1,
+    });
+
+    // Daemon must remain up while un-held pending wake is present.
+    await new Promise((resolve) => setTimeout(resolve, 110));
+    assert.notEqual(readDaemonMetadata(dir), null);
+    assert.notEqual(daemon.server.address(), null);
+
+    // Once the wake is delivered/confirmed, self-drain closes the daemon and removes discovery files.
+    confirmPendingCompletions(dir, {
+      conversationId: "conv-index-drain",
+      id: "index-drain-job-1",
+      confirmedBy: "reported",
+    });
+
+    const deadline = Date.now() + 2_000;
+    while (
+      (readDaemonMetadata(dir) !== null ||
+        fs.existsSync(daemonLockPath(dir)) ||
+        daemon.server.address() !== null) &&
+      Date.now() < deadline
+    ) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal(daemon.server.address(), null);
+    assert.equal(readDaemonMetadata(dir), null);
+    assert.equal(fs.existsSync(daemonLockPath(dir)), false);
   } finally {
     await daemon.close();
     fs.rmSync(dir, { recursive: true, force: true });

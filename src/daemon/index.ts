@@ -98,6 +98,12 @@ export interface StartDaemonOptions {
   eventBridge?: { intervalMs?: number };
   /** Test/embedding seam for background update checks and upgrade actions. */
   updater?: DaemonUpdaterHooks & { initialDelayMs?: number; intervalMs?: number };
+  /** Test/embedding seam for wake-safe self-drain timing. */
+  drainPollMs?: number;
+  drainIdleSettleMs?: number;
+  drainMaxWakeWaitMs?: number;
+  /** Optional callback invoked after daemon shutdown completes. */
+  onShutdown?: () => void;
 }
 
 export interface RunningDaemon {
@@ -529,6 +535,12 @@ export async function startDaemon(
     diagnosticsLog,
     updater: options.updater,
     onMcpReady,
+    drainPollMs: options.drainPollMs,
+    drainIdleSettleMs: options.drainIdleSettleMs,
+    drainMaxWakeWaitMs: options.drainMaxWakeWaitMs,
+    onShutdown: () => {
+      void close().finally(() => options.onShutdown?.());
+    },
   });
 
   manager.startRetentionSweeper();
@@ -703,7 +715,12 @@ function isEntrypoint(): boolean {
 }
 
 export async function main(): Promise<void> {
-  const result = await startDaemon();
+  let cleanupListeners: (() => void) | null = null;
+  const result = await startDaemon({
+    onShutdown: () => {
+      cleanupListeners?.();
+    },
+  });
   if (result.status === "already-running") {
     process.stderr.write(
       `[brawn] daemon already running on port ${result.meta.port}\n`,
@@ -724,21 +741,25 @@ export async function main(): Promise<void> {
     daemon.diagnosticsLog.log("fatal", `unhandledRejection: ${detail}`);
     process.stderr.write(`[brawn] daemon unhandledRejection: ${detail}\n`);
   };
+  const onSignal = (): void => {
+    void shutdown().finally(() => process.exit(0));
+  };
+  cleanupListeners = () => {
+    process.removeListener("uncaughtException", onUncaughtException);
+    process.removeListener("unhandledRejection", onUnhandledRejection);
+    process.removeListener("SIGINT", onSignal);
+    process.removeListener("SIGTERM", onSignal);
+  };
   process.on("uncaughtException", onUncaughtException);
   process.on("unhandledRejection", onUnhandledRejection);
   const shutdown = async (): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
-    process.removeListener("uncaughtException", onUncaughtException);
-    process.removeListener("unhandledRejection", onUnhandledRejection);
+    cleanupListeners?.();
     await daemon.close();
   };
-  process.once("SIGINT", () => {
-    void shutdown().finally(() => process.exit(0));
-  });
-  process.once("SIGTERM", () => {
-    void shutdown().finally(() => process.exit(0));
-  });
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
   const bound = daemon.server.address();
   process.stderr.write(
     `[brawn] daemon ${daemon.mode} listening on ${bound?.url ?? "127.0.0.1"} ` +

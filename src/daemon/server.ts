@@ -10,6 +10,7 @@ import type { HostAdapter } from "../adapters/types";
 import { HostAdapterRegistry } from "../adapters/registry";
 import { SERVER_VERSION } from "../shared/constants";
 import { writePanelPresence, type PanelPresenceSnapshot } from "../shared/panel_pill";
+import { readPendingCompletions } from "../wake/pending_completions";
 import type { DaemonMetadata, DaemonMode } from "./types";
 import { createDaemonToken } from "./lifecycle";
 import {
@@ -30,6 +31,7 @@ import {
 import {
   DEFAULT_PROXY_TIMEOUT_MS,
   handleDaemonRequest,
+  reconciledActiveJobs,
   sendJson,
   type CockpitStateBuilder,
   type DaemonServerDeps,
@@ -51,6 +53,9 @@ export const DAEMON_BIND_HOST = "127.0.0.1";
 export const DAEMON_KEEP_ALIVE_TIMEOUT_MS = 5_000;
 export const DAEMON_HEADERS_TIMEOUT_MS = 10_000;
 export const DAEMON_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_DRAIN_POLL_MS = 500;
+export const DEFAULT_DRAIN_IDLE_SETTLE_MS = 1_500;
+export const DEFAULT_DRAIN_MAX_WAKE_WAIT_MS = 20_000;
 
 export interface CreateDaemonServerDeps {
   manager: JobManager;
@@ -72,6 +77,12 @@ export interface CreateDaemonServerDeps {
   onMcpReady?: (info: McpReadyInfo) => McpReadyResult | void;
   startedAt?: number;
   proxyTimeoutMs?: number;
+  /** Wake-safe self-drain poll cadence in milliseconds (default 500). */
+  drainPollMs?: number;
+  /** Continuous idle settle window before self-drain triggers shutdown (default 1500). */
+  drainIdleSettleMs?: number;
+  /** Max time to wait for un-held pending wake completions after jobs finish (default 20000). */
+  drainMaxWakeWaitMs?: number;
   /** Deterministic test seam; replaces the platform browser opener. */
   openBrowser?: (url: string) => void;
   /** Deterministic test seam for `POST /api/tasks/:id/open-native`. */
@@ -396,8 +407,15 @@ export function createDaemonServer(
   const token = deps.token ?? createDaemonToken();
   const sidecarToken = deps.sidecarToken ?? null;
   const startedAt = deps.startedAt ?? Date.now();
+  const drainPollMs = Math.max(10, deps.drainPollMs ?? DEFAULT_DRAIN_POLL_MS);
+  const drainIdleSettleMs = Math.max(0, deps.drainIdleSettleMs ?? DEFAULT_DRAIN_IDLE_SETTLE_MS);
+  const drainMaxWakeWaitMs = Math.max(0, deps.drainMaxWakeWaitMs ?? DEFAULT_DRAIN_MAX_WAKE_WAIT_MS);
   let stopping: Promise<void> | null = null;
   let started = false;
+  let draining = false;
+  let drainTimer: NodeJS.Timeout | null = null;
+  let noActiveSince: number | null = null;
+  let idleSince: number | null = null;
   const proxiedUpgrades = new Set<Duplex>();
   // At most one synthetic browser open per conversation for this Daemon process.
   const openPanelOnce = createPanelOpener({
@@ -406,6 +424,71 @@ export function createDaemonServer(
     address,
     openBrowser: deps.openBrowser,
   });
+
+  function clearDrainTimer(): void {
+    if (drainTimer !== null) {
+      clearInterval(drainTimer);
+      drainTimer = null;
+    }
+  }
+
+  function hasUnheldPendingCompletions(): boolean {
+    const stateDir = deps.manager?.stateDir;
+    if (!stateDir) return false;
+    try {
+      return readPendingCompletions(stateDir).some(
+        (item) => item.confirmed_at === null && item.hold_manual !== true,
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function pollIdleDrain(): void {
+    if (!draining || stopping !== null) {
+      clearDrainTimer();
+      return;
+    }
+    const now = Date.now();
+    if (reconciledActiveJobs(deps.manager).length > 0) {
+      noActiveSince = null;
+      idleSince = null;
+      return;
+    }
+    if (noActiveSince === null) {
+      noActiveSince = now;
+    }
+    if (hasUnheldPendingCompletions() && now - noActiveSince < drainMaxWakeWaitMs) {
+      idleSince = null;
+      return;
+    }
+    if (idleSince === null) {
+      idleSince = now;
+    }
+    if (now - idleSince < drainIdleSettleMs) {
+      return;
+    }
+    // Re-check synchronously right before firing shutdown so a newly dispatched job is never killed.
+    if (reconciledActiveJobs(deps.manager).length > 0) {
+      noActiveSince = null;
+      idleSince = null;
+      return;
+    }
+    clearDrainTimer();
+    deps.diagnosticsLog?.log("daemon", "idle_drain_shutdown");
+    routeDeps.onShutdown?.();
+  }
+
+  function requestIdleDrain(): void {
+    if (stopping !== null) return;
+    if (draining && drainTimer !== null) return;
+    draining = true;
+    noActiveSince = null;
+    idleSince = null;
+    deps.diagnosticsLog?.log("daemon", "idle_drain_armed");
+    drainTimer = setInterval(pollIdleDrain, drainPollMs);
+    drainTimer.unref?.();
+  }
 
   const routeDeps: DaemonServerDeps = {
     manager: deps.manager,
@@ -431,6 +514,8 @@ export function createDaemonServer(
     diagnosticsLog: deps.diagnosticsLog,
     openLogsDir: deps.openLogsDir,
     onMcpReady: deps.onMcpReady,
+    requestIdleDrain,
+    isDraining: () => draining,
     onShutdown: () => {
       void stop().finally(() => deps.onShutdown?.());
     },
@@ -545,6 +630,7 @@ export function createDaemonServer(
 
   function stop(): Promise<void> {
     if (stopping !== null) return stopping;
+    clearDrainTimer();
     stopping = (async () => {
       eventBus.closeAll();
       eventBus.setPresenceListener(null);

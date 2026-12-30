@@ -309,7 +309,7 @@ async function requestGracefulShutdown(
           "Content-Type": "application/json",
           Authorization: `Bearer ${meta.token}`,
         },
-        body: JSON.stringify({ force: false }),
+        body: JSON.stringify({ force: false, drain_when_idle: true }),
         signal,
       },
     );
