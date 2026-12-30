@@ -64,6 +64,8 @@ jobs:
           path: |
             release/brawn-v*.tar.gz
             release/brawn-v*.zip
+            release/brawn-codex-v*.tar.gz
+            release/brawn-codex-v*.zip
             release/SHA256SUMS.txt
             release/update-manifest.json
           if-no-files-found: error
@@ -107,6 +109,8 @@ jobs:
           unzip -t release/brawn-v*.zip
           test -f "$RUNNER_TEMP/archive-smoke/plugin.json"
           test -f "$RUNNER_TEMP/archive-smoke/THIRD_PARTY_LICENSES.txt"
+          test -f release/brawn-codex-v*.tar.gz
+          test -f release/brawn-codex-v*.zip
 
       - name: Extract tar.gz and zip (Windows)
         if: runner.os == 'Windows'
@@ -117,6 +121,8 @@ jobs:
           tar -xzf (Get-ChildItem release\brawn-v*.tar.gz).FullName -C "$env:RUNNER_TEMP\archive-smoke"
           if (-not (Test-Path "$env:RUNNER_TEMP\archive-smoke\plugin.json")) { throw "plugin.json missing" }
           if (-not (Test-Path "$env:RUNNER_TEMP\archive-smoke\THIRD_PARTY_LICENSES.txt")) { throw "notices missing" }
+          if (-not (Test-Path "release\brawn-codex-v*.tar.gz")) { throw "brawn-codex tar.gz missing" }
+          if (-not (Test-Path "release\brawn-codex-v*.zip")) { throw "brawn-codex zip missing" }
 
       - name: Verify checksums (Linux)
         if: runner.os == 'Linux'
@@ -147,6 +153,8 @@ jobs:
           files: |
             release/brawn-v*.tar.gz
             release/brawn-v*.zip
+            release/brawn-codex-v*.tar.gz
+            release/brawn-codex-v*.zip
             release/SHA256SUMS.txt
             release/update-manifest.json
           generate_release_notes: true
