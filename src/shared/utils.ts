@@ -715,10 +715,21 @@ export async function terminateProcessGroup(pid: number, graceMs = 5000): Promis
       execFile(
         "taskkill",
         ["/pid", String(pid), "/T", "/F"],
-        { windowsHide: true },
+        { windowsHide: true, timeout: 4000 },
         () => resolve(),
       );
     });
+    if (isPidAlive(pid)) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // Process already gone or fallback kill failed.
+      }
+      const killDeadline = Date.now() + 500;
+      while (Date.now() < killDeadline && isPidAlive(pid)) {
+        await sleep(25);
+      }
+    }
     return;
   }
 

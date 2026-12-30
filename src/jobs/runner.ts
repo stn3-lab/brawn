@@ -256,6 +256,13 @@ export async function terminateProcessGroup(child: ChildProcess): Promise<void> 
     return;
   }
   await terminatePidGroup(child.pid);
+  if (child.exitCode === null && child.signalCode === null) {
+    try {
+      child.kill("SIGKILL");
+    } catch {
+      // Process already gone or handle closed.
+    }
+  }
 }
 
 export async function waitForExit(child: ChildProcess, timeoutMs: number): Promise<number> {

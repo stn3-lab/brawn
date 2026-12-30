@@ -39,7 +39,7 @@ import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
 import { JobManager } from "./manager";
 import { closeStateDbsUnder } from "../shared/state_db";
-import { rmWithRetry } from "../shared/utils";
+import { rmWithRetryAsync } from "../shared/utils";
 import { buildNotification } from "../wake/notification_builder";
 import { readJobSnapshot } from "../wake/snapshot";
 import { applyAgyResumeTelemetryDelta, newestStdoutEvent } from "./runner";
@@ -67,6 +67,20 @@ async function waitForTerminal(
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline && manager.loadMeta(jobId).status === "running") {
     await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  const donePromise = manager.doneEvents.get(jobId)?.promise;
+  if (donePromise) {
+    const remainingMs = Math.max(0, deadline - Date.now());
+    let timer: NodeJS.Timeout | undefined;
+    await Promise.race([
+      donePromise,
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, remainingMs);
+      }),
+    ]);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
   }
   return manager.loadMeta(jobId);
 }
@@ -227,7 +241,7 @@ test("runner fast-fails a dsh worker whose stdout ends on a top-level fatal erro
   } finally {
     manager?.dispose();
     closeStateDbsUnder(root);
-    rmWithRetry(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
   }
 });
 
@@ -264,7 +278,7 @@ test("runner does not fast-fail transient tool_result error statuses", async () 
   } finally {
     manager?.dispose();
     closeStateDbsUnder(root);
-    rmWithRetry(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
   }
 });
 
@@ -299,11 +313,7 @@ test("runner finalize reads stdout once for codex result, model, and telemetry",
       maxTurns: 0,
     });
     const jobId = String(job.job_id);
-    const deadline = Date.now() + 5_000;
-    while (Date.now() < deadline && manager.loadMeta(jobId).status === "running") {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-    const meta = manager.loadMeta(jobId);
+    const meta = await waitForTerminal(manager, jobId);
     assert.equal(meta.status, "completed");
     assert.equal(meta.session_id, "sess-singlepass");
     assert.equal(meta.resolved_model, "gpt-5-codex");
@@ -320,7 +330,7 @@ test("runner finalize reads stdout once for codex result, model, and telemetry",
   } finally {
     manager?.dispose();
     closeStateDbsUnder(root);
-    rmWithRetry(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
   }
 });
 
@@ -391,7 +401,7 @@ test("runner stores agy cumulative telemetry and finalizes three resumed hops as
     }
   } finally {
     closeStateDbsUnder(root);
-    rmWithRetry(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
   }
 });
 
@@ -426,7 +436,7 @@ test("runner does not run a redundant monitor iteration on job start", async () 
   } finally {
     manager?.dispose();
     closeStateDbsUnder(root);
-    rmWithRetry(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
   }
 });
 
@@ -466,7 +476,7 @@ test("runner captures the spawn identity token with bypassCache to avoid PID-reu
   } finally {
     manager?.dispose();
     closeStateDbsUnder(root);
-    rmWithRetry(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
   }
 });
 
@@ -525,7 +535,7 @@ test("runner fallback timer honors sub-2s wall timeout", async () => {
   } finally {
     manager?.dispose();
     closeStateDbsUnder(root);
-    rmWithRetry(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
   }
 });
 
@@ -563,7 +573,7 @@ test("runner fallback timer honors sub-2s loop check intervals", async () => {
   } finally {
     manager?.dispose();
     closeStateDbsUnder(root);
-    rmWithRetry(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
   }
 });
 
@@ -657,7 +667,7 @@ test("runner uses single-pass stdoutSnapshot for dsh and logs sanitized abnormal
   } finally {
     for (const m of managers) m.dispose();
     closeStateDbsUnder(root);
-    rmWithRetry(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
   }
 });
 
@@ -737,6 +747,6 @@ test("runner materializes worktree final_diff_summary and verification receipt b
     }
   } finally {
     closeStateDbsUnder(root);
-    rmWithRetry(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
   }
 });
