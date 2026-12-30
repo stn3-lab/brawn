@@ -434,6 +434,21 @@ function isDaemonEntryNewerThanStartedAt(
   }
 }
 
+function isSemverDowngrade(
+  existing: DaemonMetadata,
+  expectedBuildId?: string,
+): boolean {
+  const candidate = typeof expectedBuildId === "string" ? expectedBuildId.trim() : "";
+  if (!candidate) return false;
+  const current =
+    (typeof existing.build_id === "string" ? existing.build_id.trim() : "") ||
+    (typeof existing.version === "string" ? existing.version.trim() : "");
+  if (!current) return false;
+  const candSemver = parseSemverPrefix(candidate);
+  const currSemver = parseSemverPrefix(current);
+  return candSemver !== null && currSemver !== null && compareSemver(candSemver, currSemver) < 0;
+}
+
 /**
  * Strictly monotonic check for whether a live healthy Daemon should be asked
  * to hand off to a newer bundle. Never downgrades or loops against a newer Daemon.
@@ -445,6 +460,10 @@ export function shouldUpgradeRunningDaemon(
 ): boolean {
   const candidate = typeof expectedBuildId === "string" ? expectedBuildId.trim() : "";
   const current = typeof existing.build_id === "string" ? existing.build_id.trim() : "";
+
+  if (isSemverDowngrade(existing, candidate)) {
+    return false;
+  }
 
   if (candidate && isBuildIdStrictlyNewer(candidate, current)) {
     return true;
@@ -605,9 +624,10 @@ export async function ensureDaemonRunning(
       );
     }
     const needsUpgrade =
-      shouldUpgradeRunningDaemon(existing, expectedBuildId, entry) ||
-      (explicitExpectedBuildId === undefined &&
-        isDaemonEntryNewerThanStartedAt(entry, existing.started_at));
+      !isSemverDowngrade(existing, expectedBuildId) &&
+      (shouldUpgradeRunningDaemon(existing, expectedBuildId, entry) ||
+        (explicitExpectedBuildId === undefined &&
+          isDaemonEntryNewerThanStartedAt(entry, existing.started_at)));
     if (!needsUpgrade) {
       return existing;
     }

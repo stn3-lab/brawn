@@ -1,6 +1,6 @@
 {
   "name": "brawn",
-  "version": "0.2.6-beta",
+  "version": "0.2.7-beta",
   "description": "Local multi-agent orchestration for Codex Desktop and CLI: delegate parallel isolated git worktrees, cross-model reviews, and live Cockpit monitoring across dsh, claude, codex, and agy.",
   "author": {
     "name": "stn3-lab",

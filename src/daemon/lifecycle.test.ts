@@ -875,3 +875,65 @@ test("ensureDaemonRunning upgrades idle stale Daemon, defers on 409, resists dow
     cleanup(dir);
   }
 });
+
+test("older 0.2.6 bundle with newer mtime never downgrades a running 0.2.7 Daemon", async () => {
+  const dir = tmp("brawn-downgrade-guard-");
+  try {
+    const oldEntry = path.join(dir, "daemon-0.2.6.mjs");
+    fs.writeFileSync(oldEntry, "// extracted 0.2.6 bundle\n", "utf8");
+    const startedMs = Date.now() - 20_000;
+    // Simulate a freshly extracted 0.2.6 bundle whose mtime is newer than the running 0.2.7 Daemon.
+    const newerMtimeMs = startedMs + 15_000;
+    fs.utimesSync(oldEntry, newerMtimeMs / 1000, newerMtimeMs / 1000);
+
+    const runningWithBuildId = metadata({
+      pid: 42_007,
+      port: 47891,
+      version: "0.2.7-beta",
+      build_id: "0.2.7-beta+abc1234.1700000100",
+      started_at: new Date(startedMs).toISOString(),
+    });
+    const runningVersionOnly = metadata({
+      pid: 42_008,
+      port: 47892,
+      version: "0.2.7-beta",
+      started_at: new Date(startedMs).toISOString(),
+    });
+
+    assert.equal(
+      shouldUpgradeRunningDaemon(runningWithBuildId, "0.2.6-beta+zzz9999.1700000999", oldEntry),
+      false,
+    );
+    assert.equal(
+      shouldUpgradeRunningDaemon(runningVersionOnly, "0.2.6-beta+zzz9999.1700000999", oldEntry),
+      false,
+    );
+
+    writeDaemonMetadata(dir, runningWithBuildId);
+    let shutdownCalls = 0;
+    let spawnCalls = 0;
+    const kept = await ensureDaemonRunning({
+      dataDir: dir,
+      daemonEntry: oldEntry,
+      expectedBuildId: "0.2.6-beta+zzz9999.1700000999",
+      pollIntervalMs: 1,
+      isPidAlive: () => true,
+      fetchImpl: async (input) => {
+        if (input.endsWith("/api/daemon/shutdown")) {
+          shutdownCalls += 1;
+          return { ok: true, status: 200, json: async () => ({ ok: true }) };
+        }
+        return healthResponse(true);
+      },
+      spawnImpl: (() => {
+        spawnCalls += 1;
+        throw new Error("must not spawn an older 0.2.6 daemon");
+      }) as unknown as typeof spawn,
+    });
+    assert.deepEqual(kept, runningWithBuildId);
+    assert.equal(shutdownCalls, 0);
+    assert.equal(spawnCalls, 0);
+  } finally {
+    cleanup(dir);
+  }
+});

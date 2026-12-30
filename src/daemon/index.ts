@@ -28,6 +28,10 @@ import {
   SERVER_VERSION,
 } from "../shared/constants";
 import {
+  checkNodeSqliteSupport,
+  maybeReexecWithCompatibleNode,
+} from "../shared/node_runtime";
+import {
   checkpointStateDb,
   closeStateDb,
   setStateDbDiagnosticReporter,
@@ -715,6 +719,12 @@ function isEntrypoint(): boolean {
 }
 
 export async function main(): Promise<void> {
+  const nodeSupport = checkNodeSqliteSupport();
+  if (!nodeSupport.supported) {
+    process.stderr.write(`${nodeSupport.message}\n`);
+    process.exitCode = 1;
+    return;
+  }
   let cleanupListeners: (() => void) | null = null;
   const result = await startDaemon({
     onShutdown: () => {
@@ -768,12 +778,20 @@ export async function main(): Promise<void> {
 }
 
 if (isEntrypoint()) {
-  main().catch((error: unknown) => {
-    process.stderr.write(
-      `[brawn] daemon failed to start: ${
-        error instanceof Error ? error.stack ?? error.message : String(error)
-      }\n`,
-    );
-    process.exitCode = 1;
-  });
+  if (!maybeReexecWithCompatibleNode({ mode: "async" }).reexeced) {
+    const nodeSupport = checkNodeSqliteSupport();
+    if (!nodeSupport.supported) {
+      process.stderr.write(`${nodeSupport.message}\n`);
+      process.exitCode = 1;
+    } else {
+      main().catch((error: unknown) => {
+        process.stderr.write(
+          `[brawn] daemon failed to start: ${
+            error instanceof Error ? error.stack ?? error.message : String(error)
+          }\n`,
+        );
+        process.exitCode = 1;
+      });
+    }
+  }
 }

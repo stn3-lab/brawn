@@ -5,6 +5,10 @@
 import * as path from "node:path";
 import { SERVER_VERSION } from "../shared/constants";
 import {
+  checkNodeSqliteSupport,
+  maybeReexecWithCompatibleNode,
+} from "../shared/node_runtime";
+import {
   inspectCodexInstallStatus,
   installCodexPlugin,
   openCodexCockpit,
@@ -317,6 +321,13 @@ export async function runCodexCli(
     stderr: (text) => process.stderr.write(text),
   },
 ): Promise<number> {
+  const env = io.env ?? process.env;
+  const nodeSupport = checkNodeSqliteSupport({ env });
+  if (!nodeSupport.supported) {
+    io.stderr(`${nodeSupport.message}\n`);
+    return 1;
+  }
+
   let parsed: ParsedCodexCliArgs;
   try {
     parsed = parseCodexCliArgs(argv);
@@ -333,8 +344,6 @@ export async function runCodexCli(
     io.stdout(CODEX_CLI_USAGE);
     return 0;
   }
-
-  const env = io.env ?? process.env;
 
   try {
     if (parsed.command === "install" || parsed.command === "upgrade") {
@@ -485,12 +494,14 @@ function isDirectEntrypoint(): boolean {
 }
 
 if (isDirectEntrypoint()) {
-  runCodexCli(process.argv.slice(2))
-    .then((code) => {
-      process.exitCode = code;
-    })
-    .catch((error) => {
-      process.stderr.write(`Error: ${error instanceof Error ? error.message : String(error)}\n`);
-      process.exitCode = 1;
-    });
+  if (!maybeReexecWithCompatibleNode({ mode: "sync" }).reexeced) {
+    runCodexCli(process.argv.slice(2))
+      .then((code) => {
+        process.exitCode = code;
+      })
+      .catch((error) => {
+        process.stderr.write(`Error: ${error instanceof Error ? error.message : String(error)}\n`);
+        process.exitCode = 1;
+      });
+  }
 }

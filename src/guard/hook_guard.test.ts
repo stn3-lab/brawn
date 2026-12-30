@@ -2067,3 +2067,57 @@ test("PreInvocation deduplicated unresolved-failure reminder: reminds once, skip
     fs.rmSync(stateDir, { recursive: true, force: true });
   }
 });
+
+test("unsupported Node simulation injects warning on PreInvocation and fails open on PreToolUse/Stop/SessionStart", async () => {
+  const unsupportedEnv = {
+    BRAWN_SIMULATE_UNSUPPORTED_NODE: "v20.11.0",
+    BRAWN_SESSION_ACTIVATION_MODE: "always_on",
+  };
+  const convId = "99999999-aaaa-bbbb-cccc-ddddeeeeffff";
+
+  // 1. In-process PreInvocation returns valid injectSteps with actionable Node warning.
+  const preInv = await runPayload(
+    { hookEventName: "PreInvocation", conversationId: convId, prompt: "hello" },
+    unsupportedEnv,
+  );
+  assert.equal(preInv.status, 0);
+  assert.ok(Array.isArray(preInv.output.injectSteps));
+  const injectedMsg = String(preInv.output.injectSteps[0]?.systemMessage?.systemMessage ?? "");
+  assert.match(injectedMsg, /^\[Brawn Warning\] Brawn requires Node\.js >= 22\.13\.0/);
+  assert.match(injectedMsg, /Node v20\.11\.0/);
+
+  // 2. CLI PreInvocation on dist/hook-guard.mjs emits valid protojson injectSteps and exits 0.
+  const cliPreInv = runCli(
+    JSON.stringify({ hookEventName: "PreInvocation", conversationId: convId, prompt: "hello" }),
+    unsupportedEnv,
+  );
+  assert.equal(cliPreInv.status, 0);
+  assert.ok(Array.isArray(cliPreInv.output.injectSteps));
+  assert.match(
+    String(cliPreInv.output.injectSteps[0]?.systemMessage?.systemMessage ?? ""),
+    /\[Brawn Warning\].*Node v20\.11\.0/,
+  );
+
+  // 3. CLI PreToolUse (even strict-delegated edit_file) fails open with `{}` on stdout and warning on stderr.
+  const cliPreTool = runCli(
+    JSON.stringify({
+      ...payload("edit_file", { Path: path.join(PROJECT_ROOT, "src", "app.ts") }),
+      conversationId: convId,
+    }),
+    unsupportedEnv,
+  );
+  assert.equal(cliPreTool.status, 0);
+  assert.deepEqual(cliPreTool.output, {});
+  assert.match(cliPreTool.stderr, /\[Brawn Warning\].*Node v20\.11\.0/);
+
+  // 4. PostToolUse, Stop, and SessionStart fail open with `{}` and exit 0.
+  for (const hookEventName of ["PostToolUse", "Stop", "SessionStart"]) {
+    const cliEvent = runCli(
+      JSON.stringify({ hookEventName, conversationId: convId }),
+      unsupportedEnv,
+    );
+    assert.equal(cliEvent.status, 0);
+    assert.deepEqual(cliEvent.output, {});
+    assert.match(cliEvent.stderr, /\[Brawn Warning\].*Node v20\.11\.0/);
+  }
+});

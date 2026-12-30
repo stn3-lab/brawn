@@ -9,6 +9,10 @@ import * as path from "node:path";
 
 import { resolveStateDir } from "../shared/constants";
 import {
+  checkNodeSqliteSupport,
+  maybeReexecWithCompatibleNode,
+} from "../shared/node_runtime";
+import {
   activateSessionOnDispatch,
   isSessionOrchestrationActive,
 } from "../shared/session_orchestration";
@@ -312,6 +316,21 @@ export function evaluateHook(
 ): Dict {
   const safePayload = isDict(payload) ? payload : {};
   const protocol = getGuardHookProtocol(env, safePayload);
+  const nodeSupport = checkNodeSqliteSupport({ env });
+  if (!nodeSupport.supported) {
+    try {
+      const event = protocol.decodeEvent(safePayload);
+      if (event.kind === "pre_invocation") {
+        return protocol.encodeDecision({
+          kind: "inject",
+          steps: [{ systemMessage: `[Brawn Warning] ${nodeSupport.message}` }],
+        });
+      }
+    } catch {
+      // Fail open on malformed payload.
+    }
+    return protocol.encodeDecision({ kind: "empty" });
+  }
   try {
     const event = protocol.decodeEvent(safePayload);
     if (event.kind === "post_tool_use") {
@@ -347,6 +366,21 @@ export async function evaluateHookPayload(
 ): Promise<Dict> {
   const safePayload = isDict(payload) ? payload : {};
   const protocol = getGuardHookProtocol(env, safePayload);
+  const nodeSupport = checkNodeSqliteSupport({ env });
+  if (!nodeSupport.supported) {
+    try {
+      const event = protocol.decodeEvent(safePayload);
+      if (event.kind === "pre_invocation") {
+        return protocol.encodeDecision({
+          kind: "inject",
+          steps: [{ systemMessage: `[Brawn Warning] ${nodeSupport.message}` }],
+        });
+      }
+    } catch {
+      // Fail open on malformed payload.
+    }
+    return protocol.encodeDecision({ kind: "empty" });
+  }
   try {
     const event = protocol.decodeEvent(safePayload);
     if (event.kind === "post_tool_use") {
@@ -392,6 +426,21 @@ export async function main(): Promise<number> {
       protocol = getGuardHookProtocol(process.env, payload);
     }
     const event = isDict(payload) ? protocol.decodeEvent(payload) : null;
+    const nodeSupport = checkNodeSqliteSupport({ env: process.env });
+    if (!nodeSupport.supported) {
+      const warning = `[Brawn Warning] ${nodeSupport.message}`;
+      if (event?.kind === "pre_invocation") {
+        output = protocol.encodeDecision({
+          kind: "inject",
+          steps: [{ systemMessage: warning }],
+        });
+      } else {
+        process.stderr.write(`${warning}\n`);
+        output = protocol.encodeDecision({ kind: "empty" });
+      }
+      process.stdout.write(`${JSON.stringify(output)}\n`);
+      return 0;
+    }
     if (isDict(payload) && event?.kind === "post_tool_use") {
       postToolUse = true;
       const result = processPostToolUse(payload, process.env);
@@ -447,12 +496,14 @@ function isEntrypoint(expectedName: string): boolean {
 }
 
 if (isEntrypoint("hook-guard.mjs") || isEntrypoint("hook_guard.mjs")) {
-  main()
-    .then((code) => {
-      process.exitCode = code;
-    })
-    .catch(() => {
-      // A hook must never fail the host turn.
-      process.exitCode = 0;
-    });
+  if (!maybeReexecWithCompatibleNode({ mode: "sync" }).reexeced) {
+    main()
+      .then((code) => {
+        process.exitCode = code;
+      })
+      .catch(() => {
+        // A hook must never fail the host turn.
+        process.exitCode = 0;
+      });
+  }
 }

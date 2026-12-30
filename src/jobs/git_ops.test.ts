@@ -1113,4 +1113,173 @@ test("createWorktree skips oversized untracked files and broken symlinks safely,
     cleanup(root);
   }
 });
+
+test("applyWorktreeToRepo 3-way fallback handles core.autocrlf=true CRLF checkouts without false conflicts and fails closed on true conflicts", async () => {
+  const repo = tmpDir("brawn-git-autocrlf-");
+  const worktreeParent = tmpDir("brawn-wt-autocrlf-");
+  const wtCleanPath = path.join(worktreeParent, "wt-clean");
+  const wtConflictPath = path.join(worktreeParent, "wt-conflict");
+  let wtClean: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  let wtConflict: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  try {
+    git(repo, ["init", "-q"]);
+    git(repo, ["config", "user.email", "tests@brawn.local"]);
+    git(repo, ["config", "user.name", "Brawn Tests"]);
+    git(repo, ["config", "core.autocrlf", "true"]);
+
+    const lfLines = Array.from({ length: 10 }, (_, idx) => `line-${idx + 1}`).join("\n") + "\n";
+    fs.writeFileSync(path.join(repo, "shared.txt"), lfLines, "utf8");
+    fs.writeFileSync(path.join(repo, "to_delete.txt"), "alpha\nbeta\n", "utf8");
+    fs.writeFileSync(path.join(repo, "other_crlf.txt"), "k1\nk2\n", "utf8");
+    fs.writeFileSync(path.join(repo, "other_lf.txt"), "m1\nm2\n", "utf8");
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-q", "-m", "init lf blobs"]);
+
+    // Force a fresh core.autocrlf=true checkout so working tree has CRLF while git blobs stay LF.
+    git(repo, ["rm", "--cached", "-r", "-q", "."]);
+    git(repo, ["reset", "--hard", "-q", "HEAD"]);
+
+    const blobShared = execFileSync("git", ["cat-file", "blob", "HEAD:shared.txt"], { cwd: repo });
+    assert.equal(blobShared.includes(Buffer.from("\r\n")), false, "git blob must be stored as LF");
+    const diskShared = fs.readFileSync(path.join(repo, "shared.txt"));
+    assert.equal(diskShared.includes(Buffer.from("\r\n")), true, "autocrlf=true checkout must use CRLF");
+    assert.equal(
+      fs.readFileSync(path.join(repo, "to_delete.txt")).includes(Buffer.from("\r\n")),
+      true,
+    );
+
+    // 1. Non-overlapping concurrent edits on CRLF shared.txt + unchanged CRLF deletion & updates.
+    wtClean = await createWorktree(repo, wtCleanPath, "brawn/autocrlf-clean", {
+      BRAWN_WORKTREE_WARM_POOL: "0",
+      BRAWN_WORKTREE_WARMUP: "0",
+    });
+    const wtShared = fs.readFileSync(path.join(wtClean.worktree_root, "shared.txt"), "utf8");
+    assert.ok(wtShared.includes("\r\n"), "worktree checkout must also use CRLF");
+
+    // Worker edits line 8 (CRLF), deletes unchanged CRLF to_delete.txt, edits other_crlf.txt (CRLF),
+    // and edits other_lf.txt with LF (testing CRLF preservation on unchanged CRLF target).
+    fs.writeFileSync(
+      path.join(wtClean.worktree_root, "shared.txt"),
+      wtShared.replace("line-8", "line-8-worker"),
+      "utf8",
+    );
+    fs.rmSync(path.join(wtClean.worktree_root, "to_delete.txt"));
+    fs.writeFileSync(path.join(wtClean.worktree_root, "other_crlf.txt"), "k1\r\nk2-worker\r\n", "utf8");
+    fs.writeFileSync(path.join(wtClean.worktree_root, "other_lf.txt"), "m1\nm2-worker\n", "utf8");
+
+    // Concurrent edit on line 6 (within 3-line patch context of line 8) forces 3-way fallback.
+    fs.writeFileSync(
+      path.join(repo, "shared.txt"),
+      diskShared.toString("utf8").replace("line-6", "line-6-user"),
+      "utf8",
+    );
+
+    const applied = await applyWorktreeToRepo(wtClean.worktree_root, repo, wtClean.base_commit);
+    assert.equal(applied.applied, true, JSON.stringify(applied));
+
+    const mergedShared = fs.readFileSync(path.join(repo, "shared.txt"), "utf8");
+    assert.ok(mergedShared.includes("line-6-user"));
+    assert.ok(mergedShared.includes("line-8-worker"));
+    assert.equal(mergedShared.includes("<<<<<<<"), false);
+    assert.ok(mergedShared.includes("\r\n"), "merged file must preserve CRLF endings");
+    assert.equal(mergedShared.replace(/\r\n/g, "").includes("\n"), false, "no stray bare LF in merged CRLF file");
+    assert.equal(fs.existsSync(path.join(repo, "to_delete.txt")), false, "unchanged CRLF file must equal LF base and delete cleanly");
+    assert.equal(fs.readFileSync(path.join(repo, "other_crlf.txt"), "utf8"), "k1\r\nk2-worker\r\n");
+    assert.equal(fs.readFileSync(path.join(repo, "other_lf.txt"), "utf8"), "m1\r\nm2-worker\r\n");
+
+    // 2. True same-line conflict on CRLF files must still fail closed with zero markers or partial writes.
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-q", "-m", "checkpoint crlf merge"]);
+    wtConflict = await createWorktree(repo, wtConflictPath, "brawn/autocrlf-conflict", {
+      BRAWN_WORKTREE_WARM_POOL: "0",
+      BRAWN_WORKTREE_WARMUP: "0",
+    });
+
+    const conflictBaseDisk = fs.readFileSync(path.join(repo, "shared.txt"), "utf8");
+    fs.writeFileSync(
+      path.join(wtConflict.worktree_root, "shared.txt"),
+      conflictBaseDisk.replace("line-4", "line-4-worker-conflict"),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(wtConflict.worktree_root, "collateral.txt"), "must-not-land\r\n", "utf8");
+
+    const userWins = conflictBaseDisk.replace("line-4", "line-4-user-conflict");
+    fs.writeFileSync(path.join(repo, "shared.txt"), userWins, "utf8");
+
+    const conflictRes = await applyWorktreeToRepo(wtConflict.worktree_root, repo, wtConflict.base_commit);
+    assert.equal(conflictRes.applied, false);
+    assert.match(String(conflictRes.error), /shared\.txt/);
+    const afterConflict = fs.readFileSync(path.join(repo, "shared.txt"), "utf8");
+    assert.equal(afterConflict, userWins);
+    assert.equal(afterConflict.includes("<<<<<<<"), false);
+    assert.equal(fs.existsSync(path.join(repo, "collateral.txt")), false);
+  } finally {
+    if (wtConflict) await removeWorktree(wtConflict.repo_root, wtConflict.worktree_root, wtConflict.branch);
+    if (wtClean) await removeWorktree(wtClean.repo_root, wtClean.worktree_root, wtClean.branch);
+    cleanup(repo, worktreeParent);
+  }
+});
+
+test("applyWorktreeToRepo 3-way fallback preserves intentional mixed EOLs and converges EOL-equivalent add/add files", async () => {
+  const repo = tmpDir("brawn-git-mixed-eol-");
+  const worktreeParent = tmpDir("brawn-wt-mixed-eol-");
+  const wtPath = path.join(worktreeParent, "wt");
+  let wt: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  try {
+    git(repo, ["init", "-q"]);
+    git(repo, ["config", "user.email", "tests@brawn.local"]);
+    git(repo, ["config", "user.name", "Brawn Tests"]);
+    git(repo, ["config", "core.autocrlf", "true"]);
+
+    const lfLines = Array.from({ length: 10 }, (_, idx) => `line-${idx + 1}`).join("\n") + "\n";
+    fs.writeFileSync(path.join(repo, "shared.txt"), lfLines, "utf8");
+    fs.writeFileSync(path.join(repo, "mixed.txt"), "x\ny\nz\n", "utf8");
+    git(repo, ["add", "-A"]);
+    git(repo, ["commit", "-q", "-m", "init lf"]);
+
+    git(repo, ["rm", "--cached", "-r", "-q", "."]);
+    git(repo, ["reset", "--hard", "-q", "HEAD"]);
+
+    wt = await createWorktree(repo, wtPath, "brawn/mixed-eol", {
+      BRAWN_WORKTREE_WARM_POOL: "0",
+      BRAWN_WORKTREE_WARMUP: "0",
+    });
+
+    // Worker edits line 8 of shared.txt (CRLF), writes intentional mixed EOLs to mixed.txt,
+    // and adds a new file with LF endings.
+    const wtShared = fs.readFileSync(path.join(wt.worktree_root, "shared.txt"), "utf8");
+    fs.writeFileSync(
+      path.join(wt.worktree_root, "shared.txt"),
+      wtShared.replace("line-8", "line-8-worker"),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(wt.worktree_root, "mixed.txt"), "a\r\nb\nc\n", "utf8");
+    fs.writeFileSync(path.join(wt.worktree_root, "added_same.txt"), "hello\nworld\n", "utf8");
+
+    // Target repo edits line 6 of shared.txt (forces 3-way fallback) and adds the same new file with CRLF.
+    const repoShared = fs.readFileSync(path.join(repo, "shared.txt"), "utf8");
+    fs.writeFileSync(
+      path.join(repo, "shared.txt"),
+      repoShared.replace("line-6", "line-6-user"),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(repo, "added_same.txt"), "hello\r\nworld\r\n", "utf8");
+
+    const applied = await applyWorktreeToRepo(wt.worktree_root, repo, wt.base_commit);
+    assert.equal(applied.applied, true, JSON.stringify(applied));
+    assert.equal(
+      fs.readFileSync(path.join(repo, "mixed.txt"), "utf8"),
+      "a\r\nb\nc\n",
+      "intentional mixed EOLs must be preserved verbatim",
+    );
+    assert.equal(
+      fs.readFileSync(path.join(repo, "added_same.txt"), "utf8"),
+      "hello\r\nworld\r\n",
+      "EOL-equivalent add/add files must converge cleanly keeping ours",
+    );
+  } finally {
+    if (wt) await removeWorktree(wt.repo_root, wt.worktree_root, wt.branch);
+    cleanup(repo, worktreeParent);
+  }
+});
 })();

@@ -24,6 +24,7 @@ import {
   VALID_ROLES,
 } from "../jobs/types";
 import { normalizeConversationId } from "../shared/conversation_id";
+import { checkNodeSqliteSupport } from "../shared/node_runtime";
 import { isRecord } from "../shared/utils";
 import {
   DISPATCH_REQUEST_TIMEOUT_MS,
@@ -565,7 +566,16 @@ export function registerTools(
     server.registerTool(
       name,
       { description: toolSpec.description, inputSchema: toolSpec.shape, annotations },
-      handler,
+      (args: any, extra?: McpToolExtra) => {
+        const nodeSupport = checkNodeSqliteSupport({ env });
+        if (!nodeSupport.supported) {
+          return Promise.resolve({
+            isError: true,
+            content: [{ type: "text" as const, text: nodeSupport.message! }],
+          });
+        }
+        return handler(args, extra);
+      },
     );
 
   const registeredExtras = new Set<ExtraToolName>();

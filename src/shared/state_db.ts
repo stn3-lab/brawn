@@ -5,7 +5,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import type { DatabaseSync } from "node:sqlite";
 
 import {
   PRIVATE_DIR_MODE,
@@ -16,6 +16,7 @@ import {
   safeRealpath,
 } from "./utils";
 import { migrateLegacyStateDirIfNeeded } from "./constants";
+import { requireNodeSqliteDatabaseSync } from "./node_runtime";
 
 type Dict = Record<string, any>;
 export interface JobMetaRow { job_id: string; status: string; updated_at: number; meta: Dict }
@@ -154,7 +155,8 @@ function initWritableDb(db: DatabaseSync, dbPath: string, verifyIntegrity: boole
 function probeCorruptReadOnly(dbPath: string): Error | null {
   let probe: DatabaseSync | null = null;
   try {
-    probe = new DatabaseSync(dbPath, { readOnly: true });
+    const DatabaseSyncCtor = requireNodeSqliteDatabaseSync();
+    probe = new DatabaseSyncCtor(dbPath, { readOnly: true });
     probe.exec("PRAGMA busy_timeout = 5000;");
     probe.prepare("PRAGMA schema_version").get();
     return null;
@@ -183,7 +185,8 @@ function recoverCorruptDb(
     backup_name: backupName,
   };
   reportStateDbDiagnostic("state_db.quarantine", `${reason} -> ${backupName}`);
-  const db = new DatabaseSync(dbPath);
+  const DatabaseSyncCtor = requireNodeSqliteDatabaseSync();
+  const db = new DatabaseSyncCtor(dbPath);
   try {
     initWritableDb(db, dbPath, false);
     db.prepare("INSERT OR REPLACE INTO kv_store (key, value_json, updated_at) VALUES (?, ?, ?)")
@@ -302,8 +305,9 @@ function getCachedEntry(stateDir: string, options: { create?: boolean; readOnly?
   if (!exitHookRegistered) { exitHookRegistered = true; process.once("exit", closeAllStateDbs); }
   let db: DatabaseSync;
   let recoveredRecord: StateDbRecoveryRecord | null = null;
+  const DatabaseSyncCtor = requireNodeSqliteDatabaseSync();
   if (readOnly) {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+    db = new DatabaseSyncCtor(dbPath, { readOnly: true });
     try {
       db.exec("PRAGMA busy_timeout = 5000;");
       db.prepare("PRAGMA schema_version").get();
@@ -319,7 +323,7 @@ function getCachedEntry(stateDir: string, options: { create?: boolean; readOnly?
       recoveredRecord = recovered.record;
     } else {
       try {
-        db = new DatabaseSync(dbPath);
+        db = new DatabaseSyncCtor(dbPath);
         try {
           initWritableDb(db, dbPath, dbExists);
         } catch (err) {

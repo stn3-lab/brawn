@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { SERVER_VERSION } from "../shared/constants";
 import {
   BRAWN_CODEX_HOOK_MARKER,
   CODEX_HOOKS_TRUST_NOTICE,
@@ -117,7 +118,7 @@ describe("codex-plugin templates", () => {
       ),
     );
     expect(plugin.name).toBe("brawn");
-    expect(plugin.version).toBe("0.2.6-beta");
+    expect(plugin.version).toBe(SERVER_VERSION);
     expect(plugin.author).toEqual({ name: "stn3-lab", url: "https://github.com/stn3-lab" });
     expect(plugin.license).toBe("MIT");
     expect(plugin.skills).toBe("./skills/");

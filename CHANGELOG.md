@@ -4,39 +4,43 @@ All notable changes to Brawn are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.7-beta] - 2026-12-30
 
 ### Added
 
-- **Codex Desktop & CLI First-Class Host Support (`CodexHostAdapter`)**: Thread discovery and live
-  context/cost/cache telemetry from Codex's local session store (`state_5.sqlite` +
-  `sessions/**/rollout-*.jsonl`), Codex hook protocol support, and declarative
-  `CODEX_HOST_CAPABILITIES`.
-- **Event-Driven MCP Sync & Cockpit Launch Tools**: Added `wait_for_tasks` (event-driven
-  `all`/`any` task waiter with progress heartbeats for hosts without native push wake) and
-  `open_cockpit` (ensures the singleton Daemon is running and opens/returns the authenticated
-  loopback Cockpit URL) to `brawn_bridge`.
-- **Native Codex Desktop Plugin & Cross-Platform Installer**: Added the `codex-plugin/`
-  marketplace & plugin bundle (`brawn@brawn` with `.codex-plugin/plugin.json`, `.mcp.json`,
-  `skills/brawn/SKILL.md`, and `AGENTS.codex.md`), the standalone `dist/codex-cli.mjs` CLI
-  (`install`, `upgrade`, `uninstall`, `status`, `doctor`, `cockpit`; `--mode plugin|mcp`, optional
-  `--with-hooks`, and surgical `config.toml` patching that preserves `auth.json` and provider
-  entries/comments), and `npm run publish:codex`.
-- **Dual-Host Release Packaging & Docs**: Added `brawn-codex-v<ver>.{tar.gz,zip}` release archives
-  with a bundled `install.mjs` wrapper and `codex_artifacts` metadata in `update-manifest.json`,
-  plus the Codex guide in `docs/CODEX.md` and synchronized dual-host `README.md` / `README.zh-CN.md`.
+- **Codex Desktop & CLI Host Support**: Added first-class `CodexHostAdapter` (thread discovery,
+  live context/cost/cache telemetry from `state_5.sqlite` + `rollout-*.jsonl`, Codex hook protocol,
+  and `CODEX_HOST_CAPABILITIES`), multi-host singleton Daemon with `HostAdapterRegistry`,
+  event-driven `wait_for_tasks` and `open_cockpit` MCP tools, native `codex-plugin/` templates
+  (`brawn@brawn` with `.codex-plugin/plugin.json`, `.mcp.json`, `skills/brawn/SKILL.md`, and
+  `AGENTS.codex.md`), `publish:codex` and standalone `codex-cli` installer (`install`, `upgrade`,
+  `uninstall`, `status`, `doctor`, `cockpit`), and dual-host release archives
+  (`brawn-codex-v<ver>.{tar.gz,zip}`) with `codex_artifacts` manifest metadata.
+- **Dirty-Workspace Worktree Snapshots & Safe 3-Way Merge**: Added isolated `GIT_INDEX_FILE`
+  dirty baseline snapshots (`captureDirtyWorkspaceSnapshot`) that preserve uncommitted tracked,
+  staged, deleted, and bounded untracked files in cold and warm worktrees without touching the
+  primary `.git/index` or `HEAD` while keeping diff/merge scope net-only; added transactional
+  index-free 3-way fallback merge (`tryThreeWayMergeWorktree`) that merges concurrent
+  non-overlapping edits and fails closed on true conflicts.
 
 ### Changed
 
-- **Multi-Host Singleton Daemon, `HostAdapterRegistry`, & Unified `~/.brawn` State**: Refactored
-  the Daemon, per-host wake routing (`supportsNativeWake`), and `ContextMonitor` to run cleanly
-  across Antigravity and Codex hosts simultaneously. Unified the canonical state directory to
-  `~/.brawn` across all hosts (redirecting Antigravity's implicit default `PLUGIN_DATA` while
-  preserving `BRAWN_STATE_DIR` and custom `PLUGIN_DATA` overrides) with automatic, lossless
-  one-time migration from `~/.gemini/antigravity/plugin_data/brawn`.
-- **Multi-Host Cockpit UI**: Updated the Cockpit UI to surface dynamic host identity, Codex thread
-  context/cache/cost telemetry, and standalone browser Cockpit workflows alongside Antigravity's
-  embedded Sidecar.
+- **Unified `~/.brawn` State & Hot-Upgrade Lifecycle**: Consolidated canonical runtime state to
+  `~/.brawn` across Antigravity and Codex hosts with lock-serialized, lossless one-time AGY
+  migration from `~/.gemini/antigravity/plugin_data/brawn`, added `build_id` Daemon metadata and
+  monotonic anti-downgrade handoff, wake-safe idle Self-Drain (`drain_when_idle`), multi-host
+  Cockpit UI identity/telemetry, and actionable `Node.js >= 22.13.0` (`node:sqlite`) startup
+  diagnostics.
+- **Natural-Voice Orchestration Policy**: Removed stiff PM-persona prompt framing, slimmed Standby
+  `rules/AGENTS.md`, added verbatim user intent anchors in `Delta Contract`, and required
+  lightweight intent/taste checks on UI and creative `fast_path` deliverables.
+
+### Fixed
+
+- **Windows `core.autocrlf` 3-Way Merge Compatibility**: Normalized non-binary text snapshots to LF
+  for base comparisons and `git merge-file` inputs in `tryThreeWayMergeWorktree`, restoring the
+  target checkout's dominant EOL style (`CRLF`/`LF`) on merged output while keeping binary files
+  byte-exact and preserving intentional EOL-only conversions.
 
 ## [0.2.6-beta] - 2026-12-27
 

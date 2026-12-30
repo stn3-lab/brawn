@@ -12,6 +12,10 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 
 import { getBackendBuildInfo } from "../shared/build_info";
 import { resolveStateDir, SERVER_NAME, SERVER_VERSION } from "../shared/constants";
+import {
+  checkNodeSqliteSupport,
+  maybeReexecWithCompatibleNode,
+} from "../shared/node_runtime";
 import { DaemonClient } from "./daemon_client";
 import { registerTools, type RegisterToolsOptions } from "./tools";
 
@@ -266,25 +270,31 @@ export function attachMcpReadyNotifier(
 
 /** Start the stdio bridge used by MCP hosts. */
 export async function main(options: MainOptions = {}): Promise<ShutdownHandle> {
+  const nodeSupport = checkNodeSqliteSupport();
+  if (!nodeSupport.supported) {
+    process.stderr.write(`[brawn] ${nodeSupport.message}\n`);
+  }
   const client = new DaemonClient({ dataDir: resolveStateDir() });
   const server = createBrawnServer(client);
-  const readyNotifier = attachMcpReadyNotifier(server, client);
+  const readyNotifier = nodeSupport.supported
+    ? attachMcpReadyNotifier(server, client)
+    : null;
   const transport = new StdioServerTransport();
   const handle = installShutdownHandlers(server, client, options.shutdown);
   try {
     await server.connect(transport);
   } catch (error) {
-    readyNotifier.dispose();
+    readyNotifier?.dispose();
     handle.dispose();
     client.close(error);
     throw error;
   }
   const stdin = options.shutdown?.stdin ?? process.stdin;
   if (stdin.readableEnded || stdin.destroyed) {
-    readyNotifier.dispose();
+    readyNotifier?.dispose();
     void handle.shutdown("stdin-eof");
   } else {
-    readyNotifier.armFallback();
+    readyNotifier?.armFallback();
   }
   return handle;
 }
@@ -297,9 +307,11 @@ function isEntrypoint(): boolean {
 }
 
 if (isEntrypoint()) {
-  main().catch((error: unknown) => {
-    const detail = error instanceof Error ? error.stack ?? error.message : String(error);
-    process.stderr.write(`[brawn] MCP bridge failed: ${detail}\n`);
-    process.exitCode = 1;
-  });
+  if (!maybeReexecWithCompatibleNode({ mode: "async" }).reexeced) {
+    main().catch((error: unknown) => {
+      const detail = error instanceof Error ? error.stack ?? error.message : String(error);
+      process.stderr.write(`[brawn] MCP bridge failed: ${detail}\n`);
+      process.exitCode = 1;
+    });
+  }
 }

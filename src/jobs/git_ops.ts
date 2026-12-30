@@ -1315,14 +1315,66 @@ function isBinaryBuffer(buf: Buffer): boolean {
   return buf.subarray(0, 8000).includes(0);
 }
 
-function snapshotsEqual(left: FileSnapshot, right: FileSnapshot): boolean {
+function isStrictlyUniformCrlf(buf: Buffer): boolean {
+  let crlf = 0;
+  for (let i = 0; i < buf.length; i += 1) {
+    if (buf[i] === 0x0a) {
+      if (i > 0 && buf[i - 1] === 0x0d) crlf += 1;
+      else return false;
+    }
+  }
+  return crlf > 0;
+}
+
+function normalizeTextLf(buf: Buffer): Buffer {
+  if (!buf.includes(0x0d)) return buf;
+  const out = Buffer.allocUnsafe(buf.length);
+  let write = 0;
+  for (let i = 0; i < buf.length; i += 1) {
+    if (buf[i] === 0x0d && i + 1 < buf.length && buf[i + 1] === 0x0a) {
+      continue;
+    }
+    out[write] = buf[i];
+    write += 1;
+  }
+  return write === buf.length ? buf : out.subarray(0, write);
+}
+
+function applyTextEol(buf: Buffer, eol: "\r\n" | "\n"): Buffer {
+  if (eol === "\n") return buf;
+  const lf = normalizeTextLf(buf);
+  let extra = 0;
+  for (let i = 0; i < lf.length; i += 1) {
+    if (lf[i] === 0x0a) extra += 1;
+  }
+  if (extra === 0) return lf;
+  const out = Buffer.allocUnsafe(lf.length + extra);
+  let write = 0;
+  for (let i = 0; i < lf.length; i += 1) {
+    if (lf[i] === 0x0a) {
+      out[write] = 0x0d;
+      write += 1;
+    }
+    out[write] = lf[i];
+    write += 1;
+  }
+  return out;
+}
+
+function snapshotsEqual(left: FileSnapshot, right: FileSnapshot, normalizeTextEol = false): boolean {
   if (left.kind !== right.kind) return false;
   if (left.kind === "missing") return true;
   if (left.kind === "symlink") {
     return Buffer.compare(left.content ?? Buffer.alloc(0), right.content ?? Buffer.alloc(0)) === 0;
   }
   if (left.kind === "file") {
-    if (Buffer.compare(left.content ?? Buffer.alloc(0), right.content ?? Buffer.alloc(0)) !== 0) {
+    const leftBuf = left.content ?? Buffer.alloc(0);
+    const rightBuf = right.content ?? Buffer.alloc(0);
+    const sameContent =
+      normalizeTextEol && !isBinaryBuffer(leftBuf) && !isBinaryBuffer(rightBuf)
+        ? Buffer.compare(normalizeTextLf(leftBuf), normalizeTextLf(rightBuf)) === 0
+        : Buffer.compare(leftBuf, rightBuf) === 0;
+    if (!sameContent) {
       return false;
     }
     return process.platform === "win32" || Boolean(left.executable) === Boolean(right.executable);
@@ -1526,7 +1578,16 @@ async function tryThreeWayMergeWorktree(
       if (snapshotsEqual(theirs, base) || snapshotsEqual(ours, theirs)) {
         continue;
       }
-      if (snapshotsEqual(ours, base)) {
+      const oursExactBase = snapshotsEqual(ours, base);
+      const oursNormBase = oursExactBase || snapshotsEqual(ours, base, true);
+      const theirsNormBase = snapshotsEqual(theirs, base, true);
+
+      // Skip when `theirs` only differs from `base` by EOL (e.g. CRLF checkout),
+      // unless `ours` is byte-identical to `base` (intentional EOL-only conversion).
+      if (theirsNormBase && !oursExactBase) {
+        continue;
+      }
+      if (oursNormBase) {
         if (theirs.kind === "missing") {
           plannedOps.push({ kind: "delete", relPath });
         } else if (theirs.kind === "symlink") {
@@ -1536,13 +1597,31 @@ async function tryThreeWayMergeWorktree(
             target: (theirs.content ?? Buffer.alloc(0)).toString("utf8"),
           });
         } else {
+          const baseContent = base.content ?? Buffer.alloc(0);
+          const theirsContent = theirs.content ?? Buffer.alloc(0);
+          const oursContent = ours.content ?? Buffer.alloc(0);
+          const shouldPreserveOursCrlf =
+            !oursExactBase &&
+            base.kind === "file" &&
+            ours.kind === "file" &&
+            !isBinaryBuffer(baseContent) &&
+            !isBinaryBuffer(oursContent) &&
+            !isBinaryBuffer(theirsContent) &&
+            !baseContent.includes(0x0d) &&
+            isStrictlyUniformCrlf(oursContent) &&
+            !theirsContent.includes(0x0d);
           plannedOps.push({
             kind: "write_file",
             relPath,
-            content: theirs.content ?? Buffer.alloc(0),
+            content: shouldPreserveOursCrlf ? applyTextEol(theirsContent, "\r\n") : theirsContent,
             mode: theirs.mode,
           });
         }
+        continue;
+      }
+
+      // Both ours and theirs differ from base; accept EOL-equivalent files (e.g. add/add) as converged.
+      if (snapshotsEqual(ours, theirs, true)) {
         continue;
       }
 
@@ -1577,10 +1656,20 @@ async function tryThreeWayMergeWorktree(
           : oursMode & ~0o111
         : oursMode;
 
+      const oursUniformCrlf = isStrictlyUniformCrlf(oursContent);
+      const baseLf = normalizeTextLf(baseContent);
+      const oursLf = normalizeTextLf(oursContent);
+      const theirsLf = normalizeTextLf(theirsContent);
+
       let mergedContent: Buffer;
-      if (Buffer.compare(oursContent, baseContent) === 0) {
-        mergedContent = theirsContent;
-      } else if (Buffer.compare(theirsContent, baseContent) === 0) {
+      if (Buffer.compare(oursLf, baseLf) === 0) {
+        const shouldPreserveOursCrlf =
+          Buffer.compare(oursContent, baseContent) !== 0 &&
+          !baseContent.includes(0x0d) &&
+          oursUniformCrlf &&
+          !theirsContent.includes(0x0d);
+        mergedContent = shouldPreserveOursCrlf ? applyTextEol(theirsLf, "\r\n") : theirsContent;
+      } else if (Buffer.compare(theirsLf, baseLf) === 0 || Buffer.compare(oursLf, theirsLf) === 0) {
         mergedContent = oursContent;
       } else {
         const fileDir = path.join(tempDir, `f-${mergeIndex++}`);
@@ -1589,9 +1678,9 @@ async function tryThreeWayMergeWorktree(
         const baseTmp = path.join(fileDir, "base");
         const theirsTmp = path.join(fileDir, "theirs");
         await Promise.all([
-          fs.promises.writeFile(oursTmp, oursContent),
-          fs.promises.writeFile(baseTmp, baseContent),
-          fs.promises.writeFile(theirsTmp, theirsContent),
+          fs.promises.writeFile(oursTmp, oursLf),
+          fs.promises.writeFile(baseTmp, baseLf),
+          fs.promises.writeFile(theirsTmp, theirsLf),
         ]);
         const mergeRes = await runGitBuffer(
           fileDir,
@@ -1604,7 +1693,10 @@ async function tryThreeWayMergeWorktree(
           conflicts.push({ path: relPath, reason: "overlapping line conflict" });
           continue;
         }
-        mergedContent = mergeRes.stdout;
+        const restoreCrlf =
+          oursUniformCrlf &&
+          (isStrictlyUniformCrlf(theirsContent) || !theirsContent.includes(0x0d));
+        mergedContent = restoreCrlf ? applyTextEol(mergeRes.stdout, "\r\n") : mergeRes.stdout;
       }
 
       plannedOps.push({
