@@ -10,6 +10,7 @@ import {
   updateConversationState,
 } from "./conversation_state";
 import { closeStateDb, listConversationStateIds } from "./state_db";
+import { rmWithRetry } from "./utils";
 
 function tmp(prefix = "brawn-conversation-state-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -45,7 +46,7 @@ test("atomic SQLite merges preserve native_board, orchestration_enabled, and ful
     assert.equal(fs.existsSync(path.join(dir, "conversation_state")), false);
   } finally {
     closeStateDb(dir);
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -68,7 +69,7 @@ test("an aborted update never writes and unsafe ids are rejected", () => {
     assert.equal(fs.existsSync(path.join(dir, "conversation_state")), false);
   } finally {
     closeStateDb(dir);
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -86,7 +87,7 @@ test("corrupt brawn.db self-heals on write and unopenable path fails open withou
     assert.ok(fs.readdirSync(dir).some((name) => name.startsWith("brawn.db.corrupt.")));
   } finally {
     closeStateDb(dir);
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 
   // Non-recoverable path failure (directory at brawn.db) still fails open without throwing.
@@ -100,6 +101,6 @@ test("corrupt brawn.db self-heals on write and unopenable path fails open withou
     );
   } finally {
     closeStateDb(badDir);
-    fs.rmSync(badDir, { recursive: true, force: true });
+    rmWithRetry(badDir);
   }
 });

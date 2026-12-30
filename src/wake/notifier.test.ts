@@ -17,6 +17,7 @@ import { conversationTranscriptPath } from "../adapters/agy/conversation_store";
 import { resolveAgentapiInvocation, sendWake } from "../adapters/agy/agentapi";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { rmWithRetry } from "../shared/utils";
 
 
 /// <reference lib="dom" />
@@ -1360,7 +1361,7 @@ test("worktree snapshot emits accurate files=N (+X/-Y) when materialized and nev
     assert.doesNotMatch(zeroMsg, /fast_path=ok/);
   } finally {
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -1566,7 +1567,7 @@ test("notifier probes each running job's process identity at most once per tick"
     assert.equal(probes, 1, "reconcile + supervise must share one identity probe per tick");
   } finally {
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -1608,8 +1609,8 @@ test("periodic notifier ticks do not re-queue while a slow tick is still running
     handle.stop();
     releaseResolve();
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(appDataDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(appDataDir);
   }
 });
 
@@ -1669,7 +1670,7 @@ test("notifier routine probes use the TTL cache while timeouts force a pre-kill 
     assert.equal(readMeta(timeoutJob).status, "running");
   } finally {
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(appDataDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(appDataDir);
   }
 });

@@ -19,6 +19,7 @@ import {
 } from "./helpers";
 import { JobManager } from "./manager";
 import { VALID_REASONING_EFFORTS } from "./types";
+import { rmWithRetry } from "../shared/utils";
 
 const tempDirs: string[] = [];
 
@@ -55,7 +56,7 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     closeStateDb(dir);
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -513,7 +514,7 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
         const missingJobId = String(missingJob.job_id);
         await missingManager.doneEvents.get(missingJobId)?.promise;
         const meta = missingManager.loadMeta(missingJobId);
-        fs.rmSync(String(meta.worktree.worktree_root), { recursive: true, force: true });
+        rmWithRetry(String(meta.worktree.worktree_root));
         const blockedMissing = await missingManager.mergeWorktree(missingJobId, { cleanup: false });
         expect(blockedMissing.applied).toBe(false);
         expect(blockedMissing.blocked_by_allowed_paths).toBe(true);

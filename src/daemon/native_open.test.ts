@@ -13,6 +13,7 @@ import {
   shellQuote,
   type NativeLaunchRequest,
 } from "./native_open";
+import { rmWithRetry } from "../shared/utils";
 
 test("openTaskNative rejects active tasks with 409 and missing session_id with 400", async () => {
   for (const status of ["running", "queued", "pending", "starting", "in_progress"]) {
@@ -142,7 +143,7 @@ test("openTaskNative prefers existing worktree_path and falls back with worktree
     assert.equal(missing.cwd, projDir);
     assert.equal(missing.worktree_fallback, true);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 

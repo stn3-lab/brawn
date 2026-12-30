@@ -14,6 +14,7 @@ import {
   maybeLazyReconcileConversationTitle,
   syncConversationTitles,
 } from "./sidebar_titles";
+import { rmWithRetry } from "../shared/utils";
 
 function tmp(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-sidebar-"));
@@ -89,7 +90,7 @@ test("scoped mutation resync touches only the target conversation", async () => 
     });
     assert.deepEqual(updates, ["conv-a"], "unrelated history must not be re-decorated");
   } finally {
-    fs.rmSync(manager.stateDir, { recursive: true, force: true });
+    rmWithRetry(manager.stateDir);
   }
 });
 
@@ -103,7 +104,7 @@ test("full reconciliation sweeps history and adapter-known decorated conversatio
       ["conv-a", "conv-b", "decorated-historical"].sort(),
     );
   } finally {
-    fs.rmSync(manager.stateDir, { recursive: true, force: true });
+    rmWithRetry(manager.stateDir);
   }
 });
 
@@ -127,8 +128,8 @@ test("lazy title reconciliation runs once only for persisted Brawn-owned prefixe
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(empty.updates, []);
   } finally {
-    fs.rmSync(manager.stateDir, { recursive: true, force: true });
-    fs.rmSync(emptyManager.stateDir, { recursive: true, force: true });
+    rmWithRetry(manager.stateDir);
+    rmWithRetry(emptyManager.stateDir);
   }
 });
 
@@ -142,7 +143,7 @@ test("scoped clear while titles are disabled only clears the target", async () =
     });
     assert.deepEqual(clears, [["conv-b"]]);
   } finally {
-    fs.rmSync(manager.stateDir, { recursive: true, force: true });
+    rmWithRetry(manager.stateDir);
   }
 });
 
@@ -218,7 +219,7 @@ test("sidebar_acked_failed_ids suppresses acknowledged failures while a new fail
     assert.equal(withNewFailure.get("conv-acked")?.failed, 1);
     assert.deepEqual(withNewFailure.get("conv-acked")?.failedJobIds, ["job-2"]);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -253,6 +254,6 @@ test("attention_dismissed.json suppresses red badge even without meta.resolution
     assert.equal(states.get("conv-still-red")?.failed, 1);
     assert.deepEqual(states.get("conv-still-red")?.failedJobIds, ["other-failed-job"]);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });

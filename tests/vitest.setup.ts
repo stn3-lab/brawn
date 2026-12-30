@@ -5,10 +5,13 @@
 // them before any test module is evaluated. Suites that need a host variable
 // pass it explicitly through `JobManager({ env })` or set it inside the test.
 
+import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, vi } from "vitest";
 import { closeAllStateDbs, closeStateDbsUnder } from "../src/shared/state_db";
+import { rmWithRetry } from "../src/shared/utils";
 
 const stateDbCleanup = vi.hoisted(() => ({
   closeUnder: (_target: string): void => {},
@@ -46,6 +49,36 @@ for (const key of Object.keys(process.env)) {
     delete process.env[key];
   }
 }
+
+// Isolate per-worker home and user-config directories so local tests run under
+// the same blank-machine assumptions as CI runners, while keeping PATH intact.
+const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-vitest-home-"));
+const isolatedXdgConfigHome = path.join(isolatedHome, ".config");
+const isolatedAppData = path.join(isolatedHome, "AppData", "Roaming");
+const isolatedLocalAppData = path.join(isolatedHome, "AppData", "Local");
+fs.mkdirSync(isolatedXdgConfigHome, { recursive: true });
+fs.mkdirSync(isolatedAppData, { recursive: true });
+fs.mkdirSync(isolatedLocalAppData, { recursive: true });
+
+process.env.HOME = isolatedHome;
+process.env.USERPROFILE = isolatedHome;
+process.env.XDG_CONFIG_HOME = isolatedXdgConfigHome;
+process.env.APPDATA = isolatedAppData;
+process.env.LOCALAPPDATA = isolatedLocalAppData;
+process.env.GIT_CONFIG_NOSYSTEM = "1";
+
+process.on("exit", () => {
+  try {
+    closeAllStateDbs();
+  } catch {
+    // Best-effort cleanup on worker exit.
+  }
+  try {
+    rmWithRetry(isolatedHome);
+  } catch {
+    // Best-effort cleanup on worker exit.
+  }
+});
 
 afterEach(() => {
   closeAllStateDbs();

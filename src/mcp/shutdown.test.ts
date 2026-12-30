@@ -14,6 +14,7 @@ import { writeDaemonMetadata } from "../daemon/lifecycle";
 import type { DaemonMetadata } from "../daemon/types";
 import { DaemonClient, DaemonUnavailableError, type FetchLike } from "./daemon_client";
 import { attachMcpReadyNotifier, createBrawnServer, installShutdownHandlers } from "./server";
+import { rmWithRetry } from "../shared/utils";
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
 
@@ -285,7 +286,7 @@ describe("MCP stdio bridge subprocess shutdown", () => {
 
   afterAll(() => {
     if (tempRoot) {
-      fs.rmSync(tempRoot, { recursive: true, force: true });
+      rmWithRetry(tempRoot);
     }
   });
 

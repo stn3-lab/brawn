@@ -15,6 +15,7 @@ import {
 import { reconcileOrphanedJob } from "../wake/reconcile";
 import { getJobMeta, upsertJobMeta } from "../shared/state_db";
 import { jsonl } from "../../tests/helpers/fakeCli";
+import { rmWithRetry } from "../shared/utils";
 
 function tmpDir(prefix = "brawn-util-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -22,7 +23,7 @@ function tmpDir(prefix = "brawn-util-"): string {
 
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 }
 

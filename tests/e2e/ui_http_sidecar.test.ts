@@ -10,6 +10,7 @@ import { GenericHostAdapter } from "../../src/adapters/generic_adapter";
 import { ContextMonitor } from "../../src/cockpit/context/monitor";
 import { JobManager } from "../../src/jobs/manager";
 import { createDaemonServer, type DaemonServer } from "../../src/daemon/server";
+import { rmWithRetry } from "../../src/shared/utils";
 
 const TOKEN = "ui-http-token";
 let root: string;
@@ -43,7 +44,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await server?.stop();
-  fs.rmSync(root, { recursive: true, force: true });
+  rmWithRetry(root);
 });
 
 function authHeaders(extra: Record<string, string> = {}): Record<string, string> {

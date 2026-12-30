@@ -14,6 +14,7 @@ import { reportPendingCompletions } from "./tick";
 import { GenericHostAdapter } from "../adapters/generic_adapter";
 import { ContextMonitor } from "../cockpit/context/monitor";
 import { createDaemonServer } from "../daemon/server";
+import { rmWithRetry } from "../shared/utils";
 
 type Dict = Record<string, any>;
 const CONV = "cccccccc-3333-4333-8333-cccccccccccc";
@@ -25,7 +26,7 @@ function tmp(): string {
 
 function cleanup(dir: string): void {
   try {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   } catch {
     // ignore
   }
@@ -304,7 +305,7 @@ function tmp(prefix = "brawn-review-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

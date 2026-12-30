@@ -20,6 +20,7 @@ import {
   windowsExecutableNames,
   withLiveWindowsPath,
 } from "./executable";
+import { rmWithRetry } from "./utils";
 
 function tmp(prefix = "brawn-exec-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -109,7 +110,7 @@ test("path fallbacks include an active nvm node bin directory", () => {
     const dirs = pathSearchDirs({ PATH: "/usr/bin" }, process.platform, home);
     assert.ok(dirs.includes(bin));
   } finally {
-    fs.rmSync(home, { recursive: true, force: true });
+    rmWithRetry(home);
   }
 });
 
@@ -179,7 +180,7 @@ test("findExecutableInPath discovers executables in a GUI fallback directory", (
       isWin ? executable.toLowerCase() : executable,
     );
   } finally {
-    fs.rmSync(home, { recursive: true, force: true });
+    rmWithRetry(home);
   }
 });
 

@@ -14,6 +14,7 @@ import {
   resolveSpawnCommand,
   roundHalfEven,
   safeRealpath,
+  rmWithRetry,
 } from "../shared/utils";
 import { JobManager } from "./manager";
 import {
@@ -53,7 +54,7 @@ function tmpDir(prefix = "brawn-util-"): string {
 
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 }
 

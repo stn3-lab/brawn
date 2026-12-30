@@ -11,6 +11,7 @@ import { startDaemon, type RunningDaemon } from "./index";
 import { createDaemonServer, type DaemonServer } from "./server";
 import { JobManager } from "../jobs/manager";
 import type { ContextMonitor } from "../cockpit/context/monitor";
+import { rmWithRetry } from "../shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -28,7 +29,7 @@ afterEach(async () => {
   for (const dir of cleanupDirs.splice(0)) {
     closeStateDb(dir);
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

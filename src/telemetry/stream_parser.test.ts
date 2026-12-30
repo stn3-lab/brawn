@@ -6,7 +6,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { inferOutcomeFromLog } from "./outcome";
 import { analyzeStdout, clearCache, readTelemetry } from "./telemetry";
-import { fileStatSig } from "../shared/utils";
+import { fileStatSig,
+  rmWithRetry,
+} from "../shared/utils";
 import { MODEL_SCAN_BYTES, extractAgyTranscriptModel, extractDshProfileModel, extractModel, modelProvider, normalizeModelName, vendor } from "./parsers/model";
 import { clearSnapshotCache, parseStdout, parseText, seedSnapshotCache } from "./parsers/tracker";
 import { extractExecutedCommands, unwrapCommand } from "./parsers/commands";
@@ -29,7 +31,7 @@ function tmpDir(prefix = "brawn-util-"): string {
 
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 }
 

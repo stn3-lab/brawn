@@ -42,6 +42,7 @@ import {
 import { getDiffSummary } from "../../../src/jobs/git_ops";
 import { JobManager } from "../../../src/jobs/manager";
 import { TOOL_DEFINITIONS } from "../../../src/mcp/tools";
+import { rmWithRetry } from "../../../src/shared/utils";
 
 (() => {
 // Regression coverage for the unified cockpit payload normalizer.
@@ -689,7 +690,7 @@ function tmp(prefix = "brawn-polish-"): string {
 }
 
 function cleanup(...dirs: string[]): void {
-  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs) rmWithRetry(dir);
 }
 
 function git(cwd: string, args: string[]): void {

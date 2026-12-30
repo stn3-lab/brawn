@@ -13,6 +13,7 @@ import {
   readConversationDbHead,
   readConversationStepHead,
 } from "../../src/adapters/agy/conversation_store";
+import { rmWithRetry } from "../../src/shared/utils";
 
 const CONVERSATION = "99999999-9999-4999-8999-999999999999";
 const require = createRequire(import.meta.url);
@@ -44,7 +45,7 @@ function tmp(prefix = "brawn-store-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

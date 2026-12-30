@@ -9,6 +9,7 @@ import { execFile, spawnSync } from "node:child_process";
 
 import { JobManager } from "../../src/jobs/manager";
 import { closeStateDbsUnder } from "../../src/shared/state_db";
+import { rmWithRetry } from "../../src/shared/utils";
 
 export type Dict = Record<string, any>;
 
@@ -121,7 +122,7 @@ export function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     closeStateDbsUnder(dir);
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

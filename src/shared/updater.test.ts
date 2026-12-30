@@ -33,6 +33,7 @@ import {
 } from "./updater/archive";
 import { updateUnifiedSettings } from "./settings";
 import { preInvocationPanelPill } from "../guard/hook_guard";
+import { rmWithRetry } from "./utils";
 
 function tmp(prefix = "brawn-updater-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -41,7 +42,7 @@ function tmp(prefix = "brawn-updater-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

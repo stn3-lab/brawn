@@ -11,6 +11,7 @@ import * as fs from "node:fs";
 import { createRequire } from "node:module";
 import * as os from "node:os";
 import * as path from "node:path";
+import { safeRealpath } from "./utils";
 
 export type NodeSqliteModule = typeof import("node:sqlite");
 export type DatabaseSyncConstructor = NodeSqliteModule["DatabaseSync"];
@@ -316,11 +317,7 @@ function defaultProbeNodeVersion(candidatePath: string): string | null {
 }
 
 function canonicalPathKey(target: string): string {
-  try {
-    return fs.realpathSync(target);
-  } catch {
-    return path.resolve(target);
-  }
+  return safeRealpath(target);
 }
 
 /** Find the first well-known Node binary reporting `--version` `>= 22.13.0`. */

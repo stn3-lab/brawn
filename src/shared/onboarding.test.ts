@@ -15,6 +15,7 @@ import {
 } from "./onboarding";
 import { closeStateDb, stateDbPath } from "./state_db";
 import { updateUnifiedSettings } from "./settings";
+import { rmWithRetry } from "./utils";
 
 function tmp(prefix = "brawn-onboarding-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -61,7 +62,7 @@ test("onboarding state persists atomically with 0600 permissions and idempotent 
     }
   } finally {
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -82,7 +83,7 @@ test("isOnboardingNeeded returns false when historical jobs exist or onboarding 
     assert.equal(isOnboardingNeeded(stateDir, false), false);
   } finally {
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -101,7 +102,7 @@ test("failed onboarding writes return actual unpersisted state instead of fabric
     });
   } finally {
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -179,9 +180,9 @@ test("first /brawn hook injects one-time onboarding note when agents are availab
     assert.ok(readOnboardingState(zeroStateDir).prompt_introduced_at !== null);
   } finally {
     clearCapabilityCache();
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(zeroStateDir, { recursive: true, force: true });
-    fs.rmSync(binDir, { recursive: true, force: true });
-    fs.rmSync(emptyBinDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(zeroStateDir);
+    rmWithRetry(binDir);
+    rmWithRetry(emptyBinDir);
   }
 });

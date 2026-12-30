@@ -11,6 +11,7 @@ import {
   formatLocalIso,
   atomicWriteJson,
   withFileLock,
+  rmWithRetry,
 } from "../shared/utils";
 import { probeEnvironmentCapabilities } from "../jobs/capabilities";
 import { attentionForJobs } from "./bridge/attention";
@@ -54,7 +55,7 @@ function withTemp<T>(fn: (base: string) => T): T {
   try {
     return fn(base);
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    rmWithRetry(base);
   }
 }
 
@@ -1546,7 +1547,7 @@ function tmp(prefix = "brawn-phase2-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }
@@ -1714,7 +1715,7 @@ function tmp(prefix = "brawn-v6-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

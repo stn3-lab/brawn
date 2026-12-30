@@ -10,6 +10,7 @@ import {
   finishTiming,
   measureTiming,
 } from "./timing";
+import { rmWithRetry } from "../../shared/utils";
 // Co-located unit tests for the Context Monitor timing diagnostics.
 //
 // Covers the three properties the instrumentation must keep:
@@ -278,6 +279,6 @@ test("core snapshot does not eagerly stat or read AGY sqlite timing", () => {
       `expected build_conversation stage, got ${JSON.stringify(payload.stages)}`,
     );
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    rmWithRetry(base);
   }
 });

@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { afterEach, describe, it } from "vitest";
 
 import { createAcpAdapter, parseAcpTranscript } from "./acp";
+import { rmWithRetry } from "../../shared/utils";
 
 const TEMP_DIRS: string[] = [];
 
@@ -18,7 +19,7 @@ function makeTempDir(prefix: string): string {
 afterEach(() => {
   while (TEMP_DIRS.length > 0) {
     const dir = TEMP_DIRS.pop()!;
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 

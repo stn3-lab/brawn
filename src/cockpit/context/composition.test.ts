@@ -17,6 +17,7 @@ import { UsageMonitor } from "./usage_windows";
 import { DEFAULT_SETTINGS } from "./types";
 import { iso } from "./helpers";
 import { upsertJobMeta } from "../../shared/state_db";
+import { rmWithRetry } from "../../shared/utils";
 
 const NOW = new Date(2026, 4, 20, 12, 0, 0);
 
@@ -138,7 +139,7 @@ test("job telemetry reads a job directory with only shared state", () => {
     assert.equal(scanned[0].executor, "claude");
     assert.equal(scanned[0].telemetry.total_tokens, 1_500);
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    rmWithRetry(base);
   }
 });
 
@@ -169,7 +170,7 @@ test("usage collaborator resolves windows and aggregates with only shared state"
     assert.equal(aggregate.gemini.total_tokens, 0);
     assert.equal(aggregate.executors.total_jobs, 0);
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    rmWithRetry(base);
   }
 });
 
@@ -217,7 +218,7 @@ test("mid collaborators compose peers explicitly without ancestor construction",
     assert.equal(context.conversation_id, "conv-composed");
     assert.ok(context.total_used_tokens > 0);
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    rmWithRetry(base);
   }
 });
 
@@ -253,7 +254,7 @@ test("ContextMonitor exposes the facade over wired collaborators", () => {
     assert.equal(payload.context.conversation_id, "conv-facade");
     assert.ok(payload.usage.gemini.calls >= 1);
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    rmWithRetry(base);
   }
 });
 
@@ -314,7 +315,7 @@ test("ContextMonitor wires one shared state and collaborators own no cache maps"
       assert.ok((state as any)[field] instanceof Map, `state must own ${field}`);
     }
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    rmWithRetry(base);
   }
 });
 
@@ -351,7 +352,7 @@ test("standalone cache delegates to the transcript's injected parser", () => {
     assert.equal(conversations.length, 1);
     assert.equal(conversations[0].id, conversationId);
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    rmWithRetry(base);
   }
 });
 
@@ -374,6 +375,6 @@ test("patching ContextMonitor._clock updates facade and collaborator timestamps"
     const payload = monitor.snapshot(null, "5h", null);
     assert.equal(payload.generated_at, iso(patched));
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    rmWithRetry(base);
   }
 });

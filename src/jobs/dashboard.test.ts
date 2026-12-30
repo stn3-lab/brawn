@@ -13,6 +13,7 @@ import {
   DASHBOARD_SUMMARY_MAX_CHARS,
 } from "./dashboard";
 import { cockpitDashboardJob, dashboardJob } from "./projection";
+import { rmWithRetry } from "../shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -23,7 +24,7 @@ function tmp(prefix = "brawn-dashboard-test-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

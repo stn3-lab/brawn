@@ -5,6 +5,7 @@ import * as path from "node:path";
 import { test } from "vitest";
 
 import { codexAdapter } from "./codex";
+import { rmWithRetry } from "../../shared/utils";
 
 const NO_PATH_ENV = { PATH: "", BRAWN_DISABLE_PATH_FALLBACKS: "1" };
 
@@ -210,6 +211,6 @@ test("codex extractResult uses preloadedRaw without reading disk and falls back 
     assert.equal(fromDisk.sessionId, "thread-disk-2");
     assert.equal(fs.readFileSync(diskLastMsg, "utf8"), "summary from disk");
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });

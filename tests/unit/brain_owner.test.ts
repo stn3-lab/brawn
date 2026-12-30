@@ -12,6 +12,7 @@ import {
   queryConversationRunState,
   recordBrainRunning,
 } from "../../src/cockpit/brain_state";
+import { rmWithRetry } from "../../src/shared/utils";
 
 function tmp(prefix = "brawn-brain-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -20,7 +21,7 @@ function tmp(prefix = "brawn-brain-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

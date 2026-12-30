@@ -26,6 +26,7 @@ import {
 } from "../wake/pending_completions";
 import { readOnboardingState } from "../shared/onboarding";
 import { openStateDb, upsertJobMeta } from "../shared/state_db";
+import { rmWithRetry } from "../shared/utils";
 
 type Dict = Record<string, unknown>;
 
@@ -400,7 +401,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await fixture.server.stop();
-  fs.rmSync(fixture.dir, { recursive: true, force: true });
+  rmWithRetry(fixture.dir);
 });
 
 test("health is unauthenticated and reports daemon identity", async () => {
@@ -1392,7 +1393,7 @@ test("deferred sidecar daemon proxies HTTP and WebSocket events to the live stan
       await second.daemon.close();
     }
     if (first?.status === "started") await first.daemon.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -1553,7 +1554,7 @@ test("stopping a handoff daemon disconnects live proxied WebSocket clients", asy
       await second.daemon.close();
     }
     if (first?.status === "started") await first.daemon.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -2160,7 +2161,7 @@ test("POST /api/tasks and POST /api/tasks/:id/resume map expected domain errors 
     }
   } finally {
     await local.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -2204,7 +2205,7 @@ test("GET /api/benchmark requires auth and returns benchmark envelope", async ()
     assert.ok(Array.isArray(body.granularity_curve));
   } finally {
     await local.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -2287,7 +2288,7 @@ test("POST /api/tasks broadcasts resolved superseded tasks over WebSocket", asyn
   } finally {
     await client.close();
     await local.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -2414,7 +2415,7 @@ test("startDaemon stamps build_id into daemon.json and /api/health when embedded
     } else {
       globalStore.__BRAWN_BUILD_INFO__ = previousBuildInfo;
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -2567,7 +2568,7 @@ test("POST /api/daemon/shutdown with drain_when_idle waits for active jobs, rese
     assert.equal(local.address(), null);
   } finally {
     await local.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -2646,6 +2647,6 @@ test("server.stop() clears an armed idle drain timer so stopped servers never fi
     assert.equal(shutdownCalls, 0);
   } finally {
     await local.stop();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });

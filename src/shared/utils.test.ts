@@ -61,7 +61,7 @@ function tmpDir(prefix = "brawn-util-"): string {
 
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 }
 
@@ -200,7 +200,7 @@ test("resolveSpawnCommand unwraps npm .cmd shims and allows multiline args", () 
       assert.equal(resolved.windowsVerbatimArguments, undefined);
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -244,7 +244,7 @@ test("resolveSpawnCommand does not unwrap custom batch files that merely mention
     assert.equal(multi.command, process.env.ComSpec || "cmd.exe");
     assert.deepEqual(multi.args.slice(0, 3), ["/d", "/s", "/c"]);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -262,7 +262,7 @@ test("resolveSpawnCommand rejects CR/LF for non-shim cmd.exe fallback only", () 
     assert.equal(exe.command, "C:\\Tools\\node.exe");
     assert.deepEqual(exe.args, ["line one\r\nline two"]);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -280,7 +280,7 @@ test("resolveSpawnCommand quotes a spaced batch executable without caret-escapin
     assert.ok(!line.includes("Program^ Files"), line);
     assert.doesNotMatch(line, /My\^ Tool/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -340,7 +340,7 @@ test("resolveSpawnCommand escapes cmd metacharacters for native .cmd wrappers", 
     assert.match(line, /\^+\|/);
     assert.match(line, /\^+"/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -360,7 +360,7 @@ test("filesystem retry helpers remove and rename paths", () => {
     assert.equal(fs.existsSync(from), false);
     assert.equal(fs.readFileSync(to, "utf8"), "x");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -418,7 +418,7 @@ function tmp(prefix = "brawn-phase2-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

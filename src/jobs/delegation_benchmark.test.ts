@@ -7,6 +7,7 @@ import * as path from "node:path";
 import { JobManager } from "./manager";
 import { analyzeDelegationBenchmark, classifyParetoFrontier, estimateJobCostUsd, percentile } from "./delegation_benchmark";
 import { type Dict } from "./types";
+import { rmWithRetry } from "../shared/utils";
 
 function makeMeta(overrides: Dict = {}): Dict {
   return {
@@ -339,6 +340,6 @@ test("JobManager.summarizeDelegationBenchmark reads persisted meta.json records"
     assert.equal(filtered.totals.included_jobs, 1);
     assert.equal(filtered.strategies[0].key, "dsh::balanced::fast");
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });

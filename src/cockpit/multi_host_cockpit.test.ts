@@ -10,6 +10,7 @@ import { buildPausedOrchestratorNotice, PAUSED_ORCHESTRATOR_NOTICE } from "../sh
 import { closeStateDb } from "../shared/state_db";
 import { buildCockpitState } from "./bridge/state_builder";
 import { ContextMonitor } from "./context/monitor";
+import { rmWithRetry } from "../shared/utils";
 
 const cleanupDirs: string[] = [];
 
@@ -17,7 +18,7 @@ afterEach(() => {
   for (const dir of cleanupDirs.splice(0)) {
     closeStateDb(dir);
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

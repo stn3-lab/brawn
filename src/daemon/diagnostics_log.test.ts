@@ -6,7 +6,9 @@ import * as path from "node:path";
 
 import { GenericHostAdapter } from "../adapters/generic_adapter";
 import type { HubTargetResolution } from "../adapters/agy/ls_hub";
-import { safeRealpath } from "../shared/utils";
+import { safeRealpath,
+  rmWithRetry,
+} from "../shared/utils";
 import { startDaemon } from "./index";
 import {
   ensureLogsDir,
@@ -172,7 +174,7 @@ test("openDiagnosticsLog rotates daemon.log to daemon.old.log at threshold and e
 
     logger.close("test");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -228,7 +230,7 @@ test("openDiagnosticsLog detects dead-PID run markers, keeps live ones, and remo
     const tailAfterClose = readDiagnosticsLogTail(dir);
     assert.ok(tailAfterClose.some((line) => line.includes("[daemon] stop pid=90001")));
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -268,7 +270,7 @@ test("readDiagnosticsLogTail enforces line and byte bounds and scrubs raw lines 
     assert.ok(byteCapped.length > 0 && byteCapped.length < 20);
     assert.ok(Buffer.byteLength(byteCapped.join("\n"), "utf8") <= 400);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -484,7 +486,7 @@ test("Daemon serves GET /api/diagnostics, POST /api/actions/open-logs, logs wake
       assert.doesNotMatch(diag.text, new RegExp(token));
 
       // Remove logs dir to verify POST /api/actions/open-logs recreates it and ignores user-supplied paths.
-      fs.rmSync(expectedLogsDir, { recursive: true, force: true });
+      rmWithRetry(expectedLogsDir);
       const openRes = await fetch(`${base}/api/actions/open-logs`, {
         method: "POST",
         headers: {
@@ -508,6 +510,6 @@ test("Daemon serves GET /api/diagnostics, POST /api/actions/open-logs, logs wake
       await daemon.close();
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });

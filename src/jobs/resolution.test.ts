@@ -12,6 +12,7 @@ import {
   normalizeTaskResolution,
 } from "./resolution";
 import { conversationTitleStates } from "../daemon/sidebar_titles";
+import { rmWithRetry } from "../shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -22,7 +23,7 @@ function tmp(prefix = "brawn-resolution-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

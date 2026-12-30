@@ -21,6 +21,7 @@ import {
 import { processPreInvocation } from "../guard/hook_guard";
 import { updateUnifiedSettings } from "./settings";
 import { upsertJobMeta } from "./state_db";
+import { rmWithRetry } from "./utils";
 
 function tempStateDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-session-orch-"));
@@ -96,7 +97,7 @@ test("defaults to standby (opt_in) until explicitly enabled per session or alway
       false,
     );
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -165,7 +166,7 @@ test("explicit session toggle injects High-Trust brief once on activation and pa
       null,
     );
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -196,7 +197,7 @@ test("PreInvocation merges one-shot session brief and sidecar pill cleanly", () 
       PANEL_PILL_MARKDOWN,
     );
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -222,7 +223,7 @@ test("activateSessionOnDispatch activates unset sessions but respects explicit p
     assert.equal(activateSessionOnDispatch(pausedCid, stateDir), false);
     assert.equal(isSessionOrchestrationActive(pausedCid, stateDir, {}), false);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -378,9 +379,9 @@ test("/brawn PreInvocation activates session persistently and deduplicates by tr
       PAUSED_ORCHESTRATOR_NOTICE,
     );
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(brainDir, { recursive: true, force: true });
-    fs.rmSync(binDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(brainDir);
+    rmWithRetry(binDir);
   }
 });
 
@@ -423,6 +424,6 @@ test("disabling all 4 executors forces readSessionOrchestrationState().active to
     );
     assert.equal(readSessionOrchestrationState(cid, stateDir, {}).active, true);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });

@@ -18,7 +18,9 @@ import { ContextMonitor } from "../cockpit/context/monitor";
 import * as pending from "../wake/pending_completions";
 import { DatabaseSync } from "node:sqlite";
 import { stateDbPath, upsertJobMeta } from "../shared/state_db";
-import { safeRealpath } from "../shared/utils";
+import { safeRealpath,
+  rmWithRetry,
+} from "../shared/utils";
 import {
   tmp,
   cleanup,
@@ -182,7 +184,7 @@ function initRepo(root: string, name = "repo"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }
@@ -986,7 +988,7 @@ test("resume_task preserves parent origin_conversation_id so auto-wakeup works",
       await manager.waitOrPoll([resumed.job_id], 5, 25);
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    rmWithRetry(dir, { retries: 10, delayMs: 50 });
   }
 });
 

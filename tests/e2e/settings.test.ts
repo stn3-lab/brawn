@@ -26,6 +26,7 @@ import {
   renderSettingsHtml,
 } from "../helpers/happyDom";
 import { PLUGIN_ROOT } from "../helpers/pluginRoot";
+import { rmWithRetry } from "../../src/shared/utils";
 
 /// <reference lib="dom" />
 // End-to-end settings proof: every unified setting must persist, reload, reset,
@@ -59,7 +60,7 @@ afterEach(() => {
     const dir = cleanupDirs.pop();
     if (!dir) continue;
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

@@ -11,13 +11,14 @@ import {
   readUnifiedSettings,
   resolveDshReasoningEffort,
 } from "./settings";
+import { rmWithRetry } from "./utils";
 
 function tmp(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
 function cleanup(...dirs: string[]): void {
-  for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+  for (const dir of dirs) rmWithRetry(dir);
 }
 
 test("dsh reasoning efforts are env-only and default to inherit for every role", () => {

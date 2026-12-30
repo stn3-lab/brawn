@@ -21,6 +21,7 @@ import {
   type AgyAuthProbeResult,
 } from "./agy_preflight";
 import { buildCliCommand, getExecutorAdapter } from "./registry";
+import { rmWithRetry } from "../../shared/utils";
 
 const TEMP_DIRS: string[] = [];
 
@@ -35,7 +36,7 @@ afterEach(() => {
   resetAgyPreflightState();
   while (TEMP_DIRS.length > 0) {
     const dir = TEMP_DIRS.pop()!;
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 

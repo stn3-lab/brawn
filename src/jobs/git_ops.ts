@@ -39,6 +39,28 @@ interface SpawnGitOptions {
 const MAX_STDOUT_BYTES = 64 * 1024 * 1024;
 const MAX_STDERR_BYTES = 16 * 1024 * 1024;
 
+const AMBIENT_GIT_OVERRIDE_KEYS = new Set([
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_EXTERNAL_DIFF",
+  "GIT_PAGER",
+  "GIT_PREFIX",
+]);
+
+function stripAmbientGitEnv(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const clean: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(source)) {
+    if (!AMBIENT_GIT_OVERRIDE_KEYS.has(key.toUpperCase())) {
+      clean[key] = value;
+    }
+  }
+  return clean;
+}
+
 function spawnGit(
   cwd: string,
   args: string[],
@@ -46,8 +68,11 @@ function spawnGit(
 ): Promise<{ returncode: number; stdout: Buffer; stderr: string }> {
   const { timeout = 30_000, background = false, quotePath = true, input, binary = false } = opts;
   const fullArgs = quotePath ? ["-c", "core.quotePath=false", ...args] : args;
-  // Partial caller envs must never strip PATH/SystemRoot needed to launch git.
-  const env: NodeJS.ProcessEnv = opts.env ? { ...process.env, ...opts.env } : process.env;
+  // Strip ambient GIT_* repo/diff overrides from process.env so git honors cwd
+  // and emits standard diff output, while still allowing explicit internal opts.env overrides.
+  const baseEnv = stripAmbientGitEnv(process.env);
+  const env: NodeJS.ProcessEnv =
+    opts.env && opts.env !== process.env ? { ...baseEnv, ...opts.env } : baseEnv;
   const usePipeStdin = input !== undefined || binary;
 
   return new Promise((resolve) => {
@@ -560,10 +585,11 @@ async function verifyWarmWorktreeOwnership(
   warmDir: string,
   env: Record<string, string | undefined>,
 ): Promise<boolean> {
+  const gitEnv = stripAmbientGitEnv(env);
   const [top, warmCommon, repoCommon] = await Promise.all([
-    runGit(warmDir, ["rev-parse", "--show-toplevel"], 10_000, env),
-    runGit(warmDir, ["rev-parse", "--git-common-dir"], 10_000, env),
-    runGit(repoRoot, ["rev-parse", "--git-common-dir"], 10_000, env),
+    runGit(warmDir, ["rev-parse", "--show-toplevel"], 10_000, gitEnv),
+    runGit(warmDir, ["rev-parse", "--git-common-dir"], 10_000, gitEnv),
+    runGit(repoRoot, ["rev-parse", "--git-common-dir"], 10_000, gitEnv),
   ]);
   const [topPath, warmCommonPath, repoCommonPath] = [top, warmCommon, repoCommon].map((r) =>
     r.returncode === 0 ? r.stdout.trim() : "",
@@ -600,31 +626,32 @@ async function claimWarmWorktree(
   }
 
   resetWarmSlot(slot, "claiming");
+  const gitEnv = stripAmbientGitEnv(env);
   let moved = false;
   let staleBranch: string | null = null;
   const targetExisted = fs.existsSync(targetRoot);
   try {
     if (targetExisted) throw new Error(`target worktree already exists: ${targetRoot}`);
     if (!fs.existsSync(warmDir)) throw new Error("warm worktree disappeared");
-    if (!(await verifyWarmWorktreeOwnership(repoRoot, warmDir, env))) {
+    if (!(await verifyWarmWorktreeOwnership(repoRoot, warmDir, gitEnv))) {
       throw new Error("warm worktree belongs to a different repository");
     }
-    const branchCheck = await runGit(warmDir, ["symbolic-ref", "--quiet", "--short", "HEAD"], 10_000, env);
+    const branchCheck = await runGit(warmDir, ["symbolic-ref", "--quiet", "--short", "HEAD"], 10_000, gitEnv);
     if (branchCheck.returncode === 0) {
       const checkedOut = branchCheck.stdout.trim();
       if (checkedOut.startsWith("brawn/")) staleBranch = checkedOut;
       throw new Error("warm worktree is not detached");
     }
-    if (!(await isWorktreeClean(warmDir, env))) throw new Error("warm worktree is not clean");
+    if (!(await isWorktreeClean(warmDir, gitEnv))) throw new Error("warm worktree is not clean");
 
     await fs.promises.mkdir(path.dirname(targetRoot), { recursive: true, mode: PRIVATE_DIR_MODE });
-    const moveRes = await runGit(repoRoot, ["worktree", "move", warmDir, targetRoot], 30_000, env);
+    const moveRes = await runGit(repoRoot, ["worktree", "move", warmDir, targetRoot], 30_000, gitEnv);
     if (moveRes.returncode !== 0) throw new Error(gitErr(moveRes, "worktree move failed"));
     moved = true;
 
-    const checkout = await runGit(targetRoot, ["checkout", "-B", branchName, baseRef], 30_000, env);
+    const checkout = await runGit(targetRoot, ["checkout", "-B", branchName, baseRef], 30_000, gitEnv);
     if (checkout.returncode !== 0) throw new Error(gitErr(checkout, "checkout failed"));
-    if (!(await isWorktreeClean(targetRoot, env))) {
+    if (!(await isWorktreeClean(targetRoot, gitEnv))) {
       throw new Error("claimed worktree is not clean after checkout");
     }
     slot.status = "empty";
@@ -653,17 +680,18 @@ function scheduleWarmPoolReplenish(
   slot.status = "replenishing";
   slot.configKey = warmPoolConfigKey(env);
   const run = async (): Promise<void> => {
+    const gitEnv = stripAmbientGitEnv(env);
     const warmDir = path.join(parentDir, `${WARM_POOL_DIR_PREFIX}${process.pid}-${randomBytes(4).toString("hex")}`);
     slot.dir = warmDir;
     try {
       await fs.promises.mkdir(parentDir, { recursive: true, mode: PRIVATE_DIR_MODE });
-      const add = await runGit(repoRoot, ["worktree", "add", "--detach", warmDir, "HEAD"], 30_000, env, {
+      const add = await runGit(repoRoot, ["worktree", "add", "--detach", warmDir, "HEAD"], 30_000, gitEnv, {
         background: true,
       });
       if (add.returncode !== 0) throw new Error(gitErr(add, "warm worktree add failed"));
       await bestEffortPrivateDir(warmDir);
-      const report = await warmupWorktree(repoRoot, warmDir, { env, background: true });
-      if (!(await isWorktreeClean(warmDir, env, { background: true }))) {
+      const report = await warmupWorktree(repoRoot, warmDir, { env: gitEnv, background: true });
+      if (!(await isWorktreeClean(warmDir, gitEnv, { background: true }))) {
         throw new Error("warm worktree is not clean after warmup");
       }
       slot.dir = warmDir;
@@ -1115,7 +1143,6 @@ export async function captureWorkspaceTree(cwd: string): Promise<string | null> 
     return null;
   }
   const env: NodeJS.ProcessEnv = {
-    ...process.env,
     GIT_INDEX_FILE: path.join(tempDir, "index"),
     GIT_OPTIONAL_LOCKS: "0",
   };

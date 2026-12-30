@@ -26,6 +26,7 @@ import {
   maybeReexecWithCompatibleNode,
   parseNodeVersion,
 } from "./node_runtime";
+import { rmWithRetry } from "./utils";
 
 describe("node_runtime version & sqlite checks", () => {
   test("parses and compares Node versions against >= 22.13.0", () => {
@@ -280,7 +281,7 @@ describe("node_runtime version & sqlite checks", () => {
       assert.equal(result.code, 0, result.stderr);
       assert.equal(result.stdout, "child-exited");
     } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
+      rmWithRetry(tmpDir);
     }
   });
 });

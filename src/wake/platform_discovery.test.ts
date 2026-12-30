@@ -14,6 +14,7 @@ import {
   resolveFileOwnerPids,
   type ProbeCommandResult,
 } from "../adapters/agy/platform_discovery";
+import { rmWithRetry } from "../shared/utils";
 
 function cmd(partial: Partial<ProbeCommandResult> = {}): ProbeCommandResult {
   return {
@@ -34,7 +35,7 @@ function tmp(prefix = "brawn-discovery-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

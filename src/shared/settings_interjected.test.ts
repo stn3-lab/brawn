@@ -14,6 +14,7 @@ import {
   resolveInterjectedWakeGraceSec,
   updateUnifiedSettings,
 } from "./settings";
+import { rmWithRetry } from "./utils";
 
 function tmp(prefix = "brawn-settings-interjected-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -22,7 +23,7 @@ function tmp(prefix = "brawn-settings-interjected-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

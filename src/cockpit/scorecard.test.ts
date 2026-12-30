@@ -22,6 +22,7 @@ import {
 import {
   atomicWriteJson,
   withFileLock,
+  rmWithRetry,
 } from "../shared/utils";
 
 (() => {
@@ -37,7 +38,7 @@ function tmp(prefix = "brawn-phase2-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

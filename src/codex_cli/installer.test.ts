@@ -34,6 +34,7 @@ import {
   upsertCodexMcpConfig,
   upsertCodexPluginConfig,
 } from "./toml_patch";
+import { rmWithRetry } from "../shared/utils";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "..", "..");
 const tempDirs: string[] = [];
@@ -79,7 +80,7 @@ function makeFixtureSourceRoot(version = "0.2.6-beta"): string {
 afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 

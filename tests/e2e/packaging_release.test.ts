@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { PACKAGE_ID } from "../../src/shared/constants";
 import { readTarGz, readZip } from "../../scripts/archive-utils.mjs";
 import { spawnNpmSync } from "../../scripts/npm-runner.mjs";
+import { rmWithRetry } from "../../src/shared/utils";
 
 // Serial packaging/release tests that rebuild `dist/`, invoke `publish.mjs`,
 // or stage archives under `release/`. Excluded from default parallel `vitest`
@@ -500,7 +501,7 @@ test("publish script syncs lean runtime and node server works", () => {
     assert.equal(smoke.status, 0, smoke.stderr);
     assert.equal(smoke.stdout.trim(), "6");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 }, 180_000);
 
@@ -539,7 +540,7 @@ test("publish creates a clean canonical state dir without importing old history"
       "{\"job_id\":\"old-job\"}\n",
     );
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 }, 180_000);
 
@@ -625,7 +626,7 @@ test("publish heals a dirty target dir (stale .agents/, release/, dashboard.html
       "brawn",
     ]);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 }, 180_000);
 
@@ -711,7 +712,7 @@ test("publish refuses to clean an unrelated non-empty target", () => {
       assert.equal(fs.existsSync(linkedSentinel), true, "a symlinked unrelated target must survive");
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 }, 180_000);
 
@@ -760,7 +761,7 @@ test("publish rebuilds the UI bundle instead of trusting an existing side-panel.
     if (poisoned) {
       runNpmCommand(["run", "build:ui"]);
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 }, 180_000);
 
@@ -791,6 +792,6 @@ test("publish defaults to the HOME plugin dir", () => {
     );
     assert.equal(fs.existsSync(path.join(target, ".package-id")), false);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 }, 180_000);

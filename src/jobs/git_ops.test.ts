@@ -4,7 +4,9 @@ import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { safeRealpath } from "../shared/utils";
+import { safeRealpath,
+  rmWithRetry,
+} from "../shared/utils";
 import {
   applyWorktreeToRepo,
   captureWorkspaceTree,
@@ -28,7 +30,7 @@ function tmpDir(prefix = "brawn-util-"): string {
 
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
-    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 50 });
+    rmWithRetry(dir);
   }
 }
 
@@ -495,7 +497,7 @@ test("worktree create -> incremental diff -> range diff -> merge -> remove works
     assert.equal(removed.cleaned, true);
     assert.equal(fs.existsSync(created.worktree_root), false);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
@@ -556,7 +558,7 @@ test("JobManager async hot paths: dispatchTask -> getTaskDetails -> resumeTask -
     assert.equal(cleaned.cleaned, true);
     assert.equal(manager.loadMeta(String(job.job_id)).worktree_status, "cleaned");
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
@@ -647,7 +649,7 @@ test("mergeWorktree allows glob allowed_paths and mergeWorktrees merges disjoint
 
     await manager.manageJob("cleanup_worktree", String(jobBlocked.job_id));
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
@@ -730,7 +732,7 @@ test("batch mergeWorktrees with cleanup leaves ONLY the main repo in git worktre
     assert.equal(leftoverBranches, "");
   } finally {
     await clearWarmWorktreePool();
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
@@ -829,7 +831,7 @@ test("mergeWorktree on resumed child job resolves ancestor worktree, cleans up, 
     assert.equal(manager.loadMeta(child2Id).worktree_status, "cleaned");
   } finally {
     await clearWarmWorktreePool();
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
@@ -1279,6 +1281,76 @@ test("applyWorktreeToRepo 3-way fallback preserves intentional mixed EOLs and co
     );
   } finally {
     if (wt) await removeWorktree(wt.repo_root, wt.worktree_root, wt.branch);
+    cleanup(repo, worktreeParent);
+  }
+});
+
+test("git_ops ignores ambient GIT_* repo/diff override env vars during worktree, snapshot, diff, and merge", async () => {
+  const repo = initRepo();
+  const worktreeParent = tmpDir("brawn-wt-ambient-git-");
+  const worktreePath = path.join(worktreeParent, "wt");
+  const branch = `brawn/ambient-git-${Date.now()}-${Math.floor(Math.random() * 1e6)}`;
+  const poisonedKeys = [
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_PAGER",
+  ] as const;
+  const savedEnv = new Map<string, string | undefined>(
+    poisonedKeys.map((key) => [key, process.env[key]]),
+  );
+  let created: Awaited<ReturnType<typeof createWorktree>> | null = null;
+  try {
+    // Seed an uncommitted edit so createWorktree exercises captureDirtyWorkspaceSnapshot.
+    fs.writeFileSync(path.join(repo, "a.txt"), "one\npre-dirty\n", "utf8");
+
+    const bogusRoot = path.join(worktreeParent, "nonexistent-bogus-git");
+    process.env.GIT_DIR = path.join(bogusRoot, ".git");
+    process.env.GIT_WORK_TREE = bogusRoot;
+    process.env.GIT_INDEX_FILE = path.join(bogusRoot, "bogus-index");
+    process.env.GIT_EXTERNAL_DIFF = path.join(bogusRoot, "false-ext-diff");
+    process.env.GIT_PAGER = path.join(bogusRoot, "bogus-pager");
+
+    created = await createWorktree(repo, worktreePath, branch);
+    assert.equal(created.dirty_snapshot_applied, true);
+    assert.equal(
+      fs.readFileSync(path.join(created.worktree_root, "a.txt"), "utf8"),
+      "one\npre-dirty\n",
+    );
+
+    const baselineTree = await captureWorkspaceTree(created.worktree_root);
+    assert.ok(baselineTree);
+
+    fs.appendFileSync(path.join(created.worktree_root, "a.txt"), "worker-line\n", "utf8");
+    fs.writeFileSync(path.join(created.worktree_root, "added.txt"), "brand-new\n", "utf8");
+
+    const summary = await getDiffSummary(created.worktree_root, true, 250, 0, created.base_commit);
+    assert.equal(summary.is_git_repo, true);
+    assert.equal(summary.changed_files_total, 2);
+    assert.ok(summary.changed_files.includes("a.txt"));
+    assert.ok(summary.changed_files.includes("added.txt"));
+    assert.match(summary.diff ?? "", /\+worker-line/);
+
+    const applied = await applyWorktreeToRepo(created.worktree_root, repo, created.base_commit);
+    assert.equal(applied.applied, true, JSON.stringify(applied));
+    assert.equal(
+      fs.readFileSync(path.join(repo, "a.txt"), "utf8"),
+      "one\npre-dirty\nworker-line\n",
+    );
+    assert.equal(fs.readFileSync(path.join(repo, "added.txt"), "utf8"), "brand-new\n");
+
+    const removed = await removeWorktree(created.repo_root, created.worktree_root, created.branch);
+    assert.equal(removed.cleaned, true, JSON.stringify(removed));
+    created = null;
+  } finally {
+    for (const [key, value] of savedEnv) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    if (created) {
+      await removeWorktree(created.repo_root, created.worktree_root, created.branch);
+    }
     cleanup(repo, worktreeParent);
   }
 });

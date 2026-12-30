@@ -13,6 +13,7 @@ import { deleteBrainStateRow, getJobMeta, jobIdFromDir, upsertJobMeta } from "..
 import * as pending from "./pending_completions";
 import { clearWakeAnchorCache } from "../adapters/agy/wake_anchor";
 import { conversationTranscriptPath } from "../adapters/agy/conversation_store";
+import { rmWithRetry } from "../shared/utils";
 
 function tmpRoot(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), "brawn-wake-debounce-"));
@@ -180,8 +181,8 @@ test("mid-flight user chat waits for idle, debounces, then wakes with a continui
     assert.equal(typeof readMeta(jobDir).notified_at, "number");
     assert.equal(pending.readPendingCompletions(stateDir).length, 0);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(appDataDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(appDataDir);
   }
 });
 
@@ -219,8 +220,8 @@ test("a new user turn during the quiet window resets the debounce", async () => 
     assert.equal(sends.length, 1);
     assert.match(sends[0], /聊过别的话题/);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(appDataDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(appDataDir);
   }
 });
 
@@ -251,8 +252,8 @@ test("a same-batch normal completion waits for running siblings before one conso
     assert.equal(sends.length, 1);
     assert.deepEqual(settled.sent[0].job_ids.sort(), ["batch-done", "batch-running"]);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(appDataDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(appDataDir);
   }
 });
 
@@ -271,8 +272,8 @@ test("a same-batch failure wakes promptly without waiting for running siblings",
     assert.deepEqual(result.sent[0].job_ids, ["batch-failed"]);
     assert.equal(sends.length, 1);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(appDataDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(appDataDir);
   }
 });
 
@@ -295,8 +296,8 @@ test("canceled tasks stay silent: no wake and no pending inbox entry", async () 
     assert.ok(result.skipped.some((item) => /canceled task is silent/.test(item.reason)));
     assert.equal(pending.readPendingCompletions(stateDir).length, 0);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(appDataDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(appDataDir);
   }
 });
 
@@ -319,8 +320,8 @@ test("a stale queued sibling stops blocking a completed batch wake", async () =>
     assert.deepEqual(result.sent[0].job_ids, ["batch-ready"]);
     assert.equal(sends.length, 1);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(appDataDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(appDataDir);
   }
 });
 
@@ -341,8 +342,8 @@ test("an unreadable wake anchor fails safe instead of delivering mid-turn", asyn
       result.skipped.some((item) => /wake anchor unavailable/.test(item.reason)),
     );
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(appDataDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(appDataDir);
   }
 });
 
@@ -400,8 +401,8 @@ test("already-idle brain past debounce threshold wakes immediately while respect
     assert.ok(instant.sent[0].job_ids.includes("already-idle-instant"));
     assert.match(sends[0], /聊过别的话题/);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(appDataDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(appDataDir);
   }
 });
 
@@ -455,8 +456,8 @@ test("confirmedIdleSinceSec fails closed on missing last_user_ts, stat failure, 
     assert.ok(held.skipped.some((item) => /quiet-idle debounce started/.test(item.reason)));
     assert.equal(readMeta(jobDir).wake_idle_since, now);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(appDataDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(appDataDir);
   }
 });
 
@@ -521,7 +522,7 @@ test("stale pre-job last_user_ts and pre-dispatch idle proof never skip quiet-id
     assert.match(String(directReason ?? ""), /quiet-idle debounce started/);
     assert.equal(readMeta(directDir).wake_idle_since, now);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(appDataDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(appDataDir);
   }
 });

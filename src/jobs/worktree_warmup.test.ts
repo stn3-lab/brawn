@@ -17,6 +17,7 @@ import {
   DEFAULT_WARMUP_DEP_DIRS,
   warmupWorktree,
 } from "./worktree_warmup";
+import { rmWithRetry } from "../shared/utils";
 
 const DIR_LINK_TYPE = process.platform === "win32" ? "junction" : "dir";
 
@@ -72,7 +73,7 @@ describe("worktree_warmup", () => {
 
       await removeWorktree(repo, created.worktree_root, created.branch);
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      rmWithRetry(root);
     }
   });
 
@@ -107,7 +108,7 @@ describe("worktree_warmup", () => {
 
       await removeWorktree(repo, created.worktree_root, created.branch);
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      rmWithRetry(root);
     }
   });
 
@@ -190,7 +191,7 @@ describe("worktree_warmup", () => {
       await removeWorktree(repo, wt1, "brawn/mono-1");
       await removeWorktree(repo, wtCap, "brawn/mono-cap");
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      rmWithRetry(root);
     }
   });
 
@@ -236,7 +237,7 @@ describe("worktree_warmup", () => {
 
       await removeWorktree(repo, wt1, "brawn/env-1");
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      rmWithRetry(root);
     }
   });
 
@@ -291,7 +292,7 @@ describe("worktree_warmup", () => {
 
       await removeWorktree(repo, wtSafe, "brawn/safe-1");
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      rmWithRetry(root);
     }
   });
 
@@ -338,7 +339,7 @@ describe("worktree_warmup", () => {
         process.env.GIT_TRACE = previousTrace;
       }
       await removeWorktree(repo, wt, "brawn/batch").catch(() => {});
-      fs.rmSync(root, { recursive: true, force: true });
+      rmWithRetry(root);
     }
   });
 
@@ -436,7 +437,7 @@ describe("worktree_warmup", () => {
       if (created1) {
         await removeWorktree(created1.repo_root, created1.worktree_root, created1.branch);
       }
-      fs.rmSync(root, { recursive: true, force: true });
+      rmWithRetry(root);
     }
   });
 
@@ -495,7 +496,7 @@ describe("worktree_warmup", () => {
       if (created1) {
         await removeWorktree(created1.repo_root, created1.worktree_root, created1.branch);
       }
-      fs.rmSync(root, { recursive: true, force: true });
+      rmWithRetry(root);
     }
   });
 
@@ -548,7 +549,7 @@ describe("worktree_warmup", () => {
       if (created1) {
         await removeWorktree(created1.repo_root, created1.worktree_root, created1.branch);
       }
-      fs.rmSync(root, { recursive: true, force: true });
+      rmWithRetry(root);
     }
   });
 
@@ -576,7 +577,7 @@ describe("worktree_warmup", () => {
       );
       await removeWorktree(created.repo_root, created.worktree_root, created.branch);
     } finally {
-      fs.rmSync(root, { recursive: true, force: true });
+      rmWithRetry(root);
     }
   });
 });

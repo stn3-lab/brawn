@@ -646,16 +646,24 @@ export async function ensureDaemonRunning(
   cleanStaleDaemonState(dataDir, alive);
 
   const token = options.token ?? createDaemonToken();
+  const spawnEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    ...env,
+    [DAEMON_DATA_DIR_ENV]: dataDir,
+    [DAEMON_TOKEN_ENV]: token,
+    [DAEMON_MODE_ENV]: mode,
+  };
+  if (spawnEnv.BRAWN_ALLOW_NODE_OPTIONS !== "1") {
+    for (const key of Object.keys(spawnEnv)) {
+      if (key.toUpperCase() === "NODE_OPTIONS") {
+        delete spawnEnv[key];
+      }
+    }
+  }
   const child: ChildProcess = spawnImpl(process.execPath, [entry], {
     detached: true,
     stdio: ["ignore", "ignore", "pipe"],
-    env: {
-      ...process.env,
-      ...env,
-      [DAEMON_DATA_DIR_ENV]: dataDir,
-      [DAEMON_TOKEN_ENV]: token,
-      [DAEMON_MODE_ENV]: mode,
-    },
+    env: spawnEnv,
   });
   let spawnError: Error | null = null;
   let stderrSnippet = "";

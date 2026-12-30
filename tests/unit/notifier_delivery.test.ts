@@ -18,6 +18,7 @@ import { conversationTranscriptPath } from "../../src/adapters/agy/conversation_
 import { mergeConversationState } from "../../src/shared/conversation_state";
 import { consumeWakeInflight } from "../../src/shared/panel_session";
 import { getJobMeta, jobIdFromDir, upsertJobMeta } from "../../src/shared/state_db";
+import { rmWithRetry } from "../../src/shared/utils";
 
 const require = createRequire(import.meta.url);
 type DatabaseSyncCtor = typeof import("node:sqlite").DatabaseSync;
@@ -66,7 +67,7 @@ function tmp(prefix = "brawn-delivery-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

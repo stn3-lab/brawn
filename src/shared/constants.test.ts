@@ -17,7 +17,9 @@ import {
 } from "./constants";
 import { readUnifiedSettings } from "./settings";
 import { closeStateDb, openStateDb } from "./state_db";
-import { safeRealpath } from "./utils";
+import { safeRealpath,
+  rmWithRetry,
+} from "./utils";
 
 const tempDirs: string[] = [];
 
@@ -45,7 +47,7 @@ function withHome<T>(home: string, fn: () => T): T {
 afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 

@@ -8,6 +8,7 @@ import { JobManager } from "../jobs/manager";
 import { closeStateDb } from "../shared/state_db";
 import { startNotifier } from "../wake/tick";
 import { formatDiagnosticsBundle } from "./diagnostics_log";
+import { rmWithRetry } from "../shared/utils";
 
 const tempDirs: string[] = [];
 
@@ -21,7 +22,7 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     closeStateDb(dir);
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 

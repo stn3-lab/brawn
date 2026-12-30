@@ -14,6 +14,7 @@ import {
   sanitizeDiagnosticText,
   type CockpitDoctorWire,
 } from "./doctor";
+import { rmWithRetry } from "../shared/utils";
 
 const NOW_MS = Date.UTC(2026, 0, 15, 12, 0, 0);
 
@@ -95,7 +96,7 @@ test("doctor snapshot exposes the compact environment contract", async () => {
     });
     assert.equal(snapshot.checked_at, new Date(NOW_MS).toISOString());
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
@@ -149,7 +150,7 @@ test("doctor snapshots cache, dedupe, refresh on demand and serve cached reads",
     assert.equal(refreshed.storage.total_bytes, 10);
   } finally {
     invalidateDoctorCache();
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
@@ -324,7 +325,7 @@ test("sanitized diagnostics redact bearer tokens, JSON secrets and tainted versi
     assert.match(report, /~\\bin\\codex\.exe/);
     assert.doesNotMatch(report, /alice|carol|super-secret-token|tainted-secret|SECRET PROMPT CONTENT/);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });
 
@@ -398,6 +399,6 @@ test("doctor survives unwritable/missing paths without throwing", async () => {
     assert.equal(snapshot.storage.jobs_count, 0);
     assert.match(formatSanitizedDiagnostics(snapshot, null), /SQLite/);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });

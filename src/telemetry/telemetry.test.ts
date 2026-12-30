@@ -11,6 +11,7 @@ import {
   normalizeMaxTurns,
 } from "./limits";
 import { JobManager } from "../jobs/manager";
+import { rmWithRetry } from "../shared/utils";
 type Dict = Record<string, any>;
 
 function jsonl(...events: Dict[]): string {
@@ -28,7 +29,7 @@ function withTempFile<T>(text: string, fn: (stdoutPath: string, dir: string) => 
     fs.writeFileSync(stdoutPath, text, "utf8");
     return fn(stdoutPath, dir);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 }
 
@@ -130,7 +131,7 @@ test("stat signature cache reuses parse and invalidates", () => {
     const analysis3 = telemetry.analyzeStdout(stdoutPath, "claude");
     assert.notDeepEqual(analysis3.telemetry, analysis1.telemetry);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -669,8 +670,8 @@ test("circuit breaker terminates job", async () => {
     // verification only carries diff facts, never a synthetic gate verdict.
     assert.equal("gate_status" in dashboardJob.verification, false);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(projectDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(projectDir);
   }
 });
 
@@ -702,8 +703,8 @@ test("max turns guard", async () => {
     assert.equal(meta.timeout_reason, "loop_guard");
     assert.ok(String(meta.loop_warning_reason).includes("turns="));
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(projectDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(projectDir);
   }
 });
 
@@ -737,8 +738,8 @@ test("dispatch persists limits and resume inherits", async () => {
     assert.deepEqual(resumed.allowed_paths, ["server"]);
     await manager.waitOrPoll([second.job_id], 5, 25);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(projectDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(projectDir);
   }
 });
 
@@ -775,7 +776,7 @@ test("reviewer linkage and cross engine", () => {
     assert.equal(review.reviewer_job_id, "rev-1");
     assert.equal(review.reviewer_executor, "codex");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -945,7 +946,7 @@ test("every job exposes telemetry loop and verification", async () => {
       assert.ok(key in details, `missing ${key} in task details`);
     }
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -1022,7 +1023,7 @@ test("legacy meta.json with gate_status/checks loads without errors", async () =
     assert.equal(row.verification.review.reviewer_executor, "codex");
     assert.equal(details.verification.review.cross_reviewed, true);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 

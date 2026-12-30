@@ -9,6 +9,7 @@ import type { HubTargetResolution } from "../adapters/types";
 import { closeStateDb, getJobMeta, upsertJobMeta } from "../shared/state_db";
 import { listPendingCompletions } from "./pending_completions";
 import { runAutoReturnTick, runNotifierTick } from "./tick";
+import { rmWithRetry } from "../shared/utils";
 
 const cleanupDirs: string[] = [];
 
@@ -16,7 +17,7 @@ afterEach(() => {
   for (const dir of cleanupDirs.splice(0)) {
     closeStateDb(dir);
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

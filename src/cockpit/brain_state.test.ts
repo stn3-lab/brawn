@@ -35,6 +35,7 @@ import {
   readPendingCompletions,
 } from "../wake/pending_completions";
 import { runNotifierTick } from "../wake/tick";
+import { rmWithRetry } from "../shared/utils";
 /// <reference lib="dom" />
 
 (() => {
@@ -53,7 +54,7 @@ function tmp(prefix = "brawn-v5-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }
@@ -569,7 +570,7 @@ function tmp(prefix = "brawn-v6-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

@@ -33,6 +33,7 @@ import {
   cleanup,
   initRepo,
 } from "../../tests/helpers/serverHarness";
+import { rmWithRetry } from "../shared/utils";
 /// <reference lib="dom" />
 
 const TEST_HUB = {
@@ -70,7 +71,7 @@ function tmp(prefix = "brawn-review-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }
@@ -254,7 +255,7 @@ function tmp(prefix = "brawn-hijack-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       /* ignore */
     }

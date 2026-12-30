@@ -23,13 +23,14 @@ import {
   type LifecycleFetch,
 } from "./lifecycle";
 import type { DaemonMetadata } from "./types";
+import { rmWithRetry } from "../shared/utils";
 
 function tmp(prefix = "brawn-daemon-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
 function cleanup(dir: string): void {
-  fs.rmSync(dir, { recursive: true, force: true });
+  rmWithRetry(dir);
 }
 
 function metadata(overrides: Partial<DaemonMetadata> = {}): DaemonMetadata {
@@ -934,6 +935,77 @@ test("older 0.2.6 bundle with newer mtime never downgrades a running 0.2.7 Daemo
     assert.equal(shutdownCalls, 0);
     assert.equal(spawnCalls, 0);
   } finally {
+    cleanup(dir);
+  }
+});
+
+test("ensureDaemonRunning strips ambient NODE_OPTIONS unless BRAWN_ALLOW_NODE_OPTIONS=1", async () => {
+  const dir = tmp("brawn-node-options-");
+  const prevNodeOptions = process.env.NODE_OPTIONS;
+  const prevAllow = process.env.BRAWN_ALLOW_NODE_OPTIONS;
+  try {
+    const { EventEmitter } = await import("node:events");
+    const makeFakeChild = () => {
+      const child = new EventEmitter() as unknown as {
+        stderr: InstanceType<typeof EventEmitter> & {
+          setEncoding?: () => void;
+          destroy?: () => void;
+        };
+        stdout: { destroy: () => void };
+        unref: () => void;
+        exitCode: number | null;
+        signalCode: NodeJS.Signals | null;
+      };
+      child.stderr = new EventEmitter();
+      child.stderr.setEncoding = () => {};
+      child.stderr.destroy = () => {};
+      child.stdout = { destroy: () => {} };
+      child.unref = () => {};
+      child.exitCode = null;
+      child.signalCode = null;
+      return child;
+    };
+
+    process.env.NODE_OPTIONS = "--inspect=9229 --require ./bogus.cjs";
+    delete process.env.BRAWN_ALLOW_NODE_OPTIONS;
+
+    const spawnedMeta = metadata({ pid: 43_001, port: 47901 });
+    let capturedEnv: NodeJS.ProcessEnv | undefined;
+    await ensureDaemonRunning({
+      dataDir: dir,
+      pollIntervalMs: 1,
+      startupTimeoutMs: 500,
+      fetchImpl: async () => healthResponse(true),
+      spawnImpl: ((_cmd: string, _args: readonly string[], opts?: { env?: NodeJS.ProcessEnv }) => {
+        capturedEnv = opts?.env;
+        writeDaemonMetadata(dir, spawnedMeta);
+        return makeFakeChild();
+      }) as unknown as typeof spawn,
+    });
+    assert.ok(capturedEnv !== undefined);
+    assert.equal("NODE_OPTIONS" in capturedEnv, false);
+
+    // Explicit opt-in via BRAWN_ALLOW_NODE_OPTIONS=1 preserves NODE_OPTIONS.
+    removeDaemonMetadata(dir);
+    let optInEnv: NodeJS.ProcessEnv | undefined;
+    await ensureDaemonRunning({
+      dataDir: dir,
+      env: { ...process.env, BRAWN_ALLOW_NODE_OPTIONS: "1" },
+      pollIntervalMs: 1,
+      startupTimeoutMs: 500,
+      fetchImpl: async () => healthResponse(true),
+      spawnImpl: ((_cmd: string, _args: readonly string[], opts?: { env?: NodeJS.ProcessEnv }) => {
+        optInEnv = opts?.env;
+        writeDaemonMetadata(dir, spawnedMeta);
+        return makeFakeChild();
+      }) as unknown as typeof spawn,
+    });
+    assert.equal(optInEnv?.NODE_OPTIONS, "--inspect=9229 --require ./bogus.cjs");
+  } finally {
+    if (prevNodeOptions === undefined) delete process.env.NODE_OPTIONS;
+    else process.env.NODE_OPTIONS = prevNodeOptions;
+    if (prevAllow === undefined) delete process.env.BRAWN_ALLOW_NODE_OPTIONS;
+    else process.env.BRAWN_ALLOW_NODE_OPTIONS = prevAllow;
     cleanup(dir);
   }
 });

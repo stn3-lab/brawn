@@ -5,7 +5,9 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { spawnSync } from "node:child_process";
 
-import { isPidAlive } from "../shared/utils";
+import { isPidAlive,
+  rmWithRetry,
+} from "../shared/utils";
 import { getJobMeta, openStateDb, stateDbPath, upsertJobMeta } from "../shared/state_db";
 import {
   clearWarmWorktreePool,
@@ -36,7 +38,7 @@ function tempDir(): string {
 }
 
 function removeDir(target: string): void {
-  fs.rmSync(target, { recursive: true, force: true });
+  rmWithRetry(target);
 }
 
 function git(cwd: string, ...args: string[]): void {

@@ -27,6 +27,7 @@ import {
   sanitizeCodexTitle,
   stableCodexProjectSessionId,
 } from "./codex";
+import { rmWithRetry } from "../shared/utils";
 
 const tempDirs: string[] = [];
 
@@ -39,7 +40,7 @@ function makeTmp(prefix = "brawn-codex-"): string {
 afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 

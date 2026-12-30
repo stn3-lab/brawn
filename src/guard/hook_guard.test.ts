@@ -26,6 +26,7 @@ import {
 import { getKv, upsertJobMeta } from "../../src/shared/state_db";
 import { dismissAttention } from "../../src/wake/attention";
 import { readConversationBindingDocument } from "../../src/wake/conversation_binding";
+import { rmWithRetry } from "../shared/utils";
 
 /// <reference lib="dom" />
 const PLUGIN_DIR = PLUGIN_ROOT;
@@ -265,7 +266,7 @@ test("CLI parses stdin JSON and persists the PreToolUse allow contract", async (
     assert.equal(result.status, 0, result.stderr);
     assert.deepEqual(result.output, { decision: "allow" });
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -733,7 +734,7 @@ test("production PreInvocation records wake activity and a human turn clears it"
       "a human turn must clear the same conversation's wake marker",
     );
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -862,7 +863,7 @@ test("complementary native subagents coexist silently while research is denied w
       { BRAWN_STATE_DIR: stateDir },
     );
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -934,7 +935,7 @@ test("PostToolUse auto-pauses active Brawn session on approved native orchestrat
     assert.deepEqual(evaluateHook(postPayload("run_workflow", {}), env), {});
     assert.equal(isSessionOrchestrationActive(convId, stateDir, env), false);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -994,7 +995,7 @@ test("PostToolUse CLI pushes session-mode pause to Daemon and emits {}", async (
     });
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -1508,7 +1509,7 @@ test("Stop and PreInvocation push bounded events to the Daemon", async () => {
       assert.equal(requests[2].body.conversationId, conversationId);
     });
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -1555,7 +1556,7 @@ test("lifecycle hooks fall back silently when the Daemon is offline", async () =
   } finally {
     hanging.closeAllConnections();
     await new Promise<void>((resolve) => hanging.close(() => resolve()));
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -1582,7 +1583,7 @@ test("colon-prefixed direct tools receive the authoritative conversation_id", as
       assert.equal(output.overwrite?.conversation_id, AUTHORITATIVE_CONVERSATION, tool);
     }
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -1604,7 +1605,7 @@ test("colon-prefixed wrapper tools inject conversation_id too", async () => {
     );
     assert.equal(output.overwrite.Arguments.task_id, "job-1");
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -1624,7 +1625,7 @@ test("inspect_task repeat guard works for mcp__ and colon tool forms", async () 
       const denied = await assertDenied(call(), env);
       assert.match(String(denied.reason), /still running/);
     } finally {
-      fs.rmSync(stateDir, { recursive: true, force: true });
+      rmWithRetry(stateDir);
     }
   }
 });
@@ -1754,7 +1755,7 @@ test("PreInvocation pushes hook event to Daemon BEFORE emitting stdout", async (
     assert.equal(received[0].conversationId, convId);
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -1790,7 +1791,7 @@ test("PreToolUse throttle-records brain running (2s) and pushes tool_use on tran
     assert.deepEqual(fourth, { wrote: true, shouldPush: true });
     assert.equal(readBrainHookState(stateDir, convId)?.updated_at, 1010);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -1856,8 +1857,8 @@ test("/brawn hook on 0 usable agents keeps session inactive and surfaces clear g
       env,
     );
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(emptyDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(emptyDir);
   }
 });
 
@@ -1879,7 +1880,7 @@ test("PreInvocation active brief exposes depends_on? and assignment_reason? in d
     assert.match(brief, /dispatch_task\(\{[^}]*\bdepends_on\?[^}]*\}\)/);
     assert.match(brief, /dispatch_task\(\{[^}]*\bassignment_reason\?[^}]*\}\)/);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -2064,7 +2065,7 @@ test("PreInvocation deduplicated unresolved-failure reminder: reminds once, skip
       "dsh-100099-newerr",
     ]);
   } finally {
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 

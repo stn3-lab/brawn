@@ -12,6 +12,7 @@ import { ensureStateDir } from "../../src/jobs/helpers";
 import { PACKAGE_ID, SERVER_VERSION, resolveStateDir } from "../../src/shared/constants";
 import { upsertJobMeta } from "../../src/shared/state_db";
 import { evaluateHook } from "../../src/guard/hook_guard";
+import { rmWithRetry } from "../../src/shared/utils";
 
 // Read-only packaging contract for the pure TypeScript/Node runtime.
 //
@@ -371,7 +372,7 @@ test("state dir honours BRAWN_STATE_DIR", () => {
       () => assert.equal(resolveStateDir(), fs.realpathSync.native(dir)),
     );
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -388,8 +389,8 @@ test("BRAWN_STATE_DIR wins over PLUGIN_DATA", () => {
       () => assert.equal(resolveStateDir(), fs.realpathSync.native(secondary)),
     );
   } finally {
-    fs.rmSync(primary, { recursive: true, force: true });
-    fs.rmSync(secondary, { recursive: true, force: true });
+    rmWithRetry(primary);
+    rmWithRetry(secondary);
   }
 });
 
@@ -415,7 +416,7 @@ test("dispatch advertises no wait command", async () => {
     assert.equal(dispatched.wait_command, undefined);
     await manager.waitOrPoll([dispatched.job_id], 5);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -426,7 +427,7 @@ test("ensure state dir writes package id", () => {
     ensureStateDir(target);
     assert.equal(fs.readFileSync(path.join(target, ".package-id"), "utf8").trim(), PACKAGE_ID);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -471,7 +472,7 @@ test("context monitor honours BRAWN_STATE_DIR", () => {
       },
     );
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -520,7 +521,7 @@ test("context monitor scans only its configured job directory", () => {
       },
     );
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -540,7 +541,7 @@ test("explicit state dir stays isolated", () => {
     });
     assert.deepEqual((monitor as any)._scanJobs(), []);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -561,7 +562,7 @@ test("publish package script delegates to the Node publisher", () => {
     assert.equal(help.status, 0, `publish --help failed:\n${help.stdout}\n${help.stderr}`);
     assert.match(help.stdout, /Usage:/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -595,7 +596,7 @@ test("publish refuses root, home, and trailing-slash HOME without deleting anyth
 
     assert.equal(fs.existsSync(sentinel), true, "a refused publish must not delete the home directory");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -642,7 +643,7 @@ test("publish refuses the source checkout, its ancestors, and its subdirectories
       assert.equal(fs.existsSync(marker), true, "a case-variant checkout must not be deleted");
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -677,7 +678,7 @@ test("publish refuses STATE_DIR and its neighbors without deleting state", () =>
       assert.equal(fs.existsSync(customSentinel), true, "BRAWN_STATE_DIR must stay protected");
     }
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -696,7 +697,7 @@ test("publish CLI exits non-zero on unknown options and refused targets", () => 
     assert.match(refused.stderr, /source checkout/);
     assert.equal(fs.existsSync(path.join(PLUGIN_DIR, "plugin.json")), true);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -904,6 +905,119 @@ test("publish-codex CLI help, unknown options, and unsafe codex-home refusals", 
     assert.equal(repoRes.status, 1, repoRes.stderr);
     assert.match(repoRes.stderr, /source checkout/);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
+});
+
+function extractYamlActionBlockList(
+  workflowYaml: string,
+  actionPrefix: string,
+  fieldName: string,
+): string[] {
+  const lines = workflowYaml.split(/\r?\n/);
+  const actionLineIdx = lines.findIndex((line) =>
+    new RegExp(`^\\s*-?\\s*uses:\\s*${actionPrefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?:@|\\s|$)`).test(
+      line,
+    ),
+  );
+  assert.ok(actionLineIdx >= 0, `release.yml must declare a step using ${actionPrefix}`);
+
+  const actionIndent = lines[actionLineIdx]!.search(/\S/);
+  const fieldRe = new RegExp(`^(\\s*)${fieldName}:\\s*\\|\\s*$`);
+  let fieldLineIdx = -1;
+  let fieldIndent = -1;
+
+  for (let i = actionLineIdx + 1; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    const indent = line.search(/\S/);
+    if (indent <= actionIndent && /^\s*-\s+/.test(line)) break;
+    if (indent < actionIndent) break;
+    const match = fieldRe.exec(line);
+    if (match) {
+      fieldLineIdx = i;
+      fieldIndent = match[1]!.length;
+      break;
+    }
+  }
+  assert.ok(
+    fieldLineIdx >= 0,
+    `release.yml step ${actionPrefix} must define a multiline "${fieldName}: |" block`,
+  );
+
+  const items: string[] = [];
+  for (let i = fieldLineIdx + 1; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    if (!line.trim()) continue;
+    const indent = line.search(/\S/);
+    if (indent <= fieldIndent) break;
+    items.push(line.trim());
+  }
+  return items;
+}
+
+test("release.yml upload-artifact and gh-release asset lists stay in sync with package-release.mjs", () => {
+  const workflowYaml = fs.readFileSync(
+    path.join(PLUGIN_DIR, ".github", "workflows", "release.yml"),
+    "utf8",
+  );
+  const packageScript = fs.readFileSync(
+    path.join(PLUGIN_DIR, "scripts", "package-release.mjs"),
+    "utf8",
+  );
+  const smokeScript = fs.readFileSync(
+    path.join(PLUGIN_DIR, "scripts", "smoke-release-archive.mjs"),
+    "utf8",
+  );
+
+  // Confirm package-release.mjs emits all expected archive and metadata filenames.
+  assert.match(packageScript, /archiveBase\s*=\s*`brawn-v\$\{version\}`/);
+  assert.match(packageScript, /codexArchiveBase\s*=\s*`brawn-codex-v\$\{version\}`/);
+  assert.match(packageScript, /`\$\{archiveBase\}\.tar\.gz`/);
+  assert.match(packageScript, /`\$\{archiveBase\}\.zip`/);
+  assert.match(packageScript, /`\$\{codexArchiveBase\}\.tar\.gz`/);
+  assert.match(packageScript, /`\$\{codexArchiveBase\}\.zip`/);
+  assert.match(packageScript, /["']SHA256SUMS\.txt["']/);
+  assert.match(packageScript, /["']update-manifest\.json["']/);
+
+  // Confirm smoke-release-archive.mjs exercises both AGY and Codex archives + checksums.
+  assert.match(smokeScript, /findMatchingArchive\(releaseDir,\s*["']brawn["']\)/);
+  assert.match(smokeScript, /findMatchingArchive\(releaseDir,\s*["']brawn-codex["']\)/);
+  assert.match(smokeScript, /["']SHA256SUMS\.txt["']/);
+
+  const expectedAssets = [
+    "release/brawn-v*.tar.gz",
+    "release/brawn-v*.zip",
+    "release/brawn-codex-v*.tar.gz",
+    "release/brawn-codex-v*.zip",
+    "release/SHA256SUMS.txt",
+    "release/update-manifest.json",
+  ];
+
+  const uploadArtifactPaths = extractYamlActionBlockList(
+    workflowYaml,
+    "actions/upload-artifact",
+    "path",
+  );
+  const ghReleaseFiles = extractYamlActionBlockList(
+    workflowYaml,
+    "softprops/action-gh-release",
+    "files",
+  );
+
+  for (const asset of expectedAssets) {
+    assert.ok(
+      uploadArtifactPaths.includes(asset),
+      `release.yml actions/upload-artifact path is missing ${asset}`,
+    );
+    assert.ok(
+      ghReleaseFiles.includes(asset),
+      `release.yml softprops/action-gh-release files is missing ${asset}`,
+    );
+  }
+  assert.deepEqual(
+    [...uploadArtifactPaths].sort(),
+    [...ghReleaseFiles].sort(),
+    "actions/upload-artifact path and softprops/action-gh-release files must list the exact same release assets",
+  );
 });

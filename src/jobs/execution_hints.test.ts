@@ -13,6 +13,7 @@ import {
   executionHintsEnabled,
 } from "./execution_hints";
 import { conciseTitleFromPrompt } from "./text";
+import { rmWithRetry } from "../shared/utils";
 
 const ROLE = "[Role: Focused Implementer]";
 
@@ -150,7 +151,7 @@ test("dispatch writes the role hint prefix and resolves the explorer effort", as
     assert.equal(manager.loadMeta(overrideJob.job_id).reasoning_effort, "medium");
     await manager.waitOrPoll([overrideJob.job_id], 5);
   } finally {
-    fs.rmSync(base, { recursive: true, force: true });
+    rmWithRetry(base);
   }
 });
 

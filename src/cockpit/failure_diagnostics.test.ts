@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { buildCockpitState } from "./bridge/state_builder";
 import { ContextMonitor } from "./context/monitor";
 import { JobManager } from "../jobs/manager";
+import { rmWithRetry } from "../shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -19,7 +20,7 @@ function tmp(prefix = "brawn-v6-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

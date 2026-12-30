@@ -13,6 +13,7 @@ import {
 import { closeStateDb, getJobMeta, upsertJobMeta } from "./state_db";
 import { reconcileOrphanedJob, superviseRunningJob } from "../wake/reconcile";
 import { JobManager } from "../jobs/manager";
+import { rmWithRetry } from "./utils";
 
 interface SpawnRecord {
   command: string;
@@ -59,7 +60,7 @@ afterEach(() => {
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     closeStateDb(dir);
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 

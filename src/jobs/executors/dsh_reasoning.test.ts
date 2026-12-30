@@ -7,13 +7,14 @@ import * as path from "node:path";
 import * as dsh from "../dsh";
 import { dshAdapter } from "./dsh";
 import { buildCliCommand } from "./registry";
+import { rmWithRetry } from "../../shared/utils";
 
 function tmp(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
 function cleanup(dir: string): void {
-  fs.rmSync(dir, { recursive: true, force: true });
+  rmWithRetry(dir);
 }
 
 test("inherit emits no effort override in the dsh patch", () => {

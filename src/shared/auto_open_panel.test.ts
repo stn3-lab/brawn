@@ -12,6 +12,7 @@ import {
   resolveAutoOpenPanel,
   updateUnifiedSettings,
 } from "./settings";
+import { rmWithRetry } from "./utils";
 
 function tmp(prefix = "brawn-auto-panel-settings-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -27,7 +28,7 @@ test("auto_open_panel is env-only and defaults to true", () => {
     assert.equal(resolveAutoOpenPanel(dir, { env: {} }), true);
     assert.deepEqual(settings.env_overrides, {});
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -51,7 +52,7 @@ test("auto_open_panel env override controls resolveAutoOpenPanel and ignores mal
       true,
     );
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -74,6 +75,6 @@ test("legacy auto_open_panel in config.json is preserved on disk and ignored in 
     assert.equal(updated.language, "en");
     assert.equal(readConfig(dir).auto_open_panel, false);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });

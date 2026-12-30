@@ -10,13 +10,14 @@ import {
   parseCodexConfigModel,
   resolveCodexConfigModel,
 } from "./codex_config";
+import { rmWithRetry } from "../../shared/utils";
 
 function tmp(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
 }
 
 function cleanup(dir: string): void {
-  fs.rmSync(dir, { recursive: true, force: true });
+  rmWithRetry(dir);
 }
 
 test("codex config resolves top-level and profile model strings", () => {

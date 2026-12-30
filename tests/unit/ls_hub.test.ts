@@ -16,6 +16,7 @@ import {
   resolveTargetHubsForConversation,
 } from "../../src/adapters/agy/ls_hub";
 import type { ProbeCommandResult } from "../../src/adapters/agy/platform_discovery";
+import { rmWithRetry } from "../../src/shared/utils";
 
 function tmp(prefix = "brawn-hub-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -24,7 +25,7 @@ function tmp(prefix = "brawn-hub-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

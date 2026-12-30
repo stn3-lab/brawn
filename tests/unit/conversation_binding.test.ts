@@ -11,6 +11,7 @@ import {
   resolveBindingScope,
   writeConversationBinding,
 } from "../../src/wake/conversation_binding";
+import { rmWithRetry } from "../../src/shared/utils";
 
 const CONV_A = "aaaaaaaa-1111-4111-8111-111111111111";
 const CONV_B = "bbbbbbbb-2222-4222-8222-222222222222";
@@ -24,7 +25,7 @@ function tmp(prefix = "brawn-binding-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     closeStateDb(dir);
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 }
 

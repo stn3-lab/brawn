@@ -26,7 +26,9 @@ import { ContextMonitor } from "../cockpit/context/monitor";
 import { sessionUsageFromSteps } from "../cockpit/context/helpers";
 import { dismissAttention } from "../wake/attention";
 import { DEFAULT_UNIFIED_SETTINGS, readConfig, readUnifiedSettings, setDefaultExecutor, updateUnifiedSettings } from "../shared/settings";
-import { atomicWriteJson, resolveSpawnCommand, withFileLock } from "../shared/utils";
+import { atomicWriteJson, resolveSpawnCommand, withFileLock,
+  rmWithRetry,
+} from "../shared/utils";
 import { cleanup } from "../../tests/helpers/serverHarness";
 
 type Dict = Record<string, any>;
@@ -131,7 +133,7 @@ test("Windows Node CLI shim unwraps multiline arguments", () => {
     assert.deepEqual(resolved.args, [jsPath, "line1\nline2"]);
     assert.equal(resolved.shell, false);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -146,7 +148,7 @@ test("findExecutable resolves executables on PATH", () => {
     );
     assert.equal(findExecutable("codex", { PATH: bin, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, process.platform), null);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -158,7 +160,7 @@ test("findExecutable ignores non-executable files", () => {
     fs.chmodSync(candidate, 0o644);
     assert.equal(findExecutable("codex", { PATH: dir, BRAWN_DISABLE_PATH_FALLBACKS: "1" }, process.platform), null);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -226,7 +228,7 @@ test("probeEnvironmentCapabilities prefers bundled agentapi and caches briefly",
     });
     assert.equal(refreshed.claude, false);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -275,7 +277,7 @@ setTimeout(() => {
     );
     assertSamePath(first.executors?.find((item) => item.name === "claude")?.path, claude);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -315,7 +317,7 @@ test("probeSingleExecutor force refresh is not shadowed by a still-fresh full ca
     const cached = await probeSingleExecutor("claude", options);
     assert.equal(cached.claude, true, "stale full cache must not shadow refreshed single probe");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -382,7 +384,7 @@ setTimeout(() => {
     ]);
     assert.equal(count(), 1, "non-forced single probes should still deduplicate");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -426,7 +428,7 @@ console.log("codex 9.9.9");
     assert.equal(status?.available, true);
     assert.equal(status?.version, "claude 2.0.0");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -486,7 +488,7 @@ console.log("${name} 1.0.0");
       .map((line) => JSON.parse(line) as string[]);
     assert.equal(calls.filter((args) => args.includes("--version")).length, 1);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -513,7 +515,7 @@ test("missing executor dispatch fails before creating job state", async () => {
     );
     assert.deepEqual(fs.readdirSync(manager.jobsDir), []);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -567,7 +569,7 @@ test("dsh binary resolution honours env overrides, PATH, and bundle fallback", (
     assert.ok(dshBundleCandidates(home).includes(resolvedBundle));
     assert.ok(fs.existsSync(resolvedBundle));
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -604,7 +606,7 @@ test("capability cache invalidates when the dsh override changes", async () => {
     });
     assert.equal(second.dsh, false);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -620,7 +622,7 @@ test("capability probe requires dsh --version to succeed", async () => {
     });
     assert.equal(capabilities.dsh, false);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -648,7 +650,7 @@ test("capability probe marks claude/codex unavailable when --version fails", asy
     assert.equal(probe.codex, false);
     assert.ok(probe.executors?.every((item) => item.available === false));
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -680,7 +682,7 @@ test("default executor is dsh, ignores legacy pluginRoot config, and invalid sta
     fs.writeFileSync(path.join(state, "config.json"), JSON.stringify({ default_executor: "bogus" }));
     assert.equal(resolveDefaultExecutor(pluginRoot, state, {}), "dsh");
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -713,7 +715,7 @@ test("omitted executor with no installed CLI reports every option", async () => 
     );
     assert.deepEqual(fs.readdirSync(manager.jobsDir), []);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -730,7 +732,7 @@ function tmp(prefix = "brawn-phase2-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

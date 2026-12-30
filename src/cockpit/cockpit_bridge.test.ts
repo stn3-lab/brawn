@@ -20,6 +20,7 @@ import {
   safeRealpath,
   atomicWriteJson,
   withFileLock,
+  rmWithRetry,
 } from "../shared/utils";
 import { probeEnvironmentCapabilities } from "../jobs/capabilities";
 import {
@@ -52,7 +53,7 @@ function tmp(prefix = "brawn-cockpit-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }
@@ -690,7 +691,7 @@ test("priority precedence is tripped > warn > running > done > idle", () => {
     for (const [name, jobsInput, expected] of cases) {
       deleteJobMetas(fixture.state, listJobIds(fixture.state));
       for (const dir of fs.readdirSync(fixture.manager.jobsDir)) {
-        fs.rmSync(path.join(fixture.manager.jobsDir, dir), { recursive: true, force: true });
+        rmWithRetry(path.join(fixture.manager.jobsDir, dir));
       }
       if (name === "idle") {
         // no jobs
@@ -1373,7 +1374,7 @@ function tmp(prefix = "brawn-phase2-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }
@@ -1508,7 +1509,7 @@ function tmp(prefix = "brawn-v5-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

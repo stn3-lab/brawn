@@ -25,6 +25,7 @@ import {
   confirmPendingCompletions,
 } from "../wake/pending_completions";
 import type { HubTargetResolution } from "../adapters/agy/ls_hub";
+import { rmWithRetry } from "../shared/utils";
 
 function tmp(prefix = "brawn-daemon-index-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -64,7 +65,7 @@ test("startDaemon publishes discovery metadata, serves health, and cleans up", a
     }
     assert.equal(readDaemonMetadata(dir), null);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -95,7 +96,7 @@ test("startDaemon reports an already-running live Daemon", async () => {
     }
   } finally {
     if (first?.status === "started") await first.daemon.close();
-    fs.rmSync(firstDir, { recursive: true, force: true });
+    rmWithRetry(firstDir);
   }
 });
 
@@ -123,7 +124,7 @@ test("close only removes metadata owned by this process", async () => {
     await started.daemon.close();
     assert.deepEqual(readDaemonMetadata(dir), foreign);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -167,7 +168,7 @@ test("deferred handoff refuses to bind the existing daemon port", async () => {
     );
   } finally {
     if (first?.status === "started") await first.daemon.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -195,7 +196,7 @@ test("shutdown flushes sidebar titles before disposing the adapter", async () =>
     await started.daemon.close();
     assert.deepEqual(calls, ["flush", "dispose"]);
   } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -267,7 +268,7 @@ test("terminal jobs trigger HostAdapter wake delivery from the Daemon notifier",
     assert.match(delivered[0]?.message ?? "", /Wake me/);
   } finally {
     await daemon.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -322,7 +323,7 @@ test("disabling sidebar titles clears applied prefixes and flushes on shutdown",
     assert.ok(clears > 0, "disabling titles must clear tracked prefixes");
   } finally {
     await daemon.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -389,7 +390,7 @@ test("BRAWN_NOTIFIER_DISABLE suppresses the terminal-job notifier", async () => 
     assert.deepEqual(delivered, [], "disabled notifier must not deliver wakes");
   } finally {
     await daemon.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -475,7 +476,7 @@ test("startup reconciliation clears stale red lights and updates resolved conver
     );
   } finally {
     await daemon.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -521,7 +522,7 @@ test("startup clears stale prefixes when sidebar titles are already disabled", a
     assert.equal(cleared.has("decorated-stale"), true);
   } finally {
     await daemon.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -574,7 +575,7 @@ test("event bridge watches brain_states in brawn.db and publishes brain events o
     assert.equal(fs.existsSync(stateDbPath(dir)), true);
   } finally {
     await daemon.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -655,7 +656,7 @@ test("event bridge evicts vanished jobs and brain conversations so re-appearing 
     assert.equal(countBrainEvents(), 2, "re-appearing brain conversation must emit a fresh brain event after eviction");
   } finally {
     await daemon.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -710,7 +711,7 @@ test("daemon shutdown clears pooled warm worktrees", async () => {
       await removeWorktree(created.repo_root, created.worktree_root, created.branch).catch(() => {});
     }
     await clearWarmWorktreePool();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -816,7 +817,7 @@ test("cold-start wake gate unlocks via authenticated POST /api/v1/host/mcp-ready
     assert.equal(delivered[0]?.conversationId, "ffffffff-1111-4111-8111-ffffffffffff");
   } finally {
     await daemon.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });
 
@@ -928,6 +929,6 @@ test("startDaemon self-drains and cleans up daemon.json and daemon.lock once act
     assert.equal(fs.existsSync(daemonLockPath(dir)), false);
   } finally {
     await daemon.close();
-    fs.rmSync(dir, { recursive: true, force: true });
+    rmWithRetry(dir);
   }
 });

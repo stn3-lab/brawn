@@ -50,6 +50,7 @@ import {
 } from "./sessionState";
 import { CockpitView, emptyState } from "../components/CockpitView";
 import { flush, installHappyDomGlobals } from "../../../tests/helpers/happyDom";
+import { rmWithRetry } from "../../../src/shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -1117,7 +1118,7 @@ function tmp(prefix = "brawn-session-"): string {
 function cleanup(...dirs: string[]): void {
   for (const dir of dirs) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

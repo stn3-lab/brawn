@@ -22,6 +22,7 @@ import {
   type DaemonServer,
 } from "../server";
 import { normalizeCockpitState } from "../../../ui/src/cockpit/cockpitContract";
+import { rmWithRetry } from "../../shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -37,7 +38,7 @@ afterEach(async () => {
   }
   for (const dir of cleanupDirs.splice(0)) {
     try {
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     } catch {
       // ignore
     }

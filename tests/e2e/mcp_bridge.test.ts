@@ -15,6 +15,7 @@ import { closeStateDb } from "../../src/shared/state_db";
 import { DaemonClient, type FetchLike } from "../../src/mcp/daemon_client";
 import { createBrawnServer } from "../../src/mcp/server";
 import { resolveConversationId, TOOL_NAMES } from "../../src/mcp/tools";
+import { rmWithRetry } from "../../src/shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -176,7 +177,7 @@ async function withBridge(
     await client.close();
     await mcp.close();
     await server.stop();
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 }
 
@@ -1084,6 +1085,6 @@ test("HTTP POST /api/tasks and MCP dispatch_task preserve reviewer 300s wall and
     await server.stop();
     manager.dispose();
     closeStateDb(stateDir);
-    fs.rmSync(root, { recursive: true, force: true });
+    rmWithRetry(root);
   }
 });

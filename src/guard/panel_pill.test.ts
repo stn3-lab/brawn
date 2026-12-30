@@ -14,6 +14,7 @@ import {
 } from "../../src/shared/panel_pill";
 import { updateUnifiedSettings } from "../../src/shared/settings";
 import { upsertJobMeta } from "../../src/shared/state_db";
+import { rmWithRetry } from "../shared/utils";
 
 const GUARD = path.join(PLUGIN_ROOT, "dist", "hook-guard.mjs");
 const PILL = PANEL_PILL_MARKDOWN;
@@ -36,7 +37,7 @@ function tmp(prefix = "brawn-panel-pill-"): string {
 }
 
 function cleanup(dir: string): void {
-  fs.rmSync(dir, { recursive: true, force: true });
+  rmWithRetry(dir);
 }
 
 async function run(

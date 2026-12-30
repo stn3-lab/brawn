@@ -20,6 +20,7 @@ import {
 } from "../shared/settings";
 import { createDaemonServer, type DaemonServer } from "./server";
 import type { DaemonMode } from "./types";
+import { rmWithRetry } from "../shared/utils";
 
 type Dict = Record<string, any>;
 
@@ -123,7 +124,7 @@ async function buildFixture(
     base: bound.url,
     close: async () => {
       await server.stop();
-      fs.rmSync(dir, { recursive: true, force: true });
+      rmWithRetry(dir);
     },
   };
 }

@@ -32,6 +32,7 @@ import {
   upsertJobMeta,
   withStateDbTransaction,
 } from "./state_db";
+import { rmWithRetry } from "./utils";
 
 function tmp(prefix = "brawn-state-db-"): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -146,7 +147,7 @@ test("brawn.db persists jobs, brain_states, pending_completions, conversation_st
     manager.dispose();
   } finally {
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -192,7 +193,7 @@ test("stateDbRevision detects same-connection, conversation_states, kv_store, an
     assert.equal(getJobMeta(stateDir, "j-ext")?.status, "completed");
   } finally {
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -209,7 +210,7 @@ test("pure reads and createIfMissing:false mutations never create brawn.db prema
     assert.equal(fs.existsSync(stateDbPath(stateDir)), false);
   } finally {
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -257,7 +258,7 @@ test("rolled-back transactions never advance stateDbRevision and failed wake lea
     assert.notEqual(stateDbRevision(stateDir), revBefore);
   } finally {
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -271,11 +272,11 @@ test("read-only init failure closes SQLite handle cleanly so stateDir can be rem
       db?.prepare("SELECT 1 FROM kv_store LIMIT 1").get();
     });
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
     assert.equal(fs.existsSync(stateDir), false);
   } finally {
     closeStateDb(stateDir);
-    if (fs.existsSync(stateDir)) fs.rmSync(stateDir, { recursive: true, force: true });
+    if (fs.existsSync(stateDir)) rmWithRetry(stateDir);
   }
 });
 
@@ -287,11 +288,11 @@ test("read-only corrupt open throws in getCachedEntry and never leaks a handle i
     assert.throws(() => openStateDb(stateDir, { readOnly: true }));
     assert.throws(() => openStateDb(stateDir, { readOnly: true }));
     assert.equal(hasOpenStateDb(stateDir), false);
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
     assert.equal(fs.existsSync(stateDir), false);
   } finally {
     closeStateDb(stateDir);
-    if (fs.existsSync(stateDir)) fs.rmSync(stateDir, { recursive: true, force: true });
+    if (fs.existsSync(stateDir)) rmWithRetry(stateDir);
   }
 });
 
@@ -365,8 +366,8 @@ test.skipIf(process.platform === "win32")("cached handles reopen when the DB fil
   } finally {
     closeStateDb(getEntryStateDir);
     closeStateDb(checkpointStateDir);
-    fs.rmSync(getEntryStateDir, { recursive: true, force: true });
-    fs.rmSync(checkpointStateDir, { recursive: true, force: true });
+    rmWithRetry(getEntryStateDir);
+    rmWithRetry(checkpointStateDir);
   }
 });
 
@@ -401,7 +402,7 @@ test("corrupt brawn.db is quarantined on writable open, recreated cleanly, and r
   } finally {
     setStateDbDiagnosticReporter(null);
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
   }
 });
 
@@ -473,7 +474,7 @@ test("four processes opening and writing a brand-new brawn.db concurrently succe
     assert.deepEqual([...tags].sort(), ["a", "b", "c", "d"]);
   } finally {
     closeStateDb(stateDir);
-    fs.rmSync(stateDir, { recursive: true, force: true });
-    fs.rmSync(helperDir, { recursive: true, force: true });
+    rmWithRetry(stateDir);
+    rmWithRetry(helperDir);
   }
 });

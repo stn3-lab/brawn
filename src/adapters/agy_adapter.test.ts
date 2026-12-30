@@ -48,6 +48,7 @@ import {
   isSessionOrchestrationActive,
   setSessionOrchestrationMode,
 } from "../shared/session_orchestration";
+import { rmWithRetry } from "../shared/utils";
 
 interface RecordedExec {
   file: string;
@@ -68,7 +69,7 @@ function tmp(prefix = "brawn-adapter-"): string {
 }
 
 function cleanup(dir: string): void {
-  fs.rmSync(dir, { recursive: true, force: true });
+  rmWithRetry(dir);
 }
 
 function response(payload: unknown, status = 200): Awaited<ReturnType<FetchLike>> {
