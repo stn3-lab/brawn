@@ -606,12 +606,19 @@ export async function spawnWorker(
 
       const startedAt = host.clock();
       let lastGrowthAt = startedAt;
-      let stdoutSize = fileSize(stdoutPath);
-      let stderrSize = fileSize(stderrPath);
+      let stdoutSize = 0;
+      let stderrSize = 0;
       let lastHeartbeatSaved = 0.0;
       let lastLoopCheck = 0.0;
       let fatalErrorAt: number | null = null;
       const fatalGraceSec = fatalErrorGraceSec(host.environment());
+      let fatalGraceTimer: NodeJS.Timeout | null = null;
+      const clearFatalGraceTimer = (): void => {
+        if (fatalGraceTimer !== null) {
+          clearTimeout(fatalGraceTimer);
+          fatalGraceTimer = null;
+        }
+      };
       let signature: { size: number; mtimeNs: bigint } | null = null;
       const loopCheckIntervalSec =
         typeof host.loopCheckIntervalSec === "number" &&
@@ -646,6 +653,7 @@ export async function spawnWorker(
       fallbackTimer.unref?.();
       closeOutputWatchers = () => {
         clearInterval(fallbackTimer);
+        clearFatalGraceTimer();
         for (const watcher of watchers) {
           try {
             watcher.close();
@@ -687,10 +695,25 @@ export async function spawnWorker(
           }
         }
 
-        if (fatalErrorAt !== null && now - fatalErrorAt >= fatalGraceSec) {
-          timedOut = true;
-          timeoutReason = "fatal_stream_error";
-          break;
+        if (fatalErrorAt !== null) {
+          if (now - fatalErrorAt >= fatalGraceSec) {
+            timedOut = true;
+            timeoutReason = "fatal_stream_error";
+            break;
+          }
+          if (fatalGraceTimer === null) {
+            const remainingMs = Math.max(
+              10,
+              Math.ceil((fatalErrorAt + fatalGraceSec - now) * 1000),
+            );
+            fatalGraceTimer = setTimeout(() => {
+              fatalGraceTimer = null;
+              notify();
+            }, remainingMs);
+            fatalGraceTimer.unref?.();
+          }
+        } else {
+          clearFatalGraceTimer();
         }
         if (now - startedAt >= timeoutSec) {
           timedOut = true;

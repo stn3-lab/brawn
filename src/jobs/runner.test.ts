@@ -42,7 +42,7 @@ import { closeStateDbsUnder } from "../shared/state_db";
 import { rmWithRetryAsync } from "../shared/utils";
 import { buildNotification } from "../wake/notification_builder";
 import { readJobSnapshot } from "../wake/snapshot";
-import { applyAgyResumeTelemetryDelta, newestStdoutEvent } from "./runner";
+import { applyAgyResumeTelemetryDelta, newestStdoutEvent, terminateProcessGroup } from "./runner";
 
 const identityProbes: Array<{ pid: number; bypass: boolean | undefined }> = [];
 vi.mock("../shared/process_identity", async (importOriginal) => {
@@ -58,6 +58,44 @@ vi.mock("../shared/process_identity", async (importOriginal) => {
     },
   };
 });
+
+async function cancelActiveJobs(manager: JobManager | undefined): Promise<void> {
+  if (!manager) return;
+  const activeJobIds = new Set<string>(manager.procs.keys());
+  for (const [jobId, event] of manager.doneEvents.entries()) {
+    if (!event.done) {
+      activeJobIds.add(jobId);
+    }
+  }
+  for (const jobId of activeJobIds) {
+    try {
+      await manager.manageJob("cancel", jobId);
+    } catch {
+      // fall through to direct process termination
+    }
+    const proc = manager.procs.get(jobId);
+    if (proc) {
+      try {
+        await terminateProcessGroup(proc);
+      } catch {
+        // best effort
+      }
+    }
+    const donePromise = manager.doneEvents.get(jobId)?.promise;
+    if (donePromise) {
+      let timer: NodeJS.Timeout | undefined;
+      await Promise.race([
+        donePromise,
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, 2_000);
+        }),
+      ]);
+      if (timer !== undefined) {
+        clearTimeout(timer);
+      }
+    }
+  }
+}
 
 async function waitForTerminal(
   manager: JobManager,
@@ -239,6 +277,7 @@ test("runner fast-fails a dsh worker whose stdout ends on a top-level fatal erro
     assert.match(String(meta.failure_reason), /provider unreachable/);
     assert.ok(Date.now() - startedAt < 5_000);
   } finally {
+    await cancelActiveJobs(manager);
     manager?.dispose();
     closeStateDbsUnder(root);
     await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
@@ -276,6 +315,7 @@ test("runner does not fast-fail transient tool_result error statuses", async () 
     assert.equal(meta.status, "completed");
     assert.equal(meta.timeout_reason, null);
   } finally {
+    await cancelActiveJobs(manager);
     manager?.dispose();
     closeStateDbsUnder(root);
     await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
@@ -430,8 +470,8 @@ test("runner does not run a redundant monitor iteration on job start", async () 
     const stdoutPath = path.join(manager.jobsDir, jobId, "stdout.log");
     assert.equal(
       fsReads.plainStats.get(stdoutPath) ?? 0,
-      2,
-      "one monitor iteration should stat stdout once and stderr once before waiting",
+      1,
+      "one monitor iteration should stat stdout once before waiting",
     );
   } finally {
     manager?.dispose();
