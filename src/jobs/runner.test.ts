@@ -1019,12 +1019,21 @@ test("runner finalize preserves timed_out when superviseRunningJob stamped termi
     const stateDir = path.join(root, "state");
     const projectDir = path.join(root, "project");
     fs.mkdirSync(projectDir, { recursive: true });
-    // Worker handles SIGTERM and exits 0 cleanly (like agy flushing CASCADE_RUN_STATUS_IDLE).
+    const stopFile = path.join(root, "stop");
+    // Worker exits 0 cleanly (like agy flushing CASCADE_RUN_STATUS_IDLE) on SIGTERM (POSIX)
+    // or when stopFile appears (Windows, where SIGTERM terminates with exit code 1).
     const script = [
-      'process.on("SIGTERM", () => {',
+      'const fs = require("node:fs");',
+      `const stopFile = ${JSON.stringify(stopFile)};`,
+      "let exiting = false;",
+      "const cleanExit = () => {",
+      "  if (exiting) return;",
+      "  exiting = true;",
       '  console.log(JSON.stringify({ event: "result", result: { conversation_id: "agy-sup-1", status: "SUCCESS", response: "interrupted cleanly" } }));',
       "  process.exit(0);",
-      "});",
+      "};",
+      'process.on("SIGTERM", cleanExit);',
+      'const poll = setInterval(() => { if (fs.existsSync(stopFile)) { clearInterval(poll); cleanExit(); } }, 20);',
       'console.log(JSON.stringify({ event: "init", conversation_id: "agy-sup-1" }));',
       "setTimeout(() => {}, 60000);",
     ].join("\n");
@@ -1047,11 +1056,15 @@ test("runner finalize preserves timed_out when superviseRunningJob stamped termi
     }
     const live = manager.loadMeta(jobId);
     assert.ok(Number.isInteger(live.pid) && live.pid > 0);
-    // Simulate superviseRunningJob marking terminating_at + sending SIGTERM while runner still owns child.
+    // Simulate superviseRunningJob marking terminating_at + graceful clean exit while runner still owns child.
     live.terminating_at = Date.now() / 1000;
     live.terminating_reason = "idle";
     manager.saveMeta(live);
-    process.kill(live.pid, "SIGTERM");
+    if (process.platform === "win32") {
+      fs.writeFileSync(stopFile, "1");
+    } else {
+      process.kill(live.pid, "SIGTERM");
+    }
 
     const finalMeta = await waitForTerminal(manager, jobId, 5_000);
     assert.equal(finalMeta.status, "timed_out");

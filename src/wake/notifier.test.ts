@@ -1993,3 +1993,70 @@ test("superviseRunningJob checks stderr mtime, defers fresh owner heartbeats, ru
     rmWithRetry(stateDir);
   }
 });
+
+test("superviseRunningJob falls back to hard terminate on win32 when graceful taskkill fails for a live console process", () => {
+  const stateDir = tmpRoot();
+  try {
+    const nowSec = 1_700_000_900;
+    const winDir = writeJob(stateDir, { jobId: "codex-win-console-1", status: "running" });
+    upsertJobMeta(stateDir, "codex-win-console-1", {
+      ...readMeta(winDir),
+      executor: "codex",
+      pid: 6161,
+      pid_started_at: "win32:t1",
+      created_at: nowSec - 200,
+      timeout_sec: 60,
+      finished_at: null,
+    });
+    fs.writeFileSync(path.join(winDir, "stdout.log"), "working\n", "utf8");
+
+    const killedPids: number[] = [];
+    assert.equal(
+      superviseRunningJob(winDir, nowSec, {
+        platform: "win32",
+        verifyIdentity: () => "match",
+        signalGraceful: () => false,
+        terminate: (pid) => {
+          killedPids.push(pid);
+          return true;
+        },
+      }),
+      "timed_out",
+    );
+    assert.deepEqual(killedPids, [6161]);
+    assert.equal(readMeta(winDir).status, "timed_out");
+    assert.equal(readMeta(winDir).timeout_reason, "wall_clock");
+
+    // POSIX keeps returning "skipped" without escalating to SIGKILL in Phase 1.
+    const posixDir = writeJob(stateDir, { jobId: "codex-posix-phase1-2", status: "running" });
+    upsertJobMeta(stateDir, "codex-posix-phase1-2", {
+      ...readMeta(posixDir),
+      executor: "codex",
+      pid: 6262,
+      pid_started_at: "posix:t2",
+      created_at: nowSec - 200,
+      timeout_sec: 60,
+      finished_at: null,
+    });
+    fs.writeFileSync(path.join(posixDir, "stdout.log"), "working\n", "utf8");
+
+    let posixKills = 0;
+    assert.equal(
+      superviseRunningJob(posixDir, nowSec, {
+        platform: "linux",
+        verifyIdentity: () => "match",
+        signalGraceful: () => false,
+        terminate: () => {
+          posixKills += 1;
+          return true;
+        },
+      }),
+      "skipped",
+    );
+    assert.equal(posixKills, 0);
+    assert.equal(readMeta(posixDir).status, "running");
+  } finally {
+    closeStateDb(stateDir);
+    rmWithRetry(stateDir);
+  }
+});

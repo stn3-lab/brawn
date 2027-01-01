@@ -46,6 +46,8 @@ export interface ReconcileOptions {
   terminate?: (pid: number) => boolean;
   /** Grace window in seconds between SIGTERM and SIGKILL escalation (default: 10). */
   graceSec?: number;
+  /** Platform override for deterministic tests (default: `process.platform`). */
+  platform?: NodeJS.Platform;
 }
 
 function expectedStartToken(meta: Dict): string | null {
@@ -267,6 +269,7 @@ export function superviseRunningJob(
     options.graceSec >= 0
       ? options.graceSec
       : DEFAULT_SUPERVISE_GRACE_SEC;
+  const platform = options.platform ?? process.platform;
 
   const pid = Number(meta.pid);
   const startToken = expectedStartToken(meta);
@@ -428,6 +431,21 @@ export function superviseRunningJob(
   if (!signaled) {
     const postIdentity = verifyIdentity(pid, startToken, { bypassCache: true });
     if (postIdentity === "dead" || postIdentity === "mismatch") {
+      return finalizeTimedOutJob(
+        stateDir,
+        jobId,
+        stdoutPath,
+        executor,
+        reason,
+        nowSec,
+        activityAt,
+        meta.session_id,
+      );
+    }
+    if (platform === "win32") {
+      if (!terminate(pid)) {
+        return "skipped";
+      }
       return finalizeTimedOutJob(
         stateDir,
         jobId,
