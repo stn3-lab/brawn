@@ -4,6 +4,34 @@ All notable changes to Brawn are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.8-beta] - 2027-01-01
+
+### Added
+
+- **Pre-Release Live Multi-Executor Lifecycle Suite**: Added opt-in live verification suite
+  (`npm run test:live:lifecycle`, guarded by `BRAWN_LIVE_EXECUTOR_TESTS=1`) verifying real `agy`,
+  `dsh`, `claude`, and `codex` early `session_id` capture, graceful cancel/timeout shutdown, zero
+  child-process leaks, and `agy` DB cleanliness.
+
+### Fixed
+
+- **Graceful Two-Phase Detached Worker Supervision**: Updated `superviseRunningJob` to send
+  `SIGTERM` with a 10s grace window before `SIGKILL`, added `stderr.log` activity awareness,
+  live-runner deferral buffer, `terminating_at` preservation in `runner.ts` finalization, Windows
+  `taskkill /T` graceful signaling, and `agy` main-PID-first shutdown + `-PGID` orphan sweep —
+  preventing abrupt `SIGKILL` crashes that left `CASCADE_RUN_STATUS_RUNNING` /
+  `not_fully_idle=1` conversations in `~/.gemini/antigravity-cli/conversation_summaries.db`.
+- **Early `session_id` Capture & Reconciliation**: Captured `session_id` from the first stream
+  chunk (`init` / `session` / `thread.started`) with orphan and timeout reconciliation backfill
+  across `agy`, `dsh`, `claude`, and `codex`.
+- **`agy` Executor Isolation & Targeted Cleanup**: Isolated `agy` runs with `--no-server` and a
+  dead-man `--print-timeout <timeoutSec + 15>s`, and added targeted
+  `agy --no-server conversations clean --yes` cleanup on active `cancel_task` and retention
+  pruning (preserving `timed_out`/`failed`/`interrupted` sessions for `resume_task` and emitting
+  `agy_cleanup_skipped_active` diagnostics if locked).
+- **Cross-Platform Test & Portability Hardening**: Hardened isolated Vitest `HOME`, Windows
+  filesystem/release contracts, and ambient `GIT_*`/`NODE_OPTIONS` sanitization.
+
 ## [0.2.7-beta] - 2026-12-30
 
 ### Added

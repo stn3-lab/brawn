@@ -20,7 +20,7 @@ import {
 
 export const PACKAGE_ID = "com.stn3.brawn";
 export const SERVER_NAME = "brawn";
-export const SERVER_VERSION = "0.2.7-beta";
+export const SERVER_VERSION = "0.2.8-beta";
 
 const MIGRATION_MARKER_FILE = ".migrated-from-agy";
 const MIGRATION_LOCK_FILE = ".migration.lock";
