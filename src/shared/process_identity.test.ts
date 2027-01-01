@@ -13,7 +13,7 @@ import {
 import { closeStateDb, getJobMeta, upsertJobMeta } from "./state_db";
 import { reconcileOrphanedJob, superviseRunningJob } from "../wake/reconcile";
 import { JobManager } from "../jobs/manager";
-import { rmWithRetry } from "./utils";
+import { rmWithRetry, signalProcessGraceful, terminateProcessGroupSync } from "./utils";
 
 interface SpawnRecord {
   command: string;
@@ -365,5 +365,95 @@ describe("process_identity", () => {
     const updated = getJobMeta(stateDir, jobId);
     expect(updated?.status).toBe("interrupted");
     expect(updated?.timeout_reason).toBe("worker_pid_reused");
+  });
+
+  it("re-verifies process identity with bypassCache before both phase-1 SIGTERM and phase-2 escalation", () => {
+    const stateDir = makeTempStateDir();
+    const jobId = "agy-two-phase-identity";
+    const jobDir = path.join(stateDir, "jobs", jobId);
+    fs.mkdirSync(jobDir, { recursive: true });
+    const nowSec = 1_700_000_500;
+    upsertJobMeta(stateDir, jobId, {
+      job_id: jobId,
+      status: "running",
+      executor: "agy",
+      pid: 424242,
+      pid_started_at: "posix:t-orig",
+      created_at: nowSec - 400,
+      timeout_sec: 60,
+    });
+
+    const phase1Calls: Array<boolean | undefined> = [];
+    let gracefulCalls = 0;
+    let hardCalls = 0;
+    expect(
+      superviseRunningJob(jobDir, nowSec, {
+        graceSec: 10,
+        verifyIdentity: (_pid, _token, opts) => {
+          phase1Calls.push(opts?.bypassCache);
+          return "match";
+        },
+        signalGraceful: () => {
+          gracefulCalls += 1;
+          return true;
+        },
+        terminate: () => {
+          hardCalls += 1;
+          return true;
+        },
+      }),
+    ).toBe("terminating");
+    expect(gracefulCalls).toBe(1);
+    expect(hardCalls).toBe(0);
+    expect(phase1Calls).toContain(true);
+
+    // On phase 2 after grace, a bypassing recheck sees PID reuse (mismatch):
+    // must finalize timed_out WITHOUT invoking hard terminate on the reused PID.
+    const phase2Calls: Array<boolean | undefined> = [];
+    expect(
+      superviseRunningJob(jobDir, nowSec + 10, {
+        graceSec: 10,
+        verifyIdentity: (_pid, _token, opts) => {
+          phase2Calls.push(opts?.bypassCache);
+          return opts?.bypassCache ? "mismatch" : "match";
+        },
+        terminate: () => {
+          hardCalls += 1;
+          return true;
+        },
+      }),
+    ).toBe("timed_out");
+    expect(phase2Calls).toEqual([undefined, true]);
+    expect(hardCalls).toBe(0);
+    expect(getJobMeta(stateDir, jobId)?.status).toBe("timed_out");
+  });
+
+  it("uses non-forced taskkill /T on win32 for signalProcessGraceful and reserves /F for terminateProcessGroupSync", () => {
+    const calls: Array<{ command: string; args: readonly string[] }> = [];
+    const fakeSpawnSync = (command: string, args: readonly string[]) => {
+      calls.push({ command, args });
+      return { error: undefined, status: 0 };
+    };
+
+    expect(
+      signalProcessGraceful(777, "SIGTERM", {
+        platform: "win32",
+        spawnSync: fakeSpawnSync,
+      }),
+    ).toBe(true);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.command).toBe("taskkill");
+    expect(calls[0]?.args).toEqual(["/PID", "777", "/T"]);
+
+    expect(
+      terminateProcessGroupSync(777, {
+        platform: "win32",
+        isAlive: () => false,
+        spawnSync: fakeSpawnSync,
+      }),
+    ).toBe(true);
+    expect(calls).toHaveLength(2);
+    expect(calls[1]?.command).toBe("taskkill");
+    expect(calls[1]?.args).toEqual(["/PID", "777", "/T", "/F"]);
   });
 });

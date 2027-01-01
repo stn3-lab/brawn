@@ -179,6 +179,7 @@ function buildCommand(
   const executable = resolveAgyBin(env) || "agy";
   const cmd = [
     executable,
+    "--no-server",
     "-p",
     effectivePrompt,
     "--output-format",
@@ -195,6 +196,15 @@ function buildCommand(
   const effort = normalizeAgyEffort(options.reasoningEffort);
   if (effort) {
     cmd.push("--effort", effort);
+  }
+  const timeoutSec = options.timeoutSec;
+  if (
+    typeof timeoutSec === "number" &&
+    Number.isFinite(timeoutSec) &&
+    timeoutSec > 0 &&
+    String(env.BRAWN_AGY_PRINT_TIMEOUT ?? "").trim() !== "0"
+  ) {
+    cmd.push("--print-timeout", `${Math.trunc(timeoutSec) + 15}s`);
   }
   return [cmd, null];
 }

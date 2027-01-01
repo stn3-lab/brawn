@@ -61,6 +61,7 @@ export function buildCliCommand(
     role: extras?.role,
     reasoningEffort: extras?.reasoningEffort,
     gitCommonDir: extras?.gitCommonDir,
+    timeoutSec: extras?.timeoutSec,
   };
   if (resumeSessionId) {
     return adapter.buildResumeCommand(options, resumeSessionId);

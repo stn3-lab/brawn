@@ -18,6 +18,7 @@ export default defineConfig({
       "node_modules/**",
       "ui/node_modules/**",
       "tests/e2e/packaging_release.test.ts",
+      "tests/e2e/live_executor_lifecycle.test.ts",
     ],
     environment: "node",
     // Strip host Antigravity/VS Code/CI environment variables before any suite

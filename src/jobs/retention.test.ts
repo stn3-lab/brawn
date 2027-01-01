@@ -1115,3 +1115,74 @@ test("retention reconciles old disk-only orphan jobs/* log dirs while protecting
     removeDir(root);
   }
 });
+
+test("retention cleans expired agy session_ids while excluding sessions still referenced by non-pruned jobs", async () => {
+  const root = tempDir();
+  try {
+    const stateDir = path.join(root, "state");
+    const jobsDir = path.join(stateDir, "jobs");
+    const worktreesDir = path.join(stateDir, "worktrees");
+    fs.mkdirSync(jobsDir, { recursive: true });
+    fs.mkdirSync(worktreesDir, { recursive: true });
+    const now = 1_000_000_000;
+
+    // Expired agy job with unreferenced session -> MUST be cleaned.
+    writeJob(jobsDir, {
+      job_id: "agy-old-unreferenced",
+      executor: "agy",
+      status: "completed",
+      session_id: "agy-sess-prune-1",
+      created_at: now - 30 * DAY,
+      finished_at: now - 30 * DAY,
+    });
+    // Expired agy job whose session is STILL referenced by a recent resumed child -> MUST NOT be cleaned.
+    writeJob(jobsDir, {
+      job_id: "agy-old-shared-parent",
+      executor: "agy",
+      status: "completed",
+      session_id: "agy-sess-shared",
+      created_at: now - 25 * DAY,
+      finished_at: now - 25 * DAY,
+    });
+    writeJob(jobsDir, {
+      job_id: "agy-recent-shared-child",
+      executor: "agy",
+      status: "completed",
+      session_id: "agy-sess-shared",
+      created_at: now - 1 * DAY,
+      finished_at: now - 1 * DAY,
+    });
+    // Expired non-agy job -> MUST NOT be sent to agy cleaner.
+    writeJob(jobsDir, {
+      job_id: "codex-old",
+      executor: "codex",
+      status: "completed",
+      session_id: "codex-sess-1",
+      created_at: now - 30 * DAY,
+      finished_at: now - 30 * DAY,
+    });
+
+    const cleanedBatches: Array<{ ids: string[]; reason?: string }> = [];
+    const report = await runRetention({
+      stateDir,
+      jobsDir,
+      worktreesDir,
+      nowSec: now,
+      policy: { maxJobs: 10, maxDays: 14, orphanGraceSec: DAY },
+      cleanAgyConversations: async (sessionIds, opts) => {
+        cleanedBatches.push({ ids: [...sessionIds], reason: opts?.reason });
+        return { attempted: 1, batches: 1, skippedActive: 0, skippedGuard: false, errors: [] };
+      },
+    });
+
+    assert.deepEqual(
+      report.removedJobIds.sort(),
+      ["agy-old-shared-parent", "agy-old-unreferenced", "codex-old"],
+    );
+    assert.deepEqual(cleanedBatches, [
+      { ids: ["agy-sess-prune-1"], reason: "retention" },
+    ]);
+  } finally {
+    removeDir(root);
+  }
+});

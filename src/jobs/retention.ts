@@ -28,6 +28,12 @@ import {
   isPidAlive,
   roundHalfEven,
 } from "../shared/utils";
+import {
+  cleanAgyConversations,
+  type AgyCleanupOptions,
+  type AgyCleanupResult,
+} from "./executors/agy_cleanup";
+import { extractEarlySessionId } from "../telemetry/parsers/session";
 import { analyzeStdout } from "../telemetry/telemetry";
 import type { Dict, DiskUsageSummary, RetentionReport } from "./types";
 
@@ -149,6 +155,15 @@ export interface RetentionInput {
   policy?: Partial<RetentionPolicy>;
   /** User-triggered cleanup ignores the grace window, never the safety audit. */
   immediate?: boolean;
+  /** Environment forwarded to external session cleaners (e.g. `agy`). */
+  env?: Record<string, string | undefined>;
+  /** Optional diagnostics logger for cleanup warnings. */
+  diagnosticsLog?: { log(category: string, message: string): void } | null;
+  /** Injectable `agy` conversation cleaner for unit tests. */
+  cleanAgyConversations?: (
+    sessionIds: Iterable<string>,
+    options?: AgyCleanupOptions,
+  ) => Promise<AgyCleanupResult>;
 }
 
 export interface StorageInspectionInput {
@@ -963,7 +978,17 @@ export async function runRetention(input: RetentionInput): Promise<RetentionRepo
     }
     if (persisted.ok) {
       const removedDbIds: string[] = [];
-      for (const { dirName, dir } of prunable) {
+      const prunedAgySessionByDir = new Map<string, string>();
+      for (const { dirName, dir, meta } of prunable) {
+        const exec = String(meta.executor ?? "").trim().toLowerCase();
+        if (exec === "agy") {
+          const recorded = typeof meta.session_id === "string" ? meta.session_id.trim() : "";
+          const resolved =
+            recorded || extractEarlySessionId(path.join(dir, "stdout.log"), "agy") || "";
+          if (resolved) {
+            prunedAgySessionByDir.set(dirName, resolved);
+          }
+        }
         const hasDir = fs.existsSync(dir);
         const bytes = hasDir ? await directoryBytes(dir) : 0;
         if (!hasDir || (await removeDirectory(dir))) {
@@ -977,6 +1002,35 @@ export async function runRetention(input: RetentionInput): Promise<RetentionRepo
       }
       if (removedDbIds.length > 0) {
         deleteJobMetas(stateDir, removedDbIds);
+        const removedSet = new Set(removedDbIds);
+        const retainedSessionIds = new Set<string>();
+        for (const entry of entries) {
+          if (removedSet.has(entry.dirName) || entry.meta === null) continue;
+          const sid =
+            typeof entry.meta.session_id === "string" ? entry.meta.session_id.trim() : "";
+          if (sid) retainedSessionIds.add(sid);
+        }
+        const agySessionsToClean: string[] = [];
+        const seenSessions = new Set<string>();
+        for (const dirName of removedDbIds) {
+          const sid = prunedAgySessionByDir.get(dirName);
+          if (!sid || retainedSessionIds.has(sid) || seenSessions.has(sid)) continue;
+          seenSessions.add(sid);
+          agySessionsToClean.push(sid);
+        }
+        if (agySessionsToClean.length > 0) {
+          const cleaner = input.cleanAgyConversations ?? cleanAgyConversations;
+          try {
+            await cleaner(agySessionsToClean, {
+              env: input.env,
+              stateDir,
+              diagnosticsLog: input.diagnosticsLog,
+              reason: "retention",
+            });
+          } catch {
+            // Best-effort `agy` session cleanup must never fail retention.
+          }
+        }
       }
     }
   }

@@ -4,7 +4,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { type JobSnapshot, logTail, readJobSnapshot } from "./snapshot";
-import { superviseRunningJob, terminateJobProcess } from "./reconcile";
+import { reconcileOrphanedJob, superviseRunningJob, terminateJobProcess } from "./reconcile";
 import { recordBrainIdle, recordBrainRunning } from "../cockpit/brain_state";
 import { mergeConversationState } from "../shared/conversation_state";
 import { closeStateDb, getJobMeta, jobIdFromDir, openStateDb, upsertJobMeta } from "../shared/state_db";
@@ -17,7 +17,11 @@ import { conversationTranscriptPath } from "../adapters/agy/conversation_store";
 import { resolveAgentapiInvocation, sendWake } from "../adapters/agy/agentapi";
 import { spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { rmWithRetry } from "../shared/utils";
+import {
+  rmWithRetry,
+  signalProcessGraceful,
+  terminateProcessGroup,
+} from "../shared/utils";
 
 
 /// <reference lib="dom" />
@@ -945,7 +949,16 @@ test("a restarted server keeps a detached running job supervised", async () => {
     // Now make the output look stale enough to trip the idle budget.
     const old = nowSec - 5000;
     fs.utimesSync(path.join(jobDir, "stdout.log"), new Date(old * 1000), new Date(old * 1000));
-    assert.equal(superviseRunningJob(jobDir, nowSec), "timed_out");
+    const phase1 = superviseRunningJob(jobDir, nowSec);
+    assert.ok(phase1 === "terminating" || phase1 === "timed_out");
+    if (phase1 === "terminating") {
+      const mid = readMeta(jobDir);
+      assert.equal(mid.status, "running");
+      assert.equal(mid.terminating_at, nowSec);
+      assert.equal(mid.terminating_reason, "idle");
+      // Second tick after grace window finalizes timed_out.
+      assert.equal(superviseRunningJob(jobDir, nowSec + 10), "timed_out");
+    }
     const timedOut = readMeta(jobDir);
     assert.equal(timedOut.status, "timed_out");
     assert.equal(timedOut.timeout_reason, "idle");
@@ -1672,5 +1685,311 @@ test("notifier routine probes use the TTL cache while timeouts force a pre-kill 
     closeStateDb(stateDir);
     rmWithRetry(stateDir);
     rmWithRetry(appDataDir);
+  }
+});
+
+test("signalProcessGraceful and async terminateProcessGroup honor main-PID lead before group SIGTERM/SIGKILL", async () => {
+  const gracefulSignals: string[] = [];
+  assert.equal(
+    signalProcessGraceful(5151, "SIGTERM", {
+      platform: "darwin",
+      mainPidOnly: true,
+      kill: (target, sig) => {
+        gracefulSignals.push(`${target}:${sig}`);
+      },
+    }),
+    true,
+  );
+  assert.deepEqual(gracefulSignals, ["5151:SIGTERM"]);
+
+  // Process exits during leadMainPidMs -> never sends -pid SIGTERM or SIGKILL.
+  let clockMs = 0;
+  let alive = true;
+  const cleanSignals: string[] = [];
+  await terminateProcessGroup(5252, 8_000, {
+    platform: "darwin",
+    leadMainPidMs: 3_000,
+    now: () => clockMs,
+    sleep: async (ms) => {
+      clockMs += ms;
+      if (clockMs >= 500) alive = false;
+    },
+    isAlive: () => alive,
+    kill: (target, sig) => {
+      cleanSignals.push(`${target}:${sig}`);
+    },
+  });
+  assert.deepEqual(cleanSignals, ["5252:SIGTERM"]);
+
+  // Stubborn process escalates: main pid SIGTERM -> -pid SIGTERM -> -pid SIGKILL.
+  clockMs = 0;
+  const stubbornSignals: string[] = [];
+  await terminateProcessGroup(5353, 8_000, {
+    platform: "darwin",
+    leadMainPidMs: 3_000,
+    now: () => clockMs,
+    sleep: async (ms) => {
+      clockMs += ms;
+    },
+    isAlive: () => true,
+    kill: (target, sig) => {
+      stubbornSignals.push(`${target}:${sig}`);
+    },
+  });
+  assert.deepEqual(stubbornSignals, ["5353:SIGTERM", "-5353:SIGTERM", "-5353:SIGKILL"]);
+
+  // Main PID exits during leadMainPidMs, but a descendant remains in `-pid`:
+  // sweeps `-pid` with SIGTERM and stops without SIGKILL when the group exits.
+  clockMs = 0;
+  let mainAlive = true;
+  let groupAlive = true;
+  const orphanCleanSignals: string[] = [];
+  await terminateProcessGroup(5454, 8_000, {
+    platform: "darwin",
+    leadMainPidMs: 3_000,
+    now: () => clockMs,
+    sleep: async (ms) => {
+      clockMs += ms;
+      if (clockMs >= 300) mainAlive = false;
+      if (clockMs >= 450) groupAlive = false;
+    },
+    isAlive: () => mainAlive,
+    isGroupAlive: () => groupAlive,
+    kill: (target, sig) => {
+      orphanCleanSignals.push(`${target}:${sig}`);
+    },
+  });
+  assert.deepEqual(orphanCleanSignals, ["5454:SIGTERM", "-5454:SIGTERM"]);
+
+  // Main PID exits during leadMainPidMs, but an orphaned descendant ignores SIGTERM:
+  // waits up to 500ms (not the full 8000ms grace) then escalates `-pid` SIGKILL.
+  clockMs = 0;
+  mainAlive = true;
+  const orphanKillSignals: string[] = [];
+  await terminateProcessGroup(5555, 8_000, {
+    platform: "darwin",
+    leadMainPidMs: 3_000,
+    now: () => clockMs,
+    sleep: async (ms) => {
+      clockMs += ms;
+      if (clockMs >= 300) mainAlive = false;
+    },
+    isAlive: () => mainAlive,
+    isGroupAlive: () => true,
+    kill: (target, sig) => {
+      orphanKillSignals.push(`${target}:${sig}`);
+    },
+  });
+  assert.deepEqual(orphanKillSignals, ["5555:SIGTERM", "-5555:SIGTERM", "-5555:SIGKILL"]);
+  assert.equal(clockMs, 800, "group escalation after main exit must cap at 500ms");
+
+  // Windows graceful signal delegates to tree taskkill without /F and never calls kill().
+  const winGracefulPids: number[] = [];
+  assert.equal(
+    signalProcessGraceful(5656, "SIGTERM", {
+      platform: "win32",
+      taskkillGraceful: (pid) => {
+        winGracefulPids.push(pid);
+        return true;
+      },
+      kill: () => {
+        throw new Error("must not call process.kill on win32 graceful signal");
+      },
+    }),
+    true,
+  );
+  assert.deepEqual(winGracefulPids, [5656]);
+});
+
+test("superviseRunningJob checks stderr mtime, defers fresh owner heartbeats, runs two-phase grace, and backfills session_id", () => {
+  const stateDir = tmpRoot();
+  try {
+    const nowSec = 1_700_000_500;
+    const jobDir = writeJob(stateDir, { jobId: "agy-grace-1", status: "running" });
+    upsertJobMeta(stateDir, "agy-grace-1", {
+      ...readMeta(jobDir),
+      executor: "agy",
+      pid: 7777,
+      pid_started_at: "posix:t1",
+      created_at: nowSec - 100,
+      timeout_sec: 1_000,
+      idle_timeout_sec: 60,
+      finished_at: null,
+      session_id: null,
+      heartbeat_at: new Date((nowSec - 100) * 1000).toISOString(),
+    });
+    const stdoutPath = path.join(jobDir, "stdout.log");
+    const stderrPath = path.join(jobDir, "stderr.log");
+    fs.writeFileSync(
+      stdoutPath,
+      `${JSON.stringify({ event: "init", conversation_id: "agy-backfill-conv" })}\n`,
+      "utf8",
+    );
+    fs.writeFileSync(stderrPath, "progress on stderr\n", "utf8");
+    // Old stdout (90s ago) + fresh stderr (5s ago) -> NOT idle!
+    fs.utimesSync(stdoutPath, nowSec - 90, nowSec - 90);
+    fs.utimesSync(stderrPath, nowSec - 5, nowSec - 5);
+    assert.equal(
+      superviseRunningJob(jobDir, nowSec, {
+        verifyIdentity: () => "match",
+      }),
+      "ok",
+      "fresh stderr.log mtime must count as activity",
+    );
+
+    // Make both logs stale by 62s (over idle budget by 2s < 5s) with fresh owner heartbeat (3s ago) -> defer!
+    fs.utimesSync(stdoutPath, nowSec - 62, nowSec - 62);
+    fs.utimesSync(stderrPath, nowSec - 62, nowSec - 62);
+    upsertJobMeta(stateDir, "agy-grace-1", {
+      ...readMeta(jobDir),
+      heartbeat_at: new Date((nowSec - 3) * 1000).toISOString(),
+    });
+    let signals = 0;
+    assert.equal(
+      superviseRunningJob(jobDir, nowSec, {
+        verifyIdentity: () => "match",
+        signalGraceful: () => {
+          signals += 1;
+          return true;
+        },
+      }),
+      "ok",
+      "fresh owner heartbeat + <5s over timeout must defer to runner.ts",
+    );
+    assert.equal(signals, 0);
+
+    // Once >5s over timeout, phase 1 sends mainPidOnly SIGTERM for agy and records terminating_at.
+    const seenMainPidOnly: Array<boolean | undefined> = [];
+    let hardKills = 0;
+    assert.equal(
+      superviseRunningJob(jobDir, nowSec + 10, {
+        verifyIdentity: () => "match",
+        graceSec: 10,
+        signalGraceful: (_pid, opts) => {
+          seenMainPidOnly.push(opts?.mainPidOnly);
+          return true;
+        },
+        terminate: () => {
+          hardKills += 1;
+          return true;
+        },
+      }),
+      "terminating",
+    );
+    assert.deepEqual(seenMainPidOnly, [true]);
+    assert.equal(hardKills, 0);
+    assert.equal(readMeta(jobDir).terminating_at, nowSec + 10);
+    assert.equal(readMeta(jobDir).terminating_reason, "idle");
+
+    // Within grace window while alive -> still terminating, no hard kill.
+    assert.equal(
+      superviseRunningJob(jobDir, nowSec + 15, {
+        verifyIdentity: () => "match",
+        graceSec: 10,
+        terminate: () => {
+          hardKills += 1;
+          return true;
+        },
+      }),
+      "terminating",
+    );
+    assert.equal(hardKills, 0);
+
+    // If process dies cleanly during grace, reconcileOrphanedJob leaves it alone
+    // and superviseRunningJob finalizes timed_out + backfills session_id.
+    assert.equal(
+      reconcileOrphanedJob(jobDir, nowSec + 16, {
+        verifyIdentity: () => "dead",
+      }),
+      false,
+    );
+    assert.equal(
+      superviseRunningJob(jobDir, nowSec + 16, {
+        verifyIdentity: () => "dead",
+        graceSec: 10,
+        terminate: () => {
+          hardKills += 1;
+          return true;
+        },
+      }),
+      "timed_out",
+    );
+    assert.equal(hardKills, 0, "clean exit during grace must never trigger SIGKILL");
+    const finished = readMeta(jobDir);
+    assert.equal(finished.status, "timed_out");
+    assert.equal(finished.timeout_reason, "idle");
+    assert.equal(finished.session_id, "agy-backfill-conv");
+
+    // Test escalation after grace expires when process stays alive.
+    const stuckDir = writeJob(stateDir, { jobId: "agy-stuck-2", status: "running" });
+    upsertJobMeta(stateDir, "agy-stuck-2", {
+      ...readMeta(stuckDir),
+      executor: "agy",
+      pid: 8888,
+      created_at: nowSec - 200,
+      timeout_sec: 60,
+      finished_at: null,
+      session_id: null,
+    });
+    fs.writeFileSync(
+      path.join(stuckDir, "stdout.log"),
+      `${JSON.stringify({ event: "init", conversation_id: "agy-escalated-conv" })}\n`,
+      "utf8",
+    );
+    assert.equal(
+      superviseRunningJob(stuckDir, nowSec, {
+        verifyIdentity: () => "match",
+        graceSec: 10,
+        signalGraceful: () => true,
+        terminate: () => {
+          hardKills += 1;
+          return true;
+        },
+      }),
+      "terminating",
+    );
+    assert.equal(hardKills, 0);
+    assert.equal(
+      superviseRunningJob(stuckDir, nowSec + 10, {
+        verifyIdentity: () => "match",
+        graceSec: 10,
+        terminate: () => {
+          hardKills += 1;
+          return true;
+        },
+      }),
+      "timed_out",
+    );
+    assert.equal(hardKills, 1);
+    assert.equal(readMeta(stuckDir).session_id, "agy-escalated-conv");
+
+    // Orphan reconciliation also backfills missing session_id from stdout.log.
+    const orphanDir = writeJob(stateDir, { jobId: "agy-orphan-3", status: "running" });
+    upsertJobMeta(stateDir, "agy-orphan-3", {
+      ...readMeta(orphanDir),
+      executor: "agy",
+      pid: 999999,
+      created_at: nowSec - 200,
+      finished_at: null,
+      session_id: null,
+    });
+    const orphanStdout = path.join(orphanDir, "stdout.log");
+    fs.writeFileSync(
+      orphanStdout,
+      `${JSON.stringify({ event: "init", conversation_id: "agy-orphan-conv" })}\n`,
+      "utf8",
+    );
+    fs.utimesSync(orphanStdout, nowSec - 60, nowSec - 60);
+    assert.equal(
+      reconcileOrphanedJob(orphanDir, nowSec, {
+        verifyIdentity: () => "dead",
+      }),
+      true,
+    );
+    assert.equal(readMeta(orphanDir).status, "interrupted");
+    assert.equal(readMeta(orphanDir).session_id, "agy-orphan-conv");
+  } finally {
+    closeStateDb(stateDir);
+    rmWithRetry(stateDir);
   }
 });

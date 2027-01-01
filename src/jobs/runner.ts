@@ -21,6 +21,10 @@ import {
   normalizeModelName,
 } from "../telemetry/parsers/model";
 import { extractExecutedCommands } from "../telemetry/parsers/commands";
+import {
+  EARLY_SESSION_SCAN_BYTES,
+  extractEarlySessionId,
+} from "../telemetry/parsers/session";
 import { seedSnapshotCache } from "../telemetry/parsers/tracker";
 import * as telemetry from "../telemetry/telemetry";
 import { buildVerificationReceipt } from "../telemetry/verification";
@@ -206,6 +210,32 @@ export function reconcileLiveness(host: JobManagerHost, meta: Dict): Dict {
     return latest;
   }
   const executor = typeof latest.executor === "string" ? latest.executor : null;
+  const stdoutLogPath = path.join(host.jobsDir, jobId, "stdout.log");
+  if (!(typeof latest.session_id === "string" && latest.session_id.trim())) {
+    const backfilledSession = extractEarlySessionId(stdoutLogPath, executor);
+    if (backfilledSession) {
+      latest.session_id = backfilledSession;
+    }
+  }
+  const terminatingAt = Number(latest.terminating_at);
+  if (Number.isFinite(terminatingAt) && terminatingAt > 0) {
+    latest.status = "timed_out";
+    latest.timeout_reason =
+      typeof latest.terminating_reason === "string" && latest.terminating_reason.trim()
+        ? latest.terminating_reason.trim()
+        : latest.timeout_reason ?? "wall_clock";
+    if (!latest.finished_at) {
+      latest.finished_at = host.clock();
+    }
+    if (!host.readOnly) {
+      try {
+        host.saveMeta(latest);
+      } catch {
+        // best effort
+      }
+    }
+    return latest;
+  }
   const inferred = inferOutcomeDetailsFromLog(
     path.join(host.jobsDir, jobId),
     executor,
@@ -251,11 +281,30 @@ export function reconcileLiveness(host: JobManagerHost, meta: Dict): Dict {
 }
 
 
-export async function terminateProcessGroup(child: ChildProcess): Promise<void> {
+/** Per-executor process-group termination grace timing. */
+export function terminationOptionsForExecutor(executor?: string | null): {
+  graceMs: number;
+  leadMainPidMs?: number;
+} {
+  if (typeof executor === "string" && executor.trim().toLowerCase() === "agy") {
+    return { graceMs: 8_000, leadMainPidMs: 3_000 };
+  }
+  return { graceMs: 5_000 };
+}
+
+export async function terminateProcessGroup(
+  child: ChildProcess,
+  executor?: string | null,
+): Promise<void> {
   if (!child.pid || child.pid <= 0) {
     return;
   }
-  await terminatePidGroup(child.pid);
+  const opts = terminationOptionsForExecutor(executor);
+  await terminatePidGroup(
+    child.pid,
+    opts.graceMs,
+    opts.leadMainPidMs ? { leadMainPidMs: opts.leadMainPidMs } : undefined,
+  );
   if (child.exitCode === null && child.signalCode === null) {
     try {
       child.kill("SIGKILL");
@@ -548,6 +597,7 @@ export async function spawnWorker(
       // Cancel-while-spawning race guard: cancel may have landed before the
       // process became visible.
       let shouldCancel = false;
+      let earlySessionPersisted = false;
       try {
         const latest = host.loadMeta(jobId);
         latest.pid = pid;
@@ -556,12 +606,14 @@ export async function spawnWorker(
         }
         host.saveMeta(latest);
         shouldCancel = latest.status === "canceled";
+        earlySessionPersisted =
+          typeof latest.session_id === "string" && latest.session_id.trim().length > 0;
       } catch {
         // ignore
       }
       host.procs.set(jobId, child);
       if (shouldCancel) {
-        void terminateProcessGroup(child);
+        void terminateProcessGroup(child, executor);
       }
 
       if (stdinText !== null && child.stdin) {
@@ -678,6 +730,23 @@ export async function spawnWorker(
           stderrSize = currentStderrSize;
           lastGrowthAt = now;
           if (stdoutGrew) {
+            if (!earlySessionPersisted) {
+              const earlySessionId = extractEarlySessionId(stdoutPath, executor);
+              if (earlySessionId) {
+                try {
+                  const latest = host.loadMeta(jobId);
+                  if (!(typeof latest.session_id === "string" && latest.session_id.trim())) {
+                    latest.session_id = earlySessionId;
+                    host.saveMeta(latest);
+                  }
+                } catch {
+                  // best effort
+                }
+                earlySessionPersisted = true;
+              } else if (currentStdoutSize >= EARLY_SESSION_SCAN_BYTES) {
+                earlySessionPersisted = true;
+              }
+            }
             const fatalMessage = terminalFatalStreamError(stdoutPath);
             if (fatalMessage) {
               if (fatalErrorAt === null) {
@@ -770,7 +839,7 @@ export async function spawnWorker(
       closeOutputWatchers?.();
       closeOutputWatchers = null;
       if (timedOut) {
-        await terminateProcessGroup(child);
+        await terminateProcessGroup(child, executor);
         exitCode = await waitForExit(child, 5000);
         if (timeoutReason === "fatal_stream_error") {
           exitCode = 1;
@@ -862,8 +931,10 @@ export async function spawnWorker(
           .getIncrementalDiffSummary(effectiveCwdForDiff, baselineTree, true, 500)
           .catch(() => null)
       : Promise.resolve(null);
+  const supervisedTerminating =
+    Number.isFinite(Number(meta.terminating_at)) && Number(meta.terminating_at) > 0;
   const likelyCompleted =
-    meta.status !== "canceled" && !timedOut && exitCode === 0;
+    meta.status !== "canceled" && !timedOut && !supervisedTerminating && exitCode === 0;
   const worktreeDiffPromise: Promise<Dict | null> =
     baselineTree === null &&
     likelyCompleted &&
@@ -933,6 +1004,12 @@ export async function spawnWorker(
         meta.loop_health = "tripped";
         meta.loop_warning_reason = loopWarningReason;
       }
+    } else if (supervisedTerminating) {
+      meta.status = "timed_out";
+      meta.timeout_reason =
+        (typeof meta.terminating_reason === "string" && meta.terminating_reason.trim()) ||
+        meta.timeout_reason ||
+        "wall_clock";
     } else if (exitCode === 0) {
       // An executor can exit 0 while its own stream reports a semantic failure
       // (failed/denied final). Trust the terminal event over the shell code.

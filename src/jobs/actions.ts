@@ -3,10 +3,12 @@
 // the lightweight monitor listing.
 
 import * as fs from "node:fs";
+import * as path from "node:path";
 
 import * as git_ops from "./git_ops";
 import { listJobRows } from "../shared/state_db";
 import { extractExecutedCommands } from "../telemetry/parsers/commands";
+import { extractEarlySessionId } from "../telemetry/parsers/session";
 import { parseStdout } from "../telemetry/parsers/tracker";
 import * as telemetry from "../telemetry/telemetry";
 import {
@@ -38,7 +40,12 @@ import {
   normalizeTaskResolution,
 } from "./resolution";
 import { ACTIVE_TASK_STATUSES } from "./status";
-import { roundHalfEven, safeRealpath, terminateProcessGroup as terminatePidGroup } from "../shared/utils";
+import {
+  isPidAlive,
+  roundHalfEven,
+  safeRealpath,
+  terminateProcessGroup as terminatePidGroup,
+} from "../shared/utils";
 import { delayMs, isDict } from "./helpers";
 import {
   STDERR_TOTAL_BYTE_CAP,
@@ -58,7 +65,8 @@ import {
   withPersistedDiffEvidence,
   withPersistedReview,
 } from "./store";
-import { terminateProcessGroup } from "./runner";
+import { terminateProcessGroup, terminationOptionsForExecutor } from "./runner";
+import { cleanAgyConversations } from "./executors/agy_cleanup";
 import { extractClaudeResult } from "./executors/claude";
 import { extractDshResult } from "./dsh";
 
@@ -802,6 +810,8 @@ export async function manageJob(
   if (action === "cancel") {
     const proc = host.procs.get(jobId);
     const latest = host.loadMeta(jobId);
+    const executor = typeof latest.executor === "string" ? latest.executor : null;
+    const isAgy = executor !== null && executor.trim().toLowerCase() === "agy";
     const status = String(latest.status ?? "").trim().toLowerCase();
     const reason = normalizeResolutionReason(options.reason);
     let canceled: boolean;
@@ -821,8 +831,12 @@ export async function manageJob(
     } else {
       canceled = status === "canceled" || status === "cancelled";
     }
+    let terminationPromise: Promise<void> | null = null;
+    let terminatedPid: number | null = null;
     if (proc && proc.exitCode === null && proc.signalCode === null) {
-      void terminateProcessGroup(proc);
+      terminatedPid = proc.pid ?? null;
+      terminationPromise = terminateProcessGroup(proc, executor);
+      void terminationPromise;
     } else if (canceled) {
       // No handle here means the server restarted mid-job; the worker pid in
       // meta.json still points at the detached executor. Without this, cancel
@@ -835,9 +849,90 @@ export async function manageJob(
           { bypassCache: true },
         );
         if (identity !== "mismatch" && identity !== "dead") {
-          void terminatePidGroup(pid);
+          terminatedPid = pid;
+          const termOpts = terminationOptionsForExecutor(executor);
+          terminationPromise = terminatePidGroup(
+            pid,
+            termOpts.graceMs,
+            termOpts.leadMainPidMs ? { leadMainPidMs: termOpts.leadMainPidMs } : undefined,
+          );
+          void terminationPromise;
         }
       }
+    }
+    if (justCanceled && isAgy) {
+      // Only clean canceled `agy` sessions once the worker process is dead and
+      // no other active or non-canceled job still references the conversation.
+      // Never delete sessions on timed_out/failed/interrupted (preserve resume).
+      const waitForTerm = terminationPromise ?? Promise.resolve();
+      const cleaner = host.agyCleanup ?? cleanAgyConversations;
+      void (async () => {
+        try {
+          await waitForTerm;
+          if (terminatedPid && terminatedPid > 0 && isPidAlive(terminatedPid)) {
+            const settleDeadline = Date.now() + 500;
+            while (Date.now() < settleDeadline && isPidAlive(terminatedPid)) {
+              await delayMs(25);
+            }
+          }
+          if (terminatedPid && terminatedPid > 0 && isPidAlive(terminatedPid)) {
+            return;
+          }
+          let freshMeta = latest;
+          try {
+            freshMeta = host.loadMeta(jobId);
+          } catch {
+            // Fall back to pre-termination snapshot if DB is already closed.
+          }
+          const recordedSession =
+            typeof freshMeta.session_id === "string" ? freshMeta.session_id.trim() : "";
+          const stdoutPath =
+            typeof freshMeta.stdout_path === "string" && freshMeta.stdout_path.trim()
+              ? freshMeta.stdout_path.trim()
+              : path.join(host.jobsDir, jobId, "stdout.log");
+          const sessionId = recordedSession || extractEarlySessionId(stdoutPath, "agy") || "";
+          if (!sessionId) return;
+
+          const allMetas = host.loadAllMetas();
+          const referencedElsewhere = allMetas.some((other) => {
+            const otherId = typeof other.job_id === "string" ? other.job_id : "";
+            if (otherId === jobId) return false;
+            const otherStatus = String(other.status ?? "").trim().toLowerCase();
+            const otherIsActive = ACTIVE_TASK_STATUSES.has(otherStatus);
+            let otherSession =
+              typeof other.session_id === "string" ? other.session_id.trim() : "";
+            if (!otherSession && otherIsActive) {
+              const otherExec = String(other.executor ?? "").trim().toLowerCase();
+              if (!otherExec || otherExec === "agy") {
+                const otherStdoutPath =
+                  typeof other.stdout_path === "string" && other.stdout_path.trim()
+                    ? other.stdout_path.trim()
+                    : otherId
+                      ? path.join(host.jobsDir, otherId, "stdout.log")
+                      : "";
+                if (otherStdoutPath) {
+                  otherSession = extractEarlySessionId(otherStdoutPath, "agy") ?? "";
+                }
+              }
+            }
+            if (otherSession !== sessionId) return false;
+            return (
+              otherIsActive ||
+              (otherStatus !== "canceled" && otherStatus !== "cancelled")
+            );
+          });
+          if (referencedElsewhere) return;
+
+          await cleaner([sessionId], {
+            env: host.environment(),
+            stateDir: host.stateDir,
+            diagnosticsLog: host.diagnosticsLog,
+            reason: "cancel",
+          });
+        } catch {
+          // Best-effort cleanup must never reject unhandled.
+        }
+      })();
     }
     if (justCanceled) {
       return {

@@ -93,6 +93,7 @@ import {
   type DelegationBenchmarkReport,
 } from "./delegation_benchmark";
 import { buildCliCommand } from "./executors/registry";
+import type { AgyCleanupOptions, AgyCleanupResult } from "./executors/agy_cleanup";
 import { getDashboardState as buildDashboardState } from "./dashboard";
 import { dashboardJob } from "./projection";
 import {
@@ -147,6 +148,10 @@ export class JobManager implements JobManagerHost {
     );
   }
   diagnosticsLog: { log(category: string, message: string): void } | null;
+  readonly agyCleanup?: (
+    sessionIds: Iterable<string>,
+    options?: AgyCleanupOptions,
+  ) => Promise<AgyCleanupResult>;
   cockpitStateBuilder: ((options: Dict) => Dict) | null = null;
   onJobFinalized: ((jobId: string, meta: Dict) => void) | null = null;
   private lastRetentionSweepAt = 0;
@@ -161,6 +166,7 @@ export class JobManager implements JobManagerHost {
     this.hostAdapter = options.hostAdapter ?? getDefaultHostAdapter(this.env);
     this.hostRegistry = options.hostRegistry ?? null;
     this.diagnosticsLog = options.diagnosticsLog ?? null;
+    this.agyCleanup = options.cleanAgyConversations;
     this.appDataDir =
       options.appDataDir ??
       options.app_data_dir ??
@@ -562,6 +568,9 @@ export class JobManager implements JobManagerHost {
       nowSec: this.now(),
       policy,
       immediate: options.immediate === true,
+      env: this.env,
+      diagnosticsLog: this.diagnosticsLog,
+      ...(this.agyCleanup ? { cleanAgyConversations: this.agyCleanup } : {}),
     });
     return report;
   }

@@ -588,6 +588,7 @@ function buildDispatchCommandAndFiles(
     prompt,
     role,
     resolvedMode,
+    timeoutSec,
     originConversationId,
     resumeSessionId,
     explicitModel,
@@ -655,13 +656,14 @@ function buildDispatchCommandAndFiles(
         role,
         reasoningEffort: effectiveReasoningEffort,
         gitCommonDir,
+        timeoutSec,
       };
       return resumeSessionId ? acpAdapter.buildResumeCommand(cmdOpts, resumeSessionId) : acpAdapter.buildCommand(cmdOpts);
     }
     return host.cliBuilder(
       executor, fullPrompt, effectiveCwd, resolvedMode, lastMsgPath, explicitModel,
       resumeSessionId, isGit, wtPath, host.env,
-      { role, reasoningEffort: effectiveReasoningEffort, gitCommonDir },
+      { role, reasoningEffort: effectiveReasoningEffort, gitCommonDir, timeoutSec },
     );
   })();
 

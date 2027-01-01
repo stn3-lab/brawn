@@ -626,8 +626,47 @@ function sleep(ms: number): Promise<void> {
 export interface ProcessGroupTerminationHooks {
   platform?: NodeJS.Platform;
   isAlive?: (pid: number) => boolean;
+  /** POSIX-only: check whether any process remains in process group `-pid`. */
+  isGroupAlive?: (pid: number) => boolean;
   kill?: (target: number, signal: NodeJS.Signals) => void;
   taskkill?: (pid: number) => boolean;
+  /** Injectable `spawnSync` for testing Windows `taskkill` argument construction. */
+  spawnSync?: (
+    command: string,
+    args: readonly string[],
+    options: Record<string, unknown>,
+  ) => { error?: Error; status: number | null };
+}
+
+export interface GracefulSignalOptions extends ProcessGroupTerminationHooks {
+  /** On POSIX, send the signal to the main `pid` alone instead of `-pid`. */
+  mainPidOnly?: boolean;
+  /** Windows-only: injectable graceful `taskkill /PID <pid> /T` (without `/F`) hook. */
+  taskkillGraceful?: (pid: number) => boolean;
+}
+
+export interface TerminateProcessGroupOptions extends ProcessGroupTerminationHooks {
+  /**
+   * POSIX-only: send `SIGTERM` to main `pid` alone first and wait up to
+   * `leadMainPidMs` before escalating to `-pid` `SIGTERM` and then `-pid` `SIGKILL`.
+   */
+  leadMainPidMs?: number;
+  /** Injectable async sleep for deterministic unit tests. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Injectable monotonic clock in ms for deterministic unit tests. */
+  now?: () => number;
+}
+
+function isPosixGroupAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(-pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 function signalGroup(
@@ -649,9 +688,68 @@ function signalGroup(
   }
 }
 
-function runTaskkillSync(pid: number): boolean {
+function runTaskkillGracefulSync(
+  pid: number,
+  spawnSyncFn: NonNullable<ProcessGroupTerminationHooks["spawnSync"]> = spawnSync,
+): boolean {
   try {
-    const result = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+    const result = spawnSyncFn("taskkill", ["/PID", String(pid), "/T"], {
+      encoding: "utf8",
+      stdio: "ignore",
+      timeout: 5000,
+      windowsHide: true,
+    });
+    return !result.error && result.status === 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Send a single graceful termination signal without escalating to `SIGKILL` / `/F`.
+ *
+ * On POSIX, sends `SIGTERM` to `-pid` (or main `pid` only when `mainPidOnly` is set).
+ * On Windows, runs `taskkill /PID <pid> /T` (without `/F`) so child trees receive
+ * a graceful close request rather than a hard root-only kill.
+ */
+export function signalProcessGraceful(
+  pid: number,
+  signal: NodeJS.Signals = "SIGTERM",
+  options: GracefulSignalOptions = {},
+): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  const platform = options.platform ?? process.platform;
+  if (platform === "win32") {
+    const runGraceful =
+      options.taskkillGraceful ??
+      options.taskkill ??
+      ((targetPid: number) => runTaskkillGracefulSync(targetPid, options.spawnSync));
+    return runGraceful(pid);
+  }
+  const kill =
+    options.kill ??
+    ((target: number, sig: NodeJS.Signals): void => {
+      process.kill(target, sig);
+    });
+  if (options.mainPidOnly) {
+    try {
+      kill(pid, signal);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return signalGroup(pid, signal, kill);
+}
+
+function runTaskkillSync(
+  pid: number,
+  spawnSyncFn: NonNullable<ProcessGroupTerminationHooks["spawnSync"]> = spawnSync,
+): boolean {
+  try {
+    const result = spawnSyncFn("taskkill", ["/PID", String(pid), "/T", "/F"], {
       encoding: "utf8",
       stdio: "ignore",
       timeout: 5000,
@@ -680,7 +778,9 @@ export function terminateProcessGroupSync(
     });
 
   if (platform === "win32") {
-    const taskkillOk = hooks.taskkill ? hooks.taskkill(pid) : runTaskkillSync(pid);
+    const taskkillOk = hooks.taskkill
+      ? hooks.taskkill(pid)
+      : runTaskkillSync(pid, hooks.spawnSync);
     if (taskkillOk && !isAlive(pid)) {
       return true;
     }
@@ -705,43 +805,120 @@ export function terminateProcessGroupSync(
   return killed || !isAlive(pid);
 }
 
-/** Terminate a POSIX process group with a grace period before SIGKILL. */
-export async function terminateProcessGroup(pid: number, graceMs = 5000): Promise<void> {
+/**
+ * Terminate a POSIX process group with a grace period before SIGKILL.
+ *
+ * When `options.leadMainPidMs > 0` on POSIX, sends `SIGTERM` to main `pid`
+ * alone first and waits up to `leadMainPidMs` so an agent runtime (such as
+ * `agy`) can cleanly cancel sub-tools and flush idle state before escalating
+ * to `-pid` `SIGTERM` and finally `-pid` `SIGKILL`. If main `pid` exits during
+ * the lead window while descendant processes remain in `-pid`, sweeps `-pid`
+ * with `SIGTERM`, waits up to 500ms (capped by remaining grace), and escalates
+ * to `-pid` `SIGKILL`.
+ */
+export async function terminateProcessGroup(
+  pid: number,
+  graceMs = 5000,
+  options: TerminateProcessGroupOptions = {},
+): Promise<void> {
   if (!Number.isInteger(pid) || pid <= 0) {
     return;
   }
-  if (process.platform === "win32") {
-    await new Promise<void>((resolve) => {
-      execFile(
-        "taskkill",
-        ["/pid", String(pid), "/T", "/F"],
-        { windowsHide: true, timeout: 4000 },
-        () => resolve(),
-      );
+  const platform = options.platform ?? process.platform;
+  const isAlive = options.isAlive ?? isPidAlive;
+  const isGroupAlive =
+    options.isGroupAlive ??
+    (options.isAlive ? options.isAlive : isPosixGroupAlive);
+  const kill =
+    options.kill ??
+    ((target: number, signal: NodeJS.Signals): void => {
+      process.kill(target, signal);
     });
-    if (isPidAlive(pid)) {
+  const sleepFn = options.sleep ?? sleep;
+  const now = options.now ?? Date.now;
+
+  if (platform === "win32") {
+    if (options.taskkill) {
+      options.taskkill(pid);
+    } else {
+      await new Promise<void>((resolve) => {
+        execFile(
+          "taskkill",
+          ["/pid", String(pid), "/T", "/F"],
+          { windowsHide: true, timeout: 4000 },
+          () => resolve(),
+        );
+      });
+    }
+    if (isAlive(pid)) {
       try {
-        process.kill(pid, "SIGKILL");
+        kill(pid, "SIGKILL");
       } catch {
         // Process already gone or fallback kill failed.
       }
-      const killDeadline = Date.now() + 500;
-      while (Date.now() < killDeadline && isPidAlive(pid)) {
-        await sleep(25);
+      const killDeadline = now() + 500;
+      while (now() < killDeadline && isAlive(pid)) {
+        await sleepFn(25);
       }
     }
     return;
   }
 
-  signalGroup(pid, "SIGTERM");
-  const deadline = Date.now() + Math.max(0, graceMs);
-  while (Date.now() < deadline) {
-    if (!isPidAlive(pid)) {
+  const totalGraceMs = Math.max(0, graceMs);
+  const rawLeadMs = Number(options.leadMainPidMs ?? 0);
+  const leadMs =
+    Number.isFinite(rawLeadMs) && rawLeadMs > 0
+      ? Math.min(totalGraceMs, rawLeadMs)
+      : 0;
+  const overallDeadline = now() + totalGraceMs;
+
+  if (leadMs > 0) {
+    try {
+      kill(pid, "SIGTERM");
+    } catch {
+      // Process may already be gone; liveness check below handles it.
+    }
+    const leadDeadline = now() + leadMs;
+    while (now() < leadDeadline && isAlive(pid)) {
+      await sleepFn(Math.min(25, Math.max(1, leadDeadline - now())));
+    }
+    if (!isAlive(pid)) {
+      // Main PID exited cleanly; verify no orphaned descendant remains in `-pid`.
+      if (!isGroupAlive(pid)) {
+        return;
+      }
+      try {
+        kill(-pid, "SIGTERM");
+      } catch {
+        // Group may have exited between check and signal.
+      }
+      const groupDeadline = Math.min(overallDeadline, now() + 500);
+      while (now() < groupDeadline && isGroupAlive(pid)) {
+        await sleepFn(Math.min(25, Math.max(1, groupDeadline - now())));
+      }
+      if (!isGroupAlive(pid)) {
+        return;
+      }
+      try {
+        kill(-pid, "SIGKILL");
+      } catch {
+        // Group already gone.
+      }
       return;
     }
-    await sleep(25);
   }
-  signalGroup(pid, "SIGKILL");
+
+  signalGroup(pid, "SIGTERM", kill);
+  while (now() < overallDeadline) {
+    if (!isAlive(pid) && !isGroupAlive(pid)) {
+      return;
+    }
+    await sleepFn(Math.min(25, Math.max(1, overallDeadline - now())));
+  }
+  if (!isAlive(pid) && !isGroupAlive(pid)) {
+    return;
+  }
+  signalGroup(pid, "SIGKILL", kill);
 }
 
 /** Format an integer with ASCII comma grouping (`1234567` -> `1,234,567`). */

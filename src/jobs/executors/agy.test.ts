@@ -12,6 +12,7 @@ import * as telemetry from "../../telemetry/telemetry";
 import { JobManager } from "../manager";
 import { spawnWorker } from "../runner";
 import { agyAdapter, extractAgyResult } from "./agy";
+import { cleanAgyConversations } from "./agy_cleanup";
 import {
   DEFAULT_PREFLIGHT_CACHE_TTL_MS,
   DEFAULT_SPAWN_STAGGER_MS,
@@ -150,6 +151,7 @@ describe("agy executor adapter", () => {
     assert.equal(freshStdin, null);
     assert.deepEqual(freshCmd, [
       "agy",
+      "--no-server",
       "-p",
       "Fix the bug",
       "--output-format",
@@ -177,6 +179,7 @@ describe("agy executor adapter", () => {
     );
     assert.deepEqual(resumeCmd, [
       "agy",
+      "--no-server",
       "-p",
       "Task:\n-leading dash prompt",
       "--output-format",
@@ -186,6 +189,38 @@ describe("agy executor adapter", () => {
       "--conversation",
       "conv-123",
     ]);
+
+    // Dead-man `--print-timeout` is appended 15s after wall-clock when timeoutSec > 0
+    // unless BRAWN_AGY_PRINT_TIMEOUT=0 disables it.
+    const [timedCmd] = buildCliCommand(
+      "agy",
+      "Timed task",
+      "/tmp/repo",
+      "workspace_write",
+      "/tmp/last.md",
+      null,
+      null,
+      true,
+      null,
+      { PATH: "", BRAWN_DISABLE_PATH_FALLBACKS: "1" },
+      { timeoutSec: 120 },
+    );
+    assert.deepEqual(timedCmd.slice(-2), ["--print-timeout", "135s"]);
+
+    const [disabledTimeoutCmd] = buildCliCommand(
+      "agy",
+      "Timed task",
+      "/tmp/repo",
+      "workspace_write",
+      "/tmp/last.md",
+      null,
+      null,
+      true,
+      null,
+      { PATH: "", BRAWN_DISABLE_PATH_FALLBACKS: "1", BRAWN_AGY_PRINT_TIMEOUT: "0" },
+      { timeoutSec: 120 },
+    );
+    assert.equal(disabledTimeoutCmd.includes("--print-timeout"), false);
   });
 
   it("isolates child env with BRAWN_IN_WORKER=1 and disables hook guard inside worker", () => {
@@ -766,5 +801,110 @@ describe("agy auth pre-flight & spawn stagger", () => {
     assert.equal(meta.exit_code, 1);
     assert.match(String(meta.failure_reason ?? ""), /transient network\/TLS timeout/i);
     assert.match(fs.readFileSync(stderrPath, "utf8"), /transient network\/TLS timeout/i);
+  });
+});
+
+describe("agy conversation cleanup", () => {
+  it("batches <=50 ids with --no-server, deduplicates, and ignores leading-dash inputs", async () => {
+    const calls: Array<{ executable: string; args: string[] }> = [];
+    const ids = Array.from({ length: 53 }, (_, i) => `conv-${i}`);
+    ids.push("conv-0", "", "  ", "--dangerous-flag");
+
+    const res = await cleanAgyConversations(ids, {
+      executable: "/usr/local/bin/agy",
+      runner: async (executable, args) => {
+        calls.push({ executable, args });
+        return { exitCode: 0, stdout: "Cleaned\n", stderr: "" };
+      },
+    });
+
+    assert.equal(res.skippedGuard, false);
+    assert.equal(res.attempted, 53);
+    assert.equal(res.batches, 2);
+    assert.equal(res.skippedActive, 0);
+    assert.deepEqual(res.errors, []);
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[0]!.args.slice(0, 4), [
+      "--no-server",
+      "conversations",
+      "clean",
+      "--yes",
+    ]);
+    assert.equal(calls[0]!.args.length, 4 + 50);
+    assert.deepEqual(calls[1]!.args, [
+      "--no-server",
+      "conversations",
+      "clean",
+      "--yes",
+      "conv-50",
+      "conv-51",
+      "conv-52",
+    ]);
+  });
+
+  it("skips under Vitest / BRAWN_TEST_FAKE_CLI unless force or custom runner is supplied", async () => {
+    const vitestSkipped = await cleanAgyConversations(["conv-1"], {
+      env: { VITEST: "true" },
+    });
+    assert.equal(vitestSkipped.skippedGuard, true);
+    assert.equal(vitestSkipped.batches, 0);
+
+    const fakeCliSkipped = await cleanAgyConversations(["conv-2"], {
+      env: { BRAWN_TEST_FAKE_CLI: "1" },
+    });
+    assert.equal(fakeCliSkipped.skippedGuard, true);
+    assert.equal(fakeCliSkipped.batches, 0);
+
+    // BRAWN_LIVE_EXECUTOR_TESTS=1 bypasses the VITEST guard (while BRAWN_TEST_FAKE_CLI=1 still skips).
+    const liveBypass = await cleanAgyConversations(["conv-3"], {
+      env: {
+        VITEST: "true",
+        BRAWN_LIVE_EXECUTOR_TESTS: "1",
+        PATH: "",
+        BRAWN_DISABLE_PATH_FALLBACKS: "1",
+      },
+    });
+    assert.equal(liveBypass.skippedGuard, false);
+    assert.equal(liveBypass.batches, 0);
+
+    const livePlusFakeSkipped = await cleanAgyConversations(["conv-4"], {
+      env: {
+        VITEST: "true",
+        BRAWN_LIVE_EXECUTOR_TESTS: "1",
+        BRAWN_TEST_FAKE_CLI: "1",
+      },
+    });
+    assert.equal(livePlusFakeSkipped.skippedGuard, true);
+  });
+
+  it("detects exit-0 locked/active skips and logs structured diagnostics without auto-resuming", async () => {
+    const diag: Array<{ category: string; message: string }> = [];
+    const invocations: string[][] = [];
+    const res = await cleanAgyConversations(["conv-locked-1", "conv-locked-2"], {
+      executable: "agy",
+      reason: "cancel",
+      diagnosticsLog: {
+        log: (category, message) => diag.push({ category, message }),
+      },
+      runner: async (_executable, args) => {
+        invocations.push(args);
+        return {
+          exitCode: 0,
+          stdout: "Skipped 2 conversation(s) locked or marked active.\n",
+          stderr: "",
+        };
+      },
+    });
+
+    assert.equal(res.batches, 1);
+    assert.equal(res.skippedActive, 2);
+    assert.deepEqual(res.errors, []);
+    assert.equal(invocations.length, 1, "must never auto-resume or retry locked conversations");
+    assert.equal(diag.length, 1);
+    assert.equal(diag[0]!.category, "agy_cleanup_skipped_active");
+    const parsed = JSON.parse(diag[0]!.message);
+    assert.equal(parsed.skipped_count, 2);
+    assert.equal(parsed.reason, "cancel");
+    assert.deepEqual(parsed.session_ids, ["conv-locked-1", "conv-locked-2"]);
   });
 });

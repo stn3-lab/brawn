@@ -42,7 +42,13 @@ import { closeStateDbsUnder } from "../shared/state_db";
 import { rmWithRetryAsync } from "../shared/utils";
 import { buildNotification } from "../wake/notification_builder";
 import { readJobSnapshot } from "../wake/snapshot";
-import { applyAgyResumeTelemetryDelta, newestStdoutEvent, terminateProcessGroup } from "./runner";
+import {
+  applyAgyResumeTelemetryDelta,
+  newestStdoutEvent,
+  terminateProcessGroup,
+  terminationOptionsForExecutor,
+} from "./runner";
+import { extractEarlySessionId } from "../telemetry/parsers/session";
 
 const identityProbes: Array<{ pid: number; bypass: boolean | undefined }> = [];
 vi.mock("../shared/process_identity", async (importOriginal) => {
@@ -786,6 +792,274 @@ test("runner materializes worktree final_diff_summary and verification receipt b
       manager.dispose();
     }
   } finally {
+    closeStateDbsUnder(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
+  }
+});
+
+test("extractEarlySessionId reads <=16 KB head across agy, dsh, codex, and claude", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-early-session-"));
+  try {
+    const cases = [
+      {
+        executor: "agy",
+        line: JSON.stringify({
+          event: "init",
+          conversation_id: "agy-conv-001",
+          init: { model: "gemini" },
+        }),
+        expected: "agy-conv-001",
+      },
+      {
+        executor: "dsh",
+        line: JSON.stringify({ type: "session", sessionId: "dsh-sess-002" }),
+        expected: "dsh-sess-002",
+      },
+      {
+        executor: "codex",
+        line: JSON.stringify({ type: "thread.started", thread_id: "codex-thr-003" }),
+        expected: "codex-thr-003",
+      },
+      {
+        executor: "claude",
+        line: JSON.stringify({ type: "system", subtype: "init", session_id: "claude-sid-004" }),
+        expected: "claude-sid-004",
+      },
+    ];
+    for (const item of cases) {
+      const logPath = path.join(root, `${item.executor}.log`);
+      fs.writeFileSync(logPath, `${item.line}\n`, "utf8");
+      assert.equal(extractEarlySessionId(logPath, item.executor), item.expected);
+    }
+
+    // Past the 16 KB head boundary must not be scanned.
+    const latePath = path.join(root, "late.log");
+    fs.writeFileSync(
+      latePath,
+      `${" ".repeat(17 * 1024)}\n${JSON.stringify({ event: "init", conversation_id: "too-late" })}\n`,
+      "utf8",
+    );
+    assert.equal(extractEarlySessionId(latePath, "agy"), null);
+  } finally {
+    rmWithRetryAsync(root).catch(() => {});
+  }
+});
+
+test("terminationOptionsForExecutor gives agy an 8s grace with 3s main-PID lead", () => {
+  assert.deepEqual(terminationOptionsForExecutor("agy"), {
+    graceMs: 8_000,
+    leadMainPidMs: 3_000,
+  });
+  assert.deepEqual(terminationOptionsForExecutor("dsh"), { graceMs: 5_000 });
+  assert.deepEqual(terminationOptionsForExecutor(undefined), { graceMs: 5_000 });
+});
+
+test("runner persists early session_id on first stdout growth while running and cancel cleans unreferenced agy sessions only", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-early-cancel-"));
+  let manager: JobManager | undefined;
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const cleanedCalls: Array<{ ids: string[]; reason?: string }> = [];
+
+    const script = [
+      'console.log(JSON.stringify({ event: "init", conversation_id: "agy-live-session-1", init: { model: "gemini" } }));',
+      "setTimeout(() => {}, 60000);",
+    ].join("\n");
+
+    manager = new JobManager(stateDir, {
+      env: { ...process.env },
+      buildCliCommand: () => [[process.execPath, "-e", script], null],
+      cleanAgyConversations: async (sessionIds, opts) => {
+        cleanedCalls.push({ ids: [...sessionIds], reason: opts?.reason });
+        return { attempted: 1, batches: 1, skippedActive: 0, skippedGuard: false, errors: [] };
+      },
+    });
+
+    const job = await manager.dispatchTask({
+      executor: "agy",
+      prompt: "long task",
+      cwd: projectDir,
+      useWorktree: false,
+      timeoutSec: 60,
+      idleTimeoutSec: 0,
+    });
+    const jobId = String(job.job_id);
+
+    // Wait for early session_id to persist BEFORE the process exits.
+    const deadline = Date.now() + 4_000;
+    while (Date.now() < deadline && !manager.loadMeta(jobId).session_id) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    const liveMeta = manager.loadMeta(jobId);
+    assert.equal(liveMeta.status, "running");
+    assert.equal(liveMeta.session_id, "agy-live-session-1");
+
+    // Cancel triggers async termination, then calls cleanAgyConversations once PID is dead.
+    const cancelRes = await manager.manageJob("cancel", jobId);
+    assert.equal(cancelRes.status, "canceled");
+    await waitForTerminal(manager, jobId, 5_000);
+    const cleanDeadline = Date.now() + 3_000;
+    while (Date.now() < cleanDeadline && cleanedCalls.length === 0) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    assert.deepEqual(cleanedCalls, [{ ids: ["agy-live-session-1"], reason: "cancel" }]);
+
+    // Resumed child canceled while parent is still completed must NOT delete the shared session.
+    manager.saveMeta({
+      job_id: "agy-parent-done",
+      executor: "agy",
+      role: "implementer",
+      mode: "workspace_write",
+      status: "completed",
+      session_id: "agy-shared-conv",
+      created_at: Date.now() / 1000 - 10,
+      finished_at: Date.now() / 1000 - 5,
+      effective_cwd: projectDir,
+      stdout_path: path.join(manager.jobsDir, "agy-parent-done", "stdout.log"),
+      stderr_path: path.join(manager.jobsDir, "agy-parent-done", "stderr.log"),
+      last_msg_path: path.join(manager.jobsDir, "agy-parent-done", "last_message.md"),
+    });
+    manager.saveMeta({
+      job_id: "agy-child-running",
+      parent_job_id: "agy-parent-done",
+      executor: "agy",
+      role: "implementer",
+      mode: "workspace_write",
+      status: "running",
+      session_id: "agy-shared-conv",
+      pid: -1,
+      created_at: Date.now() / 1000,
+      effective_cwd: projectDir,
+      stdout_path: path.join(manager.jobsDir, "agy-child-running", "stdout.log"),
+      stderr_path: path.join(manager.jobsDir, "agy-child-running", "stderr.log"),
+      last_msg_path: path.join(manager.jobsDir, "agy-child-running", "last_message.md"),
+    });
+    await manager.manageJob("cancel", "agy-child-running");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(cleanedCalls.length, 1, "shared agy conversation referenced by non-canceled parent must be preserved");
+
+    // Dismissing an already timed_out/failed agy job must NEVER delete its session (preserve resume_task).
+    manager.saveMeta({
+      job_id: "agy-timed-out-keep",
+      executor: "agy",
+      role: "implementer",
+      mode: "workspace_write",
+      status: "timed_out",
+      session_id: "agy-resume-me",
+      created_at: Date.now() / 1000 - 20,
+      finished_at: Date.now() / 1000 - 1,
+      effective_cwd: projectDir,
+      stdout_path: path.join(manager.jobsDir, "agy-timed-out-keep", "stdout.log"),
+      stderr_path: path.join(manager.jobsDir, "agy-timed-out-keep", "stderr.log"),
+      last_msg_path: path.join(manager.jobsDir, "agy-timed-out-keep", "last_message.md"),
+    });
+    await manager.manageJob("cancel", "agy-timed-out-keep");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(cleanedCalls.length, 1, "timed_out agy sessions must never be deleted on dismiss");
+
+    // Another active agy job with empty meta.session_id whose stdout.log already emitted
+    // the same init.conversation_id must also block deletion on cancel.
+    const siblingDir = path.join(manager.jobsDir, "agy-sibling-active-unpersisted");
+    fs.mkdirSync(siblingDir, { recursive: true });
+    const siblingStdout = path.join(siblingDir, "stdout.log");
+    fs.writeFileSync(
+      siblingStdout,
+      `${JSON.stringify({ event: "init", conversation_id: "agy-early-sibling-conv" })}\n`,
+      "utf8",
+    );
+    manager.saveMeta({
+      job_id: "agy-sibling-active-unpersisted",
+      executor: "agy",
+      role: "implementer",
+      mode: "workspace_write",
+      status: "running",
+      session_id: null,
+      pid: -1,
+      created_at: Date.now() / 1000,
+      effective_cwd: projectDir,
+      stdout_path: siblingStdout,
+      stderr_path: path.join(siblingDir, "stderr.log"),
+      last_msg_path: path.join(siblingDir, "last_message.md"),
+    });
+    manager.saveMeta({
+      job_id: "agy-cancel-vs-early-sibling",
+      executor: "agy",
+      role: "implementer",
+      mode: "workspace_write",
+      status: "running",
+      session_id: "agy-early-sibling-conv",
+      pid: -1,
+      created_at: Date.now() / 1000,
+      effective_cwd: projectDir,
+      stdout_path: path.join(manager.jobsDir, "agy-cancel-vs-early-sibling", "stdout.log"),
+      stderr_path: path.join(manager.jobsDir, "agy-cancel-vs-early-sibling", "stderr.log"),
+      last_msg_path: path.join(manager.jobsDir, "agy-cancel-vs-early-sibling", "last_message.md"),
+    });
+    await manager.manageJob("cancel", "agy-cancel-vs-early-sibling");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    assert.equal(
+      cleanedCalls.length,
+      1,
+      "active sibling whose stdout.log holds the same session_id must prevent cleanup",
+    );
+  } finally {
+    await cancelActiveJobs(manager);
+    manager?.dispose();
+    closeStateDbsUnder(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
+  }
+});
+
+test("runner finalize preserves timed_out when superviseRunningJob stamped terminating_at before clean exit", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-supervised-term-"));
+  let manager: JobManager | undefined;
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    // Worker handles SIGTERM and exits 0 cleanly (like agy flushing CASCADE_RUN_STATUS_IDLE).
+    const script = [
+      'process.on("SIGTERM", () => {',
+      '  console.log(JSON.stringify({ event: "result", result: { conversation_id: "agy-sup-1", status: "SUCCESS", response: "interrupted cleanly" } }));',
+      "  process.exit(0);",
+      "});",
+      'console.log(JSON.stringify({ event: "init", conversation_id: "agy-sup-1" }));',
+      "setTimeout(() => {}, 60000);",
+    ].join("\n");
+    manager = new JobManager(stateDir, {
+      env: { ...process.env },
+      buildCliCommand: () => [[process.execPath, "-e", script], null],
+    });
+    const job = await manager.dispatchTask({
+      executor: "agy",
+      prompt: "supervised exit",
+      cwd: projectDir,
+      useWorktree: false,
+      timeoutSec: 60,
+      idleTimeoutSec: 0,
+    });
+    const jobId = String(job.job_id);
+    const waitDeadline = Date.now() + 4_000;
+    while (Date.now() < waitDeadline && !manager.loadMeta(jobId).session_id) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const live = manager.loadMeta(jobId);
+    assert.ok(Number.isInteger(live.pid) && live.pid > 0);
+    // Simulate superviseRunningJob marking terminating_at + sending SIGTERM while runner still owns child.
+    live.terminating_at = Date.now() / 1000;
+    live.terminating_reason = "idle";
+    manager.saveMeta(live);
+    process.kill(live.pid, "SIGTERM");
+
+    const finalMeta = await waitForTerminal(manager, jobId, 5_000);
+    assert.equal(finalMeta.status, "timed_out");
+    assert.equal(finalMeta.timeout_reason, "idle");
+    assert.equal(finalMeta.exit_code, 0);
+  } finally {
+    await cancelActiveJobs(manager);
+    manager?.dispose();
     closeStateDbsUnder(root);
     await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
   }

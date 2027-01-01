@@ -34,6 +34,8 @@ export interface ExecutorCommandOptions {
   reasoningEffort?: string;
   /** Pre-resolved Git common dir (`null` means none needed), avoiding sync git spawns. */
   gitCommonDir?: string | null;
+  /** Optional wall-clock timeout in seconds (used by `agy` dead-man `--print-timeout`). */
+  timeoutSec?: number;
 }
 
 /** Normalised result of parsing an executor's stream log. */

@@ -15,6 +15,7 @@ import type { HostAdapter, LsIdentity, OriginLs } from "../adapters/types";
 import type { HostAdapterRegistry } from "../adapters/registry";
 import type { PanelConversationScope } from "../shared/panel_session";
 import type { UnifiedSettings } from "../shared/settings";
+import type { AgyCleanupOptions, AgyCleanupResult } from "./executors/agy_cleanup";
 import { TERMINAL_FAILURE_STATUSES } from "./status";
 
 export interface DiskUsageSummary {
@@ -125,6 +126,8 @@ export interface CliBuildExtras {
   reasoningEffort?: string;
   /** Pre-resolved Git common dir (`null` means none needed), avoiding sync git spawns. */
   gitCommonDir?: string | null;
+  /** Optional wall-clock timeout in seconds (used by `agy` dead-man `--print-timeout`). */
+  timeoutSec?: number;
 }
 
 /**
@@ -188,6 +191,11 @@ export interface JobManagerOptions {
   hostRegistry?: HostAdapterRegistry;
   /** Optional structured diagnostics logger for abnormal job exits. */
   diagnosticsLog?: { log(category: string, message: string): void } | null;
+  /** Optional injectable `agy` conversation cleaner for cancel/retention unit tests. */
+  cleanAgyConversations?: (
+    sessionIds: Iterable<string>,
+    options?: AgyCleanupOptions,
+  ) => Promise<AgyCleanupResult>;
 }
 
 export interface DispatchTaskOptions {
@@ -376,6 +384,10 @@ export interface JobManagerHost {
   readonly finalizing: Set<string>;
   readonly activeJobIds: Set<string>;
   diagnosticsLog: { log(category: string, message: string): void } | null;
+  readonly agyCleanup?: (
+    sessionIds: Iterable<string>,
+    options?: AgyCleanupOptions,
+  ) => Promise<AgyCleanupResult>;
   cockpitStateBuilder: ((options: Dict) => Dict) | null;
   onJobFinalized: ((jobId: string, meta: Dict) => void) | null;
 
