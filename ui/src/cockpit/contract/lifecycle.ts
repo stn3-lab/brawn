@@ -168,7 +168,9 @@ export function reviewerEngineFor(executors: readonly string[], reviewers: reado
   return implementers.has("claude") ? "codex" : "dsh";
 }
 
-const FAILURE_CODES = new Set<Exclude<CockpitFailureCode, null>>(["timed_out", "idle_timeout", "loop_guard", "failed", "cancelled"]);
+const FAILURE_CODES = new Set<Exclude<CockpitFailureCode, null>>([
+  "timed_out", "idle_timeout", "loop_guard", "auth_required", "network_error", "failed", "cancelled",
+]);
 
 export function readFailureDiagnostics(entry: Dict, fallback?: CockpitFailureDiagnostics): CockpitFailureDiagnostics {
   const rawCode = str(entry.failure_code).toLowerCase();

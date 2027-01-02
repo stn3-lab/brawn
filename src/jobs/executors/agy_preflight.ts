@@ -16,7 +16,7 @@ const DEFAULT_PREFLIGHT_TIMEOUT_MS = 15_000;
 const DEFAULT_PREFLIGHT_RETRY_DELAY_MS = 1_500;
 const DEFAULT_PREFLIGHT_MAX_RETRIES = 1;
 export const DEFAULT_PREFLIGHT_CACHE_TTL_MS = 300_000;
-export const DEFAULT_SPAWN_STAGGER_MS = 150;
+export const DEFAULT_SPAWN_STAGGER_MS = 450;
 const DETAIL_MAX_CHARS = 80;
 
 const AGY_BIN_NAMES = new Set(["agy", "agy.exe", "agy.cmd"]);
@@ -33,10 +33,10 @@ const TRANSIENT_ERROR_CODES = new Set([
 ]);
 
 const TRANSIENT_OUTPUT_RE =
-  /tls\s+handshake\s+timeout|i\/o\s+timeout|context\s+deadline\s+exceeded|\btimed?\s*out\b|\btimeout\b|connection\s+(?:reset|refused|closed)|no\s+such\s+host|temporary\s+failure\s+in\s+name\s+resolution|network\s+is\s+unreachable|dial\s+tcp|unexpected\s+eof|\beconnreset\b|\betimedout\b|\beai_again\b|\benotfound\b|\b(?:502|503|504)\b|bad\s+gateway|service\s+unavailable|gateway\s+timeout/i;
+  /eligibility\s+check\s+failed[^\n]*\beof\b|loadcodeassist[^\n]*\beof\b|tls\s+handshake\s+timeout|i\/o\s+timeout|context\s+deadline\s+exceeded|\btimed?\s*out\b|\btimeout\b|connection\s+(?:reset|refused|closed)|no\s+such\s+host|temporary\s+failure\s+in\s+name\s+resolution|network\s+is\s+unreachable|dial\s+tcp|unexpected\s+eof|\beconnreset\b|\betimedout\b|\beai_again\b|\benotfound\b|\b(?:502|503|504)\b|bad\s+gateway|service\s+unavailable|gateway\s+timeout/i;
 
 export const AGY_LOGGED_OUT_RE =
-  /\bnot\s+(?:signed|logged)\s+in\b|\bsign\s*in\s+required\b|\blogin\s+required\b|\bunauthenticated\b|\binvalid_grant\b|\brefresh\s+token\s+(?:revoked|expired|invalid)\b|\bno\s+(?:stored|saved|cached|active)?\s*(?:credentials?|tokens?|account|session)\b|\bmissing\s+(?:auth|oauth|refresh)\s+token\b|\brun\s+[`'"]?agy\s+login\b/i;
+  /\bnot\s+(?:signed|logged)\s+in\b|\bsign\s*in\s+required\b|\blogin\s+required\b|\bunauthenticated\b|\binvalid_grant\b|\brefresh\s+token\s+(?:revoked|expired|invalid)\b|\bno\s+(?:stored|saved|cached|active)?\s*(?:credentials?|tokens?|account|session)\b|\bmissing\s+(?:auth|oauth|refresh)\s+token\b|\brun\s+[`'"]?agy\s+login(?!\s+--status\b)\b/i;
 
 const UNSUPPORTED_STATUS_FLAG_RE =
   /unknown\s+(?:flag|command|option)|unrecognized\s+(?:flag|command|option)/i;
@@ -65,7 +65,7 @@ export interface AgyPreflightOptions {
   retryDelayMs?: number;
   /** Positive pre-flight cache TTL in ms (default 300_000 / 5 min). */
   cacheTtlMs?: number;
-  /** Minimum gap between consecutive `agy` starts per profile key in ms (default 150). */
+  /** Minimum gap between consecutive `agy` starts per profile key in ms (default 450). */
   staggerMs?: number;
   /** Bypass test-environment skip guards (intended for unit tests). */
   force?: boolean;

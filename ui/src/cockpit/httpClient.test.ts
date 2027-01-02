@@ -149,6 +149,46 @@ test("openTaskNative posts to /api/tasks/:id/open-native and adapter handles cop
   }
 });
 
+test("openExecutorLogin and retryTask post to the executor-login action and task retry endpoints", async () => {
+  const calls: Call[] = [];
+  const client = new HttpDaemonClient({
+    sidecar: null,
+    fetchImpl: fakeFetch(calls, [
+      { ok: true },
+      { ok: true, launched: true, mode: "open", executor: "agy", command: "agy login", launch_target: "terminal" },
+      { ok: true, launched: false, mode: "command", executor: "claude", command: "claude auth login", launch_target: "command" },
+      { ok: true, job_id: "job-new", task: {}, retried_from: "job-old" },
+    ]),
+  });
+  await client.connect();
+  const opened = await client.openExecutorLogin("agy", "open");
+  assert.equal(calls[1]?.path, "/api/actions/executor-login");
+  assert.equal(calls[1]?.init.method, "POST");
+  assert.equal(
+    calls[1]?.init.body,
+    JSON.stringify({ executor: "agy", mode: "open" }),
+  );
+  assert.equal(opened.launched, true);
+
+  const command = await client.openExecutorLogin("claude", "command");
+  assert.equal(
+    calls[2]?.init.body,
+    JSON.stringify({ executor: "claude", mode: "command" }),
+  );
+  assert.equal(command.launched, false);
+
+  const retried = await client.retryTask("job/old", {
+    conversation_id: "conv-1",
+  });
+  assert.equal(calls[3]?.path, "/api/tasks/job%2Fold/retry");
+  assert.equal(calls[3]?.init.method, "POST");
+  assert.equal(
+    calls[3]?.init.body,
+    JSON.stringify({ conversation_id: "conv-1" }),
+  );
+  assert.equal(retried.job_id, "job-new");
+});
+
 test("subscribeEvents reports connected, reconnecting, and disconnected status changes", async () => {
   vi.useFakeTimers();
   FakeWebSocket.instances = [];

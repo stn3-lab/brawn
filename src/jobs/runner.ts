@@ -55,6 +55,12 @@ import { delayMs, fileSize, isDict, isoNow, toReturnCode } from "./helpers";
 import { workspaceBaselineTree } from "./store";
 import { getExecutorAdapter, missingExecutorMessage } from "./executors/registry";
 import type { ExecutorAdapter } from "./executors/types";
+import {
+  invalidateExecutorAuthReadiness,
+  isExecutorAuthMarkedExpired,
+  markExecutorAuthExpired,
+} from "./executors/auth_readiness";
+import { classifyFailureCode, failureCodeFor } from "./text";
 
 export function createDoneEvent(host: JobManagerHost, jobId: string): DoneEvent {
   let resolveFn!: () => void;
@@ -327,6 +333,74 @@ export async function waitForExit(child: ChildProcess, timeoutMs: number): Promi
 
 const DEFAULT_FATAL_ERROR_GRACE_SEC = 15;
 const FATAL_ERROR_SCAN_BYTES = 256 * 1024;
+const DEFAULT_STARTUP_RETRY_DELAY_MS = 2_000;
+const DEFAULT_STARTUP_MAX_RETRIES = 1;
+const MAX_STARTUP_RETRIES_CAP = 5;
+
+function startupRetryConfig(env: Record<string, string | undefined>): {
+  maxRetries: number;
+  delayMs: number;
+} {
+  let maxRetries = DEFAULT_STARTUP_MAX_RETRIES;
+  const rawMax = env.BRAWN_STARTUP_MAX_RETRIES;
+  if (typeof rawMax === "string" && rawMax.trim() !== "") {
+    const parsed = Number(rawMax.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      maxRetries = Math.min(MAX_STARTUP_RETRIES_CAP, Math.trunc(parsed));
+    }
+  }
+  let retryDelayMs = DEFAULT_STARTUP_RETRY_DELAY_MS;
+  const rawDelay = env.BRAWN_STARTUP_RETRY_DELAY_MS;
+  if (typeof rawDelay === "string" && rawDelay.trim() !== "") {
+    const parsed = Number(rawDelay.trim());
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      retryDelayMs = Math.trunc(parsed);
+    }
+  }
+  return { maxRetries, delayMs: retryDelayMs };
+}
+
+async function hasZeroTouchedFilesForRetry(meta: Dict): Promise<boolean> {
+  const baselineTree = workspaceBaselineTree(meta);
+  const effectiveCwd = typeof meta.effective_cwd === "string" ? meta.effective_cwd : "";
+  const worktreeMeta =
+    isDict(meta.worktree) && Object.keys(meta.worktree).length > 0 ? meta.worktree : null;
+  const worktreeRoot =
+    worktreeMeta &&
+    typeof worktreeMeta.worktree_root === "string" &&
+    worktreeMeta.worktree_root
+      ? worktreeMeta.worktree_root
+      : "";
+  const worktreeBaseCommit =
+    worktreeMeta &&
+    typeof worktreeMeta.base_commit === "string" &&
+    worktreeMeta.base_commit
+      ? worktreeMeta.base_commit
+      : null;
+
+  try {
+    if (baselineTree !== null && effectiveCwd) {
+      const diff = await git_ops.getIncrementalDiffSummary(effectiveCwd, baselineTree, false, 10);
+      if (diff !== null) {
+        return diff.changed_files.length === 0 && diff.changed_files_total === 0;
+      }
+    }
+    if (worktreeRoot && fs.existsSync(worktreeRoot)) {
+      const diff = await git_ops.getDiffSummary(worktreeRoot, false, 10, 0, worktreeBaseCommit);
+      if (diff !== null && diff.is_git_repo === true) {
+        const files = Array.isArray(diff.changed_files) ? diff.changed_files : [];
+        const total =
+          typeof diff.changed_files_total === "number" ? diff.changed_files_total : files.length;
+        return files.length === 0 && total === 0;
+      }
+    }
+  } catch {
+    if (String(meta.mode ?? "").trim().toLowerCase() === "workspace_write") {
+      return false;
+    }
+  }
+  return true;
+}
 
 function fatalErrorGraceSec(env: Record<string, string | undefined>): number {
   const raw = env.BRAWN_FATAL_ERROR_GRACE_SEC;
@@ -468,31 +542,9 @@ export async function spawnWorker(
   adapterOverride: ExecutorAdapter | null = null,
 ): Promise<void> {
   const adapter = adapterOverride ?? getExecutorAdapter(executor);
-  let outFd: number;
-  let errFd: number;
-  try {
-    outFd = fs.openSync(stdoutPath, "w", PRIVATE_FILE_MODE);
-    errFd = fs.openSync(stderrPath, "w", PRIVATE_FILE_MODE);
-    try {
-      fs.fchmodSync(outFd, PRIVATE_FILE_MODE);
-      fs.fchmodSync(errFd, PRIVATE_FILE_MODE);
-    } catch {
-      // Windows ignores POSIX modes; the open mode already handled creation.
-    }
-  } catch {
-    // Cannot even open logs: record a failed meta and bail.
-    try {
-      const meta = host.loadMeta(jobId);
-      meta.status = "failed";
-      meta.exit_code = 1;
-      meta.finished_at = host.clock();
-      host.saveMeta(meta);
-        } catch {
-      // ignore
-    }
-    completeDone(host, jobId);
-    return;
-  }
+  const { maxRetries: startupMaxRetries, delayMs: startupRetryDelayMs } = startupRetryConfig(
+    host.environment(),
+  );
 
   let exitCode = 1;
   let timedOut = false;
@@ -500,10 +552,49 @@ export async function spawnWorker(
   let loopWarningReason: string | null = null;
   let preflightFailureReason: string | null = null;
   let diagnosticFatalError: string | null = null;
-  let child: ChildProcess | null = null;
-  let closeOutputWatchers: (() => void) | null = null;
+  let startupRetries = 0;
+  let precomputedStdoutSnapshot: StdoutSnapshot | null | undefined = undefined;
+  let precomputedExtractResult:
+    | { sessionId: string | null; failed: boolean; failureReason: string | null }
+    | undefined = undefined;
 
-  try {
+  for (let attempt = 0; attempt <= startupMaxRetries; attempt += 1) {
+    let outFd: number;
+    let errFd: number;
+    try {
+      outFd = fs.openSync(stdoutPath, "w", PRIVATE_FILE_MODE);
+      errFd = fs.openSync(stderrPath, "w", PRIVATE_FILE_MODE);
+      try {
+        fs.fchmodSync(outFd, PRIVATE_FILE_MODE);
+        fs.fchmodSync(errFd, PRIVATE_FILE_MODE);
+      } catch {
+        // Windows ignores POSIX modes; the open mode already handled creation.
+      }
+    } catch {
+      // Cannot even open logs: record a failed meta and bail.
+      try {
+        const meta = host.loadMeta(jobId);
+        meta.status = "failed";
+        meta.exit_code = 1;
+        meta.finished_at = host.clock();
+        host.saveMeta(meta);
+      } catch {
+        // ignore
+      }
+      completeDone(host, jobId);
+      return;
+    }
+
+    exitCode = 1;
+    timedOut = false;
+    timeoutReason = null;
+    loopWarningReason = null;
+    preflightFailureReason = null;
+    diagnosticFatalError = null;
+    let child: ChildProcess | null = null;
+    let closeOutputWatchers: (() => void) | null = null;
+
+    try {
     const spawnEnv = adapter ? adapter.buildEnvironment(host.childEnv()) : host.childEnv();
     let skipSpawn = false;
     if (adapter?.beforeSpawn) {
@@ -846,26 +937,139 @@ export async function spawnWorker(
         }
       }
     }
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    try {
-      fs.writeSync(errFd, Buffer.from(`Runner error: ${message}\n`, "utf8"));
-    } catch {
-      // ignore
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      try {
+        fs.writeSync(errFd, Buffer.from(`Runner error: ${message}\n`, "utf8"));
+      } catch {
+        // ignore
+      }
+      exitCode = 1;
+    } finally {
+      closeOutputWatchers?.();
+      try {
+        fs.closeSync(outFd);
+      } catch {
+        // ignore
+      }
+      try {
+        fs.closeSync(errFd);
+      } catch {
+        // ignore
+      }
     }
-    exitCode = 1;
-  } finally {
-    closeOutputWatchers?.();
-    try {
-      fs.closeSync(outFd);
-    } catch {
-      // ignore
+
+    // Bounded startup retry on 0-turn / 0-touched-file transient network/EOF failures
+    // (e.g. AGY `loadCodeAssist: EOF`). Hold `finalizing` across the async check and
+    // backoff sleep so `reconcileLiveness` cannot race to mark the job `interrupted`.
+    if (
+      attempt < startupMaxRetries &&
+      !timedOut &&
+      !preflightFailureReason &&
+      child !== null
+    ) {
+      host.finalizing.add(jobId);
+      host.procs.delete(jobId);
+      let latestMeta: Dict | null = null;
+      try {
+        latestMeta = host.loadMeta(jobId);
+      } catch {
+        latestMeta = null;
+      }
+      const canceledOrTerminating =
+        latestMeta === null ||
+        latestMeta.status === "canceled" ||
+        (Number.isFinite(Number(latestMeta.terminating_at)) && Number(latestMeta.terminating_at) > 0);
+      if (!canceledOrTerminating && latestMeta !== null) {
+        const attemptSnapshot = fs.existsSync(stdoutPath)
+          ? readStdoutSnapshot(stdoutPath, executor)
+          : null;
+        precomputedStdoutSnapshot = attemptSnapshot;
+        let peekReason: string | null = null;
+        let attemptFailed = exitCode !== 0;
+        if (!attemptFailed && adapter !== null && attemptSnapshot !== null) {
+          try {
+            if (attemptSnapshot.fullText !== null) {
+              seedSnapshotCache(
+                stdoutPath,
+                attemptSnapshot.fullText,
+                {
+                  size: attemptSnapshot.size,
+                  mtimeNs: attemptSnapshot.mtimeNs,
+                },
+                executor,
+              );
+            }
+            const peek = adapter.extractResult(
+              stdoutPath,
+              lastMsgPath,
+              attemptSnapshot.fullText ?? undefined,
+            );
+            precomputedExtractResult = {
+              sessionId: peek.sessionId,
+              failed: peek.failed === true,
+              failureReason: peek.failureReason ?? null,
+            };
+            if (peek.failed === true) {
+              attemptFailed = true;
+              peekReason = peek.failureReason ?? null;
+            }
+          } catch {
+            // ignore peek errors
+          }
+        }
+        if (attemptFailed) {
+          const stderrTail = readBoundedTail(stderrPath, 4096);
+          const stdoutTail =
+            attemptSnapshot !== null
+              ? attemptSnapshot.telemetryText.slice(-4096)
+              : "";
+          const combinedFailure = [peekReason, stderrTail, stdoutTail].filter(Boolean).join("\n");
+          if (classifyFailureCode("failed", "", "", combinedFailure) === "network_error") {
+            const attemptTele =
+              attemptSnapshot === null
+                ? telemetry.analyzeStdout(stdoutPath, executor).telemetry
+                : telemetry.analyzeStdout(stdoutPath, executor, attemptSnapshot.telemetryText).telemetry;
+            const turns = Math.trunc(Number(attemptTele.turns || 0));
+            const toolCalls = Math.trunc(Number(attemptTele.tool_calls || 0));
+            if (turns === 0 && toolCalls === 0 && (await hasZeroTouchedFilesForRetry(latestMeta))) {
+              startupRetries += 1;
+              precomputedStdoutSnapshot = undefined;
+              precomputedExtractResult = undefined;
+              try {
+                latestMeta.startup_retries = startupRetries;
+                host.saveMeta(latestMeta);
+              } catch {
+                // best effort
+              }
+              try {
+                fs.rmSync(lastMsgPath, { force: true });
+              } catch {
+                // ignore
+              }
+              if (startupRetryDelayMs > 0) {
+                await delayMs(startupRetryDelayMs);
+              }
+              try {
+                const afterSleep = host.loadMeta(jobId);
+                if (
+                  afterSleep.status === "canceled" ||
+                  (Number.isFinite(Number(afterSleep.terminating_at)) &&
+                    Number(afterSleep.terminating_at) > 0)
+                ) {
+                  break;
+                }
+              } catch {
+                break;
+              }
+              host.finalizing.delete(jobId);
+              continue;
+            }
+          }
+        }
+      }
     }
-    try {
-      fs.closeSync(errFd);
-    } catch {
-      // ignore
-    }
+    break;
   }
 
   host.finalizing.add(jobId);
@@ -946,38 +1150,43 @@ export async function spawnWorker(
           .catch(() => null)
       : Promise.resolve(null);
 
-  const stdoutSnapshot = fs.existsSync(stdoutPath)
-    ? readStdoutSnapshot(stdoutPath, executor)
-    : null;
-  let parsedSessionId: string | null = null;
-  let adapterFailed = false;
-  let adapterFailureReason: string | null = null;
-  try {
-    if (fs.existsSync(stdoutPath)) {
-      if (adapter !== null) {
-        if (stdoutSnapshot !== null && stdoutSnapshot.fullText !== null) {
-          seedSnapshotCache(
+  const stdoutSnapshot =
+    precomputedStdoutSnapshot !== undefined
+      ? precomputedStdoutSnapshot
+      : fs.existsSync(stdoutPath)
+        ? readStdoutSnapshot(stdoutPath, executor)
+        : null;
+  let parsedSessionId: string | null = precomputedExtractResult?.sessionId ?? null;
+  let adapterFailed = precomputedExtractResult?.failed ?? false;
+  let adapterFailureReason: string | null = precomputedExtractResult?.failureReason ?? null;
+  if (precomputedExtractResult === undefined) {
+    try {
+      if (fs.existsSync(stdoutPath)) {
+        if (adapter !== null) {
+          if (stdoutSnapshot !== null && stdoutSnapshot.fullText !== null) {
+            seedSnapshotCache(
+              stdoutPath,
+              stdoutSnapshot.fullText,
+              {
+                size: stdoutSnapshot.size,
+                mtimeNs: stdoutSnapshot.mtimeNs,
+              },
+              executor,
+            );
+          }
+          const result = adapter.extractResult(
             stdoutPath,
-            stdoutSnapshot.fullText,
-            {
-              size: stdoutSnapshot.size,
-              mtimeNs: stdoutSnapshot.mtimeNs,
-            },
-            executor,
+            lastMsgPath,
+            stdoutSnapshot?.fullText ?? undefined,
           );
+          parsedSessionId = result.sessionId;
+          adapterFailed = result.failed === true;
+          adapterFailureReason = result.failureReason ?? null;
         }
-        const result = adapter.extractResult(
-          stdoutPath,
-          lastMsgPath,
-          stdoutSnapshot?.fullText ?? undefined,
-        );
-        parsedSessionId = result.sessionId;
-        adapterFailed = result.failed === true;
-        adapterFailureReason = result.failureReason ?? null;
       }
+    } catch {
+      parsedSessionId = null;
     }
-  } catch {
-    parsedSessionId = null;
   }
 
   const finishedAt = host.clock();
@@ -1229,6 +1438,27 @@ export async function spawnWorker(
     }
   } catch {
     // Diff and receipt materialization is fail-safe; never abort finalize.
+  }
+
+  if (meta.status === "completed") {
+    delete meta.failure_code;
+    if (isExecutorAuthMarkedExpired(executor)) {
+      invalidateExecutorAuthReadiness(executor);
+    }
+  } else if (meta.status !== "canceled") {
+    const stderrForCode = readBoundedTail(stderrPath, 2048);
+    const resolvedFailureCode = failureCodeFor(
+      String(meta.status ?? ""),
+      meta,
+      meta.loop_health ?? null,
+      stderrForCode || null,
+    );
+    if (resolvedFailureCode === "auth_required" || resolvedFailureCode === "network_error") {
+      meta.failure_code = resolvedFailureCode;
+    }
+    if (resolvedFailureCode === "auth_required") {
+      markExecutorAuthExpired(executor);
+    }
   }
 
   try {

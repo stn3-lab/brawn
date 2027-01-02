@@ -14,6 +14,7 @@ import { spawnWorker } from "../runner";
 import { agyAdapter, extractAgyResult } from "./agy";
 import { cleanAgyConversations } from "./agy_cleanup";
 import {
+  AGY_LOGGED_OUT_RE,
   DEFAULT_PREFLIGHT_CACHE_TTL_MS,
   DEFAULT_SPAWN_STAGGER_MS,
   invalidateAgyAuthCache,
@@ -432,7 +433,7 @@ describe("agy auth pre-flight & spawn stagger", () => {
 
   it("uses a 5-min default cache TTL and invalidates cache on runtime auth failure", async () => {
     assert.equal(DEFAULT_PREFLIGHT_CACHE_TTL_MS, 300_000);
-    assert.equal(DEFAULT_SPAWN_STAGGER_MS, 150);
+    assert.equal(DEFAULT_SPAWN_STAGGER_MS, 450);
 
     let clockMs = 1_000;
     let probeCalls = 0;
@@ -549,7 +550,7 @@ describe("agy auth pre-flight & spawn stagger", () => {
     assert.equal(probeCalls, 2, "stale pre-invalidation probe must not repopulate cache");
   });
 
-  it("scopes default 150ms spawn stagger per profile key and honors env overrides", async () => {
+  it("scopes default 450ms spawn stagger per profile key and honors env overrides", async () => {
     let clockMs = 1_000;
     const sleepCalls: number[] = [];
     const probe = async (): Promise<AgyAuthProbeResult> => ({
@@ -576,12 +577,12 @@ describe("agy auth pre-flight & spawn stagger", () => {
     ]);
     assert.deepEqual(sleepCalls, []);
 
-    // Second spawn on the SAME profile staggers by the reduced 150ms default.
+    // Second spawn on the SAME profile staggers by the 450ms default.
     await prepareAgySpawn(
       { cmd: ["agy", "-p", "a2"], env: { HOME: "/tmp/profile-a" } },
       { force: true, probe, now: () => clockMs, sleep },
     );
-    assert.deepEqual(sleepCalls, [150]);
+    assert.deepEqual(sleepCalls, [450]);
 
     // Env override BRAWN_AGY_SPAWN_STAGGER_MS is honored deterministically.
     await prepareAgySpawn(
@@ -591,7 +592,63 @@ describe("agy auth pre-flight & spawn stagger", () => {
       },
       { force: true, probe, now: () => clockMs, sleep },
     );
-    assert.deepEqual(sleepCalls, [150, 250]);
+    assert.deepEqual(sleepCalls, [450, 250]);
+  });
+
+  it("treats Eligibility check failed / loadCodeAssist EOF as transient network error without invalidating auth cache", async () => {
+    let clockMs = 1_000;
+    let probeCalls = 0;
+    const probe = async (): Promise<AgyAuthProbeResult> => {
+      probeCalls += 1;
+      return { exitCode: 0, stdout: "Signed in\n", stderr: "" };
+    };
+    const env = { HOME: "/tmp/home-eof" };
+    const opts = {
+      force: true,
+      probe,
+      now: () => clockMs,
+      sleep: async (ms: number) => {
+        clockMs += ms;
+      },
+      staggerMs: 0,
+    };
+
+    await prepareAgySpawn({ cmd: ["agy", "-p", "prime"], env }, opts);
+    assert.equal(probeCalls, 1);
+
+    const dir = makeTempDir("brawn-agy-eof-");
+    const stdoutPath = path.join(dir, "stdout.log");
+    const stderrPath = path.join(dir, "stderr.log");
+    const lastMsgPath = path.join(dir, "last_message.md");
+    fs.writeFileSync(stdoutPath, "", "utf8");
+    fs.writeFileSync(
+      stderrPath,
+      'Eligibility check failed: Post "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\n',
+      "utf8",
+    );
+
+    const extracted = extractAgyResult(stdoutPath, lastMsgPath);
+    assert.equal(extracted.failed, true);
+    assert.match(extracted.failureReason ?? "", /transient upstream network EOF/i);
+    assert.match(extracted.failureReason ?? "", /loadCodeAssist: EOF/i);
+
+    // Pure upstream EOF must NOT invalidate the 5-min pre-flight cache.
+    await prepareAgySpawn({ cmd: ["agy", "-p", "after-eof"], env }, opts);
+    assert.equal(probeCalls, 1);
+
+    // Diagnostics mentioning `run agy login --status` alongside EOF/TLS must NOT match AGY_LOGGED_OUT_RE or invalidate cache.
+    assert.equal(AGY_LOGGED_OUT_RE.test("Retry shortly or run `agy login --status`."), false);
+    assert.equal(AGY_LOGGED_OUT_RE.test("Please run `agy login` to continue."), true);
+    fs.writeFileSync(
+      stderrPath,
+      'Eligibility check failed: loadCodeAssist: EOF. Retry or run `agy login --status`.\n',
+      "utf8",
+    );
+    const eofWithStatusHint = extractAgyResult(stdoutPath, lastMsgPath);
+    assert.equal(eofWithStatusHint.failed, true);
+    assert.match(eofWithStatusHint.failureReason ?? "", /transient upstream network EOF/i);
+    await prepareAgySpawn({ cmd: ["agy", "-p", "after-eof-hint"], env }, opts);
+    assert.equal(probeCalls, 1);
   });
 
   it("retries once after backoff on transient timeout and succeeds on 2nd attempt", async () => {

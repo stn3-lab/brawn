@@ -46,6 +46,8 @@ export interface SettingsPanelProps {
   onSelectDefaultExecutor?: (name: ExecutorName) => void;
   onToggleExecutor?: (name: ExecutorName) => void;
   onProbeExecutors?: () => void;
+  onExecutorLogin?: (name: ExecutorName) => void;
+  loginBusyExecutor?: string;
   onSelectLanguage?: (language: UiLanguage) => void;
   onToggleSidebarTitle?: (enabled: boolean) => void;
   onCleanup?: () => void;
@@ -140,6 +142,8 @@ export function SettingsPanel({
   onSelectDefaultExecutor,
   onToggleExecutor,
   onProbeExecutors,
+  onExecutorLogin,
+  loginBusyExecutor,
   onSelectLanguage,
   onToggleSidebarTitle,
   onCleanup,
@@ -211,6 +215,8 @@ export function SettingsPanel({
               onSelectDefaultExecutor={onSelectDefaultExecutor}
               onToggleExecutor={onToggleExecutor}
               onProbeExecutors={onProbeExecutors}
+              onExecutorLogin={onExecutorLogin}
+              loginBusyExecutor={loginBusyExecutor}
             />,
           ]}
         />

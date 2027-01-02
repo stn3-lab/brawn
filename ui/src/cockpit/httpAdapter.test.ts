@@ -1,7 +1,12 @@
 import { test } from "vitest";
 import assert from "node:assert/strict";
 
-import { emptyState, type CockpitNode, type CockpitState } from "./cockpitContract";
+import {
+  emptyState,
+  normalizeCockpitState,
+  type CockpitNode,
+  type CockpitState,
+} from "./cockpitContract";
 import { HttpCockpitAdapter, type HttpCockpitHost } from "./httpAdapter";
 import type { HttpDaemonClient } from "./httpClient";
 
@@ -316,4 +321,166 @@ test("dismissAttention routes terminal failure and completed changes_requested a
       },
     },
   ]);
+});
+
+test("contract normalizers keep auth_required / network_error failure codes and auth_expired readiness", () => {
+  const state = normalizeCockpitState({
+    priority_state: "done",
+    executors: [
+      {
+        name: "agy",
+        available: true,
+        version: "1.2.3",
+        is_default: false,
+        readiness: "needs_setup",
+        readiness_reason: "auth_expired",
+      },
+      {
+        name: "codex",
+        available: true,
+        version: "0.9.0",
+        is_default: true,
+      },
+    ],
+    jobs: [
+      {
+        id: "job-auth",
+        title: "Auth task",
+        status: "failed",
+        executor: "agy",
+        failure_code: "auth_required",
+        failure_detail: "please log in",
+      },
+      {
+        id: "job-net",
+        title: "Network task",
+        status: "failed",
+        executor: "codex",
+        failure_code: "network_error",
+        failure_detail: "econnreset",
+      },
+    ],
+  });
+  const agy = state.executors.find((item) => item.name === "agy");
+  assert.equal(agy?.readiness, "needs_setup");
+  assert.equal(agy?.readinessReason, "auth_expired");
+  const byJob = new Map(state.nodes.map((node) => [node.jobId, node]));
+  assert.equal(byJob.get("job-auth")?.failure_code, "auth_required");
+  assert.equal(byJob.get("job-net")?.failure_code, "network_error");
+});
+
+test("openExecutorLogin maps the launch response and refreshes; retryTask posts with safe conversation scoping", async () => {
+  const base = emptyState();
+  const node: CockpitNode = {
+    id: "chain-root",
+    jobId: "job-old",
+    title: "Login task",
+    subtitle: "Antigravity CLI",
+    vendor: "agy",
+    provider: "google",
+    model: "",
+    orbState: "failed",
+    tone: "fail",
+    pill: "failed",
+    col: 1,
+    row: 0,
+    status: "failed",
+    diffStat: "",
+    elapsedSec: 5,
+    tokens: 0,
+    cacheHit: null,
+    attemptCount: 1,
+    attempts: [],
+    activity: "",
+    note: "",
+    review: null,
+    files: [],
+    logTail: [],
+    summary: "",
+    effectiveCwd: "",
+    projectRoot: "",
+    dependsOn: [],
+    createdAt: null,
+    startedAt: null,
+    endedAt: null,
+    finishedAt: null,
+    batchId: "",
+    failure_code: null,
+    failure_duration_sec: null,
+    failure_touched_files: false,
+    failure_detail: null,
+    attention: {
+      active: true,
+      code: "failed",
+      sourceJobId: "job-old",
+      resolved: false,
+      resolvedBy: "",
+      resolvedByJobId: "",
+      resolvedAt: null,
+    },
+  };
+  let currentState: CockpitState = {
+    ...base,
+    session: {
+      ...base.session,
+      conversationId: "conv-retry",
+      scoped: true,
+      unbound: false,
+    },
+    nodes: [node],
+  };
+  const loginCalls: unknown[][] = [];
+  const retryCalls: unknown[][] = [];
+  let refreshes = 0;
+  const adapter = new HttpCockpitAdapter({
+    ...hostWith({
+      openExecutorLogin: async (...args: unknown[]) => {
+        loginCalls.push(args);
+        return {
+          ok: true,
+          launched: false,
+          mode: "open",
+          executor: "agy",
+          command: "agy login",
+          launch_target: "command",
+        };
+      },
+      retryTask: async (...args: unknown[]) => {
+        retryCalls.push(args);
+        return { ok: true, job_id: "job-new", task: { id: "job-new" }, retried_from: "job-old" };
+      },
+    }),
+    cockpitState: () => currentState,
+    refresh: async () => {
+      refreshes += 1;
+    },
+  });
+
+  const login = await adapter.openExecutorLogin("agy");
+  assert.deepEqual(loginCalls, [["agy", "open"]]);
+  assert.deepEqual(login, {
+    ok: true,
+    launched: false,
+    mode: "open",
+    executor: "agy",
+    command: "agy login",
+    launch_target: "command",
+  });
+
+  const retried = await adapter.retryTask("job-old");
+  assert.deepEqual(retryCalls, [["job-old", { conversation_id: "conv-retry" }]]);
+  assert.deepEqual(retried, { ok: true, jobId: "job-new", retriedFrom: "job-old" });
+
+  // Unknown/unscoped job omits conversation_id.
+  await adapter.retryTask("job-foreign");
+  assert.deepEqual(retryCalls[1], ["job-foreign", {}]);
+
+  // ok:false surfaces the backend error.
+  const failing = new HttpCockpitAdapter(
+    hostWith({
+      retryTask: async () => ({ ok: false, error: "only failed, timed_out, or interrupted tasks can be retried" }),
+    }),
+  );
+  await assert.rejects(() => failing.retryTask("job-x"), /only failed/);
+  assert.ok(refreshes >= 2);
 });

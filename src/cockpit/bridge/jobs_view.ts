@@ -256,6 +256,8 @@ const FAILURE_CODES = new Set<CockpitFailureCode>([
   "timed_out",
   "idle_timeout",
   "loop_guard",
+  "auth_required",
+  "network_error",
   "failed",
   "cancelled",
 ]);
@@ -271,10 +273,19 @@ export function normalizeFailureCode(value: unknown): CockpitFailureCode {
 }
 
 export function derivedFailureCode(job: Dict): CockpitFailureCode {
+  const failureText = [
+    job.failure_detail,
+    job.failure_reason,
+    job.stderr_tail,
+    job.error,
+  ]
+    .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+    .join("\n");
   return classifyFailureCode(
     statusText(job.status),
     statusText(job.timeout_reason),
     statusText(job.loop_health),
+    failureText || null,
   );
 }
 
@@ -286,7 +297,13 @@ export function derivedFailureCode(job: Dict): CockpitFailureCode {
  * `failure_detail` only for a short expandable reason (never a raw stack dump).
  */
 export function failureDiagnosticsFor(job: Dict): CockpitFailureDiagnostics {
-  const code = derivedFailureCode(job) ?? normalizeFailureCode(job.failure_code);
+  const derived = derivedFailureCode(job);
+  const persisted = normalizeFailureCode(job.failure_code);
+  const code =
+    derived === "failed" &&
+    (persisted === "auth_required" || persisted === "network_error")
+      ? persisted
+      : derived ?? persisted;
   if (code === null) {
     return {
       failure_code: null,

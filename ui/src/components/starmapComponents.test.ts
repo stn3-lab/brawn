@@ -833,6 +833,253 @@ test("AttentionBanner & StarMapView render red-light reasons with fallbacks, dis
   }
 });
 
+test("AttentionBanner switches CTAs for auth_required / network_error, launches login, copies commands and re-probes after login", async () => {
+  const dom = installHappyDomGlobals({
+    width: 440,
+    height: 720,
+    layoutBox: { width: 440, height: 180 },
+    noopRaf: true,
+  });
+  setLanguage("en");
+  try {
+    const authNode = makeNode({
+      id: "job-auth-1",
+      jobId: "job-auth-1",
+      title: "Ship billing fix",
+      subtitle: "Antigravity CLI",
+      vendor: "agy",
+      provider: "google",
+      status: "failed",
+      failure_code: "auth_required",
+      failure_detail: "not logged in",
+      endedAt: 1_700_000_300,
+      attention: {
+        active: true,
+        code: "failed",
+        sourceJobId: "job-auth-1",
+        resolved: false,
+        resolvedBy: "",
+        resolvedByJobId: "",
+        resolvedAt: null,
+      },
+    });
+    const netNode = makeNode({
+      id: "job-net-1",
+      jobId: "job-net-1",
+      title: "Fetch upstream data",
+      subtitle: "Codex",
+      vendor: "codex",
+      provider: "openai",
+      status: "failed",
+      failure_code: "network_error",
+      failure_detail: "ECONNRESET",
+      endedAt: 1_700_000_200,
+      attention: {
+        active: true,
+        code: "failed",
+        sourceJobId: "job-net-1",
+        resolved: false,
+        resolvedBy: "",
+        resolvedByJobId: "",
+        resolvedAt: null,
+      },
+    });
+
+    // 1. auth_required with known executor -> Sign in to <Agent> primary + Retry + Dismiss.
+    const bannerHost = dom.document.createElement("div");
+    dom.document.body.append(bannerHost);
+    const signIns: Array<{ executor: string; nodeId: string }> = [];
+    const retries: string[] = [];
+    const unmountBanner = mountComponent(
+      h(AttentionBanner, {
+        nodes: [authNode],
+        onSignIn: (executor, node) => signIns.push({ executor, nodeId: node.id }),
+        onRetry: (node) => retries.push(node.id),
+      }),
+      bannerHost,
+    );
+    assert.equal(bannerHost.querySelector("[data-attention-kind]")?.getAttribute("data-attention-kind"), "auth_required");
+    const signInBtn = bannerHost.querySelector<HTMLButtonElement>('[data-attention-act="sign-in"]');
+    assert.ok(signInBtn);
+    assert.equal(signInBtn.textContent, "Sign in to Antigravity CLI");
+    assert.equal(signInBtn.getAttribute("data-attention-executor"), "agy");
+    assert.equal(bannerHost.querySelector('[data-attention-act="ask-brain"]'), null);
+    assert.equal(
+      bannerHost.querySelector('[data-attention-act="locate"]'),
+      null,
+      "auth_required with a known executor keeps a crisp 3-button bar",
+    );
+    const authActs = [...bannerHost.querySelectorAll<HTMLButtonElement>('[data-attention-act]')].map(
+      (btn) => btn.getAttribute("data-attention-act"),
+    );
+    assert.deepEqual(authActs, ["sign-in", "retry", "dismiss"]);
+    assert.deepEqual(
+      [...bannerHost.querySelectorAll(".gi-attention-primary")].map((el) => el.getAttribute("data-attention-act")),
+      ["sign-in"],
+    );
+    const authRetry = bannerHost.querySelector<HTMLButtonElement>('[data-attention-act="retry"]');
+    assert.ok(authRetry);
+    assert.equal(authRetry.textContent, "Retry task");
+    assert.ok(bannerHost.querySelector('[data-attention-act="dismiss"]'));
+    signInBtn.click();
+    await flush(2);
+    authRetry.click();
+    await flush(2);
+    assert.deepEqual(signIns, [{ executor: "agy", nodeId: "job-auth-1" }]);
+    assert.deepEqual(retries, ["job-auth-1"]);
+    unmountBanner();
+
+    // 2. network_error -> Retry now primary + Locate + Dismiss.
+    const unmountNet = mountComponent(
+      h(AttentionBanner, {
+        nodes: [netNode],
+        onRetry: (node) => retries.push(node.id),
+      }),
+      bannerHost,
+    );
+    assert.equal(bannerHost.querySelector("[data-attention-kind]")?.getAttribute("data-attention-kind"), "network_error");
+    const retryBtn = bannerHost.querySelector<HTMLButtonElement>('[data-attention-act="retry"]');
+    assert.ok(retryBtn);
+    assert.equal(retryBtn.textContent, "Retry now");
+    assert.equal(bannerHost.querySelector('[data-attention-act="sign-in"]'), null);
+    assert.equal(
+      bannerHost.querySelector('[data-attention-act="ask-brain"]'),
+      null,
+      "network_error never renders Ask Brain alongside Retry",
+    );
+    assert.ok(bannerHost.querySelector('[data-attention-act="locate"]'));
+    assert.ok(bannerHost.querySelector('[data-attention-act="dismiss"]'));
+    const netActs = [...bannerHost.querySelectorAll<HTMLButtonElement>('[data-attention-act]')].map(
+      (btn) => btn.getAttribute("data-attention-act"),
+    );
+    assert.deepEqual(netActs, ["retry", "locate", "dismiss"]);
+    assert.deepEqual(
+      [...bannerHost.querySelectorAll(".gi-attention-primary")].map((el) => el.getAttribute("data-attention-act")),
+      ["retry"],
+    );
+
+    retryBtn.click();
+    await flush(2);
+    assert.deepEqual(retries, ["job-auth-1", "job-net-1"]);
+    unmountNet();
+
+    // 3. zh copy lives naturally in Chinese.
+    setLanguage("zh");
+    const unmountZh = mountComponent(
+      h(AttentionBanner, {
+        nodes: [authNode],
+        onSignIn: () => undefined,
+        onRetry: () => undefined,
+      }),
+      bannerHost,
+    );
+    assert.equal(
+      bannerHost.querySelector('[data-attention-act="sign-in"]')?.textContent,
+      "登录 Antigravity CLI",
+    );
+    assert.equal(
+      bannerHost.querySelector('[data-attention-act="retry"]')?.textContent,
+      "重试任务",
+    );
+    assert.equal(bannerHost.querySelector('[data-attention-act="ask-brain"]'), null);
+    assert.equal(bannerHost.querySelector('[data-attention-act="locate"]'), null);
+    unmountZh();
+    setLanguage("en");
+
+    // 4. StarMapView: login with launch fallback copies command + toast, then re-probes on window focus and stops when ready.
+    const root = dom.document.createElement("div");
+    dom.document.body.append(root);
+    const notices: string[] = [];
+    const loginCalls: unknown[][] = [];
+    const retryCalls: unknown[][] = [];
+    let probeCount = 0;
+    let probeResult: Array<{ name: string; available: boolean; path: string; version: string; isDefault: boolean; readiness?: "ready" | "needs_setup"; readinessReason?: "auth_expired" }> = [
+      { name: "agy", available: true, path: "/bin/agy", version: "1.0", isDefault: false, readiness: "needs_setup", readinessReason: "auth_expired" },
+    ];
+    const copiedTexts: string[] = [];
+    const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        clipboard: {
+          writeText: async (text: string) => {
+            copiedTexts.push(text);
+          },
+        },
+      },
+    });
+    try {
+      const adapter = {
+        fetchState: async () => emptyState(),
+        probeExecutors: async () => {
+          probeCount += 1;
+          return probeResult;
+        },
+        openExecutorLogin: async (...args: unknown[]) => {
+          loginCalls.push(args);
+          return {
+            ok: true,
+            launched: false,
+            mode: "open",
+            executor: "agy",
+            command: "agy login",
+            launch_target: "command",
+          };
+        },
+        retryTask: async (...args: unknown[]) => {
+          retryCalls.push(args);
+          return { ok: true, jobId: "job-new", retriedFrom: String(args[0]) };
+        },
+        dismissAttention: async () => undefined,
+      } as unknown as CockpitAdapter;
+
+      const state = { ...emptyState(), nodes: [authNode] };
+      const unmountStar = mountComponent(
+        h(StarMapView, {
+          state,
+          adapter,
+          hostCanMessage: true,
+          onNotify: (msg) => notices.push(msg),
+        }),
+        root,
+      );
+      root.querySelector<HTMLButtonElement>('[data-attention-act="sign-in"]')!.click();
+      await flush(4);
+      assert.deepEqual(loginCalls, [["agy"]]);
+      assert.deepEqual(copiedTexts, ["agy login"]);
+      assert.match(notices.at(-1) ?? "", /agy login/);
+
+      // Retry from the banner calls adapter.retryTask with the task job id.
+      root.querySelector<HTMLButtonElement>('[data-attention-act="retry"]')!.click();
+      await flush(4);
+      assert.deepEqual(retryCalls, [["job-auth-1"]]);
+
+      // After launching login, focus triggers executor re-probe.
+      const beforeFocus = probeCount;
+      dom.window.dispatchEvent(new dom.window.Event("focus"));
+      await flush(4);
+      assert.ok(probeCount > beforeFocus, "focus should trigger a post-login re-probe");
+
+      // Once the executor is ready, re-probe stops.
+      probeResult = [
+        { name: "agy", available: true, path: "/bin/agy", version: "1.0", isDefault: false, readiness: "ready" },
+      ];
+      dom.window.dispatchEvent(new dom.window.Event("focus"));
+      await flush(4);
+      const settledCount = probeCount;
+      dom.window.dispatchEvent(new dom.window.Event("focus"));
+      await flush(4);
+      assert.equal(probeCount, settledCount, "re-probe stops once the executor is ready");
+      unmountStar();
+    } finally {
+      if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+      else delete (globalThis as { navigator?: unknown }).navigator;
+    }
+  } finally {
+    dom.restore();
+  }
+});
+
 test("OnboardingCard mounts live for 0-agent and welcome states and dispatches actions cleanly", async () => {
   const { host, cleanup } = createHappyDom();
   setLanguage("en");

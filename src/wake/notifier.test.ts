@@ -2060,3 +2060,70 @@ test("superviseRunningJob falls back to hard terminate on win32 when graceful ta
     rmWithRetry(stateDir);
   }
 });
+
+test("buildNotification emits human-login guidance for auth_required and safe-retry guidance for network_error", () => {
+  const baseJob: JobSnapshot = {
+    job_id: "agy-010219-auth",
+    status: "failed",
+    task_title: "Refactor auth",
+    exit_code: 1,
+    summary: "Antigravity CLI is not signed in. Run `agy login` first.",
+    worktree_branch: null,
+    batch_id: null,
+    origin_conversation_id: "6819f072-f163-4ab9-bdf7-cf18edf3ec6b",
+    notified_at: null,
+  };
+
+  const authMsg = buildNotification([{ ...baseJob, failure_code: "auth_required" }]);
+  assert.match(authMsg, /auth_required/);
+  assert.match(authMsg, /人工.*登录/);
+  assert.match(authMsg, /切勿盲目 resume_task/);
+  assert.match(authMsg, /切换执行器/);
+  assert.doesNotMatch(authMsg, /勿将底层子任务处理推给用户/);
+
+  const netMsg = buildNotification([
+    {
+      ...baseJob,
+      job_id: "agy-010219-net",
+      failure_code: "network_error",
+      summary: 'Eligibility check failed: Post "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF',
+    },
+  ]);
+  assert.match(netMsg, /network_error/);
+  assert.match(netMsg, /瞬时异常/);
+  assert.match(netMsg, /重试/);
+  assert.doesNotMatch(netMsg, /切勿盲目 resume_task/);
+
+  // readJobSnapshot derives auth_required and network_error from persisted failure_reason / stderr.
+  const stateDir = tmpRoot();
+  try {
+    const authDir = path.join(stateDir, "jobs", "agy-snap-auth");
+    fs.mkdirSync(authDir, { recursive: true });
+    upsertJobMeta(stateDir, "agy-snap-auth", {
+      job_id: "agy-snap-auth",
+      executor: "agy",
+      status: "failed",
+      exit_code: 1,
+      failure_reason: "Not signed in. Run `agy login`.",
+    });
+    assert.equal(readJobSnapshot(authDir)?.failure_code, "auth_required");
+
+    const netDir = path.join(stateDir, "jobs", "agy-snap-net");
+    fs.mkdirSync(netDir, { recursive: true });
+    upsertJobMeta(stateDir, "agy-snap-net", {
+      job_id: "agy-snap-net",
+      executor: "agy",
+      status: "failed",
+      exit_code: 1,
+    });
+    fs.writeFileSync(
+      path.join(netDir, "stderr.log"),
+      'Eligibility check failed: Post "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\n',
+      "utf8",
+    );
+    assert.equal(readJobSnapshot(netDir)?.failure_code, "network_error");
+  } finally {
+    closeStateDb(stateDir);
+    rmWithRetry(stateDir);
+  }
+});

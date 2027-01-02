@@ -41,6 +41,8 @@ const AGY_AUTH_TIMEOUT_RE =
   /authentication\s+failed\s+or\s+timed\s*out|\bauth(?:entication)?\s+timed?\s*out\b/i;
 const AGY_TLS_REFRESH_RE =
   /tls\s+handshake\s+timeout|oauth2\.googleapis\.com|i\/o\s+timeout|context\s+deadline\s+exceeded|dial\s+tcp/i;
+const AGY_UPSTREAM_EOF_RE =
+  /eligibility\s+check\s+failed[^\n]*\beof\b|loadcodeassist[^\n]*\beof\b/i;
 
 export interface AgyResolveOptions {
   homeDir?: string;
@@ -211,7 +213,17 @@ function buildCommand(
 
 function classifyAgyFailureReason(reason: string, extraContext = ""): string {
   const combined = extraContext ? `${reason}\n${extraContext}` : reason;
-  if (AGY_AUTH_TIMEOUT_RE.test(combined) || AGY_LOGGED_OUT_RE.test(combined)) {
+  const isUpstreamEof = AGY_UPSTREAM_EOF_RE.test(combined);
+  const isLoggedOut = AGY_LOGGED_OUT_RE.test(combined);
+  // Pure startup upstream EOF (e.g. loadCodeAssist: EOF) is a transient network
+  // hiccup — do NOT invalidate the cached OAuth pre-flight status.
+  if (isUpstreamEof && !isLoggedOut) {
+    return (
+      "Antigravity CLI hit a transient upstream network EOF during eligibility check " +
+      "(loadCodeAssist: EOF). Retry the task shortly."
+    );
+  }
+  if (AGY_AUTH_TIMEOUT_RE.test(combined) || isLoggedOut) {
     invalidateAgyAuthCache();
   }
   if (!AGY_AUTH_TIMEOUT_RE.test(combined)) {
@@ -223,7 +235,7 @@ function classifyAgyFailureReason(reason: string, extraContext = ""): string {
       "Retry the task or run `agy login --status` to verify credentials."
     );
   }
-  if (AGY_LOGGED_OUT_RE.test(combined)) {
+  if (isLoggedOut) {
     return (
       "Antigravity CLI is not signed in (authentication timed out). " +
       "Run `agy login --status` or `agy login` to sign in."
@@ -261,6 +273,15 @@ export function extractAgyResult(
   }
   const stderrRaw = readSiblingStderr(stdoutPath);
   if (!raw) {
+    if (stderrRaw && AGY_UPSTREAM_EOF_RE.test(stderrRaw) && !AGY_LOGGED_OUT_RE.test(stderrRaw)) {
+      const failureReason = classifyAgyFailureReason(stderrRaw);
+      fs.writeFileSync(lastMsgPath, failureReason, {
+        encoding: "utf8",
+        mode: PRIVATE_FILE_MODE,
+      });
+      applyPrivateFileMode(lastMsgPath);
+      return { sessionId: null, failed: true, failureReason };
+    }
     if (stderrRaw && AGY_LOGGED_OUT_RE.test(stderrRaw)) {
       invalidateAgyAuthCache();
     }
@@ -343,19 +364,32 @@ export function extractAgyResult(
   }
 
   if (!failed && !sawSuccessResult) {
-    if (AGY_LOGGED_OUT_RE.test(raw) || AGY_LOGGED_OUT_RE.test(stderrRaw)) {
-      invalidateAgyAuthCache();
-    }
-    const authMatchSource = AGY_AUTH_TIMEOUT_RE.test(raw)
+    const eofMatchSource = AGY_UPSTREAM_EOF_RE.test(raw)
       ? raw
-      : AGY_AUTH_TIMEOUT_RE.test(stderrRaw)
+      : AGY_UPSTREAM_EOF_RE.test(stderrRaw)
         ? stderrRaw
         : "";
-    if (authMatchSource) {
+    if (eofMatchSource && !AGY_LOGGED_OUT_RE.test(raw) && !AGY_LOGGED_OUT_RE.test(stderrRaw)) {
       failed = true;
-      failureReason = classifyAgyFailureReason(authMatchSource, stderrRaw);
+      failureReason = classifyAgyFailureReason(eofMatchSource, stderrRaw);
       if (!summary || summary === raw) {
         summary = failureReason;
+      }
+    } else {
+      if (AGY_LOGGED_OUT_RE.test(raw) || AGY_LOGGED_OUT_RE.test(stderrRaw)) {
+        invalidateAgyAuthCache();
+      }
+      const authMatchSource = AGY_AUTH_TIMEOUT_RE.test(raw)
+        ? raw
+        : AGY_AUTH_TIMEOUT_RE.test(stderrRaw)
+          ? stderrRaw
+          : "";
+      if (authMatchSource) {
+        failed = true;
+        failureReason = classifyAgyFailureReason(authMatchSource, stderrRaw);
+        if (!summary || summary === raw) {
+          summary = failureReason;
+        }
       }
     }
   }

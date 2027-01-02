@@ -8,6 +8,7 @@ import {
   type EnvironmentCapabilities,
 } from "../../jobs/capabilities";
 import { hasDshTuiProfile } from "../../jobs/dsh";
+import { isExecutorAuthMarkedExpired } from "../../jobs/executors/auth_readiness";
 import type { JobManager } from "../../jobs/manager";
 import { cockpitDashboardJob } from "../../jobs/projection";
 import {
@@ -490,7 +491,19 @@ export function buildCockpitState(
   const executors = executorStatusesFromCapabilities(
     rawCapabilities,
     defaultExecutor,
-  );
+  ).map((item) => {
+    if (item.available && item.name !== "dsh" && isExecutorAuthMarkedExpired(item.name)) {
+      return {
+        ...item,
+        readiness: "needs_setup" as const,
+        readiness_reason: "auth_expired" as const,
+      };
+    }
+    return item;
+  });
+  if (Array.isArray(dashboardCapabilities.executors)) {
+    dashboardCapabilities.executors = executors.map((item) => ({ ...item }));
+  }
   const sessionInfo = isDict(dashboard.session) ? dashboard.session : {};
   const scopedConversationId = unbound
     ? null

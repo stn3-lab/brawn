@@ -121,6 +121,7 @@ export function SettingsView({
   updateSettings,
   resetSettings,
   probeExecutors,
+  openExecutorLogin,
   cleanupStorage,
   fetchDiagnostics,
   openLogs,
@@ -162,6 +163,7 @@ export function SettingsView({
   const [upgradeBusy, setUpgradeBusy] = useState(false);
   const [upgradedVersion, setUpgradedVersion] = useState("");
   const [probing, setProbing] = useState(false);
+  const [loginBusyExecutor, setLoginBusyExecutor] = useState("");
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const bump = useCallback(() => {
@@ -598,6 +600,51 @@ export function SettingsView({
     }
   }, [probing, probeExecutors, notify, bump]);
 
+  const handleExecutorLogin = useCallback(
+    async (name: ExecutorName) => {
+      if (loginBusyExecutor) return;
+      const label =
+        name === "dsh"
+          ? "DSH"
+          : name === "claude"
+            ? "Claude Code"
+            : name === "codex"
+              ? "Codex"
+              : name === "agy"
+                ? "Antigravity CLI"
+                : name;
+      if (!openExecutorLogin) {
+        notify?.(t("toast.executorLoginFailed", { error: label }));
+        return;
+      }
+      setLoginBusyExecutor(name);
+      try {
+        const result = await openExecutorLogin(name);
+        if (!result.launched) {
+          if (result.command) {
+            try {
+              await copyText(result.command);
+            } catch {
+              // Clipboard may be unavailable; the toast still shows the command.
+            }
+          }
+          notify?.(t("toast.executorLoginFallback", { command: result.command }));
+        } else {
+          notify?.(t("toast.executorLoginOpened", { executor: label }));
+        }
+      } catch (error) {
+        notify?.(
+          t("toast.executorLoginFailed", {
+            error: error instanceof Error && error.message ? error.message : label,
+          }),
+        );
+      } finally {
+        if (mountedRef.current) setLoginBusyExecutor("");
+      }
+    },
+    [loginBusyExecutor, openExecutorLogin, notify],
+  );
+
   const handleToggleExecutor = useCallback(
     (name: ExecutorName) => {
       const currentDisabled = new Set<string>(
@@ -698,6 +745,8 @@ export function SettingsView({
       onSelectDefaultExecutor={handleSelectDefaultExecutor}
       onToggleExecutor={handleToggleExecutor}
       onProbeExecutors={() => void handleProbeExecutors()}
+      onExecutorLogin={(name) => void handleExecutorLogin(name)}
+      loginBusyExecutor={loginBusyExecutor}
       onSelectLanguage={(language) => void persist({ language })}
       onToggleSidebarTitle={handleToggleSidebarTitle}
       onCleanup={() => void handleCleanup()}

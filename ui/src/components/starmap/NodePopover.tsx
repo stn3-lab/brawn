@@ -9,6 +9,7 @@ import type { CockpitContext, CockpitNode } from "../../cockpit/cockpitContract"
 import { brainScorecardLabel } from "../../cockpit/contract/topology";
 import {
   attentionReasonText,
+  failureHintText,
   failureReasonText,
 } from "../../cockpit/failureDiagnostics";
 import {
@@ -66,7 +67,7 @@ function FailureBanner({ node }: { node: CockpitNode }): VNode | null {
         </span>
         <strong>{reason}</strong>
       </div>
-      <div class="gi-failure-hint">{t("failure.hint")}</div>
+      <div class="gi-failure-hint">{failureHintText(node)}</div>
       {node.failure_detail ? (
         <div class="gi-failure-detail">{node.failure_detail}</div>
       ) : null}

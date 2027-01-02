@@ -362,7 +362,7 @@ export function dashboardJob(
     worktreeStatus = Object.keys(worktree).length > 0 ? "isolated" : "none";
   }
 
-  const failureCode = failureCodeFor(status, meta, loopHealthRaw);
+  let failureCode = failureCodeFor(status, meta, loopHealthRaw);
 
   let changedFiles: string[] = [];
   let changedFilesCount = 0;
@@ -422,9 +422,13 @@ export function dashboardJob(
   const reasonDetail = conciseFailureDetail(meta.failure_reason);
   const loopDetail = conciseFailureDetail(meta.loop_warning_reason);
   const stderrTail =
-    level === "full" || (failureCode !== null && !reasonDetail && !loopDetail)
+    level === "full" ||
+    (failureCode !== null && (!reasonDetail && !loopDetail || failureCode === "failed"))
       ? readTail(stderrPath, 5)
       : "";
+  if (failureCode === "failed" && stderrTail) {
+    failureCode = failureCodeFor(status, meta, loopHealthRaw, stderrTail);
+  }
   const failureDetail =
     failureCode === null
       ? null

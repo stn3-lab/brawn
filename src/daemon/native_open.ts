@@ -63,6 +63,29 @@ interface NativeOpenResult {
   launch_target: NativeLaunchTarget;
 }
 
+export interface ExecutorLoginOptions {
+  mode?: NativeOpenMode;
+  env?: Record<string, string | undefined>;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  cwd?: string;
+  existsSync?: (target: string) => boolean;
+  resolveBin?: (executor: NativeOpenExecutor) => string | null;
+  terminalApp?: "terminal" | "iterm2";
+  launcher?: NativeLauncher;
+  execFileImpl?: NativeExecFileImpl;
+  timeoutMs?: number;
+}
+
+export interface ExecutorLoginResult {
+  ok: true;
+  launched: boolean;
+  mode: NativeOpenMode;
+  executor: NativeOpenExecutor;
+  command: string;
+  launch_target: NativeLaunchTarget;
+}
+
 export class NativeOpenError extends Error {
   readonly status: number;
 
@@ -273,6 +296,80 @@ function buildLaunchRequest(
     };
   }
   return null;
+}
+
+function buildExecutorLoginCommand(
+  executor: NativeOpenExecutor,
+  bin: string,
+): { argv: string[]; desktopApp: boolean } {
+  if (executor === "agy") return { argv: [bin, "login"], desktopApp: false };
+  if (executor === "claude") return { argv: [bin, "auth", "login"], desktopApp: false };
+  if (executor === "codex") return { argv: [bin, "login"], desktopApp: false };
+  return { argv: [bin], desktopApp: true };
+}
+
+/** Resolve the interactive login command for an executor and optionally launch it locally. */
+export async function openExecutorLogin(
+  rawExecutor: string,
+  options: ExecutorLoginOptions = {},
+): Promise<ExecutorLoginResult> {
+  const mode: NativeOpenMode = options.mode ?? "open";
+  if (mode !== "open" && mode !== "command") {
+    throw new NativeOpenError(400, 'mode must be "open" or "command"');
+  }
+  const normalized = statusText(rawExecutor);
+  if (!SUPPORTED_EXECUTORS.has(normalized)) {
+    throw new NativeOpenError(400, `unsupported executor '${normalized || "unknown"}' for login`);
+  }
+  const executor = normalized as NativeOpenExecutor;
+
+  const env = options.env ?? process.env;
+  const platform = options.platform ?? process.platform;
+  const homeDir = options.homeDir ?? os.homedir();
+  const existsSync = options.existsSync ?? fs.existsSync;
+  const cwd = asString(options.cwd);
+  if (/[\0\r\n]/.test(cwd)) {
+    throw new NativeOpenError(400, "working directory contains invalid control characters");
+  }
+
+  const bin = options.resolveBin?.(executor) || defaultResolveBin(executor, env, platform, homeDir);
+  const terminalApp = options.terminalApp ?? defaultTerminalApp(env);
+  const built = buildExecutorLoginCommand(executor, bin);
+  const command = formatNativeCommand(built.argv, platform);
+
+  const baseResult = {
+    ok: true as const,
+    mode,
+    executor,
+    command,
+  };
+  if (mode === "command") {
+    return { ...baseResult, launched: false, launch_target: "command" };
+  }
+
+  const timeoutMs = Math.max(100, options.timeoutMs ?? DEFAULT_LAUNCH_TIMEOUT_MS);
+  const execFileImpl = options.execFileImpl ?? (execFile as unknown as NativeExecFileImpl);
+  const launcher: NativeLauncher =
+    options.launcher ?? ((req) => runExecFile(execFileImpl, req.file, req.args, timeoutMs));
+  const launchRequest = buildLaunchRequest(
+    built.desktopApp,
+    platform,
+    terminalApp,
+    cwd,
+    command,
+    env,
+    homeDir,
+    existsSync,
+  );
+  let launched = false;
+  if (launchRequest !== null) {
+    try {
+      launched = (await launcher(launchRequest)) === true;
+    } catch {
+      launched = false;
+    }
+  }
+  return { ...baseResult, launched, launch_target: launchRequest ? launchRequest.target : "command" };
 }
 
 /** Resolve the native resume command for a task and optionally launch it locally. */

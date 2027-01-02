@@ -12,6 +12,7 @@ import type {
   CockpitUiSettings,
   ExecutorName,
 } from "../../cockpit/contract/types";
+import { executorDisplayName } from "../../cockpit/failureDiagnostics";
 import { SettingsSection } from "./shared";
 
 export function SessionActivationSection({
@@ -77,15 +78,20 @@ export function SessionActivationSection({
 export function AgentsSection({
   state,
   probing = false,
+  loginBusyExecutor = "",
   onSelectDefaultExecutor,
   onToggleExecutor,
   onProbeExecutors,
+  onExecutorLogin,
 }: {
   state: CockpitState;
   probing?: boolean;
+  /** Executor whose one-click login is currently launching. */
+  loginBusyExecutor?: string;
   onSelectDefaultExecutor?: (name: ExecutorName) => void;
   onToggleExecutor?: (name: ExecutorName) => void;
   onProbeExecutors?: () => void;
+  onExecutorLogin?: (name: ExecutorName) => void;
 }): VNode {
   const executorLockedBy = state.settings.envOverrides?.defaultExecutor;
   const disabledSet = new Set<string>(state.settings.disabledExecutors ?? []);
@@ -121,18 +127,11 @@ export function AgentsSection({
             executor.available &&
             isEnabled &&
             executor.readiness === "needs_setup";
+          const authExpired = needsSetup && executor.readinessReason === "auth_expired";
+          const signInBusy = authExpired && loginBusyExecutor === executor.name;
           const defaulted =
             executor.name === state.settings.defaultExecutor && isEnabled;
-          const label =
-            executor.name === "dsh"
-              ? "DSH"
-              : executor.name === "claude"
-                ? "Claude Code"
-                : executor.name === "codex"
-                  ? "Codex"
-                  : executor.name === "agy"
-                    ? "Antigravity CLI"
-                    : executor.name;
+          const label = executorDisplayName(executor.name);
           const dotClass =
             executor.available && isEnabled
               ? needsSetup
@@ -144,17 +143,21 @@ export function AgentsSection({
           // green dot alone to stay visually calm and single-line.
           const statusBadge: { cls: string; text: string } | null = isDisabled
             ? { cls: " is-disabled", text: t("settings.agents.disabled") }
-            : needsSetup
-              ? { cls: " is-warn", text: t("settings.agents.needsSetup") }
-              : !executor.available
-                ? { cls: " is-muted", text: t("settings.agents.unavailable") }
-                : null;
+            : authExpired
+              ? { cls: " is-warn", text: t("settings.agents.authExpired") }
+              : needsSetup
+                ? { cls: " is-warn", text: t("settings.agents.needsSetup") }
+                : !executor.available
+                  ? { cls: " is-muted", text: t("settings.agents.unavailable") }
+                  : null;
           const setupReason = executor.readinessReason ?? "missing_api_key";
-          const setupHint = needsSetup
-            ? setupReason === "desktop_account_only"
-              ? t("settings.agents.hint.desktopAccountOnly")
-              : t("settings.agents.hint.missingApiKey")
-            : "";
+          const setupHint = authExpired
+            ? t("settings.agents.hint.authExpired")
+            : needsSetup
+              ? setupReason === "desktop_account_only"
+                ? t("settings.agents.hint.desktopAccountOnly")
+                : t("settings.agents.hint.missingApiKey")
+              : "";
           const rowTooltip = executor.version
             ? `${label} · ${executor.version}`
             : label;
@@ -213,13 +216,33 @@ export function AgentsSection({
                 </button>
               </div>
               {setupHint ? (
-                <p
+                <div
                   class="gi-agent-setup-hint"
                   data-executor-setup-hint={executor.name}
                   data-readiness-reason={setupReason}
                 >
-                  {setupHint}
-                </p>
+                  <span class="gi-agent-setup-text">{setupHint}</span>
+                  {authExpired ? (
+                    <button
+                      class="gi-agent-signin"
+                      type="button"
+                      data-executor-login={executor.name}
+                      disabled={signInBusy || probing || !onExecutorLogin}
+                      aria-busy={signInBusy ? "true" : "false"}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        if (!signInBusy && !probing) {
+                          onExecutorLogin?.(executor.name as ExecutorName);
+                        }
+                      }}
+                    >
+                      {signInBusy
+                        ? t("settings.agents.signingIn")
+                        : t("settings.agents.signIn")}
+                    </button>
+                  ) : null}
+                </div>
               ) : null}
             </Fragment>
           );

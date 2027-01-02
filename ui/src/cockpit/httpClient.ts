@@ -743,6 +743,20 @@ export class HttpDaemonClient {
     );
   }
 
+  retryTask(jobId: string, body: Json = {}): Promise<Json> {
+    return this.post<Json>(
+      `/api/tasks/${encodeURIComponent(jobId)}/retry`,
+      body,
+    );
+  }
+
+  openExecutorLogin(
+    executor: string,
+    mode: "open" | "command" = "open",
+  ): Promise<Json> {
+    return this.taskActionList("executor-login", { executor, mode });
+  }
+
   async taskActionList(action: string, body: Json = {}): Promise<Json> {
     return this.post<Json>(`/api/actions/${action}`, body);
   }

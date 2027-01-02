@@ -8,6 +8,7 @@
 
 import type {
   CockpitAdapter,
+  CockpitExecutorLoginResult,
   CockpitExecutorStatus,
   CockpitGranularity,
   CockpitJobDetails,
@@ -15,6 +16,7 @@ import type {
   CockpitNativeOpenMode,
   CockpitNativeOpenResult,
   CockpitNode,
+  CockpitRetryTaskResult,
   CockpitSelfUpgradeResult,
   CockpitSettingsSaveResult,
   CockpitState,
@@ -556,7 +558,7 @@ export class HttpCockpitAdapter implements CockpitAdapter {
         candidate.id === jobId ||
         candidate.jobId === jobId ||
         candidate.attention?.sourceJobId === jobId ||
-        candidate.attempts.some((attempt) => attempt.jobId === jobId),
+        (candidate.attempts ?? []).some((attempt) => attempt.jobId === jobId),
     );
   }
 
@@ -665,6 +667,65 @@ export class HttpCockpitAdapter implements CockpitAdapter {
     } else if (!result.ok) {
       this.host.notify(describeError(payload) || t("toast.nativeOpenFailed"), "danger");
     }
+    return result;
+  }
+
+  async openExecutorLogin(
+    executor: string,
+    mode: CockpitNativeOpenMode = "open",
+  ): Promise<CockpitExecutorLoginResult> {
+    const payload = asRecord(
+      await this.host.client.openExecutorLogin(executor, mode),
+    );
+    const resolvedMode: CockpitNativeOpenMode =
+      payload.mode === "command" || mode === "command" ? "command" : "open";
+    const resolvedExecutor =
+      typeof payload.executor === "string" && payload.executor
+        ? payload.executor
+        : executor;
+    const command = typeof payload.command === "string" ? payload.command : "";
+    const launchTarget =
+      typeof payload.launch_target === "string" ? payload.launch_target : "";
+    const launched = payload.launched === true;
+    const result: CockpitExecutorLoginResult = {
+      ok: payload.ok !== false,
+      launched,
+      mode: resolvedMode,
+      executor: resolvedExecutor,
+      command,
+      launch_target: launchTarget,
+    };
+    if (result.ok) {
+      void Promise.resolve(this.host.refresh()).catch(() => undefined);
+    }
+    return result;
+  }
+
+  async retryTask(jobId: string): Promise<CockpitRetryTaskResult> {
+    const conversationId = this.conversationIdForJob(jobId);
+    const payload = asRecord(
+      await this.host.client.retryTask(
+        jobId,
+        conversationId ? { conversation_id: conversationId } : {},
+      ),
+    );
+    if (payload.ok === false) throw new Error(describeError(payload));
+    const newJobId =
+      typeof payload.job_id === "string"
+        ? payload.job_id
+        : typeof payload.jobId === "string"
+          ? payload.jobId
+          : "";
+    const retriedFrom =
+      typeof payload.retried_from === "string" && payload.retried_from
+        ? payload.retried_from
+        : jobId;
+    const result: CockpitRetryTaskResult = {
+      ok: true,
+      jobId: newJobId,
+      retriedFrom,
+    };
+    void Promise.resolve(this.host.refresh()).catch(() => undefined);
     return result;
   }
 

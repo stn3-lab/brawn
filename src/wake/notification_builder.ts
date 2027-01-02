@@ -4,6 +4,7 @@
 import * as fs from "node:fs";
 
 import { readConversationState } from "../shared/conversation_state";
+import { classifyFailureCode, type FailureCode } from "../jobs/text";
 import { getKv, mutateKv } from "../shared/state_db";
 import { isDict } from "../shared/utils";
 import {
@@ -40,6 +41,53 @@ const STATUS_WORDS: Record<string, string> = {
   cancelled: "已取消",
   interrupted: "已中断",
 };
+
+function resolvedFailureCode(job: JobSnapshot): FailureCode {
+  if (job.failure_code && job.failure_code !== "failed") {
+    return job.failure_code;
+  }
+  const text = [job.failure_reason, job.summary]
+    .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+    .join("\n");
+  return classifyFailureCode(
+    String(job.status ?? "").trim().toLowerCase().replace(/-/g, "_"),
+    String(job.timeout_reason ?? "").trim().toLowerCase(),
+    String(job.loop_health ?? "").trim().toLowerCase(),
+    text || null,
+  );
+}
+
+function buildFailureClosureLine(jobs: JobSnapshot[]): string | null {
+  const codes = jobs.map(resolvedFailureCode);
+  const hasAuthRequired = codes.includes("auth_required");
+  const hasNetworkError = codes.includes("network_error");
+  const hasOtherFailure = jobs.some(
+    (job, index) =>
+      needsFailureClosure(job) &&
+      codes[index] !== "auth_required" &&
+      codes[index] !== "network_error",
+  );
+  if (!hasAuthRequired && !hasNetworkError && !hasOtherFailure) {
+    return null;
+  }
+  const guidance: string[] = [];
+  if (hasAuthRequired) {
+    guidance.push(
+      '登录阻塞（auth_required）：执行器未登录或凭证已过期，需人工完成登录；切勿盲目 resume_task，请提示用户登录（或切换执行器后 dispatch_task(..., supersedes: ["<旧job_id>"])）。',
+    );
+  }
+  if (hasNetworkError) {
+    guidance.push(
+      '网络波动（network_error）：上游/网络瞬时异常，可直接安全重试（dispatch_task(..., supersedes: ["<旧job_id>"]) 或 resume_task），无需人工登录。',
+    );
+  }
+  if (hasOtherFailure) {
+    guidance.push(
+      '失败闭环：执行级异常由主脑自主决策并闭环（resume_task 继续、dispatch_task(..., supersedes: ["<旧job_id>"]) 替代，或 cancel_task 归档已完成/废弃任务），勿将底层子任务处理推给用户；仅当需要真实产品/人工决策时才保留红灯，并在对话中明确说明阻塞点与需用户确认的决策。',
+    );
+  }
+  return guidance.join("\n");
+}
 
 function needsFailureClosure(job: JobSnapshot): boolean {
   if (isAbnormalTerminalJob(job)) return true;
@@ -133,9 +181,7 @@ export function buildNotification(
       "说明：你在任务运行期间聊过别的话题；请先简洁汇报上面的结果，再自然接续当前对话，不要忽略用户刚说的事。",
     );
   }
-  const failureClosureLine = jobs.some(needsFailureClosure)
-    ? '失败闭环：执行级异常由主脑自主决策并闭环（resume_task 继续、dispatch_task(..., supersedes: ["<旧job_id>"]) 替代，或 cancel_task 归档已完成/废弃任务），勿将底层子任务处理推给用户；仅当需要真实产品/人工决策时才保留红灯，并在对话中明确说明阻塞点与需用户确认的决策。'
-    : null;
+  const failureClosureLine = buildFailureClosureLine(jobs);
   const body = lines.join("\n");
   if (!failureClosureLine) {
     return clip(body, maxChars);

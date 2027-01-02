@@ -120,11 +120,39 @@ export type FailureCode =
   | "timed_out"
   | "idle_timeout"
   | "loop_guard"
+  | "auth_required"
+  | "network_error"
   | "failed"
   | "cancelled"
   | null;
 
 const FAILURE_DETAIL_MAX = 240;
+
+/**
+ * Transient network/proxy/TLS/upstream EOF failure patterns.
+ * Checked before `AUTH_REQUIRED_RE` so transient TLS/EOF timeouts are never
+ * misclassified as `auth_required`.
+ */
+export const NETWORK_ERROR_RE =
+  /eligibility\s+check\s+failed[^\n]*\beof\b|loadcodeassist[^\n]*\beof\b|post\s+["']?https?:\/\/[^\n]*:\s*eof\b|tls\s+handshake\s+timeout|i\/o\s+timeout|context\s+deadline\s+exceeded|unexpected\s+eof|\beconnreset\b|\betimedout\b|\beconnrefused\b|\beai_again\b|\benotfound\b|\behostunreach\b|\benetunreach\b|\besockettimedout\b|dial\s+tcp|connection\s+(?:reset|refused|closed)|bad\s+gateway|service\s+unavailable|gateway\s+timeout|\b(?:502|503|504)\b|transient\s+(?:oauth\s+tls|network\/tls|tls\/network|upstream|network)\b/i;
+
+/**
+ * Explicit unauthenticated / expired-credential signals.
+ * Intentionally excludes `agy login --status` / `codex login status` diagnostic
+ * hints so transient network failures mentioning status checks never match.
+ */
+export const AUTH_REQUIRED_RE =
+  /\bnot\s+(?:signed|logged)\s+in\b|\bsign[\s-]*in\s+required\b|\blogin\s+required\b|\bunauthenticated\b|\binvalid_grant\b|\brefresh\s+token\s+(?:revoked|expired|invalid)\b|\b(?:http\s*)?401\b|\bunauthorized\b|\bno\s+(?:stored|saved|cached|active)?\s*(?:credentials?|tokens?|account|session)\b|\bmissing\s+(?:auth|oauth|refresh)\s+token\b|\brun\s+[`'"]?(?:agy\s+login(?!\s+--status)|claude\s+auth\s+login|codex\s+login(?!\s+status))\b/i;
+
+export function isNetworkFailureText(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0 && NETWORK_ERROR_RE.test(value);
+}
+
+export function isAuthFailureText(value: unknown): boolean {
+  if (typeof value !== "string" || value.trim().length === 0) return false;
+  if (NETWORK_ERROR_RE.test(value)) return false;
+  return AUTH_REQUIRED_RE.test(value);
+}
 
 /** First meaningful, non-stack line of an error string (clipped safely). */
 export function conciseFailureDetail(value: unknown, cockpit = false): string | null {
@@ -156,6 +184,7 @@ export function classifyFailureCode(
   statusText: string,
   timeoutReason: string,
   loop: string,
+  failureText?: string | null,
 ): FailureCode {
   if (
     statusText === "loop_guard" ||
@@ -173,7 +202,19 @@ export function classifyFailureCode(
   if (statusText === "cancelled" || statusText === "canceled") {
     return "cancelled";
   }
+  if (statusText === "auth_required") {
+    return "auth_required";
+  }
+  if (statusText === "network_error") {
+    return "network_error";
+  }
   if (["failed", "interrupted", "error"].includes(statusText)) {
+    if (isNetworkFailureText(failureText)) {
+      return "network_error";
+    }
+    if (isAuthFailureText(failureText)) {
+      return "auth_required";
+    }
     return "failed";
   }
   return null;
@@ -183,12 +224,30 @@ export function failureCodeFor(
   status: string,
   meta: Dict,
   loopHealth: string | null | undefined,
+  extraText?: string | null,
 ): FailureCode {
-  return classifyFailureCode(
+  const combined = [
+    meta.failure_reason,
+    meta.failure_detail,
+    meta.stderr_tail,
+    meta.error,
+    extraText,
+  ]
+    .filter((entry): entry is string => typeof entry === "string" && entry.trim().length > 0)
+    .join("\n");
+  const code = classifyFailureCode(
     String(status ?? "").trim().toLowerCase().replace(/-/g, "_"),
     String(meta.timeout_reason ?? "").trim().toLowerCase(),
     String(loopHealth ?? meta.loop_health ?? "").trim().toLowerCase(),
+    combined || null,
   );
+  if (code === "failed") {
+    const persisted = String(meta.failure_code ?? "").trim().toLowerCase().replace(/-/g, "_");
+    if (persisted === "auth_required" || persisted === "network_error") {
+      return persisted;
+    }
+  }
+  return code;
 }
 
 export function conciseTitleFromPrompt(prompt: string): string {

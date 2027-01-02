@@ -19,7 +19,7 @@ import {
   type CockpitState,
 } from "../../cockpit/cockpitContract";
 import { copyText } from "../../cockpit/httpClient";
-import { activeAttentionNodes } from "../../cockpit/failureDiagnostics";
+import { activeAttentionNodes, executorDisplayName } from "../../cockpit/failureDiagnostics";
 import {
   buildTetherPaths,
   compactTokenText,
@@ -238,8 +238,17 @@ export function StarMapView({
   const [attentionBusyState, setAttentionBusyState] = useState<{
     askBrain: boolean;
     dismiss: boolean;
+    login: boolean;
+    retry: boolean;
     token: string;
-  }>({ askBrain: false, dismiss: false, token: "0:0" });
+  }>({ askBrain: false, dismiss: false, login: false, retry: false, token: "0:0" });
+  const loginReprobeRef = useRef<{
+    timer: ReturnType<typeof setTimeout> | undefined;
+    onFocus: (() => void) | null;
+    seq: number;
+  }>({ timer: undefined, onFocus: null, seq: 0 });
+  const statePropRef = useRef<CockpitState>(stateProp);
+  statePropRef.current = stateProp;
   const [onboardingDismissedLocal, setOnboardingDismissedLocal] =
     useState(false);
   const [onboardingRecheckBusy, setOnboardingRecheckBusy] = useState(false);
@@ -306,8 +315,10 @@ export function StarMapView({
       ? {
           askBrain: attentionBusyState.askBrain,
           dismiss: attentionBusyState.dismiss,
+          login: attentionBusyState.login,
+          retry: attentionBusyState.retry,
         }
-      : { askBrain: false, dismiss: false };
+      : { askBrain: false, dismiss: false, login: false, retry: false };
 
   const pendingIds = pendingJobIds(effectivePendingCompletions);
 
@@ -538,6 +549,8 @@ export function StarMapView({
     setAttentionBusyState({
       askBrain: false,
       dismiss: false,
+      login: false,
+      retry: false,
       token: settledToken,
     });
   }, [settledToken, closePopover]);
@@ -698,6 +711,12 @@ export function StarMapView({
         window.clearTimeout(timer);
       }
       haloTimersRef.current.clear();
+      const probe = loginReprobeRef.current;
+      if (probe.timer !== undefined) {
+        globalThis.clearTimeout(probe.timer);
+        probe.timer = undefined;
+      }
+      probe.onFocus = null;
       if (layoutFrameRef.current !== 0) {
         window.cancelAnimationFrame(layoutFrameRef.current);
         layoutFrameRef.current = 0;
@@ -841,6 +860,8 @@ export function StarMapView({
     setAttentionBusyState((prev) => ({
       askBrain: true,
       dismiss: prev.token === actionToken ? prev.dismiss : false,
+      login: prev.token === actionToken ? prev.login : false,
+      retry: prev.token === actionToken ? prev.retry : false,
       token: actionToken,
     }));
     try {
@@ -869,6 +890,205 @@ export function StarMapView({
         setAttentionBusyState((prev) => ({
           askBrain: false,
           dismiss: prev.token === actionToken ? prev.dismiss : false,
+          login: prev.token === actionToken ? prev.login : false,
+          retry: prev.token === actionToken ? prev.retry : false,
+          token: actionToken,
+        }));
+      }
+    }
+  };
+
+  const stopLoginReprobe = useCallback((): void => {
+    const probe = loginReprobeRef.current;
+    probe.seq += 1;
+    if (probe.timer !== undefined) {
+      globalThis.clearTimeout(probe.timer);
+      probe.timer = undefined;
+    }
+    if (probe.onFocus && typeof window !== "undefined") {
+      window.removeEventListener("focus", probe.onFocus);
+    }
+    probe.onFocus = null;
+  }, []);
+
+  /**
+   * Bounded post-login re-probe: re-checks executors on window focus and a few
+   * spaced ticks (within ~60s) after launching login, stopping as soon as the
+   * target executor is ready again or the view unmounts.
+   */
+  const startLoginReprobe = useCallback(
+    (executor: string): void => {
+      stopLoginReprobe();
+      if (typeof adapter?.probeExecutors !== "function") return;
+      const probe = loginReprobeRef.current;
+      const seq = probe.seq;
+      const delaysMs = [2_500, 6_000, 12_000, 20_000, 20_000];
+      const intervalOf = (elapsedMs: number): number => {
+        if (elapsedMs >= 60_000) return 60_000;
+        for (const delay of delaysMs) {
+          if (elapsedMs <= delay) return delay;
+        }
+        return 60_000;
+      };
+      let elapsedMs = 0;
+      let nextTickAt = 0;
+      let stopped = false;
+      const cleanup = (): void => {
+        stopped = true;
+        if (loginReprobeRef.current.seq !== seq) return;
+        if (probe.timer !== undefined) {
+          globalThis.clearTimeout(probe.timer);
+          probe.timer = undefined;
+        }
+        if (probe.onFocus && typeof window !== "undefined") {
+          window.removeEventListener("focus", probe.onFocus);
+        }
+        probe.onFocus = null;
+      };
+      const executorReady = (
+        executors: readonly CockpitState["executors"][number][],
+      ): boolean => {
+        const match = executors.find((item) => item.name === executor);
+        if (!match || !match.available) return false;
+        return !(match.readiness === "needs_setup" && match.readinessReason === "auth_expired");
+      };
+      const run = async (): Promise<void> => {
+        if (stopped || !mountedRef.current || loginReprobeRef.current.seq !== seq) return;
+        try {
+          const executors = await adapter.probeExecutors!();
+          if (!mountedRef.current || loginReprobeRef.current.seq !== seq) return;
+          setLocalExecutorsState({ forState: statePropRef.current, executors });
+          if (executorReady(executors)) cleanup();
+        } catch {
+          // Transient probe failures are retried on the next tick.
+        }
+      };
+      const tick = (): void => {
+        probe.timer = undefined;
+        if (stopped || !mountedRef.current || loginReprobeRef.current.seq !== seq) return;
+        nextTickAt = elapsedMs + intervalOf(elapsedMs);
+        probe.timer = globalThis.setTimeout(() => {
+          elapsedMs = Math.min(60_000, nextTickAt);
+          void run().finally(() => {
+            if (stopped || !mountedRef.current || loginReprobeRef.current.seq !== seq) return;
+            if (elapsedMs < 60_000) tick();
+            else cleanup();
+          });
+        }, nextTickAt - elapsedMs);
+      };
+      const onFocus = (): void => {
+        void run();
+      };
+      if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("focus", onFocus);
+        probe.onFocus = onFocus;
+      }
+      tick();
+    },
+    [adapter, stopLoginReprobe],
+  );
+
+  const handleExecutorLoginAttention = async (
+    executor: string,
+    node: CockpitNode,
+  ): Promise<void> => {
+    if (
+      attentionBusy.login ||
+      attentionBusy.retry ||
+      attentionBusy.dismiss ||
+      attentionBusy.askBrain
+    ) {
+      return;
+    }
+    const agentLabel = executorDisplayName(executor);
+    if (typeof adapter?.openExecutorLogin !== "function") {
+      onNotify?.(t("toast.executorLoginFailed", { error: agentLabel }));
+      return;
+    }
+    const actionToken = settledToken;
+    setAttentionBusyState((prev) => ({
+      askBrain: prev.token === actionToken ? prev.askBrain : false,
+      dismiss: prev.token === actionToken ? prev.dismiss : false,
+      login: true,
+      retry: prev.token === actionToken ? prev.retry : false,
+      token: actionToken,
+    }));
+    try {
+      const result = await adapter.openExecutorLogin(executor);
+      if (!result.launched) {
+        if (result.command) {
+          try {
+            await copyText(result.command);
+          } catch {
+            // Clipboard may be unavailable; the toast still shows the command.
+          }
+        }
+        onNotify?.(t("toast.executorLoginFallback", { command: result.command }));
+      } else {
+        onNotify?.(t("toast.executorLoginOpened", { executor: agentLabel }));
+      }
+      void node;
+      if (mountedRef.current) startLoginReprobe(executor);
+    } catch (error) {
+      onNotify?.(
+        t("toast.executorLoginFailed", {
+          error: error instanceof Error && error.message ? error.message : agentLabel,
+        }),
+      );
+    } finally {
+      if (mountedRef.current && latestRef.current.settledToken === actionToken) {
+        setAttentionBusyState((prev) => ({
+          askBrain: prev.token === actionToken ? prev.askBrain : false,
+          dismiss: prev.token === actionToken ? prev.dismiss : false,
+          login: false,
+          retry: prev.token === actionToken ? prev.retry : false,
+          token: actionToken,
+        }));
+      }
+    }
+  };
+
+  const handleRetryAttentionTask = async (
+    node: CockpitNode,
+  ): Promise<void> => {
+    if (attentionBusy.retry || attentionBusy.login || attentionBusy.dismiss) {
+      return;
+    }
+    if (typeof adapter?.retryTask !== "function") {
+      onNotify?.(t("toast.retryFailed", { error: "" }).trim());
+      return;
+    }
+    const targetJobId = (
+      node.attention?.sourceJobId ||
+      node.jobId ||
+      node.id ||
+      ""
+    ).trim();
+    if (!targetJobId) return;
+    const actionToken = settledToken;
+    setAttentionBusyState((prev) => ({
+      askBrain: prev.token === actionToken ? prev.askBrain : false,
+      dismiss: prev.token === actionToken ? prev.dismiss : false,
+      login: prev.token === actionToken ? prev.login : false,
+      retry: true,
+      token: actionToken,
+    }));
+    try {
+      await adapter.retryTask(targetJobId);
+      onNotify?.(t("toast.retryingTask"));
+    } catch (error) {
+      onNotify?.(
+        t("toast.retryFailed", {
+          error: error instanceof Error && error.message ? error.message : "",
+        }),
+      );
+    } finally {
+      if (mountedRef.current && latestRef.current.settledToken === actionToken) {
+        setAttentionBusyState((prev) => ({
+          askBrain: prev.token === actionToken ? prev.askBrain : false,
+          dismiss: prev.token === actionToken ? prev.dismiss : false,
+          login: prev.token === actionToken ? prev.login : false,
+          retry: false,
           token: actionToken,
         }));
       }
@@ -895,6 +1115,8 @@ export function StarMapView({
     setAttentionBusyState((prev) => ({
       askBrain: prev.token === actionToken ? prev.askBrain : false,
       dismiss: true,
+      login: prev.token === actionToken ? prev.login : false,
+      retry: prev.token === actionToken ? prev.retry : false,
       token: actionToken,
     }));
     try {
@@ -916,6 +1138,8 @@ export function StarMapView({
         setAttentionBusyState((prev) => ({
           askBrain: prev.token === actionToken ? prev.askBrain : false,
           dismiss: false,
+          login: prev.token === actionToken ? prev.login : false,
+          retry: prev.token === actionToken ? prev.retry : false,
           token: actionToken,
         }));
       }
@@ -1542,11 +1766,18 @@ export function StarMapView({
               nodes={attentionNodes}
               askBrainBusy={attentionBusy.askBrain}
               dismissBusy={attentionBusy.dismiss}
+              loginBusy={attentionBusy.login}
+              retryBusy={attentionBusy.retry}
               hostCanMessage={hostCanMessage}
               canDismiss={typeof adapter?.dismissAttention === "function"}
+              canRetry={typeof adapter?.retryTask === "function"}
               onAskBrain={(nodes, prompt) =>
                 void handleAskBrainAttention(nodes, prompt)
               }
+              onSignIn={(executor, node) =>
+                void handleExecutorLoginAttention(executor, node)
+              }
+              onRetry={(node) => void handleRetryAttentionTask(node)}
               onLocateError={(nodeId) => {
                 closePopover();
                 onOpenFull?.(nodeId);

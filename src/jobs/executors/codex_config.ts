@@ -35,24 +35,74 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return isRecord(value) && !(value instanceof Date);
 }
 
-/** Parse top-level `model`/`profile` and the selected profile's model override. */
-export function parseCodexConfigModel(text: string): string | null {
-  let doc: Record<string, unknown>;
+function parseCodexToml(text: string): Record<string, unknown> | null {
   try {
     const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
-    doc = parseToml(source);
+    return parseToml(source);
   } catch {
     return null;
   }
-  const topModel = typeof doc.model === "string" ? doc.model : null;
+}
+
+function selectedProfileRecord(doc: Record<string, unknown>): Record<string, unknown> | null {
   const profile = typeof doc.profile === "string" ? doc.profile : null;
-  let selected: string | undefined;
   if (profile && isPlainRecord(doc.profiles) && Object.hasOwn(doc.profiles, profile)) {
     const entry = doc.profiles[profile];
-    if (isPlainRecord(entry) && typeof entry.model === "string") {
-      selected = entry.model;
+    if (isPlainRecord(entry)) {
+      return entry;
     }
   }
+  return null;
+}
+
+/** Parse top-level `model`/`profile` and the selected profile's model override. */
+export function parseCodexConfigModel(text: string): string | null {
+  const doc = parseCodexToml(text);
+  if (!doc) return null;
+  const topModel = typeof doc.model === "string" ? doc.model : null;
+  const entry = selectedProfileRecord(doc);
+  const selected = entry && typeof entry.model === "string" ? entry.model : undefined;
   const model = (selected ?? topModel ?? "").trim();
   return model || null;
+}
+
+export interface CodexConfigAuthSummary {
+  modelProvider: string | null;
+  openaiBaseUrl: string | null;
+  usesCustomProvider: boolean;
+}
+
+/**
+ * Inspect `model_provider` and `openai_base_url` (top-level or active profile)
+ * to detect custom API gateways such as local `magpie` proxies.
+ */
+export function parseCodexConfigAuth(text: string): CodexConfigAuthSummary | null {
+  const doc = parseCodexToml(text);
+  if (!doc) return null;
+  const entry = selectedProfileRecord(doc);
+  const topProvider = typeof doc.model_provider === "string" ? doc.model_provider.trim() : "";
+  const profileProvider =
+    entry && typeof entry.model_provider === "string" ? entry.model_provider.trim() : "";
+  const topBaseUrl = typeof doc.openai_base_url === "string" ? doc.openai_base_url.trim() : "";
+  const profileBaseUrl =
+    entry && typeof entry.openai_base_url === "string" ? entry.openai_base_url.trim() : "";
+
+  const modelProvider = (profileProvider || topProvider) || null;
+  const openaiBaseUrl = (profileBaseUrl || topBaseUrl) || null;
+  const usesCustomProvider = Boolean(
+    (modelProvider && modelProvider.toLowerCase() !== "openai") || openaiBaseUrl,
+  );
+  return {
+    modelProvider,
+    openaiBaseUrl,
+    usesCustomProvider,
+  };
+}
+
+/** Read Codex auth provider configuration from `$CODEX_HOME/config.toml`, or null if absent/invalid. */
+export function inspectCodexConfigAuth(
+  env: NodeJS.ProcessEnv | Record<string, string | undefined> = process.env,
+): CodexConfigAuthSummary | null {
+  const text = readBoundedFile(codexConfigPath(env), CODEX_CONFIG_MAX_BYTES);
+  return text !== null ? parseCodexConfigAuth(text) : null;
 }

@@ -507,6 +507,11 @@ export function CockpitView({
                   }
                 : undefined
             }
+            openExecutorLogin={
+              adapter.openExecutorLogin
+                ? (executor) => adapter.openExecutorLogin!(executor)
+                : undefined
+            }
             cleanupStorage={
               adapter.cleanupStorage
                 ? () => adapter.cleanupStorage!()

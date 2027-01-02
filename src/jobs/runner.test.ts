@@ -43,6 +43,10 @@ import { rmWithRetryAsync } from "../shared/utils";
 import { buildNotification } from "../wake/notification_builder";
 import { readJobSnapshot } from "../wake/snapshot";
 import {
+  invalidateExecutorAuthReadiness,
+  isExecutorAuthMarkedExpired,
+} from "./executors/auth_readiness";
+import {
   applyAgyResumeTelemetryDelta,
   newestStdoutEvent,
   terminateProcessGroup,
@@ -1070,6 +1074,102 @@ test("runner finalize preserves timed_out when superviseRunningJob stamped termi
     assert.equal(finalMeta.status, "timed_out");
     assert.equal(finalMeta.timeout_reason, "idle");
     assert.equal(finalMeta.exit_code, 0);
+  } finally {
+    await cancelActiveJobs(manager);
+    manager?.dispose();
+    closeStateDbsUnder(root);
+    await rmWithRetryAsync(root, { retries: 10, delayMs: 50 });
+  }
+});
+
+test("runner retries once on 0-turn startup transient EOF and preserves job_id/meta, but never retries auth_required or non-zero turns", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "brawn-runner-startup-retry-"));
+  let manager: JobManager | undefined;
+  try {
+    const stateDir = path.join(root, "state");
+    const projectDir = path.join(root, "project");
+    fs.mkdirSync(projectDir, { recursive: true });
+    const counterFile = path.join(root, "attempts.txt");
+
+    // 1. 0-turn startup loadCodeAssist EOF fails on attempt 1, succeeds on attempt 2.
+    const flakyScript = [
+      'const fs = require("node:fs");',
+      `const counterFile = ${JSON.stringify(counterFile)};`,
+      'const count = fs.existsSync(counterFile) ? Number(fs.readFileSync(counterFile, "utf8")) + 1 : 1;',
+      'fs.writeFileSync(counterFile, String(count), "utf8");',
+      "if (count === 1) {",
+      '  process.stderr.write(\'Eligibility check failed: Post "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF\\n\');',
+      "  process.exit(1);",
+      "}",
+      'console.log(JSON.stringify({ event: "result", result: { conversation_id: "agy-retry-ok", status: "SUCCESS", response: "Recovered cleanly", num_turns: 1 } }));',
+      "process.exit(0);",
+    ].join("\n");
+
+    manager = new JobManager(stateDir, {
+      env: {
+        ...process.env,
+        BRAWN_NO_WAKE: "1",
+        BRAWN_STARTUP_RETRY_DELAY_MS: "0",
+        BRAWN_STARTUP_MAX_RETRIES: "1",
+      },
+      buildCliCommand: () => [[process.execPath, "-e", flakyScript], null],
+    });
+
+    const job = await manager.dispatchTask({
+      executor: "agy",
+      prompt: "transient startup eof test",
+      cwd: projectDir,
+      useWorktree: false,
+      timeoutSec: 30,
+      idleTimeoutSec: 0,
+    });
+    const jobId = String(job.job_id);
+    const meta = await waitForTerminal(manager, jobId, 5_000);
+    assert.equal(meta.status, "completed");
+    assert.equal(meta.job_id, jobId);
+    assert.equal(meta.session_id, "agy-retry-ok");
+    assert.equal(meta.startup_retries, 1);
+    assert.equal(fs.readFileSync(counterFile, "utf8"), "2");
+
+    // 2. auth_required must NOT retry and must passively mark executor auth expired.
+    const authCounter = path.join(root, "auth-attempts.txt");
+    const authFailScript = [
+      'const fs = require("node:fs");',
+      `const f = ${JSON.stringify(authCounter)};`,
+      'const c = fs.existsSync(f) ? Number(fs.readFileSync(f, "utf8")) + 1 : 1;',
+      'fs.writeFileSync(f, String(c), "utf8");',
+      'process.stderr.write("Antigravity CLI is not signed in. Run `agy login` first.\\n");',
+      "process.exit(1);",
+    ].join("\n");
+    const manager2 = new JobManager(path.join(root, "state-auth"), {
+      env: {
+        ...process.env,
+        BRAWN_NO_WAKE: "1",
+        BRAWN_STARTUP_RETRY_DELAY_MS: "0",
+        BRAWN_STARTUP_MAX_RETRIES: "1",
+      },
+      buildCliCommand: () => [[process.execPath, "-e", authFailScript], null],
+    });
+    try {
+      invalidateExecutorAuthReadiness("agy");
+      const authJob = await manager2.dispatchTask({
+        executor: "agy",
+        prompt: "auth failure test",
+        cwd: projectDir,
+        useWorktree: false,
+        timeoutSec: 30,
+        idleTimeoutSec: 0,
+      });
+      const authMeta = await waitForTerminal(manager2, String(authJob.job_id), 5_000);
+      assert.equal(authMeta.status, "failed");
+      assert.equal(authMeta.failure_code, "auth_required");
+      assert.equal(fs.readFileSync(authCounter, "utf8"), "1");
+      assert.equal(isExecutorAuthMarkedExpired("agy"), true);
+    } finally {
+      invalidateExecutorAuthReadiness("agy");
+      await cancelActiveJobs(manager2);
+      manager2.dispose();
+    }
   } finally {
     await cancelActiveJobs(manager);
     manager?.dispose();

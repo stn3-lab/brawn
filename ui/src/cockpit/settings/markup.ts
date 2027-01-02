@@ -40,6 +40,12 @@ export interface SettingsViewHost {
   onBack?(): void;
   /** Apply a setting locally before the next host poll lands. */
   onSettingChange?(patch: Record<string, unknown>): void;
+  /** Launch the one-click login flow for an executor with expired auth. */
+  openExecutorLogin?(executor: string): Promise<{
+    ok: boolean;
+    launched: boolean;
+    command: string;
+  }>;
 }
 
 export interface SettingsViewOptions extends SettingsViewHost {

@@ -904,6 +904,34 @@
   overflow: hidden;
 }
 
+/* Auth/network alerts use an amber cue instead of a red execution failure. */
+.gi-star-attention[data-attention-kind="auth_required"],
+.gi-star-attention[data-attention-kind="network_error"] {
+  border-color: color-mix(in srgb, var(--gi-amber, #f59e0b) 46%, var(--gi-p3-border-soft));
+  border-left-color: var(--gi-amber, #f59e0b);
+  background:
+    linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--gi-amber, #f59e0b) 10%, var(--gi-p3-surface)),
+      var(--gi-p3-surface)
+    );
+}
+
+.gi-star-attention[data-attention-kind="auth_required"] .gi-attention-dot,
+.gi-star-attention[data-attention-kind="network_error"] .gi-attention-dot {
+  background: var(--gi-amber, #f59e0b);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--gi-amber, #f59e0b) 24%, transparent);
+}
+
+.gi-star-attention[data-attention-kind="auth_required"] .gi-attention-badge,
+.gi-star-attention[data-attention-kind="network_error"] .gi-attention-badge {
+  color: color-mix(in srgb, var(--gi-amber, #f59e0b) 82%, var(--gi-p3-text));
+}
+
+.gi-attention-actions .gi-btn {
+  white-space: nowrap;
+}
+
 .gi-attention-head {
   display: flex;
   align-items: center;

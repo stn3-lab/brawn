@@ -32,9 +32,27 @@ const FAILURE_KEYS: Record<Exclude<CockpitFailureCode, null>, string> = {
   timed_out: "failure.timedOut",
   idle_timeout: "failure.idleTimeout",
   loop_guard: "failure.loopGuard",
+  auth_required: "failure.authRequired",
+  network_error: "failure.networkError",
   failed: "failure.failed",
   cancelled: "failure.cancelled",
 };
+
+const FAILURE_HINT_KEYS: Partial<Record<Exclude<CockpitFailureCode, null>, { popover: string; graph: string }>> = {
+  auth_required: { popover: "failure.authHint", graph: "failure.authGraphHint" },
+  network_error: { popover: "failure.networkHint", graph: "failure.networkGraphHint" },
+};
+
+/** Variant-aware hint line for a failure banner (auth/network have dedicated copy). */
+export function failureHintText(
+  node: CockpitFailureDiagnostics,
+  variant: "popover" | "graph" = "popover",
+): string {
+  const code = node.failure_code;
+  const dedicated = code ? FAILURE_HINT_KEYS[code] : undefined;
+  if (dedicated) return t(variant === "graph" ? dedicated.graph : dedicated.popover);
+  return t(variant === "graph" ? "failure.graphHint" : "failure.hint");
+}
 
 /** The reason line without the recommendation, exported for tests. */
 export function failureReasonText(node: CockpitFailureDiagnostics): string {
@@ -94,7 +112,7 @@ export function failureBannerMarkup(
   if (!code) return "";
   const reason = failureReasonText(node);
   if (!reason) return "";
-  const hint = t(variant === "graph" ? "failure.graphHint" : "failure.hint");
+  const hint = failureHintText(node, variant);
   const detail = node.failure_detail
     ? `<div class="gi-failure-detail">${escapeHtml(node.failure_detail)}</div>`
     : "";
@@ -103,6 +121,95 @@ export function failureBannerMarkup(
     <div class="gi-failure-hint">${escapeHtml(hint)}</div>
     ${detail}
   </div>`;
+}
+
+/** Effective failure code for a node: own code first, then its latest attempt. */
+export function effectiveFailureCode(
+  node: Pick<CockpitNode, "failure_code" | "attempts">,
+): CockpitFailureCode {
+  if (node.failure_code) return node.failure_code;
+  const attempts = node.attempts ?? [];
+  const latest = attempts.length > 0 ? attempts[attempts.length - 1] : null;
+  return latest?.failure_code ?? null;
+}
+
+const AUTH_REQUIRED_RE = /\bauth_required\b|not logged in|login required|unauthori[sz]ed/;
+const NETWORK_ERROR_RE = /\bnetwork_error\b|econnreset|econnrefused|etimedout|enotfound|socket hang up/;
+
+export type AttentionFailureKind = "auth_required" | "network_error" | null;
+
+/**
+ * Actionable failure kind driving the AttentionBanner CTA set. Prefers the
+ * structured `failure_code`; falls back to error text for older alerts.
+ */
+export function attentionFailureKind(
+  node: Pick<CockpitNode, "failure_code" | "attempts">,
+  errorText = "",
+): AttentionFailureKind {
+  const code = effectiveFailureCode(node);
+  if (code === "auth_required" || code === "network_error") return code;
+  const signal = `${code ?? ""} ${errorText}`.toLowerCase();
+  if (AUTH_REQUIRED_RE.test(signal)) return "auth_required";
+  if (NETWORK_ERROR_RE.test(signal)) return "network_error";
+  return null;
+}
+
+/**
+ * Resolve the executor id (`dsh`/`claude`/`codex`/`agy`) for a task node:
+ * explicit node/attempt executor first, then subtitle/provider/vendor hints.
+ */
+export function resolveAttentionExecutor(
+  node: Pick<CockpitNode, "subtitle" | "provider" | "vendor" | "attempts"> & {
+    executor?: string | null;
+  },
+): string {
+  const attempts = node.attempts ?? [];
+  const latest = attempts.length > 0 ? attempts[attempts.length - 1] : null;
+  const explicit = String(
+    node.executor ?? (latest as { executor?: string } | null)?.executor ?? "",
+  )
+    .trim()
+    .toLowerCase();
+  const candidates = [explicit, node.provider, node.subtitle, node.vendor]
+    .map((value) => String(value ?? "").trim().toLowerCase())
+    .filter(Boolean);
+  for (const candidate of candidates) {
+    if (
+      candidate === "dsh" ||
+      candidate === "claude" ||
+      candidate === "codex" ||
+      candidate === "agy"
+    ) {
+      return candidate;
+    }
+    if (candidate.includes("claude")) return "claude";
+    if (candidate.includes("codex") || candidate.includes("openai")) return "codex";
+    if (candidate.includes("agy") || candidate.includes("antigravity")) return "agy";
+    if (
+      candidate.includes("dsh") ||
+      candidate.includes("deepseek") ||
+      candidate.includes("harness")
+    ) {
+      return "dsh";
+    }
+  }
+  return "";
+}
+
+/** Human-facing agent label used by login CTA copy. */
+export function executorDisplayName(executor: string): string {
+  switch (executor) {
+    case "dsh":
+      return "DSH";
+    case "claude":
+      return "Claude Code";
+    case "codex":
+      return "Codex";
+    case "agy":
+      return "Antigravity CLI";
+    default:
+      return executor;
+  }
 }
 
 function attentionRecency(node: CockpitNode): number {

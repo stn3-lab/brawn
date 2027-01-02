@@ -8,6 +8,7 @@ import {
   escapeAppleScriptString,
   formatNativeCommand,
   NativeOpenError,
+  openExecutorLogin,
   openTaskNative,
   powershellQuote,
   shellQuote,
@@ -423,5 +424,104 @@ test("openTaskNative launches DeepSeek Harness.exe and PowerShell sessions on wi
   assert.equal(
     decoded,
     `Set-Location -LiteralPath 'C:\\Users\\O''Brien\\my "repo" [1]'; ${cliResult.command}`,
+  );
+});
+
+test("openExecutorLogin builds login commands and launches cross-platform terminals or DeepSeek Harness app", async () => {
+  const agyCmd = await openExecutorLogin("agy", {
+    mode: "command",
+    platform: "darwin",
+    resolveBin: () => "/usr/local/bin/agy",
+  });
+  assert.deepEqual(agyCmd, {
+    ok: true,
+    launched: false,
+    mode: "command",
+    executor: "agy",
+    command: "/usr/local/bin/agy login",
+    launch_target: "command",
+  });
+
+  const claudeCmd = await openExecutorLogin("claude", {
+    mode: "command",
+    platform: "darwin",
+    resolveBin: () => "claude",
+  });
+  assert.equal(claudeCmd.command, "claude auth login");
+
+  const codexCmd = await openExecutorLogin("codex", {
+    mode: "command",
+    platform: "darwin",
+    resolveBin: () => "codex",
+  });
+  assert.equal(codexCmd.command, "codex login");
+
+  // macOS iTerm2 launch for agy login
+  const macRequests: NativeLaunchRequest[] = [];
+  const agyOpen = await openExecutorLogin("agy", {
+    mode: "open",
+    platform: "darwin",
+    terminalApp: "iterm2",
+    resolveBin: () => "agy",
+    launcher: (req) => {
+      macRequests.push(req);
+      return true;
+    },
+  });
+  assert.equal(agyOpen.launched, true);
+  assert.equal(agyOpen.launch_target, "iterm2");
+  assert.equal(macRequests[0].file, "osascript");
+  assert.match(macRequests[0].args[1], /tell application "iTerm"/);
+  assert.match(macRequests[0].args[1], /agy login/);
+
+  // macOS dsh opens DeepSeek Harness desktop app
+  const dshRequests: NativeLaunchRequest[] = [];
+  const dshOpen = await openExecutorLogin("dsh", {
+    mode: "open",
+    platform: "darwin",
+    resolveBin: () => "dsh",
+    launcher: (req) => {
+      dshRequests.push(req);
+      return true;
+    },
+  });
+  assert.equal(dshOpen.launched, true);
+  assert.equal(dshOpen.launch_target, "deepseek_harness_app");
+  assert.equal(dshRequests[0].file, "open");
+  assert.deepEqual(dshRequests[0].args, ["-a", "DeepSeek Harness"]);
+
+  // Windows PowerShell launch for claude auth login
+  const winRequests: NativeLaunchRequest[] = [];
+  const winClaude = await openExecutorLogin("claude", {
+    mode: "open",
+    platform: "win32",
+    resolveBin: () => "claude",
+    launcher: (req) => {
+      winRequests.push(req);
+      return true;
+    },
+  });
+  assert.equal(winClaude.launched, true);
+  assert.equal(winClaude.launch_target, "terminal");
+  assert.equal(winRequests[0].file, "powershell.exe");
+
+  // Linux falls back cleanly to copyable command
+  const linuxCodex = await openExecutorLogin("codex", {
+    mode: "open",
+    platform: "linux",
+    resolveBin: () => "codex",
+  });
+  assert.equal(linuxCodex.launched, false);
+  assert.equal(linuxCodex.launch_target, "command");
+  assert.equal(linuxCodex.command, "codex login");
+
+  // Rejects unknown executor or invalid mode
+  await assert.rejects(
+    openExecutorLogin("unknown", { mode: "open" }),
+    (err: unknown) => err instanceof NativeOpenError && err.status === 400,
+  );
+  await assert.rejects(
+    openExecutorLogin("agy", { mode: "bad" as "open" }),
+    (err: unknown) => err instanceof NativeOpenError && err.status === 400,
   );
 });

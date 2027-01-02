@@ -1,13 +1,21 @@
 // Task lifecycle routes (/api/tasks and /api/tasks/:id/*).
 
+import * as fs from "node:fs";
 import * as path from "node:path";
 import * as z from "zod/mini";
 
 import { getHostCapabilities } from "../../adapters/types";
+import { clearCapabilityCache } from "../../jobs/capabilities";
+import { invalidateExecutorAuthReadiness } from "../../jobs/executors/auth_readiness";
 import { ALL_PROJECTS_ROOT, DISPATCH_LIMITS } from "../../jobs/types";
 import { DispatchAbortedError } from "../../jobs/dispatch";
 import { isTerminalFailureStatus } from "../../jobs/resolution";
-import { ACTIVE_TASK_STATUSES, TERMINAL_JOB_STATUSES, statusText } from "../../jobs/status";
+import {
+  ABNORMAL_FAILURE_STATUSES,
+  ACTIVE_TASK_STATUSES,
+  TERMINAL_JOB_STATUSES,
+  statusText,
+} from "../../jobs/status";
 import { connectedPanelClientCount } from "../../shared/panel_pill";
 import { formatVerificationDigest } from "../../wake/notification_builder";
 import { autoConfirmPendingForJob } from "../../wake/pending_completions";
@@ -205,6 +213,49 @@ const resolveBodySchema = z.object({ reason: zBoundedReason, dismiss: zFlag, con
 const openNativeBodySchema = z.object({
   mode: z.pipe(z.transform((v) => asString(v) || "open"), z.enum(["open", "command"], { error: 'mode must be "open" or "command"' })),
 });
+const retryBodySchema = z.object({
+  executor: z.optional(zTrimmed),
+});
+
+function readOriginalPromptForRetry(
+  manager: RouteContext["deps"]["manager"],
+  meta: Dict,
+): string {
+  if (typeof meta.prompt === "string" && meta.prompt.trim()) {
+    return meta.prompt;
+  }
+  const jobId = asString(meta.job_id);
+  const candidates: string[] = [];
+  const stdoutPath = asString(meta.stdout_path);
+  if (stdoutPath) {
+    candidates.push(path.join(path.dirname(stdoutPath), "prompt.txt"));
+  }
+  if (jobId) {
+    candidates.push(path.join(manager.jobsDir, jobId, "prompt.txt"));
+  }
+  let raw = "";
+  for (const candidate of candidates) {
+    try {
+      const content = fs.readFileSync(candidate, "utf8");
+      if (content.trim()) {
+        raw = content;
+        break;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  if (!raw.trim()) return "";
+  const trimmedStart = raw.replace(/^\s+/, "");
+  if (trimmedStart.startsWith("[Role:") || trimmedStart.startsWith("[Execution Efficiency]")) {
+    const sep = trimmedStart.indexOf("\n\n");
+    if (sep >= 0) {
+      const body = trimmedStart.slice(sep + 2).trim();
+      if (body) return body;
+    }
+  }
+  return raw.trim();
+}
 
 function publishTaskAndAncestors(
   deps: RouteContext["deps"],
@@ -343,6 +394,120 @@ export async function handleTasks(
     const result = await manager.manageJob("cleanup_worktree", task.jobId);
     publishTaskAndAncestors(deps, task.jobId, result);
     sendJson(res, 200, { ok: true, ...result });
+    return;
+  }
+
+  if (task.action === "retry") {
+    const current = reconciledMeta(manager, meta);
+    const requestedConversation = assertMutationScope(current, body);
+    const parsed = parseBody(retryBodySchema, body);
+    const currentStatus = statusText(current.status);
+    if (ACTIVE_TASK_STATUSES.has(currentStatus)) {
+      throw new HttpError(409, "cannot retry a task that is still active");
+    }
+    if (!ABNORMAL_FAILURE_STATUSES.has(currentStatus)) {
+      throw new HttpError(409, "only failed, timed_out, or interrupted tasks can be retried");
+    }
+    const prompt = readOriginalPromptForRetry(manager, current);
+    if (!prompt) {
+      throw new HttpError(400, "original task prompt is unavailable");
+    }
+    const cwd =
+      asString(current.original_cwd) ||
+      asString(current.project_root) ||
+      asString(current.effective_cwd);
+    if (!cwd || !path.isAbsolute(cwd)) {
+      throw new HttpError(400, "original task cwd is unavailable");
+    }
+    const targetExecutor =
+      asString(parsed.executor) ||
+      asString(current.executor_requested) ||
+      asString(current.executor) ||
+      undefined;
+    if (targetExecutor) {
+      invalidateExecutorAuthReadiness(targetExecutor);
+      clearCapabilityCache();
+    }
+    const useWorktree =
+      (isRecord(current.worktree) && Object.keys(current.worktree).length > 0) ||
+      current.use_worktree === true ||
+      (asString(current.worktree_status) !== "" && asString(current.worktree_status) !== "none");
+    const allowedPaths =
+      Array.isArray(current.allowed_paths) && current.allowed_paths.length > 0
+        ? current.allowed_paths.map(String).filter(Boolean)
+        : undefined;
+    const dependsOn =
+      Array.isArray(current.depends_on) && current.depends_on.length > 0
+        ? current.depends_on.map(String).filter(Boolean)
+        : undefined;
+    const explicitModel =
+      current.model_from_config === true ? undefined : asString(current.model) || undefined;
+    const originConversationId =
+      asString(current.origin_conversation_id) || requestedConversation || null;
+    const originHost =
+      asString(current.origin_host) || hostIdFromRequest(req, body) || undefined;
+    const { signal, detach } = attachClientDisconnectAbort(res);
+    let result: Dict;
+    try {
+      result = await manager.dispatchTask({
+        prompt,
+        cwd: path.resolve(cwd),
+        ...(targetExecutor ? { executor: targetExecutor } : {}),
+        ...(asString(current.profile) ? { profile: asString(current.profile) } : {}),
+        role: asString(current.role) || "implementer",
+        ...(asString(current.mode) ? { mode: asString(current.mode) } : {}),
+        ...(explicitModel ? { model: explicitModel } : {}),
+        ...(asString(current.reasoning_effort)
+          ? { reasoningEffort: asString(current.reasoning_effort) }
+          : {}),
+        ...(asString(current.task_title) ? { taskTitle: asString(current.task_title) } : {}),
+        ...(asString(current.batch_id) ? { batchId: asString(current.batch_id) } : {}),
+        ...(asString(current.phase) ? { phase: asString(current.phase) } : {}),
+        ...(allowedPaths ? { allowedPaths } : {}),
+        ...(dependsOn ? { dependsOn } : {}),
+        ...(asString(current.assignment_reason)
+          ? { assignmentReason: asString(current.assignment_reason) }
+          : {}),
+        ...(typeof current.timeout_sec === "number" ? { timeoutSec: current.timeout_sec } : {}),
+        ...(typeof current.idle_timeout_sec === "number"
+          ? { idleTimeoutSec: current.idle_timeout_sec }
+          : {}),
+        ...(typeof current.max_consecutive_errors === "number"
+          ? { maxConsecutiveErrors: current.max_consecutive_errors }
+          : {}),
+        ...(typeof current.max_turns === "number" ? { maxTurns: current.max_turns } : {}),
+        useWorktree,
+        originConversationId,
+        ...(originHost ? { originHost } : {}),
+        supersedes: [task.jobId],
+        signal,
+      });
+    } catch (error) {
+      if (error instanceof DispatchAbortedError || signal.aborted) {
+        return;
+      }
+      rethrowTaskDomainError(error);
+    } finally {
+      detach();
+    }
+    const saved = findTask(manager, String(result.job_id ?? ""));
+    publishTask(deps, saved ?? result);
+    const oldUpdated = findTask(manager, task.jobId);
+    if (oldUpdated !== null) publishTask(deps, oldUpdated);
+    const savedConversation =
+      asString(saved?.origin_conversation_id) ||
+      asString(result.origin_conversation_id) ||
+      originConversationId;
+    const effectiveHostId =
+      asString(saved?.origin_host) ||
+      asString(result.origin_host) ||
+      originHost ||
+      deps.adapter.name;
+    const taskAdapter = resolveRequestAdapter(deps, effectiveHostId);
+    if (getHostCapabilities(taskAdapter).supportsSidebarTitle) {
+      resyncSidebarTitle(deps, savedConversation || null);
+    }
+    sendJson(res, 200, { ok: true, ...result, task: result, retried_from: task.jobId });
     return;
   }
 

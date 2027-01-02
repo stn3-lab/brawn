@@ -7,6 +7,8 @@ import * as path from "node:path";
 import {
   CODEX_CONFIG_MAX_BYTES,
   codexConfigPath,
+  inspectCodexConfigAuth,
+  parseCodexConfigAuth,
   parseCodexConfigModel,
   resolveCodexConfigModel,
 } from "./codex_config";
@@ -228,6 +230,43 @@ test("resolveCodexConfigModel uses HOME for the .codex fallback", () => {
     fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
     fs.writeFileSync(path.join(home, ".codex", "config.toml"), 'model = "home-model"\r\n', "utf8");
     assert.equal(resolveCodexConfigModel({ HOME: home }), "home-model");
+  } finally {
+    cleanup(home);
+  }
+});
+
+test("parseCodexConfigAuth detects custom model_provider and openai_base_url without false positives", () => {
+  assert.deepEqual(
+    parseCodexConfigAuth('model_provider = "magpie"\nmodel = "gpt-5"\n'),
+    { modelProvider: "magpie", openaiBaseUrl: null, usesCustomProvider: true },
+  );
+  assert.deepEqual(
+    parseCodexConfigAuth('model_provider = "openai"\n'),
+    { modelProvider: "openai", openaiBaseUrl: null, usesCustomProvider: false },
+  );
+  assert.deepEqual(
+    parseCodexConfigAuth('openai_base_url = "http://127.0.0.1:8080/v1"\n'),
+    { modelProvider: null, openaiBaseUrl: "http://127.0.0.1:8080/v1", usesCustomProvider: true },
+  );
+  assert.deepEqual(
+    parseCodexConfigAuth(
+      'model_provider = "openai"\nprofile = "local"\n\n[profiles.local]\nmodel_provider = "magpie"\n',
+    ),
+    { modelProvider: "magpie", openaiBaseUrl: null, usesCustomProvider: true },
+  );
+  assert.equal(parseCodexConfigAuth('model_provider = "unterminated'), null);
+
+  const home = tmp("brawn-codex-auth-");
+  try {
+    fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, ".codex", "config.toml"),
+      'model_provider = "magpie"\n[model_providers.magpie]\nbase_url = "http://127.0.0.1:18080"\n',
+      "utf8",
+    );
+    const inspected = inspectCodexConfigAuth({ HOME: home });
+    assert.equal(inspected?.usesCustomProvider, true);
+    assert.equal(inspected?.modelProvider, "magpie");
   } finally {
     cleanup(home);
   }

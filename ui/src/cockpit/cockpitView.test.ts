@@ -8,6 +8,7 @@ import {
   formatSanitizedDiagnostics,
   normalizeCockpitState,
   normalizeBrain,
+  type CockpitAdapter,
   type CockpitNode,
   type CockpitState,
   clampContextThresholds,
@@ -80,6 +81,7 @@ import {
   brainOrbState,
 } from "../orbFamily";
 import { brainGraphStatus, formatNativeLaunchTarget, GitGraphView } from "../components/GitGraphView";
+import { CockpitView } from "../components/CockpitView";
 import {
   createHappyDom,
   flush,
@@ -1027,7 +1029,14 @@ test("Star Map keeps depends_on edges between primary and settled nodes", () => 
 
 
 function failureNode(
-  code: "timed_out" | "idle_timeout" | "loop_guard" | "failed" | "cancelled",
+  code:
+    | "timed_out"
+    | "idle_timeout"
+    | "loop_guard"
+    | "auth_required"
+    | "network_error"
+    | "failed"
+    | "cancelled",
   duration: number | null = null,
   touched = false,
   detail: string | null = null,
@@ -1686,7 +1695,176 @@ test("failure banners render clear bilingual diagnostics for timeout/failed/loop
   const enGraph = failureBannerMarkup(failureNode("failed", 60, false), "graph");
   assert.match(enGraph, /Execution failed/);
   assert.match(enGraph, /Ask Brain to retry, or mark it resolved below/);
+
+  // auth_required: dedicated bilingual diagnostics + login/retry hints.
+  setLanguage("zh");
+  const zhAuth = failureReasonText(failureNode("auth_required", 10, false));
+  assert.match(zhAuth, /执行器未登录或登录已过期/);
+  assert.doesNotMatch(zhAuth, /执行失败/);
+  const zhAuthBanner = failureBannerMarkup(failureNode("auth_required", 10, false), "graph");
+  assert.match(zhAuthBanner, /data-failure-code="auth_required"/);
+  assert.match(zhAuthBanner, /登录对应 Agent 后即可重试/);
+  assert.doesNotMatch(zhAuthBanner, /可让主脑继续处理/);
+  assert.match(
+    failureReasonText(failureNode("network_error", 10, false)),
+    /网络波动导致执行中断/,
+  );
+  const zhNetBanner = failureBannerMarkup(failureNode("network_error", 10, false), "popover");
+  assert.match(zhNetBanner, /data-failure-code="network_error"/);
+  assert.match(zhNetBanner, /可直接重试/);
+
+  setLanguage("en");
+  const enAuth = failureReasonText(failureNode("auth_required", 10, false));
+  assert.match(enAuth, /Executor is signed out or its login expired/i);
+  assert.doesNotMatch(enAuth, /Execution failed/);
+  const enAuthGraph = failureBannerMarkup(failureNode("auth_required", 10, false), "graph");
+  assert.match(enAuthGraph, /Sign in to the agent and retry/);
+  assert.doesNotMatch(enAuthGraph, /Ask Brain to retry/);
+  assert.match(
+    failureReasonText(failureNode("network_error", 10, false)),
+    /Network hiccup interrupted execution/i,
+  );
+  const enNetPopover = failureBannerMarkup(failureNode("network_error", 10, false), "popover");
+  assert.match(enNetPopover, /retry directly/i);
   setLanguage("auto");
+});
+
+test("CockpitView wires AttentionBanner auth/network CTAs and Settings Agents sign-in to adapter actions", async () => {
+  const dom = installHappyDomGlobals({
+    width: 440,
+    height: 720,
+    layoutBox: { width: 440, height: 180 },
+    noopRaf: true,
+  });
+  setLanguage("en");
+  try {
+    const authNode = {
+      id: "job-auth-9",
+      title: "Fix billing auth",
+      subtitle: "Antigravity CLI",
+      vendor: "agy" as const,
+      provider: "google" as const,
+      model: "",
+      orbState: "failed" as const,
+      tone: "fail" as const,
+      pill: "Failed",
+      col: 1 as const,
+      row: 0,
+      jobId: "job-auth-9",
+      status: "failed",
+      diffStat: "",
+      elapsedSec: 8,
+      tokens: 0,
+      cacheHit: null,
+      attemptCount: 1,
+      attempts: [],
+      activity: "",
+      note: "",
+      review: null,
+      files: [],
+      logTail: [],
+      summary: "",
+      effectiveCwd: "",
+      projectRoot: "",
+      createdAt: null,
+      startedAt: null,
+      endedAt: 1_700_000_300,
+      batchId: "",
+      finishedAt: null,
+      failure_code: "auth_required" as const,
+      failure_duration_sec: null,
+      failure_touched_files: false,
+      failure_detail: "not logged in",
+      dependsOn: [],
+      attention: {
+        active: true,
+        code: "failed",
+        sourceJobId: "job-auth-9",
+        resolved: false,
+        resolvedBy: "",
+        resolvedByJobId: "",
+        resolvedAt: null,
+      },
+    };
+    const state = {
+      ...normalizeCockpitState({
+        priority_state: "done",
+        session: { conversation_id: "conv-auth", scoped: true, unbound: false },
+        executors: [
+          { name: "dsh", available: true, version: "1.0.0", is_default: true },
+          {
+            name: "agy",
+            available: true,
+            version: "2.1.0",
+            is_default: false,
+            readiness: "needs_setup",
+            readiness_reason: "auth_expired",
+          },
+        ],
+      }),
+      nodes: [authNode],
+    };
+    const loginCalls: string[] = [];
+    const retryCalls: string[] = [];
+    const probeCalls: number[] = [];
+    const adapter = {
+      fetchState: async () => state,
+      openExecutorLogin: async (executor: string) => {
+        loginCalls.push(executor);
+        return {
+          ok: true,
+          launched: true,
+          mode: "open",
+          executor,
+          command: "agy login",
+          launch_target: "terminal",
+        };
+      },
+      retryTask: async (jobId: string) => {
+        retryCalls.push(jobId);
+        return { ok: true, jobId: "job-new", retriedFrom: jobId };
+      },
+      probeExecutors: async () => {
+        probeCalls.push(Date.now());
+        return state.executors;
+      },
+    } as unknown as CockpitAdapter;
+
+    const root = dom.document.createElement("div");
+    dom.document.body.append(root);
+    render(
+      h(CockpitView, {
+        mode: "drawer",
+        adapter,
+        state,
+        manualPolling: true,
+        settingsOpen: true,
+        notify: () => undefined,
+      }),
+      root,
+    );
+    // Header renders the banner with one-click Sign in + Retry.
+    assert.ok(root.querySelector('[data-attention-act="sign-in"]'));
+    assert.ok(root.querySelector('[data-attention-act="retry"]'));
+    assert.equal(root.querySelector('[data-attention-act="ask-brain"]'), null);
+    assert.equal(root.querySelector('[data-attention-act="locate"]'), null);
+
+    // Settings -> Agents shows the auth_expired badge and sign-in button wired to the adapter.
+    const settingsSignIn = root.querySelector<HTMLButtonElement>(
+      '[data-executor-login="agy"]',
+    );
+    assert.ok(settingsSignIn, "Settings Agents sign-in button rendered");
+    settingsSignIn.click();
+    await flush(4);
+    assert.deepEqual(loginCalls, ["agy"]);
+
+    root.querySelector<HTMLButtonElement>('[data-attention-act="retry"]')!.click();
+    await flush(4);
+    assert.deepEqual(retryCalls, ["job-auth-9"]);
+  } finally {
+    setLanguage("auto");
+    await dom.restore();
+  }
 });
 
 test("resolved failures render a calm linked pill and lose the alarm styling", () => {

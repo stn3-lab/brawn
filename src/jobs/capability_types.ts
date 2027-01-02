@@ -7,7 +7,10 @@ import type { HostAdapter } from "../adapters/types";
 import type { ExecutorName } from "../shared/settings";
 
 export type ExecutorReadiness = "ready" | "needs_setup";
-export type ExecutorReadinessReason = "desktop_account_only" | "missing_api_key";
+export type ExecutorReadinessReason =
+  | "desktop_account_only"
+  | "missing_api_key"
+  | "auth_expired";
 
 export interface ExecutorCapability {
   name: ExecutorName;
@@ -53,4 +56,19 @@ export interface CapabilityProbeOptions {
   hostAdapter?: HostAdapter;
   /** Optional diagnostic callback invoked when an actual probe completes. */
   onProbe?: (summary: string) => void;
+  /** Injectable CLI auth probe runner (intended for deterministic unit tests). */
+  authProbe?: (
+    binPath: string,
+    args: string[],
+    env: Record<string, string | undefined>,
+    timeoutMs: number,
+  ) => Promise<{
+    exitCode: number | null;
+    stdout: string;
+    stderr: string;
+    timedOut?: boolean;
+    errorCode?: string | null;
+  }>;
+  /** Bypass Vitest auth-probe skip guards when testing live probe logic. */
+  forceAuthProbe?: boolean;
 }

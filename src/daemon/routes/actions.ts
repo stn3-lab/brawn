@@ -3,7 +3,8 @@
 import * as path from "node:path";
 import * as z from "zod/mini";
 
-import { probeEnvironmentCapabilities } from "../../jobs/capabilities";
+import { clearCapabilityCache, probeEnvironmentCapabilities } from "../../jobs/capabilities";
+import { invalidateExecutorAuthReadiness } from "../../jobs/executors/auth_readiness";
 import { isTerminalFailureStatus } from "../../jobs/resolution";
 import { statusText } from "../../jobs/status";
 import { markOnboardingCompleted } from "../../shared/onboarding";
@@ -28,6 +29,7 @@ import {
 import type { HostHookEvent } from "../../adapters/types";
 import { browserOpenSuppressed } from "../browser";
 import { ensureLogsDir, openDirectoryInFileManager } from "../diagnostics_log";
+import { NativeOpenError, openExecutorLogin } from "../native_open";
 import { usableExecutorsForManager } from "./settings";
 import {
   HttpError,
@@ -58,6 +60,19 @@ import {
 } from "./shared";
 
 const SESSION_MODE_ACTIVE_STATUSES = new Set(["running", "starting", "queued", "dispatched"]);
+
+const executorLoginSchema = z.object({
+  executor: z.pipe(
+    z.transform((v) => statusText(v)),
+    z.enum(["dsh", "claude", "codex", "agy"], {
+      error: "executor must be one of dsh, claude, codex, agy",
+    }),
+  ),
+  mode: z.pipe(
+    z.transform((v) => asString(v) || "open"),
+    z.enum(["open", "command"], { error: 'mode must be "open" or "command"' }),
+  ),
+});
 
 const onboardingDismissSchema = z.object({
   kind: z.pipe(z.transform((v) => asString(v) || "onboarding"), z.literal("onboarding", { error: 'kind must be "onboarding"' })),
@@ -158,6 +173,26 @@ export async function handleActions(ctx: RouteContext, action: string): Promise<
       deps.diagnosticsLog.log("capabilities", `probe_cached ${summary}`.trim());
     }
     sendJson(res, 200, { ok: true, executors: capabilities.executors, capabilities });
+    return;
+  }
+
+  if (action === "executor-login") {
+    const { executor, mode } = parseBody(executorLoginSchema, body);
+    invalidateExecutorAuthReadiness(executor);
+    clearCapabilityCache();
+    let result: Awaited<ReturnType<typeof openExecutorLogin>>;
+    try {
+      result = await openExecutorLogin(executor, {
+        mode,
+        env: manager.environment?.() ?? process.env,
+        launcher: deps.nativeOpenLauncher,
+      });
+    } catch (error) {
+      if (error instanceof NativeOpenError) throw new HttpError(error.status, error.message);
+      throw error;
+    }
+    publish(deps, "settings", { executor_login: executor });
+    sendJson(res, 200, result);
     return;
   }
 

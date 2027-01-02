@@ -403,6 +403,88 @@ test("new i18n keys exist in ZH and EN, stay CJK-free in EN, and omit copy /comp
   }
 });
 
+test("SettingsView shows the auth_expired badge, hint, and one-click Sign in button for expired agents", async () => {
+  setLanguage("en");
+  const { host, cleanup } = createHappyDomHost();
+  try {
+    const state = normalizeCockpitState({
+      priority_state: "idle",
+      settings: {
+        session_activation_mode: "opt_in",
+        default_executor: "dsh",
+        disabled_executors: [],
+        language: "en",
+        sidebar_title_status: true,
+      },
+      executors: [
+        { name: "dsh", available: true, version: "1.0.0", is_default: true },
+        {
+          name: "agy",
+          available: true,
+          version: "2.1.0",
+          is_default: false,
+          readiness: "needs_setup",
+          readiness_reason: "auth_expired",
+        },
+        {
+          name: "codex",
+          available: true,
+          version: "0.9.0",
+          is_default: false,
+          readiness: "needs_setup",
+          readiness_reason: "missing_api_key",
+        },
+      ],
+    });
+    const loginCalls: string[] = [];
+    const notices: string[] = [];
+    render(
+      h(SettingsView, {
+        state,
+        notify: (message: string) => notices.push(message),
+        openExecutorLogin: async (executor: string) => {
+          loginCalls.push(executor);
+          return { ok: true, launched: false, command: "agy login" };
+        },
+      }),
+      host,
+    );
+    await flush(3);
+
+    const agyRow = host.querySelector<HTMLElement>('[data-executor-row="agy"]')!;
+    assert.ok(agyRow, "agy row rendered");
+    assert.match(agyRow.querySelector(".gi-badge")?.textContent ?? "", /Sign in needed/);
+    const hint = host.querySelector<HTMLElement>(
+      '[data-executor-setup-hint="agy"]',
+    )!;
+    assert.equal(hint.getAttribute("data-readiness-reason"), "auth_expired");
+    assert.match(hint.textContent ?? "", /login expired/i);
+
+    const signIn = hint.querySelector<HTMLButtonElement>(
+      '[data-executor-login="agy"]',
+    )!;
+    assert.ok(signIn, "inline sign-in button rendered");
+    assert.equal(signIn.textContent, "Sign in");
+    signIn.click();
+    await flush(4);
+    assert.deepEqual(loginCalls, ["agy"]);
+    assert.match(notices.at(-1) ?? "", /agy login/);
+
+    // missing_api_key rows keep their existing hint and have no login button.
+    const codexHint = host.querySelector<HTMLElement>(
+      '[data-executor-setup-hint="codex"]',
+    )!;
+    assert.equal(codexHint.getAttribute("data-readiness-reason"), "missing_api_key");
+    assert.equal(
+      codexHint.querySelector('[data-executor-login="codex"]'),
+      null,
+    );
+  } finally {
+    setLanguage("auto");
+    await cleanup();
+  }
+});
+
 test("SettingsPanel hides sidebar controls and adjusts sidecar hints based on hostCapabilities", () => {
   setLanguage("en");
   try {

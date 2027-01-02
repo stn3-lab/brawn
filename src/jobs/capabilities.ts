@@ -19,6 +19,7 @@ import {
 import { resolveSpawnCommand, terminateProcessGroup } from "../shared/utils";
 import { hasDshTuiProfile, inspectDshReadiness, resolveDshBin } from "./dsh";
 import { resolveAgyBin } from "./executors/agy";
+import { inspectExecutorAuthReadiness } from "./executors/auth_readiness";
 import { EXECUTOR_NAMES, resolveDefaultExecutorSafe, type ExecutorName } from "../shared/settings";
 import type {
   CapabilityProbeOptions,
@@ -219,6 +220,13 @@ function cacheKey(
     executableEnvValue(env, "BRAWN_DSH_PROFILE"),
     executableEnvValue(env, "DSH_HOME"),
     executableEnvValue(env, "DEEPSEEK_API_KEY") ? "1" : "0",
+    executableEnvValue(env, "OPENAI_API_KEY") ? "1" : "0",
+    executableEnvValue(env, "OPENAI_BASE_URL") ? "1" : "0",
+    executableEnvValue(env, "CODEX_HOME"),
+    executableEnvValue(env, "ANTHROPIC_API_KEY") ? "1" : "0",
+    executableEnvValue(env, "ANTHROPIC_AUTH_TOKEN") ? "1" : "0",
+    executableEnvValue(env, "ANTHROPIC_BASE_URL") ? "1" : "0",
+    executableEnvValue(env, "CLAUDE_CONFIG_DIR"),
     executableEnvValue(env, "BRAWN_DISABLE_PATH_FALLBACKS") ? "1" : "0",
   ].join("\u0000");
   return `${platform}\u0000${homeDir}\u0000${pathValue}\u0000${overrides}\u0000${defaultExecutor}\u0000${hostAdapterName}`;
@@ -325,6 +333,7 @@ async function probeOneExecutor(
   view: PreparedProbe,
   dshTuiAvailable: boolean,
   previousByName: ReadonlyMap<string, ExecutorCapability>,
+  options: CapabilityProbeOptions,
 ): Promise<ExecutorProbeOutcome> {
   const { env, platform, homeDir, defaultExecutor } = view;
   const binPath = resolveExecutorPath(name, env, platform, homeDir);
@@ -359,7 +368,20 @@ async function probeOneExecutor(
       shortTtl = true;
     }
   }
-  const readiness = name === "dsh" && available ? inspectDshReadiness({ env, platform, homeDir }) : null;
+  const readiness = !available
+    ? null
+    : name === "dsh"
+      ? inspectDshReadiness({ env, platform, homeDir })
+      : await inspectExecutorAuthReadiness(name, {
+          binPath,
+          env,
+          platform,
+          homeDir,
+          forceRefresh: options.forceRefresh,
+          forceProbe: options.forceAuthProbe,
+          now: options.now,
+          probe: options.authProbe,
+        });
   const status: ExecutorCapability = {
     ...capabilityStatus(name, available, binPath, version, defaultExecutor, dshTuiAvailable),
     ...(readiness ? { readiness: readiness.status, readiness_reason: readiness.reason } : {}),
@@ -415,7 +437,7 @@ async function runProbeCore(
   const dshTuiAvailable = hasDshTuiProfile({ env, platform, homeDir });
   const targetNames: readonly ExecutorName[] = singleName ? [singleName] : EXECUTOR_NAMES;
   const outcomes = await Promise.all(
-    targetNames.map((name) => probeOneExecutor(name, view, dshTuiAvailable, previousByName)),
+    targetNames.map((name) => probeOneExecutor(name, view, dshTuiAvailable, previousByName, options)),
   );
   const outcomeByName = new Map(outcomes.map((o) => [o.status.name, o]));
   const statuses = EXECUTOR_NAMES.map(

@@ -75,6 +75,8 @@ export type FailureCode =
   | "timed_out"
   | "idle_timeout"
   | "loop_guard"
+  | "auth_required"
+  | "network_error"
   | "failed"
   | "cancelled"
   | null;
@@ -394,7 +396,10 @@ export interface CockpitJobWire {
 }
 
 export type ExecutorReadiness = "ready" | "needs_setup";
-export type ExecutorReadinessReason = "desktop_account_only" | "missing_api_key";
+export type ExecutorReadinessReason =
+  | "desktop_account_only"
+  | "missing_api_key"
+  | "auth_expired";
 
 export interface CockpitCapabilitiesWire {
   dsh: boolean;

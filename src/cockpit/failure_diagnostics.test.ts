@@ -5,7 +5,12 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { buildCockpitState } from "./bridge/state_builder";
 import { ContextMonitor } from "./context/monitor";
+import {
+  invalidateExecutorAuthReadiness,
+  markExecutorAuthExpired,
+} from "../jobs/executors/auth_readiness";
 import { JobManager } from "../jobs/manager";
+import { classifyFailureCode } from "../jobs/text";
 import { rmWithRetry } from "../shared/utils";
 
 type Dict = Record<string, any>;
@@ -187,6 +192,110 @@ test("failed/timed-out/cancelled nodes expose structured failure diagnostics", (
     assert.equal(typeof dashboardJob.failure_duration_sec, "number");
     assert.equal(dashboardJob.failure_touched_files, false);
   } finally {
+    cleanup(fixture.base);
+  }
+});
+
+test("failure classification separates auth_required from transient network_error and exposes auth_expired readiness in cockpit state", () => {
+  assert.equal(
+    classifyFailureCode(
+      "failed",
+      "",
+      "ok",
+      'Eligibility check failed: Post "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF',
+    ),
+    "network_error",
+  );
+  assert.equal(
+    classifyFailureCode(
+      "failed",
+      "",
+      "ok",
+      "Post https://oauth2.googleapis.com/token: net/http: TLS handshake timeout",
+    ),
+    "network_error",
+  );
+  assert.equal(
+    classifyFailureCode("failed", "", "ok", "read tcp 10.0.0.1:443: ECONNRESET"),
+    "network_error",
+  );
+  assert.equal(
+    classifyFailureCode("failed", "", "ok", "502 Bad Gateway"),
+    "network_error",
+  );
+  assert.equal(
+    classifyFailureCode("failed", "", "ok", "Antigravity CLI is not signed in. Run `agy login` first."),
+    "auth_required",
+  );
+  assert.equal(
+    classifyFailureCode("failed", "", "ok", "HTTP 401 Unauthorized: invalid_grant"),
+    "auth_required",
+  );
+  assert.equal(
+    classifyFailureCode("failed", "", "ok", "Please run claude auth login"),
+    "auth_required",
+  );
+  assert.equal(
+    classifyFailureCode("failed", "", "ok", "Not logged in. Run `codex login`."),
+    "auth_required",
+  );
+  // Transient TLS message mentioning `agy login --status` must NOT become auth_required.
+  assert.equal(
+    classifyFailureCode(
+      "failed",
+      "",
+      "ok",
+      "Antigravity CLI auth pre-flight hit a transient network/TLS timeout (TLS handshake timeout). Retry shortly or run `agy login --status`.",
+    ),
+    "network_error",
+  );
+
+  const fixture = setup();
+  try {
+    seedJob(fixture, {
+      job_id: "v6-eof-net",
+      executor: "agy",
+      status: "failed",
+      exit_code: 1,
+      failure_reason:
+        'Eligibility check failed: Post "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": EOF',
+    });
+    seedJob(fixture, {
+      job_id: "v6-auth-req",
+      executor: "agy",
+      status: "failed",
+      exit_code: 1,
+      failure_reason: "Antigravity CLI is not signed in. Run `agy login` first.",
+    });
+
+    markExecutorAuthExpired("agy");
+    const state = cockpit(fixture, {
+      capabilities: {
+        dsh: true,
+        claude: true,
+        codex: true,
+        agy: true,
+        agentapi: false,
+        executors: [
+          { name: "dsh", available: true, path: "/bin/dsh", version: "0.2.2", is_default: true, readiness: "ready", readiness_reason: null },
+          { name: "claude", available: true, path: "/bin/claude", version: "1.0", is_default: false, readiness: "ready", readiness_reason: null },
+          { name: "codex", available: true, path: "/bin/codex", version: "1.0", is_default: false, readiness: "ready", readiness_reason: null },
+          { name: "agy", available: true, path: "/bin/agy", version: "1.5", is_default: false, readiness: "ready", readiness_reason: null },
+        ],
+      },
+    });
+    const nodes = new Map(state.topology.nodes.map((node: Dict) => [node.id, node]));
+    assert.equal((nodes.get("v6-eof-net") as Dict).failure_code, "network_error");
+    assert.equal((nodes.get("v6-auth-req") as Dict).failure_code, "auth_required");
+
+    const agyExec = state.executors.find((e: Dict) => e.name === "agy");
+    assert.equal(agyExec?.readiness, "needs_setup");
+    assert.equal(agyExec?.readiness_reason, "auth_expired");
+    const agyCapExec = state.capabilities.executors.find((e: Dict) => e.name === "agy");
+    assert.equal(agyCapExec?.readiness, "needs_setup");
+    assert.equal(agyCapExec?.readiness_reason, "auth_expired");
+  } finally {
+    invalidateExecutorAuthReadiness();
     cleanup(fixture.base);
   }
 });

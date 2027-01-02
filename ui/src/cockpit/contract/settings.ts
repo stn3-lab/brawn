@@ -232,7 +232,7 @@ export function normalizeExecutorStatuses(value: unknown, defaultExecutor: strin
         name, available: e.available === true, path: str(e.path), version: str(e.version),
         isDefault: e.isDefault === true || (!hasDefault && name === fallback),
         ...(e.readiness === "ready" || e.readiness === "needs_setup" ? { readiness: e.readiness } : {}),
-        ...(e.readinessReason === null || e.readinessReason === "desktop_account_only" || e.readinessReason === "missing_api_key"
+        ...(e.readinessReason === null || e.readinessReason === "desktop_account_only" || e.readinessReason === "missing_api_key" || e.readinessReason === "auth_expired"
           ? { readinessReason: e.readinessReason } : {}),
         ...(typeof e.nativeOpenSupported === "boolean" ? { nativeOpenSupported: e.nativeOpenSupported } : {}),
       };

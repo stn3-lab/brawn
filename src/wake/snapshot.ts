@@ -9,6 +9,7 @@ import {
   ACTIVE_TASK_STATUSES,
   TERMINAL_JOB_STATUSES,
 } from "../jobs/status";
+import { failureCodeFor, readTail, type FailureCode } from "../jobs/text";
 import { getJobMeta, jobIdFromDir, listJobIds } from "../shared/state_db";
 import { isDict, readBoundedTail } from "../shared/utils";
 import { extractExecutedCommands } from "../telemetry/parsers/commands";
@@ -89,6 +90,9 @@ export interface JobSnapshot {
   loop_health?: string | null;
   timeout_reason?: string | null;
   review_status?: string | null;
+  executor?: string | null;
+  failure_code?: FailureCode;
+  failure_reason?: string | null;
   origin_ls?: OriginLs | null;
   wake_delivery?: WakeDeliveryAudit | null;
   verification_digest?: VerificationDigest | null;
@@ -278,9 +282,31 @@ export function readJobSnapshot(jobDir: string): JobSnapshot | null {
   const reviewStatus = reviewStatusRaw.trim().toLowerCase().replace(/-/g, "_") || null;
   const notified = typeof meta.notified_at === "number" ? meta.notified_at : null;
   const verificationDigest = deriveVerificationDigest(meta, jobDir);
+  const normalizedStatus = String(meta.status || "unknown").toLowerCase();
+  const loopHealth =
+    typeof meta.loop_health === "string" ? meta.loop_health.toLowerCase() : null;
+  let failureCode = failureCodeFor(normalizedStatus, meta, loopHealth);
+  if (failureCode === "failed") {
+    const stderrPath =
+      typeof meta.stderr_path === "string" && meta.stderr_path
+        ? meta.stderr_path
+        : path.join(jobDir, "stderr.log");
+    const stderrTail = readTail(stderrPath, 8);
+    if (stderrTail) {
+      failureCode = failureCodeFor(normalizedStatus, meta, loopHealth, stderrTail);
+    }
+  }
+  const failureReason =
+    typeof meta.failure_reason === "string" && meta.failure_reason.trim()
+      ? meta.failure_reason.trim()
+      : null;
+  const executor =
+    typeof meta.executor === "string" && meta.executor.trim()
+      ? meta.executor.trim().toLowerCase()
+      : null;
   return {
     job_id: jobId,
-    status: String(meta.status || "unknown").toLowerCase(),
+    status: normalizedStatus,
     task_title: typeof meta.task_title === "string" && meta.task_title.trim() ? meta.task_title.trim() : null,
     exit_code: typeof meta.exit_code === "number" ? meta.exit_code : null,
     summary: null,
@@ -327,13 +353,15 @@ export function readJobSnapshot(jobDir: string): JobSnapshot | null {
       typeof meta.wake_deferred_reason === "string"
         ? meta.wake_deferred_reason
         : null,
-    loop_health:
-      typeof meta.loop_health === "string" ? meta.loop_health.toLowerCase() : null,
+    loop_health: loopHealth,
     timeout_reason:
       typeof meta.timeout_reason === "string"
         ? meta.timeout_reason.toLowerCase()
         : null,
     review_status: reviewStatus,
+    ...(executor ? { executor } : {}),
+    ...(failureCode !== null ? { failure_code: failureCode } : {}),
+    ...(failureReason ? { failure_reason: failureReason } : {}),
     origin_ls: isDict(meta.origin_ls)
       ? {
           pid: Number.isInteger(meta.origin_ls.pid) ? Number(meta.origin_ls.pid) : null,

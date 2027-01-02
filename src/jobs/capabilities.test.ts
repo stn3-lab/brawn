@@ -13,6 +13,7 @@ import {
   type EnvironmentCapabilities,
 } from "./capabilities";
 import { agyFallbackDirs, resolveAgyBin } from "./executors/agy";
+import { invalidateExecutorAuthReadiness } from "./executors/auth_readiness";
 import { setWindowsRegistryPathReader } from "../shared/executable";
 import { JobManager } from "./manager";
 import { missingExecutorMessage } from "./executors/registry";
@@ -1215,6 +1216,73 @@ test("capability probe uses a 5s timeout, retries once on timeout, retains last-
   } finally {
     setVersionProbeTimeoutMsForTests(null);
     cleanup(base);
+  }
+});
+
+test("probeEnvironmentCapabilities wires anti-false-positive auth readiness while keeping dsh readiness unchanged", async () => {
+  const dir = tmp("brawn-cap-auth-");
+  const home = path.join(dir, "home");
+  const bin = path.join(dir, "bin");
+  try {
+    makeExecutable(path.join(bin, "codex"), "codex 0.50.0");
+    makeExecutable(path.join(bin, "claude"), "claude 1.0.0");
+    makeExecutable(path.join(bin, "agy"), "agy 1.5.30");
+    makeDshExecutable(path.join(bin, "dsh"));
+
+    fs.mkdirSync(path.join(home, ".codex"), { recursive: true });
+    fs.writeFileSync(
+      path.join(home, ".codex", "config.toml"),
+      'model_provider = "magpie"\n',
+      "utf8",
+    );
+
+    const probedBins: string[] = [];
+    const caps = await probeEnvironmentCapabilities({
+      env: testEnv({
+        PATH: bin,
+        HOME: home,
+        BRAWN_DISABLE_PATH_FALLBACKS: "1",
+      }),
+      platform: process.platform,
+      homeDir: home,
+      cache: new Map(),
+      authProbe: async (binPath, args) => {
+        probedBins.push(`${path.basename(binPath)}:${args.join(" ")}`);
+        if (args[0] === "auth") {
+          return {
+            exitCode: 1,
+            stdout: JSON.stringify({ loggedIn: false, apiKeySource: "none" }),
+            stderr: "",
+          };
+        }
+        return {
+          exitCode: 1,
+          stdout: "",
+          stderr: "Post https://oauth2.googleapis.com/token: TLS handshake timeout",
+        };
+      },
+    });
+
+    const byName = new Map((caps.executors ?? []).map((e) => [e.name, e]));
+    // Codex uses custom magpie provider -> ready without probing `codex login status`.
+    assert.equal(byName.get("codex")?.readiness, "ready");
+    assert.equal(byName.get("codex")?.readiness_reason, null);
+    assert.ok(!probedBins.some((entry) => entry.startsWith("codex")));
+
+    // Claude explicitly reported loggedIn: false without apiKeySource -> auth_expired.
+    assert.equal(byName.get("claude")?.readiness, "needs_setup");
+    assert.equal(byName.get("claude")?.readiness_reason, "auth_expired");
+
+    // AGY hit transient TLS timeout -> fails open as ready.
+    assert.equal(byName.get("agy")?.readiness, "ready");
+    assert.equal(byName.get("agy")?.readiness_reason, null);
+
+    // DSH retains its existing missing_api_key readiness rule untouched.
+    assert.equal(byName.get("dsh")?.readiness, "needs_setup");
+    assert.equal(byName.get("dsh")?.readiness_reason, "missing_api_key");
+  } finally {
+    invalidateExecutorAuthReadiness();
+    rmWithRetry(dir);
   }
 });
 

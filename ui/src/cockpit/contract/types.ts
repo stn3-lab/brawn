@@ -152,6 +152,13 @@ export interface CockpitNativeOpenResult {
   ok: boolean; launched: boolean; mode: CockpitNativeOpenMode; executor: string;
   session_id: string; cwd: string; worktree_fallback: boolean; command: string; launch_target: string;
 }
+export interface CockpitExecutorLoginResult {
+  ok: boolean; launched: boolean; mode: CockpitNativeOpenMode; executor: string;
+  command: string; launch_target: string;
+}
+export interface CockpitRetryTaskResult {
+  ok: boolean; jobId: string; retriedFrom: string;
+}
 
 /** Actions the cockpit can perform without spending a brain turn. */
 export interface CockpitAdapter {
@@ -179,6 +186,10 @@ export interface CockpitAdapter {
   dismissUpdate?(version: string): Promise<void>;
   prepareMarketplaceMigration?(marketplaceId?: string | null): Promise<CockpitMarketplaceMigrationResult>;
   openTaskNative?(jobId: string, mode?: CockpitNativeOpenMode): Promise<CockpitNativeOpenResult>;
+  /** Launch the interactive login flow for an executor; falls back to copying `command`. */
+  openExecutorLogin?(executor: string, mode?: CockpitNativeOpenMode): Promise<CockpitExecutorLoginResult>;
+  /** Retry a terminal/non-active task (`POST /api/tasks/:id/retry`). */
+  retryTask?(jobId: string): Promise<CockpitRetryTaskResult>;
   prefillOrSendPrompt?(text: string): Promise<void>;
   openFullPanel?(target: "agent_flow"): void;
 }
