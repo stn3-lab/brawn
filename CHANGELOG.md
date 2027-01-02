@@ -4,6 +4,35 @@ All notable changes to Brawn are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.9-beta] - 2027-01-02
+
+### Added
+
+- **Auth & Network Diagnostics**: Added passive executor auth-readiness probing
+  (`src/jobs/executors/auth_readiness.ts`, `auth_expired`) for `codex`, `claude`, and `agy`
+  that fails open on custom providers/gateways, explicit API-key env vars, and transient
+  network errors; classified job failures as `auth_required` / `network_error` across
+  `jobs_view`, wake snapshots, and the Cockpit `failureDiagnostics` view, and surfaced
+  auth/network guidance in failure banners and wake notifications.
+- **One-Click Login & Retry Controls**: Added the `executor-login` daemon action
+  (`openExecutorLogin` with `open` / `command` modes for `dsh`, `claude`, `codex`, `agy`),
+  a `retry` task action that re-dispatches the original prompt (optionally to a different
+  executor), and corresponding Sign in / Retry CTAs in the Star Map Attention Banner and
+  Settings executor rows.
+- **`agy` Transient EOF Recovery**: Classified Antigravity CLI startup EOF errors
+  (`eligibility check failed ... EOF` / `loadCodeAssist ... EOF`) as transient network
+  failures without invalidating cached OAuth status, and added a bounded startup retry for
+  zero-turn, zero-touched-file network/EOF failures (configurable via
+  `BRAWN_STARTUP_MAX_RETRIES` / `BRAWN_STARTUP_RETRY_DELAY_MS`, default 1 retry after 2s).
+
+### Fixed
+
+- **`depends_on` Contract Clarification & Active Upstream Rejection**: Reworded the
+  `dispatch_task` `depends_on` MCP schema to state that it records topology/review metadata
+  and does not queue or block execution; dispatch now rejects tasks whose upstream
+  `depends_on` tasks are still active (`ActiveDependsOnError`, after `reconcileLiveness`
+  reconciliation), mapped to HTTP `409 Conflict` in daemon routes.
+
 ## [0.2.8-beta] - 2027-01-01
 
 ### Added
