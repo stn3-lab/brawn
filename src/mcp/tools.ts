@@ -89,7 +89,12 @@ const dispatchShape = {
   task_title: z.string().optional().describe("Short human-readable title."),
   batch_id: z.string().optional().describe("Scheduling batch id."),
   phase: z.enum(VALID_PHASES).optional().describe("Workflow phase for the cockpit topology."),
-  depends_on: z.array(z.string()).optional().describe("Task ids that must finish first."),
+  depends_on: z
+    .array(z.string())
+    .optional()
+    .describe(
+      "Upstream task ids recorded as metadata for topology edges, review linkage, and attention resolution. Does NOT queue or block execution — wait for upstream tasks to finish before dispatching sequential work.",
+    ),
   supersedes: z
     .array(z.string())
     .max(DISPATCH_LIMITS.supersedesMax)

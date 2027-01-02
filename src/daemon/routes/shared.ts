@@ -5,6 +5,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import * as z from "zod/mini";
 
 import type { ContextMonitor } from "../../cockpit/context/monitor";
+import { ActiveDependsOnError } from "../../jobs/dispatch";
 import type { JobManager } from "../../jobs/manager";
 import { ACTIVE_TASK_STATUSES, statusText } from "../../jobs/status";
 import { SERVER_VERSION } from "../../shared/constants";
@@ -149,8 +150,14 @@ function isSystemOrProgrammingError(error: Error): boolean {
 
 export function rethrowTaskDomainError(error: unknown): never {
   if (error instanceof HttpError) throw error;
+  if (error instanceof ActiveDependsOnError) {
+    throw new HttpError(409, error.message);
+  }
   if (error instanceof Error && !isSystemOrProgrammingError(error)) {
     const message = error.message.trim();
+    if (message && /^Cannot dispatch task while upstream depends_on\b/i.test(message)) {
+      throw new HttpError(409, message);
+    }
     if (message && TASK_DOMAIN_ERROR_PATTERNS.some((pattern) => pattern.test(message))) {
       throw new HttpError(400, message);
     }

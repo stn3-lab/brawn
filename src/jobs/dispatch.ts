@@ -70,6 +70,7 @@ import {
   resumedParentIdsOf,
   type TaskResolution,
 } from "./resolution";
+import { ACTIVE_TASK_STATUSES, statusText } from "./status";
 import { createDoneEvent, spawnWorker } from "./runner";
 import {
   getExecutorAdapter,
@@ -278,6 +279,71 @@ export class DispatchAbortedError extends Error {
   }
 }
 
+export class ActiveDependsOnError extends Error {
+  readonly activeDependencies: ReadonlyArray<{ id: string; status: string }>;
+
+  constructor(
+    message: string,
+    activeDependencies: ReadonlyArray<{ id: string; status: string }>,
+  ) {
+    super(message);
+    this.name = "ActiveDependsOnError";
+    this.activeDependencies = activeDependencies;
+  }
+}
+
+function assertNoActiveDependsOn(
+  host: JobManagerHost,
+  dependsOn: readonly string[],
+): void {
+  if (dependsOn.length === 0 || typeof host.loadMeta !== "function") return;
+  const seen = new Set<string>();
+  const activeUpstream: Array<{ id: string; status: string }> = [];
+
+  for (const rawId of dependsOn) {
+    const id = String(rawId).trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    let meta: Dict | null = null;
+    try {
+      meta = host.loadMeta(id);
+    } catch {
+      // Unknown, missing, or pruned task ids remain allowed in depends_on.
+      continue;
+    }
+    if (!isDict(meta)) continue;
+
+    let status = statusText(meta.status);
+    if (ACTIVE_TASK_STATUSES.has(status) && typeof host.reconcileLiveness === "function") {
+      try {
+        const reconciled = host.reconcileLiveness(meta);
+        if (isDict(reconciled)) {
+          status = statusText(reconciled.status);
+        }
+      } catch {
+        // Keep the stored status if liveness reconciliation fails.
+      }
+    }
+
+    if (ACTIVE_TASK_STATUSES.has(status)) {
+      activeUpstream.push({ id, status });
+    }
+  }
+
+  if (activeUpstream.length > 0) {
+    const summary = activeUpstream
+      .map(({ id, status }) => `${id} (${status})`)
+      .join(", ");
+    throw new ActiveDependsOnError(
+      `Cannot dispatch task while upstream depends_on task(s) are still active: ${summary}. ` +
+        `depends_on is metadata for topology/review linkage and does not queue or block execution; ` +
+        `wait for upstream task(s) to finish before dispatching.`,
+      activeUpstream,
+    );
+  }
+}
+
 interface PreparedDispatch extends Omit<ParsedDispatchOptions, "executor" | "allowedPaths" | "model" | "reasoningEffort"> {
   opts: DispatchTaskOptions;
   resolvedProfile: ReturnType<typeof resolveAgentProfile>;
@@ -328,6 +394,7 @@ async function prepareDispatch(
     throw new Error(parsedResult.error.issues[0]?.message ?? "Invalid dispatch options.");
   }
   const parsed = parsedResult.data;
+  assertNoActiveDependsOn(host, parsed.dependsOn);
   const callerExecutor = parsed.executor;
 
   let acpAdapter: ExecutorAdapter | null = null;

@@ -6,11 +6,12 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { GenericHostAdapter } from "../adapters/generic_adapter";
+import { HttpError } from "../daemon/routes/shared";
 import { attachClientDisconnectAbort, handleTasksCollection } from "../daemon/routes/tasks";
 import { DISPATCH_REQUEST_TIMEOUT_MS, DaemonClient } from "../mcp/daemon_client";
 import { TOOL_DEFINITIONS } from "../mcp/tools";
 import { closeStateDb } from "../shared/state_db";
-import { DispatchAbortedError } from "./dispatch";
+import { ActiveDependsOnError, DispatchAbortedError } from "./dispatch";
 import * as git_ops from "./git_ops";
 import {
   resolveDefaultIdleTimeoutSec,
@@ -688,5 +689,251 @@ describe("Wave 1B dispatch, schema SSOT, wake honesty, and merge guard", () => {
     } as any);
     expect(bodyReads).toBe(1);
     expect(dispatched).toBe(0);
+  });
+
+  it("documents depends_on as metadata that does not queue or block execution", () => {
+    const dispatchTool = TOOL_DEFINITIONS.find((t) => t.name === "dispatch_task");
+    const props = (dispatchTool?.inputSchema as Record<string, any>)?.properties ?? {};
+    const description = String(props.depends_on?.description ?? "");
+    expect(description).toMatch(/metadata/i);
+    expect(description).toMatch(/topology/i);
+    expect(description).toMatch(/does not queue or block/i);
+    expect(description).toMatch(/wait for upstream/i);
+  });
+
+  it("rejects dispatch when depends_on references active upstream tasks with zero side effects", async () => {
+    const stateDir = makeTempDir("brawn-depends-active-state-");
+    const repoDir = makeTempDir("brawn-depends-active-repo-");
+    initGitRepo(repoDir);
+
+    let spawnCount = 0;
+    const manager = new JobManager(stateDir, {
+      probeCapabilities: async () => fakeCapabilities(),
+      buildCliCommand: () => {
+        spawnCount += 1;
+        return [[process.execPath, "-e", "setTimeout(() => process.exit(0), 250)"], null];
+      },
+    });
+    const worktreeSpy = vi.spyOn(git_ops, "createWorktree");
+
+    try {
+      const seedActive = (jobId: string, status: string) => {
+        manager.saveMeta({
+          job_id: jobId,
+          executor: "codex",
+          role: "implementer",
+          mode: "workspace_write",
+          project_root: repoDir,
+          original_cwd: repoDir,
+          effective_cwd: repoDir,
+          status,
+          created_at: 1000,
+        });
+      };
+      seedActive("upstream-queued", "queued");
+      seedActive("upstream-pending", "pending");
+      seedActive("upstream-starting", "starting");
+      seedActive("upstream-in-progress", "in_progress");
+      seedActive("upstream-running-padded", " RUNNING ");
+
+      const metasBefore = manager.loadAllMetas().length;
+      const jobsDirBefore = fs.existsSync(manager.jobsDir) ? fs.readdirSync(manager.jobsDir) : [];
+
+      let caught: unknown = null;
+      try {
+        await manager.dispatchTask({
+          executor: "codex",
+          prompt: "downstream step",
+          cwd: repoDir,
+          useWorktree: true,
+          dependsOn: [
+            "upstream-queued",
+            " upstream-queued ",
+            "upstream-pending",
+            "upstream-starting",
+            "upstream-in-progress",
+            "upstream-running-padded",
+            "unknown-pruned-id",
+          ],
+        });
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(ActiveDependsOnError);
+      const err = caught as ActiveDependsOnError;
+      expect(err.message).toContain("upstream-queued (queued)");
+      expect(err.message).toContain("upstream-pending (pending)");
+      expect(err.message).toContain("upstream-starting (starting)");
+      expect(err.message).toContain("upstream-in-progress (in_progress)");
+      expect(err.message).toContain("upstream-running-padded (running)");
+      expect(err.message).not.toContain("unknown-pruned-id");
+      expect(err.message).toMatch(/does not queue or block/i);
+      expect(err.message).toMatch(/wait for upstream/i);
+      expect(err.activeDependencies).toEqual([
+        { id: "upstream-queued", status: "queued" },
+        { id: "upstream-pending", status: "pending" },
+        { id: "upstream-starting", status: "starting" },
+        { id: "upstream-in-progress", status: "in_progress" },
+        { id: "upstream-running-padded", status: "running" },
+      ]);
+
+      expect(worktreeSpy).not.toHaveBeenCalled();
+      expect(spawnCount).toBe(0);
+      expect(manager.loadAllMetas()).toHaveLength(metasBefore);
+      expect(fs.existsSync(manager.jobsDir) ? fs.readdirSync(manager.jobsDir) : []).toEqual(
+        jobsDirBefore,
+      );
+      expect(
+        fs.existsSync(manager.worktreesDir) ? fs.readdirSync(manager.worktreesDir) : [],
+      ).toEqual([]);
+
+      // Live running worker blocks downstream dispatch until it finishes, then succeeds.
+      const live = await manager.dispatchTask({
+        executor: "codex",
+        prompt: "live upstream",
+        cwd: repoDir,
+      });
+      const liveId = String(live.job_id);
+      const spawnCountAfterLive = spawnCount;
+
+      await expect(
+        manager.dispatchTask({
+          executor: "codex",
+          prompt: "too early downstream",
+          cwd: repoDir,
+          useWorktree: true,
+          dependsOn: [liveId],
+        }),
+      ).rejects.toThrow(new RegExp(`${liveId} \\(running\\)`));
+      expect(worktreeSpy).not.toHaveBeenCalled();
+      expect(spawnCount).toBe(spawnCountAfterLive);
+
+      await manager.doneEvents.get(liveId)?.promise;
+      const afterDone = await manager.dispatchTask({
+        executor: "codex",
+        prompt: "after upstream finished",
+        cwd: repoDir,
+        dependsOn: [liveId],
+      });
+      await manager.doneEvents.get(String(afterDone.job_id))?.promise;
+      expect(manager.loadMeta(String(afterDone.job_id)).depends_on).toEqual([liveId]);
+    } finally {
+      worktreeSpy.mockRestore();
+      manager.dispose();
+    }
+  });
+
+  it("allows dispatch when depends_on references terminal or unknown task ids", async () => {
+    const stateDir = makeTempDir("brawn-depends-terminal-state-");
+    const repoDir = makeTempDir("brawn-depends-terminal-repo-");
+    const manager = new JobManager(stateDir, {
+      probeCapabilities: async () => fakeCapabilities(),
+      buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
+    });
+    try {
+      const terminalStatuses = [
+        ["dep-completed", "completed"],
+        ["dep-failed", "failed"],
+        ["dep-timed-out", "timed_out"],
+        ["dep-canceled", "canceled"],
+        ["dep-interrupted", "interrupted"],
+      ] as const;
+      for (const [jobId, status] of terminalStatuses) {
+        manager.saveMeta({
+          job_id: jobId,
+          executor: "codex",
+          role: "implementer",
+          mode: "workspace_write",
+          project_root: repoDir,
+          original_cwd: repoDir,
+          effective_cwd: repoDir,
+          status,
+          created_at: 1000,
+          finished_at: 1010,
+        });
+      }
+
+      const dependsOn = [...terminalStatuses.map(([id]) => id), "worker-unknown-synthetic"];
+      const dispatched = await manager.dispatchTask({
+        executor: "codex",
+        prompt: "downstream recovery",
+        cwd: repoDir,
+        dependsOn,
+      });
+      const jobId = String(dispatched.job_id);
+      await manager.doneEvents.get(jobId)?.promise;
+      expect(manager.loadMeta(jobId).depends_on).toEqual(dependsOn);
+    } finally {
+      manager.dispose();
+    }
+  });
+
+  it("maps active depends_on rejection to HTTP 409 on POST /api/tasks", async () => {
+    const stateDir = makeTempDir("brawn-depends-http-state-");
+    const repoDir = makeTempDir("brawn-depends-http-repo-");
+    const manager = new JobManager(stateDir, {
+      probeCapabilities: async () => fakeCapabilities(),
+      buildCliCommand: () => [[process.execPath, "-e", "process.exit(0)"], null],
+    });
+    try {
+      manager.saveMeta({
+        job_id: "active-upstream-1",
+        executor: "codex",
+        role: "implementer",
+        mode: "workspace_write",
+        project_root: repoDir,
+        original_cwd: repoDir,
+        effective_cwd: repoDir,
+        status: "running",
+        created_at: 1000,
+      });
+
+      const req = {
+        method: "POST",
+        headers: {},
+        async *[Symbol.asyncIterator]() {
+          yield Buffer.from(
+            JSON.stringify({
+              prompt: "dependent task",
+              cwd: repoDir,
+              depends_on: ["active-upstream-1"],
+            }),
+          );
+        },
+      } as any;
+      const res = Object.assign(new EventEmitter(), {
+        destroyed: false,
+        closed: false,
+        writableEnded: false,
+        socket: { destroyed: false },
+      }) as any;
+
+      let caught: unknown = null;
+      try {
+        await handleTasksCollection({
+          deps: {
+            manager,
+            adapter: new GenericHostAdapter(),
+            mode: "standalone",
+            token: "tok",
+            eventBus: { hasConnectedClients: () => false },
+          },
+          req,
+          res,
+          url: new URL("http://127.0.0.1/api/tasks"),
+        } as any);
+      } catch (error) {
+        caught = error;
+      }
+
+      expect(caught).toBeInstanceOf(HttpError);
+      const httpErr = caught as HttpError;
+      expect(httpErr.status).toBe(409);
+      expect(httpErr.message).toContain("active-upstream-1 (running)");
+      expect(httpErr.message).toMatch(/does not queue or block/i);
+    } finally {
+      manager.dispose();
+    }
   });
 });
